@@ -137,6 +137,36 @@ import SwiftUI
                 }
             }
         }
+        connect(false, store: store)
+        ZoomState.shared.set(0)
+        let busyUnits = store.frames["box-a"]?.units
+        for size in [NSSize(width: 1180, height: 760), window.contentMinSize] {
+            window.setContentSize(size)
+            show(.newThread, store: store)
+            await settle(window, 0.4)
+            guard let draft = store.pendingSession else { failures.append("composer position: missing draft"); continue }
+            func position() -> CGFloat? {
+                views(PromptTextView.self, in: host).first.map { editor in
+                    let view = editor.enclosingScrollView ?? editor
+                    return view.convert(view.bounds, to: nil).maxY
+                }
+            }
+            guard let start = position() else { failures.append("composer position: missing composer"); continue }
+            let changes: [(String, @MainActor () -> Void)] = [
+                ("no suggestions", { store.frames["box-a"]?.units = [] }),
+                ("suggestions", { store.frames["box-a"]?.units = busyUnits }),
+                ("typed lines", { draft.text = "one\ntwo\nthree\nfour\nfive\nsix" }),
+                ("failure", { draft.failure = .local("no_capacity", "No capacity", hint: "Choose another machine") }),
+                ("starting", { draft.failure = nil; draft.busy = true }),
+            ]
+            for (label, change) in changes {
+                change()
+                await settle(window, 0.3)
+                if let now = position(), abs(now - start) <= 1 { continue }
+                failures.append("composer position \(Int(size.width))x\(Int(size.height)): moved from \(start) to \(position() ?? -1) on \(label)")
+            }
+            draft.busy = false; draft.text = ""
+        }
         for failure in failures { print("FAIL: " + failure) }
         fflush(stdout)
         precondition(failures.isEmpty, "\(failures.count) shell layout failures across \(samples) window sizes")

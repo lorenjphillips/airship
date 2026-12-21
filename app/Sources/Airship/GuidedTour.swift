@@ -23,10 +23,10 @@ private final class WeakTourView { weak var view: NSView?; init(_ view: NSView) 
         let target: TourTarget
     }
     static let stops = [
-        Stop(title: "Your attention, in one place", text: "Needs You collects questions and permissions. Select a unit below to see its terminal.", target: .sidebar),
+        Stop(title: "Your attention, in one place", text: "Needs You collects questions and permissions. Select a unit below to open its chat.", target: .sidebar),
         Stop(title: "Start with New", text: "New opens a thread ready to type. Its chips pick the project, agent and model; Return starts it.", target: .new),
         Stop(title: "Find anything with ⌘K", text: "Jump to a unit, run an action, or change a setting. Type to narrow the list.", target: .palettePanel),
-        Stop(title: "A terminal for every unit", text: "Select a unit to work in its terminal. Closing the pane leaves the unit running.", target: .terminal),
+        Stop(title: "Chat first, terminal when you need it", text: "Selecting a unit opens its chat; switch to Terminal to work in its live session. Closing the pane leaves the unit running.", target: .terminal),
         Stop(title: "Go deeper when you need to", text: "Details (⌘I) shows state and context. Explorer (⇧⌘E) opens the unit’s files.", target: .details),
         Stop(title: "Make it yours", text: "Choose a theme here. Sync with OS is optional; terminal colours follow your theme.", target: .appearance),
     ]
@@ -207,7 +207,7 @@ struct TourTerminalExample: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("$ airship status").foregroundStyle(P.text3)
                     Text("planner    working").foregroundStyle(P.text)
-                    Text("Select a unit to open its live terminal.").textStyle(.small).foregroundStyle(P.text2)
+                    Text("Switch a unit to Terminal to see its live session.").textStyle(.small).foregroundStyle(P.text2)
                     Spacer()
                 }.textStyle(.mono).padding(20).frame(maxWidth: .infinity, alignment: .leading).tourAnchor(.terminal)
                 if tour.step == 4 {

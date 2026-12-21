@@ -42,7 +42,7 @@ These are interaction references, not evidence of their performance or an instru
 | Model | Benefits | Costs in this app | Decision |
 | --- | --- | --- | --- |
 | Main strip: Session/Conversation, Terminal, and Files | Compact; every surface receives the full width; simple at 700 pt. | Files hide the conversation; terminal becomes a second navigation concept beside `terminalModes`; lane detail ownership becomes unclear; file churn mixes persistent sessions with temporary documents. | Use only the compact presentation principle. Do not make a universal top-level strip. |
-| One file beside the conversation | Immediate contextual reading; little chrome; simple first implementation. | Cannot retain several references; repeated opens lose position; an exclusively conversational split mishandles terminal-first and command lanes. | Insufficient as the durable model. |
+| One file beside the conversation | Immediate contextual reading; little chrome; simple first implementation. | Cannot retain several references; repeated opens lose position; an exclusively conversational split mishandles threads switched to Terminal and command lanes. | Insufficient as the durable model. |
 | Hybrid: existing session surface plus one file pane containing tabs and a preview | Preserves current session semantics; supports comparison with chat or terminal; preview prevents tab clutter; scales to many retained references. | Requires focus routing, responsive collapse and separate tab/document lifetimes. | Recommended. These are necessary costs for a durable viewer. |
 
 ## Layout and attention

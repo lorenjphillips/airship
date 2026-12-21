@@ -7,7 +7,7 @@ struct NewThreadPane: View {
     @State private var focused = false
     @State private var overflow = false
     @State private var roles = false
-    @State private var highlight: Int?
+    @State private var highlight: String?
     @State private var resuming: String?
 
     private var snapshot: LaunchSnapshot { store.launchCatalog.snapshot }
@@ -45,27 +45,34 @@ struct NewThreadPane: View {
     }
 
     private func composer(wide: Bool, height: CGFloat) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: Space.x24) {
-                    Text("What should we work on?")
-                        .font(.appSystem(size: wide ? 28 : 22, weight: .semibold)).tracking(Space.scaled(-0.4))
-                        .foregroundStyle(P.text).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                    dock
-                    if starts { starting } else if draft.failure == nil {
-                        NewThreadSuggestionList(target: draft.target, wide: wide, highlight: highlight, resuming: resuming, open: open, use: use)
+        VStack(spacing: Space.x24) {
+            if height >= Space.scaled(360) {
+                Text("What should we work on?")
+                    .font(.appSystem(size: wide ? 28 : 22, weight: .semibold)).tracking(Space.scaled(-0.4))
+                    .foregroundStyle(P.text).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .modifier(ComposerColumn(wide: wide))
+            }
+            dock.modifier(ComposerColumn(wide: wide)).layoutPriority(1)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Group {
+                        if starts { starting }
+                        else if let failure = draft.failure { failureView(failure) }
+                        else { NewThreadSuggestionList(target: draft.target, wide: wide, highlight: highlight, resuming: resuming, choose: choose) }
+                    }
+                    .modifier(ComposerColumn(wide: wide)).padding(.bottom, Space.x24)
+                    .id(NewThreadSuggestionList.top)
+                }
+                .onChange(of: highlight) { _, id in
+                    withAnimation(Motion.reduced ? nil : Motion.fast) {
+                        if let id { proxy.scrollTo(id) } else { proxy.scrollTo(NewThreadSuggestionList.top, anchor: .top) }
                     }
                 }
-                .frame(maxWidth: Space.scaled(720))
-                .padding(.horizontal, wide ? Space.x24 : Space.x12).padding(.vertical, Space.x24)
-                .frame(maxWidth: .infinity, minHeight: height, alignment: .center)
-            }
-            .onChange(of: highlight) { _, index in
-                guard let index else { return }
-                withAnimation(Motion.reduced ? nil : Motion.fast) { proxy.scrollTo(NewThreadSuggestionList.anchor(index)) }
             }
         }
+        .padding(.top, max(Space.x24, (height - Space.scaled(540)) / 2))
+        .frame(height: height, alignment: .top)
     }
 
     private var starting: some View {
@@ -77,29 +84,52 @@ struct NewThreadPane: View {
 
     private func suggestionKey(_ event: NSEvent) -> Bool {
         guard !starts else { return false }
-        let sessions = store.sessionSuggestions, folders = store.folderSuggestions
         let moves: [UInt16: SuggestionMove] = [125: .down, 126: .up, 123: .left, 124: .right]
-        if let move = moves[event.keyCode] {
-            guard highlight != nil || (move == .down && draft.text.isEmpty && !(sessions.isEmpty && folders.isEmpty)) else { return false }
-            highlight = NewThreadSuggestions.move(highlight, move, sessions: sessions.count, folders: folders.count)
+        let move = moves[event.keyCode]
+        guard highlight != nil || (move == .down && draft.text.isEmpty) else { return false }
+        let (sessions, folders) = store.suggestions(for: draft.target)
+        let rows = sessions + folders
+        if let move {
+            let next = NewThreadSuggestions.move(highlight, move, sessions: sessions, folders: folders)
+            guard highlight != nil || next != nil else { return false }
+            if next != highlight { announce(rows.first { $0.id == next }?.spoken ?? "Message") }
+            highlight = next
             return true
         }
-        guard let index = highlight else { return false }
-        if event.keyCode == 53 { highlight = nil; return true }
+        if event.keyCode == 53 { highlight = nil; announce("Message"); return true }
         guard event.keyCode == 36 || event.keyCode == 76 else { return false }
-        if index < sessions.count { open(sessions[index]) }
-        else if index - sessions.count < folders.count { use(folders[index - sessions.count]) }
+        guard let item = rows.first(where: { $0.id == highlight }) else { highlight = nil; return true }
+        choose(item)
         return true
     }
 
+    private func choose(_ item: SuggestionItem) {
+        if let reason = item.blocked { announce(reason); return }
+        switch item.choice {
+        case .session(let row): open(row)
+        case .folder(let entry): use(entry)
+        }
+    }
+
+    private func announce(_ text: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+    }
+
+    private var blockedHighlight: String? {
+        guard let highlight else { return nil }
+        let (sessions, folders) = store.suggestions(for: draft.target)
+        return (sessions + folders).first { $0.id == highlight }?.blocked
+    }
+
     private func open(_ row: SessionSuggestion) {
-        highlight = nil
         guard let id = row.historyID else {
+            highlight = nil
             ShellState.shared.activate(RowID.unit(host: row.host, name: row.name).key, store, focusTerminal: true)
             return
         }
         guard resuming == nil, store.canMutate(row.host) else { return }
-        resuming = row.id
+        highlight = nil; resuming = row.id
         Task {
             let result = await store.action(["history", "resume", id], host: row.host)
             resuming = nil
@@ -118,7 +148,6 @@ struct NewThreadPane: View {
 
     private var dock: some View {
         VStack(alignment: .leading, spacing: Space.x8) {
-            if let failure = draft.failure, !draft.busy { failureView(failure) }
             if draft.lane != nil { laneRow }
             VStack(spacing: 0) {
                 if !draft.attachments.isEmpty { attachments }
@@ -164,7 +193,9 @@ struct NewThreadPane: View {
 
     @ViewBuilder private var footnote: some View {
         Group {
-            if !store.canMutate(draft.target.host) {
+            if let blockedHighlight {
+                NewThreadNote(text: blockedHighlight, warns: true)
+            } else if !store.canMutate(draft.target.host) {
                 NewThreadNote(text: "Not connected to " + store.label(draft.target.host) + ". The draft is kept.", warns: true)
             } else if let issue = LaunchResolver.issue(draft.target, snapshot: snapshot) {
                 NewThreadNote(text: issue.message, warns: true, action: issue == .signedOut || issue == .notInstalled ? "Accounts…" : nil) {
@@ -276,37 +307,50 @@ extension AirshipStore {
         NewThreadSuggestions.sessions(units: units, history: hosts.flatMap { host in (frames[host]?.history ?? []).map { (host, $0) } })
     }
     var folderSuggestions: [ProjectEntry] { NewThreadSuggestions.folders(index: projectIndex, snapshot: launchCatalog.snapshot) }
+    func suggestions(for target: LaunchTarget) -> (sessions: [SuggestionItem], folders: [SuggestionItem]) {
+        (sessionSuggestions.map { NewThreadSuggestions.item($0, label: label($0.host), stale: isStale($0.host), connected: canMutate($0.host)) },
+         folderSuggestions.map { entry in
+             let host = entry.host ?? ""
+             return NewThreadSuggestions.item(entry, label: label(host), reachable: launchCatalog.snapshot.host(host)?.isReachable != false, target: target)
+         })
+    }
+}
+
+private struct ComposerColumn: ViewModifier {
+    let wide: Bool
+    func body(content: Content) -> some View {
+        content.frame(maxWidth: Space.scaled(720)).padding(.horizontal, wide ? Space.x24 : Space.x12).frame(maxWidth: .infinity)
+    }
 }
 
 struct NewThreadSuggestionList: View {
     @Environment(AirshipStore.self) private var store
     let target: LaunchTarget
     let wide: Bool
-    let highlight: Int?
+    let highlight: String?
     let resuming: String?
-    let open: (SessionSuggestion) -> Void
-    let use: (ProjectEntry) -> Void
+    let choose: (SuggestionItem) -> Void
 
-    static func anchor(_ index: Int) -> String { "suggestion-\(index)" }
+    static let top = "suggestions-top"
 
     var body: some View {
-        let sessions = store.sessionSuggestions, folders = store.folderSuggestions
+        let (sessions, folders) = store.suggestions(for: target)
         let waiting = !store.hosts.isEmpty && !store.hosts.contains { store.frames[$0] != nil }
         let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: Space.x24)) : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.x16))
         VStack(spacing: Space.x12) {
             layout {
                 group("Continue", loading: waiting, isEmpty: sessions.isEmpty, empty: "Threads you start appear here to pick up again.") {
-                    ForEach(Array(sessions.enumerated()), id: \.element.id) { index, row in session(row, index) }
+                    ForEach(sessions) { row($0) }
                 }
                 group("Folders", loading: store.launchCatalog.refreshing, isEmpty: folders.isEmpty, empty: "Folders you work in appear here. Choose one with the folder selector.") {
-                    ForEach(Array(folders.enumerated()), id: \.offset) { index, entry in folder(entry, sessions.count + index) }
+                    ForEach(folders) { row($0) }
                 }
             }
             if !sessions.isEmpty || !folders.isEmpty {
                 HStack(spacing: Space.x4) {
                     KeyCap("↓", dim: true, compact: true); KeyCap("↑", dim: true, compact: true)
                     Text("to browse").textStyle(.caption).foregroundStyle(P.text3)
-                    KeyCap("↩", dim: true, compact: true).padding(.leading, Space.x6)
+                    KeyCap("⏎", dim: true, compact: true).padding(.leading, Space.x6)
                     Text("to choose").textStyle(.caption).foregroundStyle(P.text3)
                 }
                 .accessibilityHidden(true)
@@ -332,41 +376,15 @@ struct NewThreadSuggestionList: View {
         .accessibilityElement(children: .contain).accessibilityLabel(title)
     }
 
-    private func session(_ row: SessionSuggestion, _ index: Int) -> some View {
-        let stale = store.isStale(row.host)
-        let blocked = !row.isLive && !store.canMutate(row.host)
-        let age = row.time > 0 ? Fmt.elapsed(since: row.time) : ""
-        let folder = row.folder.isEmpty ? nil : ProjectPath.name(row.folder)
-        return SuggestionRow(symbol: row.isLive ? "bubble.left" : "clock.arrow.circlepath", title: row.title,
-                             detail: NewThreadSuggestions.detail([store.label(row.host), folder, stale ? "not reporting" : nil]),
-                             trailing: row.isLive ? "open" : age, busy: resuming == row.id, highlighted: highlight == index,
-                             disabledReason: blocked ? "Not connected to " + store.label(row.host) : nil,
-                             help: row.isLive ? "Open this thread" : "Resume this thread" + (age.isEmpty ? "" : ", closed " + age + " ago")) { open(row) }
-            .id(Self.anchor(index))
-    }
-
-    private func folder(_ entry: ProjectEntry, _ index: Int) -> some View {
-        let host = entry.host ?? "", path = entry.path ?? ""
-        let offline = store.launchCatalog.snapshot.host(host)?.isReachable == false
-        return SuggestionRow(symbol: entry.repository == true ? "folder.badge.gearshape" : "folder", title: entry.name ?? ProjectPath.name(path),
-                             detail: NewThreadSuggestions.detail([store.label(host), ProjectPath.abbreviated(path)]),
-                             trailing: ProjectPath.age(entry.last_used) ?? "", checked: host == target.host && path == target.cwd, highlighted: highlight == index,
-                             disabledReason: offline ? store.label(host) + " is not reachable" : nil,
-                             help: "Start in this folder on " + store.label(host)) { use(entry) }
-            .id(Self.anchor(index))
+    private func row(_ item: SuggestionItem) -> some View {
+        SuggestionRow(item: item, busy: resuming == item.id, highlighted: highlight == item.id) { choose(item) }.id(item.id)
     }
 }
 
 private struct SuggestionRow: View {
-    let symbol: String
-    let title: String
-    let detail: String
-    var trailing = ""
-    var checked = false
-    var busy = false
-    var highlighted = false
-    var disabledReason: String? = nil
-    let help: String
+    let item: SuggestionItem
+    let busy: Bool
+    let highlighted: Bool
     let action: () -> Void
     @State private var hover = false
     @State private var focus = AFocus.shared
@@ -375,30 +393,30 @@ private struct SuggestionRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: Space.x8) {
-                Image(systemName: symbol).font(.system(size: Space.scaled(12))).foregroundStyle(P.text3).frame(width: Space.scaled(18))
+                Image(systemName: item.symbol).font(.system(size: Space.scaled(12))).foregroundStyle(P.text3).frame(width: Space.scaled(18))
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(title).textStyle(.body).foregroundStyle(P.text).lineLimit(1)
-                    Text(detail).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.middle)
+                    Text(item.title).textStyle(.body).foregroundStyle(P.text).lineLimit(1)
+                    Text(item.detail).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.middle)
                 }
                 .layoutPriority(1)
                 Spacer(minLength: Space.x4)
                 if busy { ASpinner(size: 10, color: P.text3) }
-                else if checked { Image(systemName: "checkmark").font(.system(size: Space.scaled(10), weight: .semibold)).foregroundStyle(P.text2) }
-                else if !trailing.isEmpty { Text(trailing).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).fixedSize() }
+                else if item.checked { Image(systemName: "checkmark").font(.system(size: Space.scaled(10), weight: .semibold)).foregroundStyle(P.text2) }
+                else if !item.trailing.isEmpty { Text(item.trailing).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).fixedSize() }
             }
             .padding(.horizontal, Space.x8).frame(height: Space.scaled(44))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(highlighted ? P.active : hover && disabledReason == nil ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+            .background(highlighted ? P.active : hover && item.blocked == nil ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
             .contentShape(Rectangle())
-            .opacity(disabledReason == nil ? 1 : 0.55)
+            .opacity(item.blocked == nil ? 1 : 0.55)
         }
-        .buttonStyle(.plain).disabled(disabledReason != nil || busy)
+        .buttonStyle(.plain).disabled(item.blocked != nil || busy)
         .focused($focused).focusEffectDisabled().focusRing(focused && focus.viaKeyboard, radius: Radius.r3)
         .onHover { hover = $0 }
-        .help(disabledReason ?? help)
-        .accessibilityLabel(NewThreadSuggestions.detail([title, detail, checked ? "current folder" : trailing]))
-        .accessibilityHint(disabledReason ?? help)
-        .accessibilityAddTraits(checked || highlighted ? [.isButton, .isSelected] : .isButton)
+        .help(item.blocked ?? item.help)
+        .accessibilityLabel(item.spoken)
+        .accessibilityHint(item.blocked ?? item.help)
+        .accessibilityAddTraits(item.checked || highlighted ? [.isButton, .isSelected] : .isButton)
     }
 }
 
