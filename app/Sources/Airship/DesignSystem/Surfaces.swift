@@ -28,7 +28,7 @@ struct ASidebarRow: ViewModifier {
     @Environment(\.aPreviewState) private var preview
     func body(content: Content) -> some View {
         content.textStyle(.body).foregroundStyle(P.text)
-            .frame(maxWidth: .infinity, minHeight: Space.rowH1, alignment: .leading).padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: Space.sidebarRowHeight, alignment: .leading).padding(.horizontal, 8)
             .background(selected ? P.active : hover || preview == .hover ? P.hover : .clear,
                         in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .stroked(selected && increasedContrast ? P.borderStrong : .clear)
@@ -59,7 +59,7 @@ struct AListChrome: NSViewRepresentable {
         context.coordinator.start(); return anchor
     }
     func updateNSView(_ view: NSView, context: Context) {
-        context.coordinator.rowHeight = Space.scaled(sidebar ? 32 : 36)
+        context.coordinator.rowHeight = sidebar ? Space.sidebarRowHeight : Space.scaled(36)
         context.coordinator.headerFontSize = Space.scaled(11)
         context.coordinator.tableWidth = tableWidth
         context.coordinator.colors = [P.nsColor("sidebar"), P.nsColor("canvas"), P.nsColor("inset"), P.nsColor("text"), P.nsColor("accent"), P.nsColor("text3")]
@@ -70,7 +70,7 @@ struct AListChrome: NSViewRepresentable {
     final class Coordinator {
         weak var anchor: NSView?
         var sidebar = true
-        var rowHeight: CGFloat = 32
+        var rowHeight = Space.sidebarRowHeight
         var headerFontSize: CGFloat = 11
         var tableWidth: CGFloat?
         var colors: [NSColor] = []

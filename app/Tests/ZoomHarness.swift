@@ -35,6 +35,14 @@ import Observation
         check(defaults.integer(forKey: ZoomState.key) == 999, "preview never writes preferences")
         check(ZoomState(defaults: defaults, env: ["AIRSHIP_PREVIEW": "1"]).level == 0, "preview ignores real preferences")
         check(ZoomState(defaults: defaults, env: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_PREVIEW_ZOOM": "garbage"]).level == 0, "invalid preview defaults to actual size")
+        let originalLevel = ZoomState.shared.level
+        defer { ZoomState.shared.set(originalLevel) }
+        for level in ZoomState.levels {
+            ZoomState.shared.set(level)
+            let scale = ZoomState.scale(for: level)
+            check(Space.sidebarRowHeight == 28 * scale, "sidebar row height at level \(level)")
+            check(Space.rowH1 == 32 * scale, "explorer and settings row height at level \(level)")
+        }
         print("\(checks) zoom checks passed")
     }
 }
