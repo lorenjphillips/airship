@@ -23,10 +23,10 @@ struct ConnectionStatus: View {
                 }
                 if local, let failure = store.connectionFailure {
                     ErrorBlock(message: failure.error?.message ?? "Connection unavailable", hint: failure.error?.hint,
-                               command: "airship " + Shell.join(CLIArgs.full(store.connectionCommand, host: nil)))
+                               command: "airship " + Shell.join(CLIArgs.full(store.connectionCommand, host: nil)), maxDetailHeight: 80)
                 } else if let error {
                     ErrorBlock(message: error.message ?? "Machine unavailable", hint: error.hint,
-                               command: "airship " + Shell.join(CLIArgs.full(["status"], host: host)))
+                               command: "airship " + Shell.join(CLIArgs.full(["status"], host: host)), maxDetailHeight: 80)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

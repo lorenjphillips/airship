@@ -7,11 +7,28 @@ struct ErrorBlock: View {
     var command: String? = nil
     var retry: (() -> Void)? = nil
     var retryLabel = "Try again"
+    var maxDetailHeight: CGFloat? = nil
+    @State private var detailHeight: CGFloat?
 
-    var body: some View {
+    private var details: some View {
         VStack(alignment: .leading, spacing: Space.x6) {
             Text(message).textStyle(.small).foregroundStyle(P.badFg).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             if let hint { Text(hint).textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.x6) {
+            if let maxDetailHeight {
+                ScrollView {
+                    details.frame(maxWidth: .infinity, alignment: .leading)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailHeight = $0 }
+                }
+                .frame(height: min(detailHeight ?? maxDetailHeight, maxDetailHeight))
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                details
+            }
             if let command {
                 HStack(spacing: Space.x8) {
                     Text(command).textStyle(.mono).foregroundStyle(P.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)

@@ -32,12 +32,29 @@ import SwiftUI
         if failed {
             store.feedUp = false
             store.connection = .offline
-            store.connectionFailure = .local("service_unreachable", "Airship could not reach its local service.", hint: "Check that the service is running, then reconnect.")
+            store.connectionFailure = .local(
+                "service_unavailable", "host service connect failed (connection_refused)",
+                hint: "Reconnect with airship service ensure --operator; inspect persistent failures with airship doctor --json"
+            )
         } else {
             store.connectionFailure = nil
             store.feedUp = true
             store.connection = .connected
         }
+    }
+
+    final class Marker: NSView {}
+
+    struct Probe: NSViewRepresentable {
+        let label: String
+
+        func makeNSView(context: Context) -> Marker {
+            let view = Marker()
+            view.identifier = NSUserInterfaceItemIdentifier(label)
+            return view
+        }
+
+        func updateNSView(_ view: Marker, context: Context) {}
     }
 
     @MainActor static func main() async throws {
@@ -65,6 +82,25 @@ import SwiftUI
             guard frame.minY < bounds.minY || frame.maxY > bounds.maxY else { return }
             failures.append("\(stage): \(label) \(frame.integral) outside window content \(host.bounds.integral)")
         }
+        func checkBanner(in pane: NSView, _ stage: String) {
+            let markers = views(Marker.self, in: pane)
+            let bounds = pane.convert(pane.bounds, to: nil).intersection(window.contentLayoutRect)
+            func check(_ label: String, within rect: NSRect) -> NSRect {
+                guard let marker = markers.first(where: { $0.identifier?.rawValue == label && !$0.isHiddenOrHasHiddenAncestor }) else {
+                    failures.append("\(stage): missing \(label)")
+                    return .zero
+                }
+                let frame = marker.convert(marker.bounds, to: nil)
+                if frame.isEmpty || !rect.insetBy(dx: -1, dy: -1).contains(frame) {
+                    failures.append("\(stage): \(label) \(frame.integral) outside \(rect.integral)")
+                }
+                return frame
+            }
+            let banner = check("connection banner", within: bounds)
+            for action in ["Reconnect", "Copy"] {
+                _ = check(action, within: banner.intersection(bounds))
+            }
+        }
         for detail in Detail.allCases {
             for failed in [false, true] {
                 for zoom in [0, ZoomState.levels.upperBound] {
@@ -90,6 +126,7 @@ import SwiftUI
                         guard split.arrangedSubviews.count >= 2 else { failures.append(stage + ": missing columns"); continue }
                         inside(split.arrangedSubviews[0], "sidebar column", stage)
                         inside(split.arrangedSubviews[1], "detail column", stage)
+                        if failed { checkBanner(in: split.arrangedSubviews[1], stage) }
                         if let sidebar = views(NSTableView.self, in: split.arrangedSubviews[0]).first?.enclosingScrollView { inside(sidebar, "sidebar list", stage) }
                         else { failures.append(stage + ": missing sidebar list") }
                         if detail != .terminal {
