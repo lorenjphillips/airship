@@ -50,7 +50,7 @@ pub fn health_status(
     }
 }
 
-pub use super::accounts::status_args;
+pub use super::roster::status_args;
 
 pub fn device_auth_supported(help: &[u8]) -> bool {
     if help.len() > 64 * 1024 {
