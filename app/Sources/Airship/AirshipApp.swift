@@ -316,6 +316,7 @@ struct RootView: View {
                         .safeAreaInset(edge: .top, spacing: 0) {
                             ConnectionStatus(host: store.feedUp ? store.terminal?.host : nil)
                         }
+                        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
                         .overlay(alignment: .top) { toast }
                 }
                 .modifier(ExplorerPresentation(fullHeight: true))
