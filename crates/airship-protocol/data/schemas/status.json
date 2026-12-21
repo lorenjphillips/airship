@@ -945,6 +945,11 @@
             "$ref": "#/$defs/history"
           }
         },
+        "stopped_omitted": {
+          "description": "Older stopped units left out of units[] to fit the frame bound; absent when none were.",
+          "type": "integer",
+          "minimum": 0
+        },
         "history_count": {
           "type": "integer",
           "minimum": 0

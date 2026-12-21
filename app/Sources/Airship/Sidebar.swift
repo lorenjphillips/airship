@@ -187,6 +187,12 @@ struct SidebarHostSection: View {
                         .frame(minHeight: Space.scaled(24)).padding(.leading, 8)
                         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)).listRowBackground(Color.clear)
                 }
+                if !store.filterActive, let omitted = OmittedLanes.of(host, status) {
+                    Text(omitted.text).font(.appSystem(size: 12)).foregroundStyle(P.text3)
+                        .help("Clear finished lanes with " + omitted.command)
+                        .contextMenu { PanelMenuItems(items: [AMenuItem("Copy Reap Command") { copyText(omitted.command) }]) }
+                        .selectionDisabled().listRowBackground(Color.clear)
+                }
                 panes(status)
             }
             }

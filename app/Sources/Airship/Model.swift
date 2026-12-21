@@ -240,7 +240,7 @@ struct HostStatus: Codable, Equatable {
     var framework: FrameworkStatus?
     var roster_at: Double?
     var config_stale: Bool?
-    var truncated: Bool?
+    var truncated: Bool?; var stopped_omitted: Int?
     var error: BriefError?
 }
 

@@ -546,7 +546,7 @@ pub(super) async fn host_status_with_view(
         }
         data["decisions"] = json!(attention);
     }
-    super::bound_status(&data)?;
+    super::bound_status(&mut data)?;
     Ok(data)
 }
 

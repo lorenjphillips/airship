@@ -568,7 +568,7 @@ enum ConnectionPhase: String {
             if let timestamp, let newest = frameTimes[id], timestamp < newest { return }
             if let timestamp { frameTimes[id] = timestamp }
             if frames[id] == nil { frames[id] = HostStatus(id: id) }
-            frames[id]?.reachable = error.reachable ?? false; frames[id]?.error = error
+            frames[id]?.reachable = error.reachable ?? error.answered; frames[id]?.error = error
             if lastSeen[id] == nil { lastSeen[id] = Date() }
             if terminal?.host == id {
                 laneDetails.invalidate()
