@@ -2,6 +2,60 @@ use super::*;
 
 const DENIED_BYTES: usize = 256 * 1024;
 const POLL_CEILING: Duration = Duration::from_secs(1);
+const QUIET_CEILING: Duration = Duration::from_secs(2 * 60 * 60);
+
+pub(super) struct Quiet {
+    written: u64,
+    since: tokio::time::Instant,
+}
+impl Quiet {
+    pub(super) fn new(now: tokio::time::Instant) -> Self {
+        Self {
+            written: 0,
+            since: now,
+        }
+    }
+    pub(super) fn expired(&mut self, written: u64, now: tokio::time::Instant) -> bool {
+        if written != self.written {
+            self.written = written;
+            self.since = now;
+        }
+        now.duration_since(self.since) >= QUIET_CEILING
+    }
+}
+
+pub(super) struct Denied {
+    events: Vec<String>,
+    budget: usize,
+    full: bool,
+}
+impl Default for Denied {
+    fn default() -> Self {
+        Self {
+            events: Vec::new(),
+            budget: DENIED_BYTES,
+            full: false,
+        }
+    }
+}
+impl Denied {
+    pub(super) fn push(&mut self, text: &str) {
+        if self.full {
+            return;
+        }
+        if text.len() > self.budget {
+            self.full = true;
+            self.events
+                .push("More denied actions were not recorded.".into());
+            return;
+        }
+        self.budget -= text.len();
+        self.events.push(text.to_owned());
+    }
+    pub(super) fn events(&self) -> &[String] {
+        &self.events
+    }
+}
 
 pub(super) fn active_framework(service: &Service, unit: &Unit) -> Result<Framework, ErrorRecord> {
     let context = service
@@ -546,8 +600,9 @@ pub(super) async fn exec(
     let mut shutdown = service.stop.subscribe();
     let mut tail = step_exec::Tail::default();
     let mut last = String::new();
-    let mut denied = Vec::new();
-    let mut denied_budget = DENIED_BYTES;
+    let mut denied = Denied::default();
+    let mut current = String::new();
+    let mut quiet = Quiet::new(tokio::time::Instant::now());
     let mut bound = unit.session_id.is_some();
     let mut pause = Duration::from_millis(50);
     loop {
@@ -573,6 +628,12 @@ pub(super) async fn exec(
                 "runner step was stopped; restart the runner to resume its session",
             ));
         }
+        if execution.id != current {
+            current.clone_from(&execution.id);
+            last.clear();
+            denied = Denied::default();
+            quiet = Quiet::new(tokio::time::Instant::now());
+        }
         let exit = step_exec::exit(&step).map_err(step_error)?;
         loop {
             let (lines, more) = tail.lines(&step, exit.is_some()).map_err(step_error)?;
@@ -592,9 +653,8 @@ pub(super) async fn exec(
                         bound = true;
                     }
                 }
-                if event.kind == "denied" && event.text.len() <= denied_budget {
-                    denied_budget -= event.text.len();
-                    denied.push(event.text.clone());
+                if event.kind == "denied" {
+                    denied.push(&event.text);
                 }
                 if matches!(event.kind.as_str(), "message" | "done" | "error")
                     && !event.text.is_empty()
@@ -607,14 +667,22 @@ pub(super) async fn exec(
             }
             tokio::task::yield_now().await;
         }
-        if let Some(exit) = exit {
-            if step.session_id.is_empty() {
+        let silent =
+            exit.is_none() && quiet.expired(step_exec::written(&step), tokio::time::Instant::now());
+        if silent {
+            last = format!(
+                "The runtime wrote nothing for {} minutes, so the turn was stopped. {last}",
+                QUIET_CEILING.as_secs() / 60
+            );
+        }
+        if let Some(exit) = exit.or(silent.then_some(124)) {
+            if step.session_id.is_empty() && !silent {
                 return Err(error(
                     "busy",
                     "runtime ended before native session evidence; the pending key remains fenced",
                 ));
             }
-            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":exit,"last_message":last,"denied":denied,"resumed":resumed});
+            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":exit,"last_message":last.trim_end(),"denied":denied.events(),"timed_out":silent,"resumed":resumed});
             let result = finish_execution(service, caller, unit, &step, result).await?;
             project(
                 service,

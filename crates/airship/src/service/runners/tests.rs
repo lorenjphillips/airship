@@ -44,3 +44,66 @@ fn shell_arguments_keep_reserved_characters_literal() {
     assert_eq!(shell_quote("plain"), "'plain'");
     assert_eq!(shell_quote("a'$(command)"), "'a'\"'\"'$(command)'");
 }
+
+#[test]
+fn quiet_turns_expire_only_without_new_output() {
+    let start = tokio::time::Instant::now();
+    let after = |minutes: u64| start + Duration::from_secs(minutes * 60);
+    let mut quiet = execution::Quiet::new(start);
+    assert!(!quiet.expired(0, after(119)));
+    assert!(!quiet.expired(10, after(119)));
+    assert!(!quiet.expired(10, after(238)));
+    assert!(!quiet.expired(11, after(239)));
+    assert!(quiet.expired(11, after(359)));
+    let mut silent = execution::Quiet::new(start);
+    assert!(silent.expired(0, after(120)));
+}
+#[test]
+fn denied_events_past_the_budget_leave_one_marker() {
+    let mut denied = execution::Denied::default();
+    let large = "x".repeat(200 * 1024);
+    for text in ["first", &large, &large, "late"] {
+        denied.push(text);
+    }
+    assert_eq!(denied.events().len(), 3);
+    assert_eq!(denied.events()[0], "first");
+    assert!(denied.events()[2].contains("not recorded"));
+}
+fn command(command: CommandId, dry_run: bool) -> Invocation {
+    Invocation {
+        command,
+        arguments: Default::default(),
+        options: [("dry_run".to_owned(), json!(dry_run))]
+            .into_iter()
+            .collect(),
+    }
+}
+#[test]
+fn held_turns_leave_connections_for_control_commands() -> Result<(), Box<dyn std::error::Error>> {
+    let control = Arc::new(tokio::sync::Semaphore::new(1));
+    let turns = Arc::new(tokio::sync::Semaphore::new(1));
+    let mut held = lifecycle::Admission::new(control.clone().try_acquire_owned()?, turns.clone());
+    held.hold(&command(CommandId::Status, false))
+        .map_err(|failure| failure.message)?;
+    assert_eq!(
+        (control.available_permits(), turns.available_permits()),
+        (0, 1)
+    );
+    held.hold(&command(CommandId::Exec, false))
+        .map_err(|failure| failure.message)?;
+    assert_eq!(
+        (control.available_permits(), turns.available_permits()),
+        (1, 0)
+    );
+    let mut refused =
+        lifecycle::Admission::new(control.clone().try_acquire_owned()?, turns.clone());
+    let failure = refused
+        .hold(&command(CommandId::Exec, false))
+        .err()
+        .ok_or("admitted")?;
+    assert_eq!(failure.code, "busy");
+    assert!(refused.hold(&command(CommandId::Exec, true)).is_ok());
+    drop(held);
+    assert_eq!(turns.available_permits(), 1);
+    Ok(())
+}

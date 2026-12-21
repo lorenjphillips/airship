@@ -85,6 +85,7 @@ pub(super) async fn dependency(
     }
     let until = tokio::time::Instant::now() + Duration::from_secs(900);
     let mut shutdown = service.stop.subscribe();
+    let mut pause = Duration::from_millis(50);
     loop {
         step = read(service, unit, key)
             .await?
@@ -99,8 +100,9 @@ pub(super) async fn dependency(
         {
             return Err(error("not_running", "dependency step was stopped"));
         }
-        let (stdout, exit) = step_exec::output(&step).map_err(step_error)?;
-        if exit.is_some() || tokio::time::Instant::now() >= until {
+        let expired = tokio::time::Instant::now() >= until;
+        if expired || step_exec::exit(&step).map_err(step_error)?.is_some() {
+            let (stdout, exit) = step_exec::output(&step).map_err(step_error)?;
             if stdout.len() > 256 * 1024 {
                 return Err(error(
                     "content_too_large",
@@ -110,7 +112,8 @@ pub(super) async fn dependency(
             let result = json!({"key":key,"exit":exit.unwrap_or(124),"last_message":stdout,"timed_out":exit.is_none(),"argv":argv,"dir":directory});
             return finish_execution(service, caller, unit, &step, result).await;
         }
-        tokio::select! {_=tokio::time::sleep(Duration::from_millis(50))=>{},_=shutdown.changed()=>return Err(error("service_unavailable","service stopped; retry dependency reconciliation"))}
+        tokio::select! {_=tokio::time::sleep(pause)=>{},_=shutdown.changed()=>return Err(error("service_unavailable","service stopped; retry dependency reconciliation"))}
+        pause = (pause + pause / 4).min(Duration::from_secs(1));
     }
 }
 pub(super) fn detectors(root: &Path, files: &[String]) -> Result<Vec<Dependency>, ErrorRecord> {
