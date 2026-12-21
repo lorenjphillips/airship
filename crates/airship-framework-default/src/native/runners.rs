@@ -157,6 +157,14 @@ impl<H: Host> Runner<'_, H> {
                 self.checkpoint("push", json!({"branch":branch}))?;
                 return Ok(());
             }
+            if ["stale info", "non-fast-forward", "fetch first"]
+                .iter()
+                .any(|reason| output.stderr.contains(reason))
+            {
+                return Err(format!(
+                    "{branch} moved on the remote during the push; nothing was pushed"
+                ));
+            }
         }
         Err("push outcome is uncertain; inspect remote before recovery".into())
     }

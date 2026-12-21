@@ -238,7 +238,7 @@ fn sweep_private_refs(executable: &Path, source: &Path, now: u64) -> storage::Re
             .and_then(|name| name.split('-').next())
             .and_then(|started| started.parse::<u64>().ok());
         if started.is_none_or(|started| started.saturating_add(PRIVATE_REF_SECONDS) < now) {
-            git(executable, source, &["update-ref", "-d", name])?;
+            let _ = git(executable, source, &["update-ref", "-d", name]);
         }
     }
     Ok(())
@@ -283,7 +283,7 @@ pub fn fetch(
         &["check-ref-format", reference],
     )?;
     let now = storage::Clock::now(&storage::SystemClock);
-    sweep_private_refs(executable, &location.source, now)?;
+    let _ = sweep_private_refs(executable, &location.source, now);
     let refs = PrivateRefs {
         git: executable,
         source: &location.source,

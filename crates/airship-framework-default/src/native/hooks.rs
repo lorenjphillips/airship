@@ -73,7 +73,8 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
         let pr = forge::call(host, "pr-get", &spec, json!({"ref":reference}))?;
         if role == "resolve" && pr["isCrossRepository"] == true {
             return Ok(json!({"refuse":{"code":"fork_pr",
-                "message":format!("PR #{reference} comes from a fork, so its branch cannot be updated from here. Ask its author, or move the change to a branch in this repository.")}}));
+                "message":format!("PR #{reference} comes from a fork, so its branch cannot be updated from here"),
+                "hint":"Ask the PR author to make the change, or move it to a branch in this repository."}}));
         }
         let branch = pr["headRefName"].as_str().ok_or("headRefName")?;
         result["vars"] = json!({"title":text(&pr,"title",&reference),"branch":branch,"base":text(&pr,"baseRefName","main")});

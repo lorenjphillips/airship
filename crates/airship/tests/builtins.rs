@@ -410,6 +410,7 @@ struct Commands {
     turn: String,
     turns: Vec<Vec<String>>,
     calls: Vec<Vec<String>>,
+    before_lease: Vec<String>,
 }
 
 impl airship_framework_default::native::Host for Commands {
@@ -419,6 +420,12 @@ impl airship_framework_default::native::Host for Commands {
         cwd: Option<&Path>,
     ) -> Result<airship_framework_default::native::Output, String> {
         self.calls.push(argv.to_vec());
+        if argv.iter().any(|arg| arg.starts_with("--force-with-lease")) {
+            let first = std::mem::take(&mut self.before_lease);
+            if !first.is_empty() && self.run(&first, cwd)?.code != 0 {
+                return Err("racing push failed".into());
+            }
+        }
         let reply = |stdout: &str| {
             Ok(airship_framework_default::native::Output {
                 code: 0,
@@ -501,6 +508,7 @@ impl Checkout {
                 turn: String::new(),
                 turns: vec![],
                 calls: vec![],
+                before_lease: vec![],
             },
         };
         std::fs::write(
@@ -833,32 +841,50 @@ impl airship_framework_default::native::Host for Recovering<'_> {
 #[test]
 fn resolve_push_survives_a_rebase_and_never_leaves_one_half_done()
 -> Result<(), Box<dyn std::error::Error>> {
-    for (rewrite, moved, status) in [
-        (true, false, "done"),
-        (true, true, "failed"),
-        (false, true, "failed"),
+    for (scenario, status, reason) in [
+        ("rebased", "done", ""),
+        ("rebased-moved", "failed", "nothing was pushed"),
+        ("rebased-raced", "failed", "nothing was pushed"),
+        ("conflicting", "failed", "nothing was pushed"),
+        ("unfinished", "failed", "unfinished"),
     ] {
         let mut checkout = Checkout::new()?;
         let source = checkout.source.clone();
+        let rewrite = scenario.starts_with("rebased");
         checkout.git(&source, &["checkout", "-b", "topic"])?;
-        let head = checkout.commit("feature")?;
+        if scenario == "unfinished" {
+            std::fs::write(source.join("clash"), "ours")?;
+        }
+        checkout.commit("feature")?;
+        let head = checkout.commit("last")?;
         checkout.git(&source, &["push", "origin", "topic"])?;
         checkout.git(&source, &["checkout", "main"])?;
+        if scenario == "unfinished" {
+            std::fs::write(source.join("clash"), "theirs")?;
+        }
         checkout.commit("newer-main")?;
         checkout.git(&source, &["push", "origin", "main"])?;
-        if moved {
-            checkout.git(&source, &["checkout", "-b", "other", &head])?;
-            std::fs::write(source.join("shared"), "theirs")?;
-            checkout.commit("other")?;
+        checkout.git(&source, &["checkout", "-b", "other", &head])?;
+        std::fs::write(source.join("shared"), "theirs")?;
+        checkout.commit("other")?;
+        if matches!(scenario, "rebased-moved" | "conflicting") {
             checkout.git(&source, &["push", "origin", "other:topic"])?;
+        } else if scenario == "rebased-raced" {
+            checkout.host.before_lease = ["git", "push", "origin", "other:topic"]
+                .map(String::from)
+                .to_vec();
         }
         checkout.git(&source, &["checkout", "topic"])?;
         if rewrite {
             checkout.git(&source, &["rebase", "main"])?;
         }
-        std::fs::write(source.join("shared"), "ours")?;
-        let fixed = checkout.commit("fix")?;
-        let before = checkout.git(&source, &["ls-remote", "origin", "refs/heads/topic"])?;
+        let fixed = if scenario == "unfinished" {
+            assert!(checkout.git(&source, &["rebase", "main"]).is_err());
+            checkout.git(&source, &["rev-parse", "HEAD"])?
+        } else {
+            std::fs::write(source.join("shared"), "ours")?;
+            checkout.commit("fix")?
+        };
         checkout.host.turn =
             serde_json::json!({"ok":true,"data":{"last_message":"RESOLUTION: fixed"}}).to_string();
         let unit = checkout.host.root.join("unit");
@@ -872,25 +898,34 @@ fn resolve_push_survives_a_rebase_and_never_leaves_one_half_done()
             &unit,
             &mut checkout.host,
         )?;
-        assert_eq!(result["status"], status, "{result}");
-        let after = checkout.git(&source, &["ls-remote", "origin", "refs/heads/topic"])?;
-        if status == "done" {
-            assert!(after.starts_with(&fixed), "{after}");
-        } else {
-            assert_eq!(after, before);
-            assert!(
-                result["summary"]
-                    .as_str()
-                    .is_some_and(|summary| summary.contains("nothing was pushed")),
-                "{result}"
-            );
-        }
+        assert_eq!(result["status"], status, "{scenario}: {result}");
+        assert!(
+            result["summary"]
+                .as_str()
+                .is_some_and(|summary| summary.contains(reason)),
+            "{scenario}: {result}"
+        );
+        let expected = match scenario {
+            "rebased" => fixed.clone(),
+            "unfinished" => head.clone(),
+            _ => checkout.git(&source, &["rev-parse", "other"])?,
+        };
+        let remote = checkout.git(&source, &["ls-remote", "origin", "refs/heads/topic"])?;
+        assert!(remote.starts_with(&expected), "{scenario}: {remote}");
         assert_eq!(checkout.git(&source, &["rev-parse", "HEAD"])?, fixed);
         assert_eq!(
-            checkout.git(&source, &["branch", "--show-current"])?,
-            "topic"
+            source.join(".git/rebase-merge").exists(),
+            scenario == "unfinished",
+            "{scenario}"
         );
-        assert!(!source.join(".git/rebase-merge").exists());
+        assert_eq!(
+            checkout.git(&source, &["branch", "--show-current"])?,
+            if scenario == "unfinished" {
+                ""
+            } else {
+                "topic"
+            }
+        );
     }
     Ok(())
 }

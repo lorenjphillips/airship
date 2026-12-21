@@ -26,6 +26,7 @@ impl<H: Host> Runner<'_, H> {
     }
 
     pub(super) fn commit_work(&mut self, title: &str, reference: &str, role: &str) -> Result<()> {
+        self.require_settled()?;
         if self.git(&["status", "--porcelain"], true)?.is_empty() {
             return Ok(());
         }
@@ -37,6 +38,28 @@ impl<H: Host> Runner<'_, H> {
         };
         let message = format!("{}{suffix}", headline(title));
         self.git(&["commit", "-m", &message], true).map(|_| ())
+    }
+
+    fn require_settled(&mut self) -> Result<()> {
+        let mut args = vec!["rev-parse"];
+        for name in [
+            "rebase-merge",
+            "rebase-apply",
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+        ] {
+            args.extend(["--git-path", name]);
+        }
+        let paths = self.git(&args, true)?;
+        let cwd = Path::new(text(&self.spec, "cwd", "."));
+        let pending = paths
+            .lines()
+            .any(|path| !path.is_empty() && cwd.join(path).exists());
+        if pending || !self.git(&["ls-files", "--unmerged"], true)?.is_empty() {
+            return Err("The agent left a rebase, merge or conflict unfinished; nothing was committed or pushed".into());
+        }
+        Ok(())
     }
 
     pub(super) fn keep_work(
@@ -69,7 +92,24 @@ impl<H: Host> Runner<'_, H> {
     ) -> Result<Option<String>> {
         let head = text(&self.spec["worktree"], "head", "").to_owned();
         let args = ["git", "merge-base", "--is-ancestor", &head, "HEAD"];
-        if !head.is_empty() && self.execute(&args, false)?.code != 0 {
+        let rewritten = !head.is_empty()
+            && match self.execute(&args, false)? {
+                output if output.code == 0 => false,
+                output if output.code == 1 => true,
+                output => {
+                    return Err(format!(
+                        "Cannot compare history with {head}; nothing was pushed: {}",
+                        output.stderr.trim()
+                    ));
+                }
+            };
+        if rewritten {
+            let current = self.git(&["symbolic-ref", "--quiet", "HEAD"], false)?;
+            if current != format!("refs/heads/{branch}") {
+                return Err(format!(
+                    "The rewritten history is not on {branch}; nothing was pushed"
+                ));
+            }
             return if observed == head {
                 Ok(Some(format!(
                     "--force-with-lease=refs/heads/{branch}:{observed}"
