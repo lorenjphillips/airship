@@ -114,13 +114,13 @@ fn gate_due_finds_the_build_runners_parent_label_after_a_gate() -> TestResult {
     };
     let build = native::runner(
         "default.build",
-        json!({"unit":"build","unit_id":"u-build","launch_id":"first","parent":"u-one",
+        json!({"unit":"build","unit_id":"u-build","launch_id":"first","parent":"origin:u-one","parent_name":"planner",
             "base":"main","branch":"topic","ref":"synthetic","cwd":fixture.0,"prompt_file":prompt}),
         &fixture.0,
         &mut forge,
     )?;
     assert_eq!(build["status"], "done", "{build}");
-    assert_eq!(forge.build_label.as_deref(), Some("airship:u-one"));
+    assert_eq!(forge.build_label.as_deref(), Some("airship:planner"));
     let request = json!({"hook":"tick.check","id":"gate-due","now":10000,
         "settings":{"gate.every_merges":1},"input":{"main_gates":{"u-one":9000},
         "units":[{"unit_id":"u-one","name":"planner","role":"orchestrator","started":8000,"common_identity":[1,2]}]}});

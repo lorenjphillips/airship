@@ -210,12 +210,17 @@ pub async fn dispatch(
         let runtimes = context.runtimes.clone();
         let host = service.host.clone();
         let invocation = invocation.clone();
+        let parent_name = caller_name(service, caller, &invocation).await?;
         let served = served_unit(service, caller).await?;
         let parent = served.as_ref().map(|unit| match &unit.origin_host {
             Some(origin) if origin != &service.host => format!("{origin}:{}", unit.unit_id),
             _ => unit.unit_id.clone(),
         });
         let authority = ResolverAuthority {
+            delegated: matches!(
+                caller.verification_evidence(),
+                identity::VerificationEvidence::Delegated(_)
+            ),
             launcher: context.launcher.clone(),
             scope: identity::CallbackScope {
                 framework_label: "framework".into(),
@@ -241,7 +246,11 @@ pub async fn dispatch(
         workspace = resolved.workspace;
         resolved_name = resolved.name;
         brief = Some((resolved.framework, resolved.brief_context, resolved.role));
-        Some(resolved.spec)
+        let mut spec = resolved.spec;
+        if let Some(runner) = &mut spec.runner {
+            runner.specification["parent_name"] = json!(parent_name);
+        }
+        Some(spec)
     } else {
         None
     };

@@ -426,6 +426,7 @@ pub(super) fn rank(mode: &str) -> Option<u8> {
     }
 }
 struct ResolverAuthority {
+    delegated: bool,
     launcher: Launcher,
     scope: identity::CallbackScope,
     restrictions: identity::Restrictions,
@@ -473,6 +474,32 @@ pub(super) async fn served_unit(
         launch_id: unit.launch_id,
         parent: unit.spec.parent,
     }))
+}
+
+pub(crate) async fn caller_name(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+) -> Result<Option<String>, ErrorRecord> {
+    let Principal::Unit { unit_id, .. } = caller.principal() else {
+        return Ok(None);
+    };
+    if matches!(
+        caller.verification_evidence(),
+        identity::VerificationEvidence::Delegated(_)
+    ) {
+        return Ok(invocation
+            .options
+            .get("caller_name")
+            .and_then(Value::as_str)
+            .map(String::from));
+    }
+    Ok(snapshot(service)
+        .await?
+        .units
+        .iter()
+        .find(|unit| &unit.id == unit_id)
+        .map(|unit| unit.name.clone()))
 }
 
 pub(super) async fn receipt(service: &Service, id: String) -> Result<Receipt, ErrorRecord> {
