@@ -20,6 +20,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const LIMIT: u64 = 1024 * 1024;
+const TIMED_OUT: &str = "framework subprocess timed out";
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -272,6 +273,23 @@ impl ProcessHost {
         cwd: Option<&Path>,
         limit: Option<Duration>,
     ) -> native::Result<Output> {
+        let capture = Capture::new()?;
+        let output = (capture.file("stdout")?, capture.file("stderr")?);
+        let code = self.supervise(argv, cwd, limit, &capture, output)??;
+        Ok(Output {
+            code,
+            stdout: capture.read("stdout", self.bounded)?,
+            stderr: capture.read("stderr", self.bounded)?,
+        })
+    }
+    fn supervise(
+        &self,
+        argv: &[String],
+        cwd: Option<&Path>,
+        limit: Option<Duration>,
+        capture: &Capture,
+        (stdout, stderr): (File, File),
+    ) -> native::Result<Result<i32, &'static str>> {
         if argv.is_empty() {
             return Err("empty framework command".into());
         }
@@ -281,7 +299,6 @@ impl ProcessHost {
         {
             return Err("framework deadline exceeded".into());
         }
-        let capture = Capture::new()?;
         let status_file = capture.0.join("status");
         let mut command = Command::new("/bin/sh");
         command
@@ -291,8 +308,8 @@ impl ProcessHost {
             .env_clear()
             .envs(&self.environment)
             .stdin(Stdio::piped())
-            .stdout(capture.file("stdout")?)
-            .stderr(capture.file("stderr")?)
+            .stdout(stdout)
+            .stderr(stderr)
             .process_group(0);
         command.current_dir(cwd.unwrap_or(&self.directory));
         let mut child = command.spawn().map_err(|e| e.to_string())?;
@@ -316,9 +333,8 @@ impl ProcessHost {
                 break Err(if oversized {
                     "framework subprocess output exceeds 1 MiB"
                 } else {
-                    "framework subprocess timed out"
-                }
-                .to_owned());
+                    TIMED_OUT
+                });
             }
             if let Ok(code) = fs::read_to_string(&status_file)
                 && let Ok(code) = code.parse::<i32>()
@@ -329,7 +345,7 @@ impl ProcessHost {
                 break fs::read_to_string(&status_file)
                     .ok()
                     .and_then(|code| code.parse().ok())
-                    .ok_or_else(|| "framework subprocess ended without a status".to_owned());
+                    .ok_or("framework subprocess ended without a status");
             }
             std::thread::sleep(Duration::from_millis(
                 if started.elapsed() < Duration::from_secs(1) {
@@ -343,12 +359,7 @@ impl ProcessHost {
         std::thread::sleep(Duration::from_millis(25));
         stop_group(Signal::SIGKILL);
         let _ = child.wait();
-        let code = outcome?;
-        Ok(Output {
-            code,
-            stdout: capture.read("stdout", self.bounded)?,
-            stderr: capture.read("stderr", self.bounded)?,
-        })
+        Ok(outcome)
     }
 }
 impl Host for ProcessHost {
@@ -362,6 +373,28 @@ impl Host for ProcessHost {
     }
     fn turn(&mut self, argv: &[String], cwd: Option<&Path>) -> native::Result<Output> {
         self.command(argv, cwd, None)
+    }
+    fn gate(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+        log: &Path,
+        limit: Duration,
+    ) -> native::Result<Option<i32>> {
+        let capture = Capture::new()?;
+        let _ = fs::remove_file(log);
+        let output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(log)
+            .map_err(|e| e.to_string())?;
+        let shared = output.try_clone().map_err(|e| e.to_string())?;
+        match self.supervise(argv, cwd, Some(limit), &capture, (output, shared))? {
+            Ok(code) => Ok(Some(code)),
+            Err(TIMED_OUT) => Ok(None),
+            Err(failure) => Err(failure.into()),
+        }
     }
     fn airship_bin(&self) -> &Path {
         &self.bin
@@ -527,6 +560,31 @@ mod tests {
             lost.err().as_deref(),
             Some("framework subprocess ended without a status")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn gate_keeps_output_in_order_and_reports_its_timeout() -> Result<(), String> {
+        let capture = Capture::new()?;
+        let log = capture.0.join("gate.log");
+        let mut host = ProcessHost {
+            bin: PathBuf::from("/fixture/airship"),
+            directory: std::env::temp_dir(),
+            environment: BTreeMap::new(),
+            deadline: None,
+            bounded: false,
+            warnings: vec![],
+        };
+        let argv = |script: &str| ["/bin/sh", "-c", script].map(String::from);
+        let script = argv("echo compiling >&2; echo failing; echo finished >&2; exit 3");
+        let code = host.gate(&script, None, &log, Duration::from_secs(30))?;
+        assert_eq!(code, Some(3));
+        let text = || fs::read_to_string(&log).map_err(|e| e.to_string());
+        assert_eq!(text()?, "compiling\nfailing\nfinished\n");
+        let script = argv("echo started; exec /bin/sleep 30");
+        let code = host.gate(&script, None, &log, Duration::from_secs(1))?;
+        assert_eq!(code, None);
+        assert_eq!(text()?, "started\n");
         Ok(())
     }
 }
