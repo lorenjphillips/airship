@@ -103,3 +103,13 @@ The retained index shares each runtime and session across units. It checks match
 A completed script awaiting its first command detail keeps the script start in the cursor's bounded replay window. Retained indexing checkpoints both the active script and the completed script awaiting detail, so a pause on either side of the output preserves the original row ID. That first detail replaces the script row. Further commands keep their own IDs. A nonempty aggregate supplies command output when available. Otherwise Chat labels separate stdout and stderr sections when both have content and preserves a lone stream verbatim.
 
 For a legacy prompt starting with a context marker, current and retained Chat use the same confirmed submission checks as Claude reminder examples. The full text must match the delivery attempt. Explicit runtime context stays hidden. Confirmation refreshes cursors and retained history even without an append. When a confirmed `event_msg.user_message` arrives first, Chat displays it under the receipt ID. Matching response and completed-item records share that row. If the confirmed event lacks a turn ID, the first matching copy with a turn ID supplies it. Explicitly different turns remain separate.
+
+## Fenced code in chat (issue 17)
+
+Each fence keeps a header newline, its text and a terminator in the message's storage, with an opaque code view drawn over them. The outer view keeps the pasteboard text. The code view mirrors the outer selection.
+
+- Trailing newlines are trimmed from a message. A final empty fence keeps its header and one blank line so the block stays visible while a reply streams.
+- Find counts matches in a fence's language label before those in its code. This matches the source order and keeps the current match aligned. Info string words after the language are not displayed, so matches there have no highlight.
+- Making a match current scrolls its code block sideways once. Streaming updates leave a manual sideways scroll alone.
+- A trackpad gesture belongs to the block or the transcript from its first movement through momentum. Zero-delta events at the start wait for that decision. Wheel events without a phase are routed individually.
+- Copy buttons are listed as accessibility children of the message. Increase Contrast adds a one-point border around each block.
