@@ -67,10 +67,12 @@ pub(in crate::service) async fn watch(
                     }
                     revalidate(&service, &mut caller, &invocation).await?;
                     if host == service.host {
-                        let reply =
-                            dispatch(&service, &mut caller, &invocation, None, None).await?;
-                        let data = reply.data;
-                        return Ok(Envelope::success("status", &host, data));
+                        return Ok(
+                            match dispatch(&service, &mut caller, &invocation, None, None).await {
+                                Ok(reply) => Envelope::success("status", &host, reply.data),
+                                Err(failure) => Envelope::failure("status", &host, failure),
+                            },
+                        );
                     }
                     let channel = connect_remote(&service, &host).await?;
                     revalidate(&service, &mut caller, &invocation).await?;

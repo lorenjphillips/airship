@@ -184,6 +184,29 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         store.shutdown()
     }
 
+    @MainActor static func testAnsweredStatusErrorIsNotReportingRatherThanOffline() throws {
+        let store = AirshipStore(env: [:], runner: DataRunner(), feedsEnabled: true)
+        defer { store.shutdown() }
+        store.feedState(true)
+        store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [Unit(name: "worker")]), ts: 1))
+        check(HostTrouble.of("box-a", store) == nil)
+        let message = "status host frame exceeds 256 KiB"
+        for (index, reachable) in [Bool?.some(true), nil, false].enumerated() {
+            store.apply(.hostError(id: "box-a", error: BriefError(code: "store_busy", message: message, reachable: reachable), ts: Double(index + 2)))
+            check(HostTrouble.of("box-a", store) == HostTrouble(title: "Not reporting", message: message), "A size error is not an offline host")
+            check(store.frames["box-a"]?.units?.first?.name == "worker" && !store.canMutate("box-a"))
+        }
+        store.apply(.hostError(id: "box-a", error: BriefError(code: "internal", message: "Collection failed", reachable: true), ts: 5))
+        check(HostTrouble.of("box-a", store)?.title == "Not reporting")
+        store.apply(.hostError(id: "box-a", error: BriefError(code: "unreachable", message: "No route", reachable: false), ts: 6))
+        check(HostTrouble.of("box-a", store) == HostTrouble(title: "Offline", message: "No route"))
+        let status = try JSONDecoder().decode(HostStatus.self, from: Data(#"{"id":"box-a","reachable":true,"units":[],"stopped_omitted":12}"#.utf8))
+        store.apply(.host(id: "box-a", status: status, ts: 7))
+        check(HostTrouble.of("box-a", store) == nil, "A trimmed frame is a healthy report")
+        check(OmittedLanes.of("box-a", store.frames["box-a"]) == OmittedLanes(text: "12 older stopped lanes hidden", command: "airship lane reap --host box-a"))
+        check(OmittedLanes.of("box-a", HostStatus(id: "box-a")) == nil)
+    }
+
     @MainActor static func testUnreachableHostKeepsLastRowsAndRecovers() {
         let store = AirshipStore(env: [:], runner: DataRunner(), feedsEnabled: true)
         defer { store.shutdown() }
@@ -451,6 +474,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         await testLaunchReadsRunInParallelWithoutPrechecks()
         await testUnavailableServiceIsEnsuredOnceThenReadsRepeat()
         testUnreachableHostKeepsLastRowsAndRecovers()
+        try testAnsweredStatusErrorIsNotReportingRatherThanOffline()
         testOneHostUpdateDoesNotInvalidateOtherHostsOrUnitList()
         await testHistoryAbsentFromFramesIsFetchedOnceAndKept()
         try await testDraftsAreStoredPerConversationDebouncedAndMigrated()

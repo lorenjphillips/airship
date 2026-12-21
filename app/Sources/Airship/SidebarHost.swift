@@ -1,6 +1,10 @@
 import SwiftUI
 import AppKit
 
+extension BriefError {
+    var answered: Bool { code == "store_busy" }
+}
+
 struct HostTrouble: Equatable {
     let title: String
     var message: String? = nil
@@ -8,7 +12,10 @@ struct HostTrouble: Equatable {
 
     @MainActor static func of(_ host: String, _ store: AirshipStore) -> HostTrouble? {
         guard store.feedUp, let status = store.frames[host] else { return nil }
-        if let error = status.error { return HostTrouble(title: "Offline", message: error.message, hint: error.hint) }
+        if let error = status.error {
+            let offline = status.reachable == false && !error.answered
+            return HostTrouble(title: offline ? "Offline" : "Not reporting", message: error.message, hint: error.hint)
+        }
         if status.reachable == false { return HostTrouble(title: "Offline") }
         return store.isStale(host) ? HostTrouble(title: "Not reporting") : nil
     }
@@ -16,6 +23,17 @@ struct HostTrouble: Equatable {
     var sentence: String? {
         guard let message, let first = message.first else { return nil }
         return first.uppercased() + message.dropFirst()
+    }
+}
+
+struct OmittedLanes: Equatable {
+    let text: String
+    let command: String
+
+    static func of(_ host: String, _ status: HostStatus?) -> OmittedLanes? {
+        guard let count = status?.stopped_omitted, count > 0 else { return nil }
+        return OmittedLanes(text: "\(count) older stopped \(count == 1 ? "lane" : "lanes") hidden",
+                            command: "airship " + Shell.join(["lane", "reap", "--host", host]))
     }
 }
 

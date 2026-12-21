@@ -65,7 +65,7 @@ private struct HostTableRow: View {
     var body: some View {
         let id = host.id ?? ""
         let frame = store.frames[id]
-        let status: (String, Color) = frame?.reachable == false ? ("unreachable", P.badFg) : frame == nil ? ("not reporting", P.text3) : store.isStale(id) ? ("stale", P.warnFg) : ("reporting", P.okFg)
+        let status: (String, Color) = frame?.reachable == false ? ("unreachable", P.badFg) : frame == nil || frame?.error != nil ? ("not reporting", P.text3) : store.isStale(id) ? ("stale", P.warnFg) : ("reporting", P.okFg)
         HStack(spacing: Space.x8) {
             HStack(spacing: Space.x6) {
                 Text(store.label(id)).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)

@@ -108,9 +108,9 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let mut host = empty_host("fixture-host", vec![], false);
             delivery::status_units(&service, &mut host, Some(snapshot)).await.map_err(|e| io::Error::other(e.message))?;
             assert_eq!(host["units"], one_shot["units"]);
-            let frame = crate::client::complete_status_snapshot("fixture-host", &mut host).map_err(|e| io::Error::other(e.message))?;
+            let mut frame = crate::client::complete_status_snapshot("fixture-host", &mut host).map_err(|e| io::Error::other(e.message))?;
             assert_eq!(frame["units"].as_array().map(Vec::len), Some(24));
-            bound_status(&frame).map_err(|e| io::Error::other(e.message))?;
+            bound_status(&mut frame).map_err(|e| io::Error::other(e.message))?;
             assert_eq!(units::snapshot(&service).await.map_err(|e| io::Error::other(e.message))?.units.len(), 24);
             let shared_first = status_subscription_shared_units(&service.writer, authorization.clone()).await?;
             let _shared_second = status_subscription_shared_units(&service.writer, authorization.clone()).await?;
@@ -275,7 +275,98 @@ fn memo_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn oversized_status_is_an_explicit_failure() {
     let mut host = empty_host("fixture-host", vec![], false);
-    host["units"] = json!([{"last_message":"x".repeat(256 * 1024)}]);
-    assert!(bound_status(&host).is_err_and(|failure| failure.code == "store_busy"));
+    host["units"] = json!([{"name":"x".repeat(256 * 1024)}]);
+    assert!(bound_status(&mut host).is_err_and(|failure| failure.code == "store_busy"));
     assert!(crate::client::complete_status_snapshot("fixture-host", &mut Value::Null).is_err());
+}
+
+fn sized_unit(name: &str, phase: &str, activity: &str, finished: Option<u64>) -> Value {
+    json!({"id":format!("fixture-host:{name}"),"name":name,"host":"fixture-host","phase":phase,
+        "activity":activity,"finished":finished,"started":1,"last_message":"m".repeat(2000)})
+}
+
+fn unit_names(host: &Value) -> Vec<&str> {
+    host["units"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|unit| unit["name"].as_str())
+        .collect()
+}
+
+#[test]
+fn stopped_units_are_omitted_oldest_first_until_the_frame_fits()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut host = empty_host("fixture-host", vec![], false);
+    let mut units = Vec::new();
+    for index in 0..300_u64 {
+        let finished = 1000 + (index * 7) % 300;
+        units.push(sized_unit(
+            &format!("stopped-{finished}"),
+            "stopped",
+            "stopped",
+            Some(finished),
+        ));
+        if index % 30 == 0 {
+            units.push(sized_unit(&format!("live-{index}"), "live", "idle", None));
+        }
+    }
+    units.push(sized_unit("moving", "stopped", "moving", Some(1)));
+    host["units"] = json!(units);
+    let before = host.clone();
+    bound_status(&mut host).map_err(|failure| failure.message)?;
+
+    let size = serde_json::to_vec(&host)?.len();
+    assert!(size <= 256 * 1024 && size > 250 * 1024, "{size}");
+    let kept = unit_names(&host);
+    let omitted = 311 - kept.len() as u64;
+    assert!(omitted > 0);
+    assert_eq!(host["stopped_omitted"], omitted);
+    let expected: Vec<&str> = unit_names(&before)
+        .into_iter()
+        .filter(|name| {
+            name.strip_prefix("stopped-")
+                .and_then(|at| at.parse::<u64>().ok())
+                .is_none_or(|at| at >= 1000 + omitted)
+        })
+        .collect();
+    assert_eq!(kept, expected);
+    let live = |host: &Value| -> Vec<Value> {
+        host["units"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|unit| unit["activity"] != "stopped")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(live(&host), live(&before));
+
+    let settled = host.clone();
+    bound_status(&mut host).map_err(|failure| failure.message)?;
+    assert_eq!(host, settled);
+    Ok(())
+}
+
+#[test]
+fn oversized_live_units_lose_only_their_largest_optional_fields()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut host = empty_host("fixture-host", vec![], false);
+    let mut chatty = sized_unit("chatty", "live", "idle", None);
+    chatty["last_message"] = json!("x".repeat(200 * 1024));
+    let mut queued = sized_unit("queued", "live", "working", None);
+    queued["queue"] = json!({"messages":[{"id":"a","text":"q".repeat(150 * 1024)}]});
+    host["units"] = json!([chatty, queued, sized_unit("ended", "live", "done", Some(5))]);
+    bound_status(&mut host).map_err(|failure| failure.message)?;
+    assert_eq!(unit_names(&host), ["chatty", "queued"]);
+    assert_eq!(host["stopped_omitted"], 1);
+    assert!(host["units"][0].get("last_message").is_none());
+    assert!(host["units"][1]["queue"].is_object());
+
+    let mut small = empty_host("fixture-host", vec![], false);
+    small["units"] = json!([sized_unit("ended", "stopped", "stopped", Some(5))]);
+    let before = small.clone();
+    bound_status(&mut small).map_err(|failure| failure.message)?;
+    assert_eq!(small, before);
+    Ok(())
 }

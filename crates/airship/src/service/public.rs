@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 pub fn public_decision(decision: &Decision) -> Value {
     airship_engine::delivery::decision_public(decision, now(), None)
@@ -99,12 +100,95 @@ pub fn empty_host(host: &str, decisions: Vec<Value>, brief: bool) -> Value {
     data
 }
 
-pub(crate) fn bound_status(data: &Value) -> Result<(), ErrorRecord> {
-    if serde_json::to_vec(data)
-        .map_err(|failure| error("internal", failure.to_string()))?
-        .len()
-        > 256 * 1024
-    {
+const STATUS_BYTES: usize = 256 * 1024;
+
+fn encoded_len(value: &Value) -> Result<usize, ErrorRecord> {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .map_err(|failure| error("internal", failure.to_string()))
+}
+
+fn stopped(unit: &Value) -> bool {
+    matches!(
+        unit["activity"].as_str(),
+        Some("stopped" | "done" | "failed")
+    ) && (matches!(unit["phase"].as_str(), Some("stopped" | "closed"))
+        || !unit["finished"].is_null())
+}
+
+fn ended_at(unit: &Value) -> f64 {
+    ["finished", "since", "started"]
+        .iter()
+        .find_map(|field| unit[*field].as_f64())
+        .unwrap_or_default()
+}
+
+fn omit_stopped(data: &mut Value, excess: usize) -> Result<(), ErrorRecord> {
+    let already = data["stopped_omitted"].as_u64().unwrap_or(0);
+    let Some(units) = data["units"].as_array_mut() else {
+        return Ok(());
+    };
+    let mut oldest: Vec<usize> = (0..units.len())
+        .filter(|index| stopped(&units[*index]))
+        .collect();
+    oldest.sort_by(|a, b| ended_at(&units[*a]).total_cmp(&ended_at(&units[*b])));
+    let target = excess + format!(",\"stopped_omitted\":{}", u64::MAX).len();
+    let mut freed = 0;
+    let mut omitted = BTreeSet::new();
+    for index in oldest {
+        if freed >= target {
+            break;
+        }
+        freed += encoded_len(&units[index])? + 1;
+        omitted.insert(index);
+    }
+    if omitted.is_empty() {
+        return Ok(());
+    }
+    let mut index = 0;
+    units.retain(|_| {
+        index += 1;
+        !omitted.contains(&(index - 1))
+    });
+    data["stopped_omitted"] = json!(already + omitted.len() as u64);
+    Ok(())
+}
+
+fn trim_live(data: &mut Value, excess: usize) -> Result<(), ErrorRecord> {
+    let Some(units) = data["units"].as_array_mut() else {
+        return Ok(());
+    };
+    let mut fields = Vec::new();
+    for (index, unit) in units.iter().enumerate() {
+        for field in ["queue", "last_message"] {
+            if let Some(value) = unit.get(field) {
+                fields.push((encoded_len(value)?, index, field));
+            }
+        }
+    }
+    fields.sort_by_key(|field| std::cmp::Reverse(field.0));
+    let mut freed = 0;
+    for (size, index, field) in fields {
+        if freed >= excess {
+            break;
+        }
+        if let Some(unit) = units[index].as_object_mut() {
+            unit.remove(field);
+            freed += size;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn bound_status(data: &mut Value) -> Result<(), ErrorRecord> {
+    for trim in [omit_stopped, trim_live] {
+        let size = encoded_len(data)?;
+        if size <= STATUS_BYTES {
+            return Ok(());
+        }
+        trim(data, size - STATUS_BYTES)?;
+    }
+    if encoded_len(data)? > STATUS_BYTES {
         let mut failure = error("store_busy", "status host frame exceeds 256 KiB");
         failure.hint = Some("airship status --brief".into());
         return Err(failure);
