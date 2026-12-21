@@ -207,6 +207,28 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(OmittedLanes.of("box-a", HostStatus(id: "box-a")) == nil)
     }
 
+    @MainActor static func testHostShowsAppliedModeUntilTheChosenOneArrives() {
+        let store = AirshipStore(env: [:], runner: DataRunner(), feedsEnabled: true)
+        defer { store.shutdown() }
+        store.inventory = [InventoryHost(id: "box-b", permissions: HostPermissions(mode: "unattended"))]
+        check(store.permissions("box-b")?.mode == "unattended", "The chosen mode shows before the first report")
+        store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, permissions: HostPermissions(mode: "ask"), units: []), ts: 1))
+        check(store.permissions("box-b")?.mode == "ask" && store.permissions("box-b")?.policy_stale == true, "A host that has not applied the change shows what it runs with")
+        store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, permissions: HostPermissions(mode: "unattended"), units: []), ts: 2))
+        check(store.permissions("box-b")?.mode == "unattended" && store.permissions("box-b")?.policy_stale == false, "The pending mark clears once the host applies it")
+    }
+
+    @MainActor static func testOnlyRetryableServiceFailuresRepeatReads() {
+        func failure(_ details: JSONValue?) -> Envelope {
+            var result = Envelope.local("service_unavailable", "Synthetic")
+            result.error?.details = details
+            return result
+        }
+        check(CLIArgs.transientFailure(failure(nil)) && CLIArgs.transientFailure(failure(.object(["retryable": .bool(true)]))), "A read repeats while the service comes back")
+        check(!CLIArgs.transientFailure(failure(.object(["retryable": .bool(false)]))), "A refused identity is not retried")
+        check(!CLIArgs.transientFailure(.local("invalid_value", "Synthetic")))
+    }
+
     @MainActor static func testUnreachableHostKeepsLastRowsAndRecovers() {
         let store = AirshipStore(env: [:], runner: DataRunner(), feedsEnabled: true)
         defer { store.shutdown() }
@@ -474,6 +496,8 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         await testLaunchReadsRunInParallelWithoutPrechecks()
         await testUnavailableServiceIsEnsuredOnceThenReadsRepeat()
         testUnreachableHostKeepsLastRowsAndRecovers()
+        testHostShowsAppliedModeUntilTheChosenOneArrives()
+        testOnlyRetryableServiceFailuresRepeatReads()
         try testAnsweredStatusErrorIsNotReportingRatherThanOffline()
         testOneHostUpdateDoesNotInvalidateOtherHostsOrUnitList()
         await testHistoryAbsentFromFramesIsFetchedOnceAndKept()

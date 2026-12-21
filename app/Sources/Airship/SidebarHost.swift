@@ -140,7 +140,7 @@ struct SidebarHostHeader: View {
 
     private var staleNote: String? {
         let p = store.permissions(host)
-        if p?.policy_stale == true { return "\(store.label(host)) hasn't received the change yet (unreachable)" }
+        if p?.policy_stale == true { return "\(store.label(host)) hasn't applied the latest permission change yet" }
         if let d = p?.degraded, !d.isEmpty { return d.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n") }
         return nil
     }

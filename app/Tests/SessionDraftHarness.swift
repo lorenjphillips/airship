@@ -148,6 +148,12 @@ import Foundation
         runner.startFailure = .local("timeout", "The CLI timed out")
         await store.launchDraft(restored)
         check(restored.failure?.code == "timeout" && restored.opened == nil && restored.pendingLabel == "Start unconfirmed", "A slow start stays retryable without claiming failure")
+        let relaunched = AirshipStore(env: [:], runner: runner, preferences: prefs).savedDraft()
+        check(relaunched?.requestID == restored.requestID && relaunched?.attempted == restored.attempted && relaunched?.text == restored.text, "Quitting after an unconfirmed start keeps the request it already sent")
+        store.closeTerminal(); store.beginNew()
+        let recovered = store.pendingSession!
+        check(recovered !== restored && recovered.requestID == restored.requestID && recovered.attempted == restored.attempted, "A reopened unconfirmed draft retries the same request")
+        store.pendingSession = restored
         runner.startFailure = nil
         let beforeStart = runner.calls.count
         await store.launchDraft(restored)

@@ -171,7 +171,7 @@ enum CLIArgs {
 
     static let retryPauses: [TimeInterval] = [1, 2, 5, 10]
     static func transientFailure(_ envelope: Envelope) -> Bool {
-        !envelope.succeeded && ["unreachable", "timeout"].contains(envelope.code ?? "")
+        connectionFailure(envelope) && envelope.error?.details?["retryable"]?.bool != false
     }
 
     static let readTimeout: TimeInterval = 8

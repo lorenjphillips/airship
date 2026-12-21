@@ -40,6 +40,8 @@ struct SavedThreadDraft: Codable, Equatable {
     var target: LaunchTarget
     var text: String
     var files: [String]?
+    var requestID: String?
+    var attempted: [String]?
 }
 
 @MainActor extension AirshipStore {
@@ -97,6 +99,9 @@ struct SavedThreadDraft: Codable, Equatable {
         let draft = ThreadDraft(LaunchResolver.initial(snapshot: launchCatalog.snapshot, local: local, inherit: inherit, saved: saved?.target))
         draft.text = saved?.text ?? ""
         draft.attach((saved?.files ?? []).map { URL(fileURLWithPath: $0) })
+        if let saved, let requestID = saved.requestID, saved.attempted != nil {
+            draft.requestID = requestID; draft.attempted = saved.attempted
+        }
         draft.pristine = saved == nil
         draft.inherited = inherit
         if lane { draft.lane = LaneChoice(role: framework.laneRoles.first?.name ?? "") }
@@ -137,7 +142,8 @@ struct SavedThreadDraft: Codable, Equatable {
 
     func saveNewDraft(_ draft: ThreadDraft?) {
         guard !mock, let draft, draft.opened == nil else { return }
-        if let data = try? JSONEncoder().encode(SavedThreadDraft(target: draft.target, text: draft.text, files: draft.attachments.isEmpty ? nil : draft.attachments.map(\.path))) {
+        if let data = try? JSONEncoder().encode(SavedThreadDraft(target: draft.target, text: draft.text, files: draft.attachments.isEmpty ? nil : draft.attachments.map(\.path),
+                                                                  requestID: draft.attempted == nil ? nil : draft.requestID, attempted: draft.attempted)) {
             sessionPreferences.set(data, forKey: Self.draftKey)
         }
     }
@@ -163,6 +169,7 @@ struct SavedThreadDraft: Codable, Equatable {
         draft.message = "Starting " + RuntimeName.label(draft.target.runtime) + " on " + label(draft.target.host) + "…"
         let payload = draft.target.argv(role: role, requestID: nil, prompt: prompt, multipleAccounts: multiple)
         draft.requestID = LaunchRequest.id(draft.requestID, attempted: draft.attempted, next: payload); draft.attempted = payload
+        saveNewDraft(draft)
         return Task {
             await finishLaunch(draft, role: role, text: text, prompt: prompt, staged: staged, multiple: multiple, terminal: terminal)
         }

@@ -49,3 +49,16 @@ struct HostLabelWatch {
 
     mutating func forget(_ id: String) { asked[id] = nil }
 }
+
+struct InventoryWatch {
+    private var labels = HostLabelWatch()
+    private var modes = HostLabelWatch()
+
+    mutating func stale(_ id: String, frame: HostStatus, inventory: InventoryHost?) -> Bool {
+        let label = labels.stale(id, frame: frame.label, inventory: inventory?.label)
+        let mode = modes.stale(id, frame: frame.permissions?.mode, inventory: inventory?.permissions?.mode)
+        return label || mode
+    }
+
+    mutating func forget(_ id: String) { labels.forget(id); modes.forget(id) }
+}
