@@ -364,3 +364,25 @@ fn path_mapping_respects_component_boundaries() {
     assert_eq!(value["argv"][1], "/source/workbench");
     assert_eq!(value["cwd"], "/destination/work");
 }
+
+#[test]
+fn framework_tier_alias_survives_a_move_unless_the_destination_pins_a_model()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (config, model) in [
+        (serde_json::json!({}), "moving-alias"),
+        (
+            serde_json::json!({"models":{"codex":{"default":{"model":"destination-pin"}}}}),
+            "destination-pin",
+        ),
+    ] {
+        let mut spec = spec()?;
+        spec.runtime = "codex".into();
+        spec.tier = Some("balanced".into());
+        spec.model = Some("moving-alias".into());
+        spec.launch.model = spec.model.clone();
+        spec.inputs.model_source = Some("tier:balanced".into());
+        apply(&config, "box-b", &mut spec, &Value::Null).map_err(|failure| failure.message)?;
+        assert_eq!(spec.launch.model.as_deref(), Some(model));
+    }
+    Ok(())
+}

@@ -15,6 +15,21 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
     if envelope.ok && envelope.command == "host setup-prompt" {
         return envelope.data["prompt"].as_str().unwrap_or_default().into();
     }
+    if envelope.command == "runtimes update"
+        && let Some(rows) = envelope.data["updates"]
+            .as_array()
+            .filter(|rows| !rows.is_empty())
+    {
+        let mut lines: Vec<String> = rows.iter().map(runtime_update).collect();
+        if let Some(error) = &envelope.error {
+            lines.push(format!("error: {} [{}]", error.message, error.code));
+            for (host, failure) in error.details["hosts"].as_object().into_iter().flatten() {
+                let message = failure["message"].as_str().unwrap_or_default();
+                lines.push(format!("  {host}: {message}"));
+            }
+        }
+        return lines.join("\n");
+    }
     if let Some(error) = &envelope.error {
         return format!(
             "error: {} [{}]{}",
@@ -134,4 +149,17 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
             .join("\n");
     }
     serde_json::to_string_pretty(&envelope.data).unwrap_or_default()
+}
+
+fn runtime_update(row: &Value) -> String {
+    let text = |key: &str| row[key].as_str().unwrap_or("unknown");
+    let state = match text("state") {
+        "updated" => format!("{} → {}", text("previous"), text("version")),
+        "current" => format!("{} (already current)", text("version")),
+        "not_installed" => "not installed".into(),
+        "would_update" => format!("{} (would update)", text("previous")),
+        "failed" => format!("{} (failed: {})", text("version"), text("error")),
+        _ => "updater finished; version unknown".into(),
+    };
+    format!("{}  {}  {state}", text("host"), text("runtime"))
 }

@@ -366,6 +366,7 @@ the schema in `output_schema`.
 | `server status` | `host` | the host `tmux` object |
 | `config get` / `validate`, `repo ls`, `framework settings` | `config` | see the schema |
 | `runtimes ls`, `models ls` | `models` | see the schema |
+| `runtimes update` | none | `{updates:[{host, runtime, previous, version, state, error}]}`; see [Runtime updates](#runtime-updates) |
 | `models defaults` | `models-defaults` | `{host, role_runtimes, runtimes:{<rt>:{<role>:{model, effort, ctx_window, ctx_limit, sources}}}}` |
 | `tiers ls` | `tiers` | `{default, order[], role_tiers, tiers:[{name, use, effort, model, options[], source}]}` |
 | `role ls` | `roles` | `{roles:[role]}` |
@@ -425,6 +426,29 @@ The launch records the effective choice for both sessions and runners. A move pr
 the selected model, effort and provider (including the runtime's own provider) unless
 explicitly overridden. Fields resolved from an option have source `tier-option:NAME`.
 The destination checks provider compatibility and its own key before accepting the move.
+
+A framework tier may name a model per runtime. The default framework names only Claude's
+moving aliases, so Claude Code resolves the newest model at each launch; other runtimes keep
+their own default. A framework tier model is the last fallback: `--model`, tier options,
+`tiers.NAME.RUNTIME.model` and `models.RUNTIME.*.model` pins all win over it, and it is not
+sent to custom providers. It does take the place of the model in the runtime's own settings.
+A move keeps the alias unless the destination has a pin.
+
+`models ls` and `launch-options` list what the runtime offers now. For Claude this comes from
+its startup handshake: aliases first, then the models they resolve to. Models seen only in old
+transcripts are marked `hidden`. If the handshake fails, the aliases in `--help` and observed
+models are listed instead.
+
+### Runtime updates
+
+`runtimes update [RUNTIME] [--host ID|all]` runs each installed runtime's own updater and is
+operator-only. `state` is `updated`, `current`, `failed`, `not_installed`, `unknown` (the
+runtime reports no version) or `would_update` (`--dry-run`). A failed updater returns `partial`
+and keeps every row. A host runs one update at a time (`busy`), and an interrupted update is
+never retried automatically. Running sessions keep the CLI they started with.
+
+`doctor --mesh` adds one `mesh.runtime.RUNTIME.HOST` row per reported version. It warns when a
+host is behind, or differs from, the newest version installed on any reachable host.
 
 ## 8.1 Structured transcripts
 

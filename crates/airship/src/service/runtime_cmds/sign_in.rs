@@ -383,7 +383,7 @@ pub async fn sign_in(
     if tools["installed"] != true {
         return Err(error("runtime_not_installed", "runtime is not installed"));
     }
-    let device_auth = if roster::has_native_roster(adapter) {
+    let device_auth = if roster::has_login_help(adapter) {
         let output = native_probe(service, adapter, "login-help", None).await?;
         output.exit == Some(0) && signin::device_auth_supported(&output.stdout)
     } else {

@@ -222,6 +222,7 @@ async fn dispatch_inner(
             | CommandId::ModelsCtx
             | CommandId::InternalProviderExec
             | CommandId::RuntimesSignIn
+            | CommandId::RuntimesUpdate
             | CommandId::InternalSignIn
             | CommandId::AccountsAdd
             | CommandId::AccountsDefault
@@ -423,11 +424,14 @@ async fn dispatch_inner(
     ) {
         return runtime_cmds::runtime_reads(service, invocation).await;
     }
-    if invocation.command == CommandId::UnitCommands {
-        return runtime_cmds::unit_commands(service, invocation).await;
-    }
-    if invocation.command == CommandId::ModelsDefaults {
-        return runtime_cmds::dispatch(service).await;
+    match invocation.command {
+        CommandId::RuntimesUpdate => {
+            return runtime_cmds::update(service, caller, invocation).await;
+        }
+        CommandId::UnitCommands => return runtime_cmds::unit_commands(service, invocation).await,
+        CommandId::ModelsDefaults => return runtime_cmds::dispatch(service).await,
+        CommandId::HostShow => return config::show(service, invocation).await,
+        _ => {}
     }
     let retained = invocation.command == CommandId::Transcript
         && (!text(invocation, "around").is_empty()
@@ -524,9 +528,6 @@ async fn dispatch_inner(
             | CommandId::HostDeploy
     ) {
         return host_cmds::dispatch(service, caller, invocation, key).await;
-    }
-    if invocation.command == CommandId::HostShow {
-        return config::show(service, invocation).await;
     }
     let result = match invocation.command {
         CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {

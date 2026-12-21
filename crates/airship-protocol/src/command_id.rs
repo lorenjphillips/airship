@@ -114,6 +114,8 @@ pub enum CommandId {
     RuntimesSignInStatus,
     #[serde(rename = "runtimes sign-in")]
     RuntimesSignIn,
+    #[serde(rename = "runtimes update")]
+    RuntimesUpdate,
     #[serde(rename = "accounts ls")]
     AccountsLs,
     #[serde(rename = "accounts add")]
@@ -391,6 +393,7 @@ impl CommandId {
         Self::RuntimesLs,
         Self::RuntimesSignInStatus,
         Self::RuntimesSignIn,
+        Self::RuntimesUpdate,
         Self::AccountsLs,
         Self::AccountsAdd,
         Self::AccountsDefault,
@@ -561,6 +564,7 @@ impl CommandId {
             Self::RuntimesLs => "runtimes ls",
             Self::RuntimesSignInStatus => "runtimes sign-in-status",
             Self::RuntimesSignIn => "runtimes sign-in",
+            Self::RuntimesUpdate => "runtimes update",
             Self::AccountsLs => "accounts ls",
             Self::AccountsAdd => "accounts add",
             Self::AccountsDefault => "accounts default",

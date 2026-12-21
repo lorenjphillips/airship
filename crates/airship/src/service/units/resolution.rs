@@ -292,7 +292,7 @@ pub(super) fn resolve(
             "runtime adapter is unavailable",
         ));
     }
-    let framework_tier = resolved_tier.as_ref().map(|tier| {
+    let mut framework_tier = resolved_tier.as_ref().map(|tier| {
         json!({runtime.clone():{
             "model":tier.model.get(&runtime).or_else(||tier.model.get("*")),
             "effort":tier.effort.get(&runtime).or_else(||tier.effort.get("*"))
@@ -321,6 +321,9 @@ pub(super) fn resolve(
     };
     let mut model_config = raw.clone();
     if provider.is_some() {
+        if let Some(tier) = framework_tier.as_mut() {
+            tier[&runtime]["model"] = Value::Null;
+        }
         if let Some(models) = model_config["models"][&runtime].as_object_mut() {
             models.remove("windows");
         }

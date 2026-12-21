@@ -425,7 +425,7 @@ pub(super) async fn dispatch(
     rows.append(&mut repaired);
     rows.append(&mut canary);
     if flag(invocation, "mesh") {
-        rows.extend(super::host_cmds::mesh(service, caller).await?);
+        rows.extend(super::host_cmds::mesh(service, caller, &rows).await?);
     }
     Ok((Report::new(rows, flag(invocation, "strict")).value()?, None))
 }

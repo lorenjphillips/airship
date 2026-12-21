@@ -59,9 +59,12 @@ pub(in crate::service) fn check_removal_snapshot(
 pub(in crate::service) async fn mesh(
     service: &Service,
     caller: &mut VerifiedCaller,
+    local: &[Check],
 ) -> Result<Vec<Check>, ErrorRecord> {
     let ids = Config::load(&service.home)?.hosts;
     let mut rows = Vec::new();
+    let mut versions = airship_engine::doctor::versions::Versions::default();
+    versions.collect(&service.host, local);
     for host in ids.iter().filter(|host| *host != &service.host) {
         let route = format!("mesh.{}.{host}", service.host);
         match remote(service, caller, host, invocation(CommandId::Doctor))
@@ -73,6 +76,9 @@ pub(in crate::service) async fn mesh(
                     Check::new(&route, Level::Pass, format!("{} → {host}", service.host))
                         .detail("Peer is reachable"),
                 );
+                if let Ok(report) = serde_json::from_value::<Report>(report.clone()) {
+                    versions.collect(host, &report.checks);
+                }
                 append_report(&mut rows, &route, report)?;
             }
             Err(failure) => {
@@ -113,6 +119,7 @@ pub(in crate::service) async fn mesh(
             }
         }
     }
+    rows.extend(versions.rows());
     Ok(rows)
 }
 
