@@ -62,8 +62,11 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(_) => formatter.write_str("storage IO failure"),
-            Self::Sqlite(_) => formatter.write_str("storage database failure"),
+            Self::Io(error) => write!(formatter, "storage IO failure ({})", error.kind()),
+            Self::Sqlite(error) => match error.sqlite_error_code() {
+                Some(code) => write!(formatter, "storage database failure ({code:?})"),
+                None => formatter.write_str("storage database failure"),
+            },
             Self::Json(_) => formatter.write_str("storage serialization failure"),
             Self::Paths(error) => write!(formatter, "{error}"),
             Self::InvalidRequest(field) => write!(formatter, "Invalid request: {field}"),

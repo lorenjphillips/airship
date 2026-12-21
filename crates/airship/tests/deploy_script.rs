@@ -79,8 +79,17 @@ const LAUNCHCTL: &str = r#"#!/bin/sh
 state=$(dirname "$0")
 printf '%s\n' "$1" >>"$state/calls"
 case "$1" in
-  print) [ -e "$state/loaded" ] ;;
-  bootout) rm -f "$state/loaded" ;;
+  print)
+    [ -e "$state/loaded" ] || exit 113
+    printf '\tstate = running\n\tpid = %s\n' "$(cat "$state/loaded")"
+    ;;
+  bootout)
+    if [ -e "$state/stuck" ]; then
+      printf 'Boot-out failed: synthetic\n' >&2
+      exit 5
+    fi
+    rm -f "$state/loaded"
+    ;;
   bootstrap)
     if [ -e "$state/hold" ]; then
       : >"$state/held"
@@ -92,8 +101,11 @@ case "$1" in
       exit 5
     fi
     [ ! -e "$state/deny" ] || exit 5
-    : >"$state/loaded"
+    [ ! -e "$state/loaded" ] || exit 5
+    printf 200 >"$state/loaded"
+    [ ! -e "$state/race" ] || exit 5
     ;;
+  kickstart) exit 113 ;;
 esac
 "#;
 
@@ -115,7 +127,7 @@ impl Launchd {
             let agents = root.join("Library/LaunchAgents");
             fs::create_dir_all(&agents)?;
             fs::write(agents.join("party.airship.service.plist"), "<plist/>\n")?;
-            fs::write(state.join("loaded"), "")?;
+            fs::write(state.join("loaded"), "100")?;
         }
         let home = root.join("home");
         Ok(Self {
@@ -276,7 +288,7 @@ fn restart_registers_the_service_again() -> Outcome {
     );
     assert_eq!(
         launchd.calls()?,
-        ["enable", "bootout", "bootstrap", "kickstart"]
+        ["print", "enable", "bootout", "bootstrap"]
     );
     assert!(launchd.loaded());
 
@@ -349,9 +361,50 @@ fn failed_registration_is_repaired_by_the_next_deploy() -> Outcome {
     );
     assert_eq!(
         launchd.calls()?,
-        ["print", "enable", "bootout", "bootstrap", "kickstart"]
+        ["print", "print", "enable", "bootout", "bootstrap"]
     );
     assert!(launchd.loaded());
+    fs::remove_dir_all(&launchd.root)?;
+    Ok(())
+}
+
+#[test]
+fn a_job_loaded_by_someone_else_counts_as_registered() -> Outcome {
+    let launchd = Launchd::new("race", true)?;
+    let (first, first_digest) = candidate(&launchd.root, "first", true)?;
+    fs::write(launchd.state.join("race"), "")?;
+
+    let output = launchd.command(&first, &first_digest, "5").output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        launchd.calls()?,
+        ["print", "enable", "bootout", "bootstrap", "print"]
+    );
+    assert!(launchd.loaded());
+    fs::remove_dir_all(&launchd.root)?;
+    Ok(())
+}
+
+#[test]
+fn a_previous_service_that_never_stops_is_reported() -> Outcome {
+    let launchd = Launchd::new("stuck", true)?;
+    let (first, first_digest) = candidate(&launchd.root, "first", true)?;
+    fs::write(launchd.state.join("stuck"), "")?;
+
+    let output = launchd.command(&first, &first_digest, "1").output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    for expected in [
+        "Boot-out failed: synthetic",
+        "The previous service (pid 100) is still running after 1s.",
+    ] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert!(!stderr.contains("left unregistered"), "{stderr}");
     fs::remove_dir_all(&launchd.root)?;
     Ok(())
 }
@@ -380,7 +433,7 @@ fn interrupted_registration_is_restored_on_exit() -> Outcome {
     assert!(!output.status.success());
     assert_eq!(
         launchd.calls()?,
-        ["enable", "bootout", "bootstrap", "bootstrap"]
+        ["print", "enable", "bootout", "bootstrap", "bootstrap"]
     );
     assert!(launchd.loaded());
     assert_eq!(String::from_utf8(output.stderr)?, "");
