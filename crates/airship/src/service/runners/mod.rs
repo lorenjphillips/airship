@@ -45,6 +45,10 @@ fn step_error(failure: storage::Error) -> ErrorRecord {
             "busy",
             "runner step is changing or its execution outcome is uncertain",
         ),
+        storage::Error::InvalidRequest("step_window") => error(
+            "busy",
+            "the runner's step window could not be opened; its execution outcome is uncertain",
+        ),
         storage::Error::InvalidRequest("unit_moving") => {
             error("unit_moving", "runner steps are held by a move")
         }

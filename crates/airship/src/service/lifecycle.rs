@@ -1,5 +1,61 @@
 use super::*;
 
+const CONNECTIONS: usize = 32;
+const TURNS: usize = 64;
+
+pub(super) struct Admission {
+    control: Option<tokio::sync::OwnedSemaphorePermit>,
+    turns: Arc<Semaphore>,
+    turn: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+impl Admission {
+    pub(super) fn new(control: tokio::sync::OwnedSemaphorePermit, turns: Arc<Semaphore>) -> Self {
+        Self {
+            control: Some(control),
+            turns,
+            turn: None,
+        }
+    }
+    pub(super) fn hold(&mut self, command: CommandId) -> Result<(), ErrorRecord> {
+        if !matches!(command, CommandId::Exec | CommandId::InternalRehydrate) {
+            return Ok(());
+        }
+        let permit = self.turns.clone().try_acquire_owned().map_err(|_| {
+            error(
+                "busy",
+                format!("{TURNS} runner turns are already open on this host; retry when one ends"),
+            )
+        })?;
+        self.turn = Some(permit);
+        self.control = None;
+        Ok(())
+    }
+}
+
+async fn refuse_connection(mut stream: UnixStream, host: &str) {
+    let envelope = Envelope::failure(
+        "hello",
+        host,
+        error(
+            "busy",
+            format!(
+                "{CONNECTIONS} commands are already running on this host; try again in a moment"
+            ),
+        ),
+    );
+    let reply = Message::Reply {
+        id: "hello".into(),
+        exit: envelope.exit_code(),
+        envelope,
+        operation_id: None,
+    };
+    let _ = tokio::time::timeout(Duration::from_millis(100), async {
+        wire::receive(&mut stream).await?;
+        wire::send(&mut stream, reply).await
+    })
+    .await;
+}
+
 pub(crate) fn admit_run(
     home: &Path,
     host: &str,
@@ -276,7 +332,8 @@ pub(crate) async fn run_inner(
     });
     let listener = bridge::Listener::bind_service(&paths)?;
     let bridge_listener = bridge::Listener::bind(&paths)?;
-    let admission = Arc::new(Semaphore::new(32));
+    let admission = Arc::new(Semaphore::new(CONNECTIONS));
+    let turns = Arc::new(Semaphore::new(TURNS));
     let mut tasks = JoinSet::new();
     tasks.spawn(observations::run(service.clone()));
     tasks.spawn(launch::run(service.clone()));
@@ -318,14 +375,17 @@ pub(crate) async fn run_inner(
                     .store(tasks.len(), std::sync::atomic::Ordering::Release);
                 if let Ok(permit) = admission.clone().try_acquire_owned() {
                     let service = service.clone();
+                    let turns = turns.clone();
                     tasks.spawn(async move {
-                        let _permit = permit;
                         let _ = if delegated {
+                            let _permit = permit;
                             bridge::inbound(stream, service).await
                         } else {
-                            connection(stream, service).await
+                            connection(stream, service, Admission::new(permit, turns)).await
                         };
                     });
+                } else if !delegated {
+                    refuse_connection(stream, &service.host).await;
                 }
             }
         }

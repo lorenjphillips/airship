@@ -42,9 +42,13 @@ pub(super) fn external(caller: &VerifiedCaller) -> Result<(), ErrorRecord> {
     }
 }
 
-pub(super) async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result<()> {
+pub(super) async fn connection(
+    mut stream: UnixStream,
+    service: Arc<Service>,
+    mut admission: lifecycle::Admission,
+) -> io::Result<()> {
     let peer = PeerCredentials::from_stream(&stream)?;
-    let admission = async {
+    let verified = async {
         let roots = service.current_roots().await?;
         identity::verify_local_with_helpers(
             peer,
@@ -60,7 +64,7 @@ pub(super) async fn connection(mut stream: UnixStream, service: Arc<Service>) ->
         })
     }
     .await;
-    let mut caller = match admission {
+    let mut caller = match verified {
         Ok(caller) => caller,
         Err(failure) => {
             let envelope = Envelope::failure("hello", &service.host, failure);
@@ -229,6 +233,8 @@ pub(super) async fn connection(mut stream: UnixStream, service: Arc<Service>) ->
             } else if generation != service.generation {
                 let mut failure = error("idempotency_conflict", "database generation changed");
                 failure.details = json!({"reason": "generation"});
+                Err(failure)
+            } else if let Err(failure) = admission.hold(invocation.command) {
                 Err(failure)
             } else {
                 dispatch_secret(
