@@ -178,7 +178,13 @@ fn trim_live(data: &mut Value, excess: usize) -> Result<(), ErrorRecord> {
     for (index, unit) in units.iter().enumerate() {
         for (order, field) in ["last_message", "queue"].into_iter().enumerate() {
             if let Some(value) = unit.get(field) {
-                let saved = encoded_len(value)?.saturating_sub(marker);
+                let revision = value.get("revision").map_or(Ok(0), encoded_len)?;
+                let kept = if revision > 0 {
+                    marker + r#","queue_revision":"#.len() + revision
+                } else {
+                    marker
+                };
+                let saved = encoded_len(value)?.saturating_sub(kept);
                 if saved > 0 {
                     fields.push((order, std::cmp::Reverse(saved), index, field));
                 }
@@ -192,7 +198,10 @@ fn trim_live(data: &mut Value, excess: usize) -> Result<(), ErrorRecord> {
             break;
         }
         if let Some(unit) = units[index].as_object_mut() {
-            unit.remove(field);
+            let removed = unit.remove(field);
+            if let Some(revision) = removed.as_ref().and_then(|value| value.get("revision")) {
+                unit.insert("queue_revision".into(), revision.clone());
+            }
             let omitted = unit.entry("fields_omitted").or_insert_with(|| json!([]));
             if let Some(omitted) = omitted.as_array_mut() {
                 omitted.push(json!(field));

@@ -265,7 +265,7 @@ struct ChatPane: View {
             ErrorBlock(message: failure.sentence("Could not interrupt turn"), hint: failure.error?.hint ?? "Open Terminal to check the current turn.", command: "airship " + Shell.join(CLIArgs.full(["interrupt", term.target], host: term.host)))
         }
         if let failure = chat.queueFailure {
-            ErrorBlock(message: failure.sentence("Could not change the queue"), hint: failure.error?.hint ?? "Reload the queue and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.queueCommand, host: term.host)))
+            ChatQueueFailure(failure: failure, target: term, chat: chat, store: store)
         }
         if let failure = chat.sendFailure, !inlineFailure {
             ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: chat.sendUncertain), command: "airship " + Shell.join(CLIArgs.full(chat.sendUncertain ? chat.inspectionArguments() : chat.failedSendCommand, host: term.host)))

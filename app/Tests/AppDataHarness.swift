@@ -224,7 +224,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         func settle(_ done: () -> Bool) async throws {
             for _ in 0..<400 { if done() { return }; try await Task.sleep(for: .milliseconds(5)) }
         }
-        let unit = try JSONDecoder().decode(Unit.self, from: Data(#"{"name":"worker","unit_id":"u-worker","activity":"idle","fields_omitted":["last_message","queue"]}"#.utf8))
+        var unit = try JSONDecoder().decode(Unit.self, from: Data(#"{"name":"worker","unit_id":"u-worker","activity":"idle","fields_omitted":["last_message","queue"],"queue_revision":3}"#.utf8))
         check(unit.queueOmitted && !Unit(name: "worker").queueOmitted)
         let target = TermTarget(host: "box-a", target: "worker", title: "worker")
         runner.queueReply = .local("timeout", "The CLI timed out")
@@ -239,6 +239,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         store.chat.draft = ""
         check(store.chat.queue(unit).messages?.map(\.id) == ["note"], "Opening a thread reads its omitted queue")
         try reply("delivering", revision: 4)
+        unit.queue_revision = 4
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: 2))
         try await settle { store.chat.queue(unit).revision == 4 }
         check(store.chat.queue(unit).messages?.first?.status == "delivering", "A later frame reads it again")
@@ -256,6 +257,65 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         try reply("pending", revision: 5)
         await message.send(store: store)
         check(runner.calls.filter { $0.first == "send" }.count == 1 && message.text.isEmpty)
+    }
+
+    @MainActor static func testOmittedQueueFollowsItsRevisionAndRetries() async throws {
+        let runner = DataRunner()
+        let store = AirshipStore(env: [:], runner: runner)
+        defer { store.shutdown() }
+        store.chat.omittedQueue.firstRetry = .milliseconds(20)
+        let target = TermTarget(host: "box-a", target: "worker", title: "worker")
+        func queue(_ status: String, _ revision: Int) -> MessageQueue {
+            MessageQueue(unit: "worker", revision: revision, messages: [QueuedMessage(id: "note", text: "Next step", status: status)])
+        }
+        func reply(_ status: String, _ revision: Int) throws {
+            runner.queueReply = .success(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(queue(status, revision))))
+        }
+        func omitted(_ revision: Int) -> Unit {
+            var unit = Unit(name: "worker")
+            unit.unit_id = "u-worker"; unit.activity = "idle"; unit.fields_omitted = ["last_message", "queue"]; unit.queue_revision = revision
+            return unit
+        }
+        func frame(_ unit: Unit, _ ts: Double) { store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: ts)) }
+        func reads() -> Int { runner.calls.filter { $0 == ["queue", "ls", "u-worker"] }.count }
+        func settle(_ done: () -> Bool) async throws {
+            for _ in 0..<400 { if done() { return }; try await Task.sleep(for: .milliseconds(5)) }
+        }
+        var visible = Unit(name: "worker")
+        visible.unit_id = "u-worker"; visible.activity = "idle"; visible.queue = queue("pending", 3)
+        frame(visible, 1)
+        store.openTerminal("box-a", "worker")
+        store.chat.selectDraft(target, store: store)
+        store.chat.draft = "Hello"
+        check(store.chat.canSubmit(target, store: store) && reads() == 0)
+
+        frame(omitted(3), 2)
+        try await Task.sleep(for: .milliseconds(60))
+        check(reads() == 0 && store.chat.canSubmit(target, store: store), "A queue already held at the omitted revision is not read again")
+
+        runner.queueReply = .local("timeout", "The CLI timed out")
+        frame(omitted(4), 3)
+        check(!store.chat.canSubmit(target, store: store), "An older snapshot does not count as a read queue")
+        try await settle { store.chat.queueFailure != nil }
+        check(store.chat.queueFailure?.code == "timeout" && !store.chat.canSubmit(target, store: store))
+        try reply("delivering", 4)
+        store.apply(.beat(id: "box-a", ts: 4))
+        try await settle { store.chat.queue(nil).revision == 4 }
+        check(store.chat.queueFailure == nil && store.chat.queue(nil).messages?.first?.status == "delivering", "A failed read recovers with only beats arriving")
+        check(!store.chat.canSubmit(target, store: store), "A message being delivered blocks the composer")
+
+        let settled = reads()
+        var renamed = omitted(4)
+        renamed.activity = "working"
+        frame(renamed, 5)
+        frame(omitted(4), 6)
+        try await Task.sleep(for: .milliseconds(60))
+        check(reads() == settled, "Frames that leave the queue alone do not read it")
+
+        try reply("delivered", 5)
+        frame(omitted(5), 7)
+        try await settle { store.chat.queue(nil).revision == 5 }
+        check(reads() == settled + 1 && store.chat.canSubmit(target, store: store), "Delivery alone releases the composer")
     }
 
     @MainActor static func testUnreachableHostKeepsLastRowsAndRecovers() {
@@ -527,6 +587,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         testUnreachableHostKeepsLastRowsAndRecovers()
         try testAnsweredStatusErrorIsNotReportingRatherThanOffline()
         try await testOmittedQueueIsReadInsteadOfTreatedAsEmpty()
+        try await testOmittedQueueFollowsItsRevisionAndRetries()
         testOneHostUpdateDoesNotInvalidateOtherHostsOrUnitList()
         await testHistoryAbsentFromFramesIsFetchedOnceAndKept()
         try await testDraftsAreStoredPerConversationDebouncedAndMigrated()

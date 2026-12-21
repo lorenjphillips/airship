@@ -1241,6 +1241,11 @@
             "null"
           ]
         },
+        "queue_revision": {
+          "description": "Revision of an omitted queue; present only when queue is in fields_omitted. Read the queue again when it changes.",
+          "type": "integer",
+          "minimum": 0
+        },
         "fields_omitted": {
           "description": "Fields left out of this live unit to fit the status frame bound; absent when none were. Read an omitted queue with queue ls.",
           "type": "array",

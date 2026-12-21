@@ -473,5 +473,28 @@ fn live_units_lose_every_message_before_any_queue_and_name_what_is_missing()
     assert_eq!(omitted[1], &json!(["last_message"]));
     assert_eq!(omitted[2], &json!(["last_message", "queue"]));
     assert!(host["units"][1]["queue"].is_object() && host["units"][2].get("queue").is_none());
+    assert_eq!(host["units"][2]["queue_revision"], 2);
+    assert!(host["units"][1].get("queue_revision").is_none());
+    Ok(())
+}
+
+#[test]
+fn an_omitted_queue_still_changes_the_frame_when_its_revision_moves()
+-> Result<(), Box<dyn std::error::Error>> {
+    let frame = |revision: u64, status: &str| -> Result<Value, String> {
+        let mut host = empty_host("fixture-host", vec![], false);
+        let mut unit = sized_unit("live", "live", "working", None);
+        unit["queue"] = json!({"revision":revision,"messages":[{"id":"a","text":"q".repeat(300 * 1024),"status":status}]});
+        host["units"] = json!([unit]);
+        bound_status(&mut host).map_err(|failure| failure.message)?;
+        Ok(host)
+    };
+    let delivering = frame(4, "delivering")?;
+    assert!(delivering["units"][0].get("queue").is_none());
+    assert_eq!(delivering, frame(4, "delivering")?);
+    assert_ne!(delivering, frame(5, "delivered")?);
+    let mut again = delivering.clone();
+    bound_status(&mut again).map_err(|failure| failure.message)?;
+    assert_eq!(again, delivering);
     Ok(())
 }

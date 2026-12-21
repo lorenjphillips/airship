@@ -110,33 +110,57 @@ struct InterruptFeedback {
 }
 
 @MainActor final class OmittedQueueReads {
+    var firstRetry = Duration.seconds(2)
+    private let longestRetry = Duration.seconds(60)
+    private var wanted: String?
     private var running = false
-    private var again = false
+    private var pause: Task<Void, Never>?
 
-    func request(_ read: @escaping @MainActor () async -> Void) {
-        again = true
+    func request(_ key: String, _ read: @escaping @MainActor () async -> Bool) {
+        guard wanted != key else { return }
+        wanted = key
+        pause?.cancel()
         guard !running else { return }
         running = true
         Task {
-            while again { again = false; await read() }
+            var attempted: String?
+            var retry = firstRetry
+            while let current = wanted {
+                if attempted != current { attempted = current; retry = firstRetry }
+                let settled = await read()
+                guard wanted == current else { continue }
+                if settled { wanted = nil; break }
+                let delay = retry
+                let waiting = Task { _ = try? await Task.sleep(for: delay) }
+                pause = waiting
+                await waiting.value
+                pause = nil
+                retry = min(retry * 2, longestRetry)
+            }
             running = false
         }
     }
+
+    func stop() { wanted = nil; pause?.cancel() }
 }
 
 extension ChatSession {
     func readOmittedQueue(_ target: TermTarget, store: AirshipStore) {
-        guard store.unitForDisplay(target)?.queueOmitted == true else { return }
-        omittedQueue.request { [weak self, weak store] in
+        guard queueUnread(target, store: store) else { omittedQueue.stop(); return }
+        let revision = store.unitForDisplay(target)?.queue_revision ?? 0
+        omittedQueue.request([target.id, draftKey ?? "", String(revision)].joined(separator: "|")) { [weak self, weak store] in
             guard let self, let store, store.active, let current = store.terminal,
-                  store.unitForDisplay(current)?.queueOmitted == true else { return }
+                  store.frames[current.host]?.reachable != false, store.frames[current.host]?.error == nil,
+                  queueUnread(current, store: store) else { return true }
             await inspectQueue(current, store: store)
+            return store.terminal?.id != current.id || !queueUnread(current, store: store)
         }
     }
 
     func queueUnread(_ target: TermTarget, store: AirshipStore) -> Bool {
-        guard store.unitForDisplay(target)?.queueOmitted == true else { return false }
-        return draftKey.map { queueSnapshots[$0] == nil } ?? true
+        guard let unit = store.unitForDisplay(target), unit.queueOmitted else { return false }
+        guard let draftKey, let snapshot = queueSnapshots[draftKey] else { return true }
+        return (snapshot.revision ?? 0) < (unit.queue_revision ?? 0)
     }
 
     func readQueueBeforeMessage(_ target: TermTarget, unit: Unit, store: AirshipStore) async -> Result<MessageQueue?, OmittedQueueFailure> {
