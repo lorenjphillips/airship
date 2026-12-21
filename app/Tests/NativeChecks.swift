@@ -285,6 +285,18 @@ final class NativeChecks {
             try text("Tests/RenderingHarness.swift").write(to: sources.appendingPathComponent("RenderingHarness.swift"), atomically: true, encoding: .utf8)
             try text("Tests/RenderStateHarness.swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent("RenderStateHarness.swift"), atomically: true, encoding: .utf8)
         } else {
+            let markers = [
+                ("ConnectionStatus.swift", ".hairline(.bottom)", "connection banner"),
+                ("ConnectionStatus.swift", "{ store.recoverConnection(host) }", "Reconnect"),
+                ("DesignSystem/States.swift", ".chord(KeyCap.copyCommand)", "Copy")
+            ]
+            for (file, anchor, label) in markers {
+                let url = sources.appendingPathComponent(file)
+                var source = try String(contentsOf: url, encoding: .utf8)
+                guard let match = source.range(of: anchor) else { throw CheckFailure(description: "Missing shell probe: " + label) }
+                source.insert(contentsOf: ".background(ShellLayoutHarness.Probe(label: \"\(label)\"))", at: match.upperBound)
+                try source.write(to: url, atomically: true, encoding: .utf8)
+            }
             for name in ["ViewerIntegrationHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness", "AppDataHarness", "RenderStateHarness", "ShellLayoutHarness"] {
                 try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
             }
