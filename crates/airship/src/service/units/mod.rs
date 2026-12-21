@@ -475,6 +475,32 @@ pub(super) async fn served_unit(
     }))
 }
 
+pub(crate) async fn caller_name(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+) -> Result<Option<String>, ErrorRecord> {
+    let Principal::Unit { unit_id, .. } = caller.principal() else {
+        return Ok(None);
+    };
+    if matches!(
+        caller.verification_evidence(),
+        identity::VerificationEvidence::Delegated(_)
+    ) {
+        return Ok(invocation
+            .options
+            .get("caller_name")
+            .and_then(Value::as_str)
+            .map(String::from));
+    }
+    Ok(snapshot(service)
+        .await?
+        .units
+        .iter()
+        .find(|unit| &unit.id == unit_id)
+        .map(|unit| unit.name.clone()))
+}
+
 pub(super) async fn receipt(service: &Service, id: String) -> Result<Receipt, ErrorRecord> {
     let status = service.status().await?;
     Ok(Receipt {

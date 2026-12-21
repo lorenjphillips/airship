@@ -1,10 +1,12 @@
 mod checkpoint;
 mod pr_body;
+mod summary;
 use super::*;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use summary::{headline, runtime_error};
 
 fn read(path: &Path) -> Value {
     fs::read(path)
@@ -194,12 +196,8 @@ impl<H: Host> Runner<'_, H> {
                 return self.checkpoint_pr(pr.clone());
             }
         }
-        if truth(&self.spec["parent"]) {
-            let label = format!(
-                "{}{}",
-                text(&self.spec["settings"], "labels.owner_prefix", "airship:"),
-                string(&self.spec["parent"])
-            );
+        let owner = self.owner_label();
+        if let Some(label) = owner.clone() {
             if self.state.get("label_intent").is_none() {
                 self.state["label_intent"] =
                     json!({"remote":self.spec["repo"]["remote"],"label":label});
@@ -236,7 +234,7 @@ impl<H: Host> Runner<'_, H> {
         let mut body = pr_body::render(message, reference, notes, &self.footer(), &marker);
         let title = format!(
             "{title}{}",
-            if digits(reference) {
+            if digits(reference) && !title.contains(&format!("(#{reference})")) {
                 format!(" (#{reference})")
             } else {
                 String::new()
@@ -244,15 +242,10 @@ impl<H: Host> Runner<'_, H> {
         );
         let warnings = rows(&self.state["steps"]["owner-label"]["warnings"]);
         pr_body::append_warnings(&mut body, warnings);
-        let labels = if warnings.is_empty() && truth(&self.spec["parent"]) {
-            vec![format!(
-                "{}{}",
-                text(&self.spec["settings"], "labels.owner_prefix", "airship:"),
-                string(&self.spec["parent"])
-            )]
-        } else {
-            vec![]
-        };
+        let labels = owner
+            .filter(|_| warnings.is_empty())
+            .into_iter()
+            .collect::<Vec<_>>();
         let mut request = json!({"title":title,"body":body,"head":branch,"base":base,"draft":truth(&self.spec["flags"]["draft"]) || draft,"labels":labels});
         let record = match self.forge("pr-create", request.clone()) {
             Err(error)
@@ -278,6 +271,34 @@ impl<H: Host> Runner<'_, H> {
             return Err("PR creation returned no accepted number; inspect recorded attempt".into());
         }
         self.checkpoint_pr(record)
+    }
+    fn owner_label(&self) -> Option<String> {
+        let name = text(&self.spec, "parent_name", "");
+        (!name.is_empty()).then(|| {
+            let prefix = text(&self.spec["settings"], "labels.owner_prefix", "airship:");
+            format!("{prefix}{name}")
+        })
+    }
+    fn subject(&mut self, fallback: &str) -> Result<String> {
+        let range = format!("{}..HEAD", text(&self.spec, "base", "HEAD~1"));
+        let args = [
+            "log",
+            "--reverse",
+            "--no-merges",
+            "--format=%s",
+            &range,
+            "--not",
+            "--remotes=origin",
+        ];
+        let mut subject = self.git(&args, true)?;
+        if subject.is_empty() {
+            subject = self.git(&["log", "-1", "--format=%s"], true)?;
+        }
+        Ok(headline(if subject.is_empty() {
+            fallback
+        } else {
+            &subject
+        }))
     }
     fn checkpoint_pr(&mut self, mut record: Value) -> Result<Value> {
         let warnings = rows(&self.state["steps"]["owner-label"]["warnings"]);
@@ -346,6 +367,9 @@ impl<H: Host> Runner<'_, H> {
             return Err(text(&env["error"], "message", "agent failed").into());
         }
         let recorded = read(&self.dir.join("exec.json"));
+        let exit = [&recorded["agent"], &env["data"]]
+            .into_iter()
+            .find_map(|result| result["exit"].as_i64());
         let text = fs::read_to_string(last).unwrap_or_else(|_| {
             recorded["agent"]["last_message"]
                 .as_str()
@@ -354,6 +378,9 @@ impl<H: Host> Runner<'_, H> {
                 .unwrap_or("")
                 .into()
         });
+        if let Some(exit) = exit.filter(|exit| *exit != 0) {
+            return Err(runtime_error(exit, &text));
+        }
         let denied = recorded["agent"]
             .get("denied")
             .or_else(|| env["data"].get("denied"))
@@ -432,7 +459,8 @@ impl<H: Host> Runner<'_, H> {
             if !r.git(&["status", "--porcelain"], true)?.is_empty() {
                 r.git(&["add", "-A"], true)?;
                 let title = format!(
-                    "{title}{}",
+                    "{}{}",
+                    headline(&title),
                     if digits(&reference) && role == "build" {
                         format!(" (#{reference})")
                     } else {
@@ -460,6 +488,11 @@ impl<H: Host> Runner<'_, H> {
         if branch.is_empty() || branch.strip_prefix("refs/heads/").unwrap_or(&branch) == default {
             return Err("refusing to push the default branch or detached HEAD".into());
         }
+        let title = if role == "build" {
+            string(&self.step("title", |r| Ok(json!(r.subject(&title)?)))?)
+        } else {
+            title
+        };
         self.push(&branch, role == "resolve")?;
         let record = if role == "build" {
             self.create_pr(
@@ -662,8 +695,9 @@ impl<H: Host> Runner<'_, H> {
             Value::Null
         };
         let summary = if failed { "gate failed" } else { "gate passed" };
+        let reference = text(&self.spec, "ref", "").to_owned();
         Ok(
-            json!({"status":if failed {"failed"} else {"done"},"summary":summary,"chips":[{"text":summary,"tone":if failed {"bad"} else {"ok"}}],"data":{"command":command,"tail":result["tail"],"first_bad_pr":first_bad}}),
+            json!({"status":if failed {"failed"} else {"done"},"summary":summary,"chips":[{"text":summary,"tone":if failed {"bad"} else {"ok"}}],"data":{"command":command,"tail":result["tail"],"first_bad_pr":first_bad,"ref":reference,"base":base,"head":setup["head"]}}),
         )
     }
 }

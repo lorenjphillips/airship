@@ -531,6 +531,7 @@ pub(super) async fn route(
             return Err(error("host_not_found", "host is absent from the inventory"));
         }
         routes::map_remote_cwd(&mut invocation)?;
+        routes::attribute_lane(service, caller, &mut invocation).await?;
         let body = transport::provider_input::encode(&invocation, secret_input).map_err(failure)?;
         if host == "all" && body.is_some() {
             return Err(error(

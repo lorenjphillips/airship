@@ -29,6 +29,120 @@ pub fn main_gate_runner(argv: &[String], spec: &Value, role: &Value) -> bool {
             .is_some_and(|base| !base.is_empty() && worktree["head"] == base)
 }
 
+pub fn checkout_relative(reference: &str) -> bool {
+    ["HEAD", "@"].iter().any(|name| {
+        reference
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['~', '^', '@', '{']))
+    })
+}
+
+fn local_commit(host: &mut impl Host, spec: &Value, reference: &str) -> Result<Option<String>> {
+    let revision = format!("{reference}^{{commit}}");
+    let args = [
+        "git",
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &revision,
+    ];
+    let output = execute(host, spec, &args, false)?;
+    let commit = output.stdout.trim();
+    Ok((output.code == 0 && !commit.is_empty()).then(|| commit.to_owned()))
+}
+
+fn fetch_origin(host: &mut impl Host, spec: &Value, target: &str) -> Result<()> {
+    let args = [
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--",
+        "origin",
+        target,
+    ];
+    git(host, spec, &args, true).map(|_| ())
+}
+
+fn origin_commit(host: &mut impl Host, spec: &Value, name: &str) -> Result<Option<String>> {
+    let listing = git(host, spec, &["ls-remote", "--refs", "origin", name], true)?;
+    let Some(commit) = listing.lines().find_map(|line| {
+        let (commit, found) = line.split_once(char::is_whitespace)?;
+        (found.trim() == name).then(|| commit.to_owned())
+    }) else {
+        return Ok(None);
+    };
+    if local_commit(host, spec, &commit)?.is_none() {
+        fetch_origin(host, spec, name)?;
+    }
+    local_commit(host, spec, &commit)?
+        .map(Some)
+        .ok_or_else(|| format!("{name} moved while it was fetched; retry the gate"))
+}
+
+pub(super) fn commit(host: &mut impl Host, spec: &Value, reference: &str) -> Result<String> {
+    if reference.is_empty()
+        || reference.len() > 256
+        || reference.starts_with('-')
+        || reference.contains("..")
+        || reference
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '*' | '?' | '['))
+    {
+        return Err("gate needs one branch, commit or PR number".into());
+    }
+    let unresolved = || format!("Cannot resolve {reference} to a commit; nothing was gated");
+    if let Some(number) = Some(reference.strip_prefix('#').unwrap_or(reference))
+        .filter(|number| digits(number) && number.len() <= 10)
+    {
+        return origin_commit(host, spec, &format!("refs/pull/{number}/head"))?
+            .ok_or_else(unresolved);
+    }
+    let mut local = local_commit(host, spec, reference)?;
+    if checkout_relative(reference) {
+        return local.ok_or_else(unresolved);
+    }
+    if matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if local.is_none() {
+            fetch_origin(host, spec, reference).map_err(|_| unresolved())?;
+            local = local_commit(host, spec, reference)?;
+        }
+        return local.ok_or_else(unresolved);
+    }
+    if let Some(commit) = &local
+        && reference.len() >= 7
+        && commit.starts_with(&reference.to_ascii_lowercase())
+    {
+        return Ok(commit.clone());
+    }
+    let branch = reference
+        .strip_prefix("refs/heads/")
+        .or_else(|| reference.strip_prefix("origin/"))
+        .unwrap_or(reference);
+    if reference.starts_with("refs/") && !reference.starts_with("refs/heads/") {
+        return local.ok_or_else(unresolved);
+    }
+    let remote = origin_commit(host, spec, &format!("refs/heads/{branch}"))?;
+    if reference.starts_with("origin/") {
+        return remote.or(local).ok_or_else(unresolved);
+    }
+    match (local, remote) {
+        (Some(local), Some(remote)) if local != remote => {
+            for (older, newer) in [(&local, &remote), (&remote, &local)] {
+                let args = ["git", "merge-base", "--is-ancestor", older, newer];
+                if execute(host, spec, &args, false)?.code == 0 {
+                    return Ok(newer.clone());
+                }
+            }
+            Err(format!(
+                "{reference} is {local} here and {remote} on origin; pass the commit to gate"
+            ))
+        }
+        (local, remote) => remote.or(local).ok_or_else(unresolved),
+    }
+}
+
 pub(super) fn uncovered(
     host: &mut impl Host,
     spec: &Value,

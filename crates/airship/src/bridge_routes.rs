@@ -14,6 +14,32 @@ pub(super) fn map_remote_cwd(invocation: &mut Invocation) -> Result<(), ErrorRec
     Ok(())
 }
 
+pub(super) async fn attribute_lane(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &mut Invocation,
+) -> Result<(), ErrorRecord> {
+    if invocation.command != CommandId::Lane {
+        return Ok(());
+    }
+    if invocation
+        .arguments
+        .get("ref")
+        .and_then(Value::as_str)
+        .is_some_and(airship_framework_default::native::checkout_relative)
+    {
+        return Err(error(
+            "invalid_value",
+            "HEAD names a commit in this checkout; pass a pushed branch, commit or PR number for another host",
+        ));
+    }
+    invocation.options.remove("caller_name");
+    if let Some(name) = units::caller_name(service, caller, invocation).await? {
+        invocation.options.insert("caller_name".into(), json!(name));
+    }
+    Ok(())
+}
+
 pub(super) async fn resolve(
     service: &Arc<Service>,
     caller: &mut VerifiedCaller,

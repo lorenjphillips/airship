@@ -290,10 +290,10 @@
     },
     "gate": {
       "kind": "lane",
-      "summary": "Run the repository gate on main or a PR merge prefix",
+      "summary": "Run the repository gate on main, a ref or a PR merge prefix",
       "ref": {
         "type": "none",
-        "help": ""
+        "help": "optional branch, commit or PR number; the default branch when omitted"
       },
       "name": "gate-{{n}}",
       "tier": null,

@@ -2,7 +2,7 @@ mod completions;
 pub use completions::{COMPLETION_BATCH, completion_check, completion_result};
 mod forge;
 mod gates;
-pub use gates::{gate_check, gate_since, main_gate_runner};
+pub use gates::{checkout_relative, gate_check, gate_since, main_gate_runner};
 mod hooks;
 mod runners;
 mod time;
