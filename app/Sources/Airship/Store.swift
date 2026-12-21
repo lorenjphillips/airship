@@ -542,7 +542,7 @@ enum ConnectionPhase: String {
             if visible.reachable != false, visible.error == nil, visible.units != nil { releaseClosedTerminals(host: id, status: visible) }
             if let target = terminal, target.host == id, let queue = visible.units?.first(where: { $0.displayName == target.target && $0.unit_id == unitForDisplay(target)?.unit_id })?.queue {
                 chat.observeQueue(queue, target: target)
-            }
+            } else if let target = terminal, target.host == id { chat.readOmittedQueue(target, store: self) }
             feedState(true)
             if feedsEnabled, !launchCatalog.requested, visible.reachable != false { refreshLaunchCatalog() }
             if visible.reachable != false { connectionRecovered(id) }

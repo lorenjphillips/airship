@@ -485,6 +485,16 @@
       }
     },
     "status": {
+      "/$defs/unit/properties/fields_omitted": {
+        "description": "Fields left out of this live unit to fit the status frame bound; absent when none were. Read an omitted queue with queue ls.",
+        "type": "array",
+        "items": {
+          "enum": [
+            "last_message",
+            "queue"
+          ]
+        }
+      },
       "/$defs/caps/properties/auto": {"type":"boolean"},
       "/$defs/status_host/properties/framework/properties/updated_at": {
         "type": "integer",
@@ -597,6 +607,16 @@
       }
     },
     "unit": {
+      "/$defs/unit/properties/fields_omitted": {
+        "description": "Fields left out of this live unit to fit the status frame bound; absent when none were. Read an omitted queue with queue ls.",
+        "type": "array",
+        "items": {
+          "enum": [
+            "last_message",
+            "queue"
+          ]
+        }
+      },
       "/$defs/caps/properties/auto": {"type":"boolean"},
       "/$defs/unit/properties/wait_reason": {
         "type": [

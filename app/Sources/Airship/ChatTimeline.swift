@@ -109,6 +109,48 @@ struct InterruptFeedback {
     }
 }
 
+@MainActor final class OmittedQueueReads {
+    private var running = false
+    private var again = false
+
+    func request(_ read: @escaping @MainActor () async -> Void) {
+        again = true
+        guard !running else { return }
+        running = true
+        Task {
+            while again { again = false; await read() }
+            running = false
+        }
+    }
+}
+
+extension ChatSession {
+    func readOmittedQueue(_ target: TermTarget, store: AirshipStore) {
+        guard store.unitForDisplay(target)?.queueOmitted == true else { return }
+        omittedQueue.request { [weak self, weak store] in
+            guard let self, let store, store.active, let current = store.terminal,
+                  store.unitForDisplay(current)?.queueOmitted == true else { return }
+            await inspectQueue(current, store: store)
+        }
+    }
+
+    func queueUnread(_ target: TermTarget, store: AirshipStore) -> Bool {
+        guard store.unitForDisplay(target)?.queueOmitted == true else { return false }
+        return draftKey.map { queueSnapshots[$0] == nil } ?? true
+    }
+
+    func readQueueBeforeMessage(_ target: TermTarget, unit: Unit, store: AirshipStore) async -> Result<MessageQueue?, OmittedQueueFailure> {
+        guard (store.unit(target.host, target.target) ?? unit).queueOmitted else { return .success(nil) }
+        let result = await store.cli.run(["queue", "ls", unit.commandTarget], host: target.host)
+        guard result.succeeded, let queue = result.data(as: MessageQueue.self), queue.belongs(to: target.target) else {
+            return .failure(OmittedQueueFailure(envelope: result.queueReadFailure))
+        }
+        return .success(queue)
+    }
+}
+
+struct OmittedQueueFailure: Error { let envelope: Envelope }
+
 extension Envelope {
     var queueReadFailure: Envelope {
         succeeded ? .local("invalid_queue", "Could not verify the queue for this thread.", hint: "Refresh the queue and try again.") : self
