@@ -5,7 +5,7 @@ use airship_engine::{
         tiers::valid_name,
         write::{Action, Edit},
     },
-    framework::commands,
+    framework::{Framework, commands},
     runtimes::{Runtime, accounts::Registry, providers, signin},
     units::Launcher,
 };
@@ -57,6 +57,89 @@ fn section(edit: &Edit) -> Option<&str> {
     }
 }
 
+fn host_tiers(config: &Value, order: &[String], host: &str) -> usize {
+    let extra = config["hosts"][host]["tiers"]
+        .as_object()
+        .into_iter()
+        .flat_map(|tiers| tiers.keys())
+        .filter(|name| !order.contains(name))
+        .count();
+    order.len() + extra
+}
+
+#[derive(PartialEq)]
+struct Conflict {
+    host: Option<String>,
+    role: String,
+    tier: String,
+    runtime: String,
+    options: Value,
+}
+
+impl Conflict {
+    fn refusal(self) -> ErrorRecord {
+        let Self {
+            host,
+            role,
+            tier,
+            runtime,
+            ..
+        } = self;
+        let prefix = host.map_or_else(String::new, |host| format!("hosts.{host}."));
+        let mut failure = if runtime == "none" {
+            error(
+                "invalid_value",
+                format!("role {role} has no runtime and cannot use options from tier {tier}"),
+            )
+        } else {
+            error(
+                "invalid_value",
+                format!("role {role} only runs on {runtime}, which tier {tier} does not offer"),
+            )
+        };
+        failure.details = json!({"key":format!("{prefix}tiers.{tier}.options"),"role":role});
+        failure.hint = Some(if runtime == "none" {
+            format!("Put the options in a tier that {role} does not use")
+        } else {
+            format!(
+                "Add a {runtime} option to {tier} or choose another tier with airship tiers role {role} TIER"
+            )
+        });
+        failure
+    }
+}
+
+fn conflicts(framework: &Framework, config: &Value) -> Vec<Conflict> {
+    let mut found = Vec::new();
+    for (role, tier) in commands::role_tiers(framework, config) {
+        let Some(runtime) = framework
+            .roles
+            .get(&role)
+            .and_then(|role| role.runtime.as_ref())
+        else {
+            continue;
+        };
+        let hosts = config["hosts"].as_object().into_iter().flatten();
+        for (host, options) in std::iter::once((None, &config["tiers"][&tier]["options"])).chain(
+            hosts.map(|(host, entry)| (Some(host.clone()), &entry["tiers"][&tier]["options"])),
+        ) {
+            let Some(items) = options.as_array().filter(|items| !items.is_empty()) else {
+                continue;
+            };
+            if runtime == "none" || !items.iter().any(|item| item["runtime"] == **runtime) {
+                found.push(Conflict {
+                    host,
+                    role: role.clone(),
+                    tier: tier.clone(),
+                    runtime: runtime.clone(),
+                    options: options.clone(),
+                });
+            }
+        }
+    }
+    found
+}
+
 pub(super) fn validate(mut document: Document, action: &Action) -> Result<(), ErrorRecord> {
     let edits = match action {
         Action::Edit(edit) => std::slice::from_ref(edit),
@@ -69,8 +152,26 @@ pub(super) fn validate(mut document: Document, action: &Action) -> Result<(), Er
     {
         return Ok(());
     }
+    let home = document
+        .path
+        .parent()
+        .ok_or_else(|| error("internal", "missing config directory"))?
+        .to_owned();
+    let before = document.raw.clone();
     for edit in edits {
         document.raw = document.changed(&edit.key, edit.value.clone(), edit.host.as_deref())?;
+    }
+    let config = document.raw;
+    let framework = crate::framework_builtin::loader(&home, &config, false).active(
+        config["framework"].as_str().unwrap_or("default"),
+        &config["framework_overrides"],
+    );
+    let known = conflicts(&framework, &before);
+    if let Some(conflict) = conflicts(&framework, &config)
+        .into_iter()
+        .find(|conflict| !known.contains(conflict))
+    {
+        return Err(conflict.refusal());
     }
     if let [edit] = edits
         && edit.key.starts_with("role_tiers.")
@@ -78,7 +179,6 @@ pub(super) fn validate(mut document: Document, action: &Action) -> Result<(), Er
     {
         return Ok(());
     }
-    let config = document.raw;
     if matches!(action, Action::Batch(_)) {
         for edit in edits {
             let Some((name, _)) = edit
@@ -101,40 +201,26 @@ pub(super) fn validate(mut document: Document, action: &Action) -> Result<(), Er
             }
         }
     }
-    let home = document
-        .path
-        .parent()
-        .ok_or_else(|| error("internal", "missing config directory"))?;
-    let framework = crate::framework_builtin::loader(home, &config, false).active(
-        config["framework"].as_str().unwrap_or("default"),
-        &config["framework_overrides"],
-    );
     let order = commands::tier_order(&framework, &config);
-    if edits
-        .iter()
-        .any(|edit| section(edit) == Some("tiers") && edit.value.is_some())
+    let prior = commands::tier_order(&framework, &before);
+    if order.len() > MAX_TIERS.max(prior.len()) {
+        return Err(error(
+            "invalid_value",
+            format!("at most {MAX_TIERS} tiers including framework defaults"),
+        ));
+    }
+    for host in config["hosts"]
+        .as_object()
+        .into_iter()
+        .flat_map(|h| h.keys())
     {
-        if order.len() > MAX_TIERS {
+        if host_tiers(&config, &order, host) > MAX_TIERS.max(host_tiers(&before, &prior, host)) {
             return Err(error(
                 "invalid_value",
-                format!("at most {MAX_TIERS} tiers including framework defaults"),
+                format!(
+                    "hosts.{host}.tiers exceeds {MAX_TIERS} tiers including framework and global defaults"
+                ),
             ));
-        }
-        for (host, entry) in config["hosts"].as_object().into_iter().flatten() {
-            let extra = entry["tiers"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter(|(name, _)| !order.contains(name))
-                .count();
-            if order.len() + extra > MAX_TIERS {
-                return Err(error(
-                    "invalid_value",
-                    format!(
-                        "hosts.{host}.tiers exceeds {MAX_TIERS} tiers including framework and global defaults"
-                    ),
-                ));
-            }
         }
     }
     for (role, name) in config["role_tiers"].as_object().into_iter().flatten() {

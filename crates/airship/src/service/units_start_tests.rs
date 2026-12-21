@@ -5,14 +5,12 @@ use airship_engine::transport::{
 use airship_protocol::ipc::TargetScope;
 use std::os::unix::fs::DirBuilderExt;
 
-pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(in crate::service) type TestResult<T = ()> =
+    Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-#[path = "settings_tests.rs"]
-mod settings_tests;
-
-pub(super) struct Fixture(pub(super) PathBuf);
+pub(in crate::service) struct Fixture(pub(in crate::service) PathBuf);
 impl Fixture {
-    pub(super) fn new() -> TestResult<Self> {
+    pub(in crate::service) fn new() -> TestResult<Self> {
         let root = std::env::temp_dir().join(format!("cross-host-{}", units::new_launch_id()?));
         std::fs::DirBuilder::new().mode(0o700).create(&root)?;
         Ok(Self(root))
@@ -23,7 +21,7 @@ impl Drop for Fixture {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-pub(super) fn failure(error: ErrorRecord) -> io::Error {
+pub(in crate::service) fn failure(error: ErrorRecord) -> io::Error {
     io::Error::other(format!("{}: {}", error.code, error.message))
 }
 pub(super) fn local(uid: u32, host: &str, unit: &str, launch: &str) -> TestResult<VerifiedCaller> {
@@ -48,7 +46,7 @@ pub(super) fn local(uid: u32, host: &str, unit: &str, launch: &str) -> TestResul
         ),
     )?)
 }
-async fn delegated(
+pub(in crate::service) async fn delegated(
     root: &Path,
     metadata: bool,
     restrictions: identity::Restrictions,
@@ -135,13 +133,13 @@ async fn delegated(
     response?;
     Ok((verified?, origin, destination))
 }
-pub(super) fn request_key() -> TestResult<airship_protocol::ipc::RequestKey> {
+pub(in crate::service) fn request_key() -> TestResult<airship_protocol::ipc::RequestKey> {
     Ok(airship_protocol::ipc::RequestKey {
         random: units::new_launch_id()?,
         issued_at: now(),
     })
 }
-pub(super) fn invocation(root: &Path) -> Invocation {
+pub(in crate::service) fn invocation(root: &Path) -> Invocation {
     Invocation {
         command: CommandId::Start,
         arguments: serde_json::Map::from_iter([
@@ -153,19 +151,22 @@ pub(super) fn invocation(root: &Path) -> Invocation {
         options: Default::default(),
     }
 }
-pub(super) async fn service(root: &Path) -> TestResult<Service> {
+pub(in crate::service) async fn service(root: &Path) -> TestResult<Service> {
+    service_for(root, "destination").await
+}
+pub(in crate::service) async fn service_for(root: &Path, host: &str) -> TestResult<Service> {
     let uid = std::fs::metadata(root)?.uid();
     let paths = Paths::resolve(&root.join("service"), uid)?;
     let writer = Arc::new(Writer::open(
         paths.clone(),
-        "destination".into(),
+        host.into(),
         Arc::new(SystemClock),
         DecisionLimits::default(),
     )?);
     std::fs::write(
         paths.home().join("config.json"),
         serde_json::to_vec(&json!({
-            "framework":"none","hosts":{"destination":{"slots":20,"min_free_pct":0,"min_disk_gb":0,"permissions":{"mode":"ask"}}}
+            "framework":"none","hosts":{host:{"slots":20,"min_free_pct":0,"min_disk_gb":0,"permissions":{"mode":"ask"}}}
         }))?,
     )?;
     let roots = Arc::new(RwLock::new(Vec::new()));
@@ -204,7 +205,7 @@ pub(super) async fn service(root: &Path) -> TestResult<Service> {
     Ok(Service {
         writer,
         home: paths.home().into(),
-        host: "destination".into(),
+        host: host.into(),
         uid,
         roots,
         units: Some(context),
@@ -221,7 +222,7 @@ pub(super) async fn service(root: &Path) -> TestResult<Service> {
         uninstall: Default::default(),
     })
 }
-pub(super) fn run(future: impl std::future::Future<Output = TestResult>) -> TestResult {
+pub(in crate::service) fn run(future: impl std::future::Future<Output = TestResult>) -> TestResult {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

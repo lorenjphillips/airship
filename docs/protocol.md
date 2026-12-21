@@ -402,9 +402,12 @@ containing a JSON object. A missing definition, a non-string argument or invalid
 leaves the stored tier unchanged. The fields `use`, `effort` and `options` are optional.
 Include existing per-runtime records from `models use --tier NAME` to keep them.
 Both replacement and removal discard omitted records.
-Writes allow 32 effective tiers per host and 16 ordered options per tier. If a framework
-change exceeds the tier limit, `tiers ls` still lists all tiers and includes a
-`tier_limit_exceeded` entry in `data.warnings`. Each option requires
+Each host allows 32 effective tiers and 16 ordered options per tier. A write is refused only
+when it raises the tier count past the limit, so existing tiers stay editable after a framework
+change exceeds it. `tiers ls` then still lists all tiers and includes a `tier_limit_exceeded`
+entry (`code`, `message`, `hint`) in `data.warnings`. A write is also refused when it leaves a role
+that is limited to one runtime, or that has no runtime, with a default tier whose options it
+cannot use. This includes defaults inherited from the framework. Each option requires
 `runtime` and `model` strings and accepts optional `provider` (ID only) and `effort`.
 `tiers role ROLE [TIER]` sets or clears `role_tiers.ROLE`. Reset or reassign references
 before removing a custom tier. `tiers rm NAME` deletes the record, restoring any framework
@@ -603,7 +606,10 @@ pushes `host.json` and answers `Applied: <command>`, or names the hosts whose pu
 pending, and returns `{pushed,pending}`; retrying with the same request key returns the same
 result. Any other answer changes nothing, and a change that fails validation leaves the
 decision open. Permission modes and provider settings cannot be proposed.
-Configuration pushes requested through a delegated call are sent by the controller service itself.
+The approval pushes with the controller service's own identity, including when the operator's
+answer was delegated. It waits up to five seconds, and a host that did not confirm in that time
+stays pending. Any other delegated configuration change saves on the controller without pushing: it
+returns `partial` with those hosts in `stale`, and the controller's retry delivers them.
 
 
 ### Usage (`usage`, optional `status.hosts[].usage`)

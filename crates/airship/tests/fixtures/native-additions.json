@@ -442,9 +442,9 @@
       "/$defs/tier_option": {"type":"object","required":["runtime","model"],"additionalProperties":false,"properties":{"runtime":{"type":"string","minLength":1,"maxLength":64},"model":{"type":"string","minLength":1,"maxLength":1024},"provider":{"type":["string","null"],"pattern":"^[a-z0-9-]{1,32}$"},"effort":{"type":["string","null"],"minLength":1,"maxLength":128}}},
       "/$defs/tier/properties/options": {"type":"array","maxItems":16,"items":{"$ref":"#/$defs/tier_option"}},
       "/properties/role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
-      "/properties/warnings": {"type":"array","items":{"type":"object"}},
+      "/properties/warnings": {"type":"array","items":{"type":"object","required":["code","message"],"properties":{"code":{"type":"string"},"message":{"type":"string"},"hint":{"type":["string","null"]}}}},
       "/$defs/data_tiers_ls/properties/role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
-      "/$defs/data_tiers_ls/properties/warnings": {"type":"array","items":{"type":"object"}}
+      "/$defs/data_tiers_ls/properties/warnings": {"type":"array","items":{"type":"object","required":["code","message"],"properties":{"code":{"type":"string"},"message":{"type":"string"},"hint":{"type":["string","null"]}}}}
     },
     "config": {
       "/$defs/tier_option": {"type":"object","required":["runtime","model"],"additionalProperties":false,"properties":{"runtime":{"type":"string","minLength":1,"maxLength":64},"model":{"type":"string","minLength":1,"maxLength":1024},"provider":{"type":["string","null"],"pattern":"^[a-z0-9-]{1,32}$"},"effort":{"type":["string","null"],"minLength":1,"maxLength":128}}},

@@ -106,7 +106,7 @@ fn search_path(_home: &Path) -> std::ffi::OsString {
 }
 
 #[cfg(test)]
-static SEARCH_PATHS: std::sync::Mutex<BTreeMap<PathBuf, PathBuf>> =
+pub(super) static SEARCH_PATHS: std::sync::Mutex<BTreeMap<PathBuf, PathBuf>> =
     std::sync::Mutex::new(BTreeMap::new());
 
 #[cfg(test)]

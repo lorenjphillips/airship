@@ -17,7 +17,7 @@
       }
     },
     "role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
-    "warnings": {"type":"array","items":{"type":"object"}},
+    "warnings": {"type":"array","items":{"type":"object","required":["code","message"],"properties":{"code":{"type":"string"},"message":{"type":"string"},"hint":{"type":["string","null"]}}}},
     "tiers": {
       "type": "array",
       "items": {
@@ -88,7 +88,7 @@
           }
         },
         "role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
-        "warnings": {"type":"array","items":{"type":"object"}},
+        "warnings": {"type":"array","items":{"type":"object","required":["code","message"],"properties":{"code":{"type":"string"},"message":{"type":"string"},"hint":{"type":["string","null"]}}}},
         "tiers": {
           "type": "array",
           "items": {
