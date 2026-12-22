@@ -12,7 +12,7 @@ fn working(label: &str, runtime: &str) -> TestResult<Fixture> {
     Ok(fixture)
 }
 
-fn signal(fixture: &Fixture, event: &str) -> TestResult {
+pub(super) fn signal(fixture: &Fixture, event: &str) -> TestResult {
     let path = fixture.root.join("home/units/probe");
     Ok(std::fs::write(path.join(format!("turn-{event}")), "")?)
 }
@@ -28,7 +28,7 @@ fn waits(fixture: &Fixture, code: &str) -> TestResult {
     Ok(())
 }
 
-fn held(fixture: &Fixture, text: &str) -> TestResult {
+pub(super) fn held(fixture: &Fixture, text: &str) -> TestResult {
     until(fixture, |row| {
         reached(row, text, "delivering") && stub(fixture)["held"] == serde_json::json!([text])
     })?;

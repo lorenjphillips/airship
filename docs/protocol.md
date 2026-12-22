@@ -938,11 +938,9 @@ Receipt reads are bounded and resume from their saved position.
 
 Messages from the operator and other units are delivered during a turn when the runtime can prove receipt:
 
-| Runtime | During a turn | Submit | Receipt |
-|---|---|---|---|
-| Claude | yes | Return | a `queued_command` transcript attachment; `queue-operation` `enqueue` only means held |
-| Codex | yes | Return, which steers the turn; Tab would hold it unrecorded | the native user message |
-| Antigravity | no, waits for idle | | |
+- Claude: Return submits. A `queued_command` transcript attachment is the receipt; `enqueue` only means held.
+- Codex: Return steers the turn; Tab would hold it unrecorded. The native user message is the receipt.
+- Antigravity: cannot prove receipt, so messages wait for idle.
 
 The live screen must show a running turn and an empty input box, with no dialog or compaction. Messages go
 one at a time, in order. One the runtime holds stays `delivering` until its receipt, also across a service

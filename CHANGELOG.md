@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-- Deliver queued messages while Claude or Codex is working, instead of waiting for the turn to end. Each is
-  sent once and in order. `queue ls`, `show` and `status` always say why a message waits, and report a fault
-  when an idle session has not taken one for a minute.
+- Deliver queued messages while Claude or Codex is working, once each and in order. `queue ls`, `show` and
+  `status` say why a message waits, and report a fault when an idle session has not taken one for a minute.
 - Approving a setting change no longer reports updated hosts as pending when a later host's push fails to record.
   Fractional context limits save cleanly: `0.57` is stored as 57%.
 - `airship tick` no longer overflows the service's stack in debug builds.

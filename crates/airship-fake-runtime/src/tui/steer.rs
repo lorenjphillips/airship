@@ -38,16 +38,12 @@ impl Tui {
         self.render_busy = true;
         self.draw(output)?;
         let deadline = Instant::now() + Duration::from_secs(120);
-        loop {
-            if Instant::now() >= deadline {
-                return Err(io::Error::other("work release deadline"));
-            }
+        while Instant::now() < deadline {
             if self.taken(marker, "step") {
                 self.read_held(&mut held)?;
             }
             if self.taken(marker, "dialog") {
                 self.dialog = Some("permission".into());
-                self.selected = 1;
                 self.state["status"] = json!("waiting");
                 self.save()?;
                 self.hook("Notification", json!({"notification_type":"permission_prompt","message":"Waiting for permission"}))?;
@@ -77,7 +73,6 @@ impl Tui {
                     self.dialog = None;
                     self.state["status"] = json!("busy");
                     self.save()?;
-                    self.hook("PostToolUse", json!({"tool_name":"synthetic"}))?;
                 }
             } else if !pasted && matches!(byte, b'\r' | b'\n') {
                 let text = String::from_utf8_lossy(&std::mem::take(&mut draft)).into_owned();

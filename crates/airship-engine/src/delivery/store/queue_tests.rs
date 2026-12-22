@@ -546,10 +546,8 @@ fn ticks_wait_for_idle_and_only_the_newest_of_each_check_is_kept() -> Result<()>
     let message = enqueue(&mut db, "from a person")?;
     let saved = queue(&db, "unit")?;
     assert_eq!(saved.next_during_turn(0).map(|row| &row.id), Some(&message));
-    assert_eq!(
-        saved.next_message(0).map(|row| row.text.as_str()),
-        Some("gate due")
-    );
+    let idle = saved.next_message(0).map(|row| row.text.as_str());
+    assert_eq!(idle, Some("gate due"));
     Ok(())
 }
 
@@ -579,11 +577,8 @@ fn a_message_the_runtime_holds_stays_delivering_until_evidence_or_its_turn_ends(
         assert_eq!(saved.messages[0].status, "delivering");
         assert!(saved.next_during_turn(0).is_none());
         assert!(begin(&mut db, Some(next.clone()), "terminal")?.is_none());
-        let resubmit = Request::HoldIntent(attempt.id.clone());
-        assert!(matches!(
-            apply(&mut db, resubmit, 5000)?,
-            Reply::Updated(false)
-        ));
+        let again = apply(&mut db, Request::HoldIntent(attempt.id.clone()), 5000)?;
+        assert!(matches!(again, Reply::Updated(false)));
         if ended {
             let end = Request::HoldEnded {
                 attempt: attempt.id.clone(),

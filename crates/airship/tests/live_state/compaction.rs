@@ -1,5 +1,6 @@
 use super::{
     composer::{LATE_HOOKS, late_hook, reached, received, send, until},
+    mid_turn::{held, signal},
     refresh::conversation_with_prompt,
     *,
 };
@@ -94,15 +95,13 @@ fn a_restarted_service_delivers_to_a_conversation_already_compacted() -> TestRes
 }
 
 #[test]
-fn a_conversation_compacted_during_a_turn_works_until_that_turn_ends() -> TestResult {
+fn a_message_waits_out_a_compaction_during_a_turn_and_reaches_that_turn() -> TestResult {
     let (fixture, row) = replied("compact-turn", LATE_HOOKS)?;
-    send(&fixture, "@busy 60")?;
+    send(&fixture, "@work turn")?;
     until(&fixture, |row| {
-        row["activity"] == "working" && reached(row, "@busy 60", "delivered")
+        row["activity"] == "working" && reached(row, "@work turn", "delivered")
     })?;
     late_hook(&fixture, &row, "PreCompact")?;
-    append(&row, compaction())?;
-    late_hook(&fixture, &row, "SessionStart")?;
     send(&fixture, "After compaction")?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(2) {
@@ -110,10 +109,12 @@ fn a_conversation_compacted_during_a_turn_works_until_that_turn_ends() -> TestRe
         assert_eq!(row["activity"], "working", "{row}");
         assert!(reached(&row, "After compaction", "pending"), "{row}");
     }
-    fixture.tmux(&["send-keys", "Escape"]).ok_or("end turn")?;
-    until(&fixture, |row| {
-        reached(row, "After compaction", "delivered")
-    })?;
-    assert_eq!(received(&fixture)[1..], ["@busy 60", "After compaction"]);
+    append(&row, compaction())?;
+    late_hook(&fixture, &row, "SessionStart")?;
+    held(&fixture, "After compaction")?;
+    signal(&fixture, "step")?;
+    let taken = |row: &Value| reached(row, "After compaction", "delivered");
+    assert_eq!(until(&fixture, taken)?["activity"], "working");
+    assert_eq!(received(&fixture)[1..], ["@work turn", "After compaction"]);
     Ok(())
 }
