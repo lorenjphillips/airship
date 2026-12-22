@@ -191,6 +191,7 @@ enum CLIArgs {
         let first = args.first ?? "", head = args.prefix(2).joined(separator: " ")
         if head == "service ensure" { return 90 }
         if head == "host approve" { return 600 }
+        if args.contains("--with-lanes") { return 90 }
         if ["start", "adopt", "init", "tour"].contains(first) || ["host add", "host propose", "host check", "history resume", "host deploy"].contains(head) {
             return 120
         }

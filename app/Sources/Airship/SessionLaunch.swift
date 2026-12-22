@@ -211,10 +211,11 @@ struct SavedThreadDraft: Codable, Equatable {
         }
         if !text.isEmpty { chat.keepFirstDraft(text, target: target, store: self, unit: unit) }
         let showing = active && pendingSession === draft
+        if terminal { terminalModes[target.id] = true }
         if showing {
             ShellState.shared.terminalAutofocus = true
             ShellState.shared.selection = .unit(host: host, name: name)
-            if terminal { terminalModes[target.id] = true } else if !text.isEmpty || !staged.isEmpty { terminalModes[target.id] = false }
+            if !terminal, !text.isEmpty || !staged.isEmpty { terminalModes[target.id] = false }
             openTerminal(host, name, unit: unit)
             if !prompt.isEmpty, !terminal, unitForDisplay(target)?.conversationBinding == unit.conversationBinding {
                 chat.history.beginLaunch(prompt, binding: unit.conversationBinding)

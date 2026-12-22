@@ -440,6 +440,7 @@ struct ShellToolbar: ToolbarContent {
 
 @MainActor @ViewBuilder func appSheetView(_ sheet: AppSheet, store: AirshipStore) -> some View {
     switch sheet {
+    case .laneStop(let stop): LaneStopSheet(stop: stop)
     case .removeHost(let h): RemoveHostSheet(host: store.inventory.first { $0.id == h } ?? InventoryHost(id: h))
     case .permissions(let h): PermissionsSheet(host: h, mode: store.permissions(h)?.mode)
     case .permissionUndo(let h, let mode): PermissionsSheet(host: h, mode: mode, currentMode: store.permissions(h)?.mode)

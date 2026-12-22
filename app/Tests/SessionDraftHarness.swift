@@ -261,6 +261,20 @@ import Foundation
         check(store.terminal?.target == "fresh-1" && store.chat.attachments(for: away, scope: scope).map(\.path) == [notes.path], "Files staged on a draft the user left are attached to the new thread's chat draft")
         check(store.toast?.message.contains("1 file kept in the chat draft of " + away.title) == true && store.toast?.error == false && store.terminalModes[away.id] == false, "The kept files are announced and the thread opens in chat")
         check(!runner.calls.contains { $0.first == "send" || $0.first == "upload" }, "Staged files are never sent or uploaded on their own")
+        store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew()
+        let leaving = store.pendingSession!
+        leaving.attach([notes])
+        runner.holdStart = true
+        let terminalFlight = Task { await store.launchDraft(leaving, terminal: true) }
+        for _ in 0..<200 where runner.heldStart == nil { await Task.yield() }
+        store.openTerminal("studio", "fresh-1", unit: unit)
+        check(runner.heldStart != nil, "The user can leave a Terminal start while it is in flight")
+        runner.holdStart = false
+        runner.heldStart?.resume(); runner.heldStart = nil
+        await terminalFlight.value
+        let left = leaving.opened!
+        check(store.terminal?.target == "fresh-1" && store.showsTerminal(left) && store.toast?.hint == StagedFiles.hint(terminal: true),
+              "A Terminal start the user left still opens in Terminal, and the kept files say to switch to chat")
         store.toast = nil
         store.deliver([notes], draft: nil, target: away)
         check(store.toast?.error == true && store.toast?.message.contains("not added to " + away.title) == true && store.chat.attachments(for: away, scope: scope).count == 1 && store.fileTransfers.isEmpty,

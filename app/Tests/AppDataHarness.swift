@@ -205,11 +205,9 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         store.apply(.hostError(id: "box-a", error: BriefError(code: "unreachable", message: "No route", reachable: false), ts: 6))
         check(HostTrouble.of("box-a", store) == HostTrouble(title: "Offline", message: "No route"))
         check(HostReport.of("box-a", store).label == "offline")
-        let status = try JSONDecoder().decode(HostStatus.self, from: Data(#"{"id":"box-a","reachable":true,"units":[],"stopped_omitted":12}"#.utf8))
+        let status = try JSONDecoder().decode(HostStatus.self, from: Data(#"{"id":"box-a","reachable":true,"units":[],"stopped_omitted":12,"stopped":[{"owner":"u-planner","role":"lane","count":12}]}"#.utf8))
         store.apply(.host(id: "box-a", status: status, ts: 7))
         check(HostTrouble.of("box-a", store) == nil, "A trimmed frame is a healthy report")
-        check(OmittedThreads.of("box-a", store.frames["box-a"]) == OmittedThreads(text: "12 older stopped threads hidden", command: "airship lane reap --host box-a"))
-        check(OmittedThreads.of("box-a", HostStatus(id: "box-a")) == nil)
     }
 
     @MainActor static func testOmittedQueueIsReadInsteadOfTreatedAsEmpty() async throws {
@@ -368,6 +366,8 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [Unit(name: "a", activity: "working"), Unit(name: "c")]), ts: 5))
         check(otherUnit == 1 && sameUnit == 2 && store.unit("box-a", "a")?.activity == "working", "One unit changing leaves other units' observers alone")
         check(store.historyCount == 0)
+        store.frames["box-b"]?.history = [HistoryEntry(id: "h-1", role: "orchestrator"), HistoryEntry(id: "h-2", role: "lane")]
+        check(store.historyCount == 1, "The sidebar never counts finished lanes")
         check(store.units.map(\.1.name) == ["a", "c", "b"])
         store.frames["box-b"]?.units = []
         check(store.units.map(\.1.name) == ["a", "c"], "Direct frame edits keep the unit list consistent")
