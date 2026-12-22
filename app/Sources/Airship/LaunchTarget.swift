@@ -99,12 +99,14 @@ enum LaunchResolver {
         return ["orchestrator", "agent"].first(where: accepts.contains) ?? accepts[0]
     }
 
-    static func accepts(_ host: LaunchHost) -> Bool {
-        guard let accepts = host.accepts, !accepts.isEmpty else { return true }
+    static func accepts(_ host: LaunchHost) -> Bool { accepts(host.accepts) }
+
+    static func accepts(_ accepts: [String]?) -> Bool {
+        guard let accepts, !accepts.isEmpty else { return true }
         return accepts.contains("orchestrator") || accepts.contains("agent")
     }
 
-    static func initial(snapshot: LaunchSnapshot, local: String?, inherit: (host: String, cwd: String)? = nil, saved: LaunchTarget? = nil) -> LaunchTarget {
+    static func initial(snapshot: LaunchSnapshot, local: String?, inherit: (host: String, cwd: String)? = nil, saved: LaunchTarget? = nil, known: [String] = []) -> LaunchTarget {
         var target = saved ?? snapshot.last ?? LaunchTarget()
         if let inherit {
             let previous = target
@@ -113,15 +115,15 @@ enum LaunchResolver {
                 target.runtime = runtime; target.account = project.account ?? ""
                 target.model = project.model ?? ""; target.effort = project.effort ?? ""; target.provider = ""
             }
-            return repair(target, previous: previous, snapshot: snapshot, local: local)
+            return repair(target, previous: previous, snapshot: snapshot, local: local, known: known)
         }
-        return repair(target, previous: nil, snapshot: snapshot, local: local)
+        return repair(target, previous: nil, snapshot: snapshot, local: local, known: known)
     }
 
-    static func repair(_ proposed: LaunchTarget, previous: LaunchTarget?, snapshot: LaunchSnapshot, local: String?, now: Double = Date().timeIntervalSince1970) -> LaunchTarget {
+    static func repair(_ proposed: LaunchTarget, previous: LaunchTarget?, snapshot: LaunchSnapshot, local: String?, known: [String] = [], now: Double = Date().timeIntervalSince1970) -> LaunchTarget {
         var target = proposed
         let hosts = snapshot.hosts
-        if target.host.isEmpty || (!hosts.isEmpty && snapshot.host(target.host) == nil) {
+        if target.host.isEmpty || (!hosts.isEmpty && snapshot.host(target.host) == nil && !known.contains(target.host)) {
             target.host = defaultHost(hosts, local: local) ?? (target.host.isEmpty ? local ?? "local" : target.host)
         }
         let host = snapshot.host(target.host)

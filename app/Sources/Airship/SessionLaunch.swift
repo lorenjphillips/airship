@@ -59,10 +59,14 @@ struct SavedThreadDraft: Codable, Equatable {
             await launchCatalog.settle()
             guard active, launchCatalog.snapshot != before, let draft = pendingSession, draft.opened == nil, !draft.busy else { return }
             let local = inventory.first(where: \.isLocal)?.id
-            if draft.pristine, before.hosts.isEmpty {
-                draft.target = LaunchResolver.initial(snapshot: launchCatalog.snapshot, local: local, inherit: draft.inherited)
+            let snapshot = launchCatalog.snapshot, current = draft.target
+            let arrived = draft.attempted == nil && !before.hosts.isEmpty && before.host(current.host) == nil && snapshot.host(current.host) != nil
+            if draft.pristine, before.hosts.isEmpty || arrived {
+                draft.target = LaunchResolver.initial(snapshot: snapshot, local: local, inherit: draft.inherited, known: hosts)
             } else {
-                draft.target = LaunchResolver.repair(draft.target, previous: draft.target, snapshot: launchCatalog.snapshot, local: local)
+                var next = current
+                if arrived, let inherited = draft.inherited, inherited.host == current.host, inherited.cwd.isEmpty, current.cwd == "~" { next.cwd = "" }
+                draft.target = LaunchResolver.repair(next, previous: arrived ? nil : current, snapshot: snapshot, local: local, known: hosts)
             }
         }
     }
@@ -84,6 +88,7 @@ struct SavedThreadDraft: Codable, Equatable {
                     }
                     if let folder { target.cwd = folder; target.worktree = false }
                 }
+                if let host, folder == nil, launchCatalog.snapshot.host(host) == nil, draft.target.cwd == "~" { draft.inherited = (host, "") }
             }
             if lane, draft.lane == nil { draft.lane = LaneChoice(role: framework.laneRoles.first?.name ?? "") }
             showDraft()
@@ -96,7 +101,7 @@ struct SavedThreadDraft: Codable, Equatable {
         } else if saved == nil, let (unitHost, unit) = ShellActions.currentUnit(self), let dir = unit.dir, folderAllowed(dir, host: unitHost) {
             inherit = (unitHost, dir)
         }
-        let draft = ThreadDraft(LaunchResolver.initial(snapshot: launchCatalog.snapshot, local: local, inherit: inherit, saved: saved?.target))
+        let draft = ThreadDraft(LaunchResolver.initial(snapshot: launchCatalog.snapshot, local: local, inherit: inherit, saved: saved?.target, known: hosts))
         draft.text = saved?.text ?? ""
         draft.attach((saved?.files ?? []).map { URL(fileURLWithPath: $0) })
         if let saved, let requestID = saved.requestID, saved.attempted != nil {
@@ -129,8 +134,8 @@ struct SavedThreadDraft: Codable, Equatable {
         let previous = draft.target
         var next = previous
         mutate(&next)
-        draft.pristine = false
-        draft.target = LaunchResolver.repair(next, previous: previous, snapshot: launchCatalog.snapshot, local: inventory.first(where: \.isLocal)?.id)
+        draft.pristine = false; draft.inherited = nil
+        draft.target = LaunchResolver.repair(next, previous: previous, snapshot: launchCatalog.snapshot, local: inventory.first(where: \.isLocal)?.id, known: hosts)
         if draft.target != previous { draft.failure = nil; draft.pendingText = "" }
         saveNewDraft(draft)
     }
@@ -150,8 +155,14 @@ struct SavedThreadDraft: Codable, Equatable {
 
     var launchBusy: Bool { pendingSession?.busy == true }
 
-    func launchRole(_ host: String) -> String {
-        LaunchResolver.role(accepts: launchCatalog.snapshot.host(host)?.accepts ?? inventory.first(where: { $0.id == host })?.accepts ?? frames[host]?.capacity?.accepts)
+    private func launchAccepts(_ host: String) -> [String]? {
+        launchCatalog.snapshot.host(host)?.accepts ?? inventory.first(where: { $0.id == host })?.accepts ?? frames[host]?.capacity?.accepts
+    }
+
+    func launchRole(_ host: String) -> String { LaunchResolver.role(accepts: launchAccepts(host)) }
+
+    func threadBlock(_ host: String) -> String? {
+        LaunchResolver.accepts(launchAccepts(host)) ? nil : "This machine does not accept threads"
     }
 
     func launchDraft(_ draft: ThreadDraft, terminal: Bool = false, prompt override: String? = nil) async {
@@ -161,6 +172,11 @@ struct SavedThreadDraft: Codable, Equatable {
     @discardableResult func beginLaunch(_ draft: ThreadDraft, terminal: Bool = false, prompt override: String? = nil) -> Task<Void, Never>? {
         let text = draft.text
         guard draft.opened == nil, !draft.busy, terminal || override != nil || draft.hasText, canMutate(draft.target.host) else { return nil }
+        if let blocked = threadBlock(draft.target.host) {
+            draft.command = ["host", "ls"]
+            draft.failure = .local("not_accepting", blocked, hint: "Choose another machine, or let this one accept orchestrators or agents.")
+            return nil
+        }
         let staged = draft.attachments
         let prompt = override ?? (terminal || !staged.isEmpty || text.hasPrefix("/") ? "" : text)
         let multiple = LaunchResolver.multipleAccounts(launchCatalog.snapshot, host: draft.target.host, runtime: draft.target.runtime)

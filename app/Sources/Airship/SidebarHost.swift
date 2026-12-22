@@ -114,12 +114,11 @@ struct SidebarHostHeader: View {
     @Environment(AirshipStore.self) private var store
     let host: String
     var trouble: HostTrouble? = nil
-    @State private var hover = false
-    @FocusState private var newFocused: Bool
 
     var body: some View {
         let label = store.label(host)
         let status = store.frames[host]
+        let blocked = store.threadBlock(host)
         let empty = trouble != nil && (status?.units ?? []).isEmpty && (status?.other ?? []).isEmpty
         HStack(spacing: 6) {
             Text(label).font(.appSystem(size: 11, weight: .semibold)).foregroundStyle(trouble == nil ? P.text2 : P.text3).lineLimit(1).truncationMode(.tail).layoutPriority(1)
@@ -129,20 +128,17 @@ struct SidebarHostHeader: View {
                 HostModeIndicator(mode: store.permissions(host)?.mode, note: store.permissionNote(host)).layoutPriority(2)
             }
             Spacer(minLength: 0)
-            AIconButton(.plus, size: .sm, tint: P.text3, help: "New thread on " + label) { store.beginNew(host: host) }
-                .focused($newFocused)
-                .opacity(hover || newFocused ? 1 : 0)
-                .animation(Motion.hover, value: hover || newFocused)
+            AIconButton(.plus, size: .sm, tint: P.text3, help: blocked.map { label + ": " + $0 } ?? "New thread on " + label) { store.beginNew(host: host) }
+                .disabled(blocked != nil)
             if !empty {
-                SidebarDisclosure(open: !ShellState.shared.collapsedHosts.contains(host), label: label) {
-                    if !ShellState.shared.collapsedHosts.insert(host).inserted { ShellState.shared.collapsedHosts.remove(host) }
+                SidebarDisclosure(open: SidebarTree.isOpen(.host(host), store), label: label, locked: store.filterActive) {
+                    SidebarTree.toggle(.host(host), store)
                 }
             }
         }
         .textCase(nil).frame(minHeight: Space.scaled(28))
         .help(tooltip)
         .contentShape(Rectangle())
-        .onHover { hover = $0 }
         .contextMenu { PanelMenuItems(items: HostMenu.items(host, store)) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(label), \(trouble?.title ?? PermissionMark.label(store.permissions(host)?.mode))")
@@ -183,7 +179,7 @@ struct HostModeIndicator: View {
 
 @MainActor enum HostMenu {
     static func items(_ host: String, _ store: AirshipStore) -> [AMenuItem] {
-        [AMenuItem("New Thread Here") { store.beginNew(host: host) },
+        [AMenuItem("New Thread Here", disabledReason: store.threadBlock(host)) { store.beginNew(host: host) },
          AMenuItem("Rename…") { store.sheet = .renameHost(host) },
          AMenuItem("Permissions…", key: Shortcuts.key(.permissions)) { store.sheet = .permissions(host) },
          AMenuItem("Defaults…", key: Shortcuts.key(.hostModels)) { store.settingsModelHost = host; store.settingsTab = "Defaults"; store.settingsOpen = true },

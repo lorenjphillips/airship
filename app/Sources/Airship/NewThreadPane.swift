@@ -11,7 +11,7 @@ struct NewThreadPane: View {
     @State private var resuming: String?
 
     private var snapshot: LaunchSnapshot { store.launchCatalog.snapshot }
-    private var canSend: Bool { draft.hasText && !draft.busy && store.canMutate(draft.target.host) }
+    private var canSend: Bool { draft.hasText && !draft.busy && store.canMutate(draft.target.host) && store.threadBlock(draft.target.host) == nil }
     private var starts: Bool { draft.busy || !draft.pendingText.isEmpty }
 
     var body: some View {
@@ -197,6 +197,8 @@ struct NewThreadPane: View {
                 NewThreadNote(text: blockedHighlight, warns: true)
             } else if !store.canMutate(draft.target.host) {
                 NewThreadNote(text: "Not connected to " + store.label(draft.target.host) + ". The draft is kept.", warns: true)
+            } else if draft.lane == nil, let blocked = store.threadBlock(draft.target.host) {
+                NewThreadNote(text: blocked, warns: true)
             } else if let issue = LaunchResolver.issue(draft.target, snapshot: snapshot) {
                 NewThreadNote(text: issue.message, warns: true, action: issue == .signedOut || issue == .notInstalled ? "Accounts…" : nil) {
                     store.settingsTab = "Accounts"; store.settingsOpen = true

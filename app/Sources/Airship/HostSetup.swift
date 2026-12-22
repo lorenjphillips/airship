@@ -10,7 +10,7 @@ import SwiftUI
     func startMachineSetup(runtime: String, brief: String) async -> Envelope? {
         guard !mock else { return nil }
         let local = inventory.first(where: \.isLocal)?.id ?? "local"
-        let draft = ThreadDraft(LaunchResolver.repair(LaunchTarget(host: local, cwd: "~", runtime: runtime), previous: nil, snapshot: launchCatalog.snapshot, local: local))
+        let draft = ThreadDraft(LaunchResolver.repair(LaunchTarget(host: local, cwd: "~", runtime: runtime), previous: nil, snapshot: launchCatalog.snapshot, local: local, known: hosts))
         pendingSession = draft
         terminal = nil
         await launchDraft(draft, prompt: brief)
