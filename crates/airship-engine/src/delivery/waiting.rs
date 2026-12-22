@@ -17,9 +17,7 @@ fn reason(value: &Value, head: &Value, now: u64) -> (&'static str, String) {
     let ran = matches!(activity, "working" | "running" | "idle" | "asked");
     let since = value["since"].as_u64().max(head["created"].as_u64());
     let (code, text) = match (activity, blocked["kind"].as_str()) {
-        ("stopped" | "done" | "failed" | "shell", _) => {
-            ("not_running", "The session is not running.")
-        }
+        ("stopped" | "done" | "failed" | "shell", _) => ("not_running", "The session has stopped."),
         ("moving", _) => ("unit_moving", "The session is moving."),
         ("refreshing", _) => ("refreshing", "The context is being refreshed."),
         _ if !known => {
@@ -31,18 +29,15 @@ fn reason(value: &Value, head: &Value, now: u64) -> (&'static str, String) {
             ("draft_in_input", text)
         }
         (_, Some("limit")) => ("limit", "Waiting for the usage limit to reset."),
-        (_, Some(_)) => {
-            let text = "A dialog is open in Terminal and needs an answer.";
-            ("dialog_open", text)
-        }
+        (_, Some(_)) => ("dialog_open", "A dialog in Terminal needs an answer."),
         ("starting", _) => ("starting", "The session is still starting."),
         ("working" | "running", _) if input["compacting"] == true => {
             ("compacting", "The conversation is being compacted.")
         }
-        _ if ran && input["draft"] == true => {
-            let text = "There is text in the input box. Submit or clear it in Terminal.";
-            ("draft_in_input", text)
-        }
+        _ if ran && input["draft"] == true => (
+            "draft_in_input",
+            "Submit or clear the text in the input box.",
+        ),
         ("working" | "running", _) => ("busy", "The agent is working on a turn."),
         _ if ran && now < since.unwrap_or(0).saturating_add(STALLED) => {
             ("ready", "Ready. Airship is delivering this now.")

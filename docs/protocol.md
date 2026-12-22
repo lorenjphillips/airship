@@ -940,19 +940,18 @@ Messages from the operator and other units are delivered during a turn when the 
 | Codex | yes | Return, which steers the turn; Tab would hold it unrecorded | the native user message |
 | Antigravity | no, waits for idle | | |
 
-The live screen must show a running turn and an empty input box, with no dialog or compaction. One message
-is handed over at a time, which keeps order. A message the runtime holds stays `delivering`, across a
-service restart, an interrupt and the end of the turn, and the next one follows its receipt. If the turn has
-been over for 10 seconds without a receipt, or the conversation ended, it becomes `delivery_unknown` and is
-never retyped. Text an interrupt put back in the input box is left for a person to submit.
-These wait for idle, and later messages wait behind them: text starting with `/` or `!`, and `--draft`.
-Decision answers keep their Stop hook path. Scheduler messages (`tick`) also wait for idle, but messages
-pass them during a turn, and a new one replaces a pending one from the same check, PR and kind.
+The live screen must show a running turn and an empty input box, with no dialog or compaction. Messages go
+one at a time, in order. One the runtime holds stays `delivering` until its receipt, also across a service
+restart. If the turn has been over for 10 seconds without one, or the conversation ended, it becomes
+`delivery_unknown` and is never retyped. Text an interrupt put back in the box is left for a person.
+Text starting with `/` or `!`, and `--draft`, wait for idle and hold later messages. Decision answers keep
+their Stop hook path. Scheduler messages (`tick`) wait for idle but let others pass during a turn, and a new
+one replaces a pending one from the same check, PR and kind.
 
 `queue.waiting` is `{code,text,fault}` whenever a message is undelivered. `code` ∈ `delivering busy
 draft_in_input dialog_open compacting starting limit refreshing unit_moving not_running not_ready
-message_error ready stalled`. `stalled` sets `fault`: the session has been idle for a minute with a
-deliverable message. The message then carries error `delivery_stalled`, and delivery keeps being tried.
+message_error ready stalled`. `stalled` sets `fault` after a minute idle with a deliverable message, which
+then carries error `delivery_stalled`; delivery keeps being tried.
 
 Expiry or an input failure publishes `delivery_unknown`, which by itself never blocks later
 messages or model/effort changes. Text left in the input box does: nothing is pasted onto it.
