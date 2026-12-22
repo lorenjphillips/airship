@@ -289,9 +289,8 @@ struct Blocked: Codable, Equatable {
         case "trust": return "\(runtime) needs folder approval on \(host)"
         case "bypass_confirm": return "\(runtime) needs permission confirmation"
         case "picker": return "Choose a conversation in \(runtime)"
-        case "input_held": return "Queued messages are held"
         case "permission", "question": return text ?? "Choose an option to continue"
-        default: return "\(runtime) needs attention on \(host)"
+        default: return kind == "input_held" ? "Queued messages are held" : "\(runtime) needs attention on \(host)"
         }
     }
     var recoveryHint: String? {
