@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Take over", "Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Model", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "Find match", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider", "Move machine", "Move checkout", "Move folder", "Project folder"]
+    private let rows = ["Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Model", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "Find match", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider", "Move machine", "Move checkout", "Move folder", "Project folder"]
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
@@ -26,7 +26,6 @@ struct ControlStatesPreview: View {
         switch row {
         case "Project folder": SessionChip(value: "Example app · Studio", help: "Project folder and machine", symbol: "folder") {}
         case "Zoom": AStepper(value: .constant(Double(ZoomState.shared.level)), range: -2...4, format: { _ in ZoomState.shared.percentage })
-        case "Take over": AButton("Take over", kind: .secondary, size: .sm) {}
         case "Interrupt": AButton("Interrupt", kind: .secondary, size: .sm, help: Shortcuts.help("Interrupt turn", .interruptTurn)) {}
         case "Attachment": SentAttachments(items: [ChatAttachment(name: "notes.md", size: 2418, kind: "file")])
         case "Queue edit": AIconButton("pencil", size: .sm, help: "Edit queued message") {}
