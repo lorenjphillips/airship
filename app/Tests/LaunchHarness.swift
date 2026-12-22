@@ -115,10 +115,35 @@ import Foundation
         check(NewThreadSuggestions.sessions(units: units, history: reaped + history).map(\.id) == sessions.map(\.id), "Closed lanes and rows without a native session never reach Continue")
         check(sessions.first?.title == "Plan the release" && sessions.first?.isLive == true && sessions[1].title == "Fix the importer" && sessions[1].folder == "/home/alice/work/service", "Suggestions carry titles and folders")
         check(NewThreadSuggestions.sessions(units: units, history: history, limit: 1).count == 1 && NewThreadSuggestions.sessions(units: [], history: []).isEmpty, "Continue is capped and may be empty")
-        func step(_ current: Int?, _ key: SuggestionMove) -> Int? { NewThreadSuggestions.move(current, key, sessions: 2, folders: 3) }
+        let repeated = [("box-a", HistoryEntry(title: "Fix the importer", id: "h-2b", name: "importer", role: "agent", session_id: "s-2", closed: now - 300)),
+                        ("box-b", HistoryEntry(id: "h-2c", name: "importer", role: "agent", session_id: "s-2", closed: now - 400))]
+        check(NewThreadSuggestions.sessions(units: units, history: history + repeated).map(\.id) == ["unit:studio:release", "history:box-a:h-2b", "history:box-b:h-2c", "history:box-a:h-3"],
+              "A session closed twice is offered once per machine, from its latest close")
+
+        func thread(_ name: String, connected: Bool = true) -> SuggestionItem {
+            NewThreadSuggestions.item(SessionSuggestion(host: "box-a", name: name, title: name, folder: "/srv/service", time: now - 3 * 86400, historyID: name), label: "Box A", stale: !connected, connected: connected, now: now)
+        }
+        func place(_ name: String, reachable: Bool = true) -> SuggestionItem {
+            NewThreadSuggestions.item(ProjectEntry(host: "studio", path: "/srv/" + name, name: name, last_used: now - 300), label: "Studio", reachable: reachable, target: LaunchTarget(host: "studio", cwd: "/srv/x"), now: now)
+        }
+        let threads = [thread("a"), thread("b")], places = [place("x"), place("y"), place("z")]
+        let ids = (threads + places).map(\.id)
+        func step(_ current: Int?, _ key: SuggestionMove) -> Int? {
+            NewThreadSuggestions.move(current.map { ids[$0] }, key, sessions: threads, folders: places).flatMap { ids.firstIndex(of: $0) }
+        }
+        check(Set(ids).count == 5, "Every suggestion has its own identity")
         check(step(nil, .down) == 0 && step(nil, .up) == nil && step(0, .up) == nil && step(4, .down) == 4 && step(1, .down) == 2, "Arrows walk the suggestions and return to the message")
         check(step(1, .right) == 3 && step(4, .left) == 1 && step(2, .right) == 2 && step(0, .left) == 0, "Left and right switch groups")
-        check(NewThreadSuggestions.move(nil, .down, sessions: 0, folders: 0) == nil && NewThreadSuggestions.move(0, .left, sessions: 0, folders: 2) == 0, "Empty groups are skipped")
+        check(NewThreadSuggestions.move(nil, .down, sessions: [], folders: []) == nil && NewThreadSuggestions.move(ids[2], .left, sessions: [], folders: places) == ids[2], "Empty groups are skipped")
+        check(NewThreadSuggestions.move(ids[0], .down, sessions: threads.reversed(), folders: places) == ids[2] && NewThreadSuggestions.move("gone", .down, sessions: threads, folders: places) == ids[0], "The highlight follows its row when the list re-sorts")
+        let fenced = [thread("a", connected: false), thread("b")], far = [place("x", reachable: false), place("y"), place("z", reachable: false)]
+        func skip(_ current: String?, _ key: SuggestionMove) -> String? { NewThreadSuggestions.move(current, key, sessions: fenced, folders: far) }
+        check(skip(nil, .down) == ids[1] && skip(ids[1], .down) == ids[3] && skip(ids[3], .down) == ids[3] && skip(ids[3], .up) == ids[1] && skip(ids[1], .up) == nil && skip(ids[3], .left) == ids[1], "Arrows skip rows that cannot be chosen")
+        check(fenced[0].blocked == "Not connected to Box A" && far[0].blocked == "Studio is not reachable" && fenced[1].blocked == nil && fenced[0].detail.hasSuffix("not connected"), "Blocked rows carry the reason they refuse")
+        let live = SessionSuggestion(host: "box-a", name: "a", title: "a", folder: "", time: now, historyID: nil)
+        check(NewThreadSuggestions.item(live, label: "Box A", stale: true, connected: false, now: now).blocked == nil, "An open thread can be shown while its machine is disconnected")
+        check(threads[0].trailing == "3d" && threads[0].spoken == "a, Box A · service, closed 3 days ago" && places[1].spoken == "y, Studio · /srv/y, used 5 minutes ago" && places[0].checked && places[0].spoken.hasSuffix("current folder"), "Rows are spoken in full words")
+        check([30.0, 60, 7200, 7_776_000].map { NewThreadSuggestions.spokenAge(now - $0, now: now) } == ["just now", "1 minute ago", "2 hours ago", "3 months ago"] && NewThreadSuggestions.spokenAge(nil, now: now) == nil, "Spoken ages have no abbreviations")
 
         var large: [ProjectEntry] = []
         for number in 0..<6000 {
