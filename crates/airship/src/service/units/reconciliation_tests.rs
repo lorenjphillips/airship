@@ -38,7 +38,7 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         gate: Default::default(),
         move_input_gate: Default::default(),
         lane_passes: Default::default(),
-        workspaces: Default::default(),
+        finished: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
         authority: Default::default(),

@@ -120,7 +120,12 @@ fn stopped(unit: &Value) -> bool {
 fn hidden(unit: &Value) -> bool {
     let moving = unit["move"]["state"].as_str();
     (unit["phase"] == "stopped" || stopped(unit))
+        && unit["lane"]["held"].is_null()
         && matches!(moving, None | Some("done" | "rolled_back"))
+}
+
+pub(super) fn drop_finished_lanes(units: &mut Vec<Value>) {
+    units.retain(|unit| !reapable(unit) || !hidden(unit));
 }
 
 pub(super) fn count_stopped(units: &[Value]) -> Value {
@@ -180,8 +185,10 @@ fn omit_stopped(data: &mut Value, excess: usize) -> Result<(), ErrorRecord> {
         .collect();
     oldest.sort_by(|a, b| {
         let (a, b) = (&units[*a], &units[*b]);
-        reapable(b)
-            .cmp(&reapable(a))
+        let held = |unit: &Value| !unit["lane"]["held"].is_null();
+        held(a)
+            .cmp(&held(b))
+            .then(reapable(b).cmp(&reapable(a)))
             .then(ended_at(a).total_cmp(&ended_at(b)))
     });
     let target = excess + format!(",\"stopped_omitted\":{}", u64::MAX).len();

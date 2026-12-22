@@ -105,7 +105,8 @@ pub(in crate::service) async fn completion_input(
     let mut rows = vec![];
     let mut page = units
         .iter()
-        .filter(|u| u.closed.is_none() && u.spec.role == "lane" && u.spec.runner.is_some())
+        .filter(|u| engine_units::lineage::reportable(u, now()))
+        .filter(|u| u.spec.role == "lane" && u.spec.runner.is_some())
         .filter(|u| u.phase != "stop_intent")
         .filter_map(|lane| Some((lane, owners.get(lane.spec.parent.as_deref()?)?)))
         .skip(*cursor)
@@ -139,7 +140,7 @@ pub(in crate::service) async fn completion_input(
                 else {
                     continue;
                 };
-                plain = json!({"status":if done["exit"] == 0 {"ok"}else{"failed"},"summary":format!("Command exited ({})",done["exit"])});
+                plain = engine_units::plain::outcome(&done);
                 &plain
             } else {
                 saved
@@ -407,10 +408,7 @@ pub(super) async fn framework_pass(
                 .collect::<Vec<_>>();
             if feedback {
                 let known = framework_snapshot(service, &framework).await?;
-                for unit in &mut all {
-                    let name = unit["name"].as_str().unwrap_or_default();
-                    unit["framework"]["data"] = known["units"][name]["data"].clone();
-                }
+                all = followed(&snapshot.units, &known["units"], now());
             }
             json!({"units":public,"all":{"hosts":[{"id":service.host,"units":all}]},"last_sent":last_sent})
         };

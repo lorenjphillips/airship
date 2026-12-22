@@ -7,6 +7,10 @@
     "history": {
       "type": "object",
       "properties": {
+        "owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
+        "owner_title": {"type": ["string", "null"], "description": "Owner title, or its name; kept after the owner closes. Null for operator or an owner recorded only on another host."},
+        "reason": {"type": "string", "description": "Why the workspace of a closed lane was kept on disk, or empty."},
+        "result": {"type": ["object", "null"], "description": "How a lane ended; null when it was stopped before it reported.", "required": ["status", "summary"], "properties": {"status": {"type": "string"}, "summary": {"type": "string"}}},
         "title": {"type": ["string", "null"], "description": "Conversation display title; identifiers remain stable"},
         "title_source": {"enum": ["manual", "runtime", "generated", "local", null]},
         "unit_id": {

@@ -315,7 +315,7 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
     })
 }
 
-async fn finish(service: &Service, lane: &Unit, result: Value) -> TestResult {
+pub(super) async fn finish(service: &Service, lane: &Unit, result: Value) -> TestResult {
     let mut caller = local(service.uid, &service.host, &lane.id, &lane.launch_id)?;
     let dir = service.home.join("units").join(&lane.name);
     std::fs::create_dir_all(&dir)?;
@@ -348,6 +348,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let success = json!({"launch_id":build.launch_id,"status":"done","summary":"PR #42",
             "data":{"private":"details".repeat(50000)}});
         finish(&service, &build, success).await?;
+        transition(&service, &build, "closed").await?;
         let caller = local(service.uid, &service.host, &failed.id, &failed.launch_id)?;
         let intent = json!({"key":"agent","revision":0,"unit_id":failed.id,"launch_id":failed.launch_id,
             "runtime":"stub","session_id":"unfinished","phase":"intent"});
@@ -382,7 +383,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let mut stale = failed.clone();
         stale.launch_id = units::new_launch_id()?;
         let mut closed = build.clone();
-        closed.closed = Some(now());
+        closed.closed = Some(1);
         let mut lanes = vec![stale; 128];
         lanes.extend([closed, build, failed, foreign]);
         let mut cursor = 0;
@@ -589,54 +590,18 @@ pub(super) async fn transition(service: &Service, unit: &Unit, phase: &str) -> T
 }
 
 #[test]
-fn sweep_reaps_orphaned_finished_lanes_and_keeps_live_and_unreachable_ones() -> TestResult {
-    run(async {
-        let fixture = Fixture::new()?;
-        let service = quiet(&fixture.0).await?;
-        let gone = launch(&service, "planner", None, 71).await?;
-        let kept = launch(&service, "other-planner", None, 72).await?;
-        for (name, parent, pid, stopped) in [
-            ("orphan", gone.id.as_str(), 73, true),
-            ("orphan-live", &gone.id, 74, false),
-            ("owned", &kept.id, 75, true),
-            ("remote-owned", "absent:u-remote", 76, true),
-        ] {
-            let lane = launch(&service, name, Some(parent), pid).await?;
-            if stopped {
-                transition(&service, &lane, "stopped").await?;
-            }
-        }
-        transition(&service, &gone, "stopped").await?;
-        transition(&service, &gone, "closed").await?;
-        for (wait, expected) in [(0, &[][..]), (3700, &["orphan"])] {
-            let reaped = session_cmds::sweep(&service, now() + wait).await;
-            assert_eq!(reaped.map_err(failure)?, expected);
-        }
-        let mut caller = local(service.uid, &service.host, "fixture", "launch")?;
-        let mut list = lanes::targeting(CommandId::Ls, "");
-        for (all, shown) in [(false, 2), (true, 4)] {
-            list.arguments = serde_json::Map::from_iter([("all".into(), json!(all))]);
-            let listed = dispatch(&service, &mut caller, &list, None).await;
-            let (data, _) = listed.map_err(failure)?;
-            assert_eq!(data["units"].as_array().map(Vec::len), Some(shown));
-            let row = |owner| json!({"host":"destination","owner":owner,"role":"lane","count":1});
-            assert_eq!(
-                data["stopped"],
-                json!([row("absent:u-remote"), row(&kept.id)])
-            );
-        }
-        Ok(())
-    })
-}
-
-#[test]
 fn orchestrator_close_reports_its_lanes_then_stops_and_reaps_them() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;
         let service = quiet(&fixture.0).await?;
         let owner = launch(&service, "planner", None, 71).await?;
+        let dirty = super::settle_tests::dirty(&service, "dirty", &owner.id, 75).await?;
+        transition(&service, &dirty, "stopped").await?;
+        let mut lanes = vec![dirty];
         for (name, pid) in [("one", 72), ("two", 73), ("three", 74)] {
-            let lane = launch(&service, name, Some(&owner.id), pid).await?;
+            lanes.push(launch(&service, name, Some(&owner.id), pid).await?);
+        }
+        for lane in lanes {
             let started = Request::Complete {
                 unit: lane.id,
                 operation: lane.operation_id,
@@ -675,7 +640,9 @@ fn orchestrator_close_reports_its_lanes_then_stops_and_reaps_them() -> TestResul
         units::request(&service.writer, ready).await?;
         let result = run_job(&service, &job).await.map_err(failure)?;
         assert_eq!(result["stopped_lanes"].as_array().map(Vec::len), Some(3));
-        assert_eq!(result["reaped_lanes"].as_array().map(Vec::len), Some(3));
+        assert_eq!(result["reaped_lanes"].as_array().map(Vec::len), Some(4));
+        assert_eq!(result["kept_lanes"][0]["unit"], "destination:dirty");
+        assert_eq!(result["kept_lanes"].as_array().map(Vec::len), Some(1));
         let saved = snapshot(&service).await.map_err(failure)?;
         assert!(saved.units.iter().all(|unit| unit.closed.is_some()));
         Ok(())

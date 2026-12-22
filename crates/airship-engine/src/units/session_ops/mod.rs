@@ -139,9 +139,9 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
              LEFT JOIN runner_steps s ON s.unit=u.id AND s.key='_finish' AND s.launch=u.launch_id
                AND s.unfinished=0 AND json_extract(s.payload,'$.result.finished')=1
                AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=u.id AND key='_finish')
-             WHERE u.closed IS NULL AND json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
-             LIMIT 8")?;
-        let mut rows = query.query([serde_json::to_string(&ids)?])?;
+             WHERE coalesce(u.closed,?2)>=?2 AND json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id LIMIT 8")?;
+        let since = db(now.saturating_sub(super::lineage::REPORTABLE))?;
+        let mut rows = query.query(params![serde_json::to_string(&ids)?, since])?;
         let mut results = BTreeMap::new();
         while let Some(row) = rows.next()? {
             results.insert(

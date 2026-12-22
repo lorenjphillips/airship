@@ -1113,6 +1113,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: history.
 |---|---|---|
 | `--limit` | false | how many |
 | `--name` | false | only this unit name |
+| `--owner` | false | only units this unit ID launched, or operator |
 
 ## decisions ls
 

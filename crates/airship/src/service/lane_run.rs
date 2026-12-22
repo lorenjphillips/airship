@@ -263,7 +263,8 @@ pub(super) fn decorate(
         } else {
             "failed"
         });
-        value["result"] = json!({"status":if result["exit"] == 0 {"ok"}else{"failed"},"summary":format!("Command exited ({})", result["exit"]),"data":result});
+        value["result"] = plain::outcome(&result);
+        value["result"]["data"] = result;
     }
     Ok(())
 }

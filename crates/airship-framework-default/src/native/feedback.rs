@@ -73,7 +73,7 @@ pub(super) fn track(
     Ok(json!({
         "number":pr["number"],"url":pr["url"],"state":text(&pr,"state","OPEN"),
         "head":text(&pr,"headRefOid",""),"draft":pr["isDraft"] == true,
-        "checks":checks,"unchecked_since":unchecked,"review":text(&pr,"reviewDecision",""),
+        "checks":checks,"unchecked_since":unchecked,"review_state":text(&pr,"reviewDecision",""),
         "mergeable":text(&pr,"mergeable","UNKNOWN"),"updated":time::timestamp(&pr["updatedAt"]),
         "closed":if closed > 0.0 {json!(closed)} else {Value::Null}
     }))
@@ -90,7 +90,7 @@ pub(super) fn chips(pr: &Value, chips: &mut Vec<Value>) {
         _ => ("…", "muted"),
     };
     chips.push(json!({"text":mark,"tone":tone}));
-    match pr["review"].as_str() {
+    match pr["review_state"].as_str() {
         Some("APPROVED") => chips.push(json!({"text":"approved","tone":"ok"})),
         Some("CHANGES_REQUESTED") => chips.push(json!({"text":"changes","tone":"warn"})),
         _ => {}
@@ -100,7 +100,7 @@ pub(super) fn chips(pr: &Value, chips: &mut Vec<Value>) {
 fn finding(seen: &Value, pr: &Value) -> Option<&'static str> {
     if pr["checks"] == "failed" && seen["ci"] != pr["head"] {
         Some("ci")
-    } else if pr["review"] == "CHANGES_REQUESTED" && seen["findings"] != true {
+    } else if pr["review_state"] == "CHANGES_REQUESTED" && seen["findings"] != true {
         Some("findings")
     } else {
         None
@@ -147,7 +147,7 @@ fn wake<'a>(
         let seen = state.entry(*url).or_insert_with(
             || json!({"ci":null,"findings":false,"updated":pr["updated"],"comments":0}),
         );
-        if pr["review"] != "CHANGES_REQUESTED" {
+        if pr["review_state"] != "CHANGES_REQUESTED" {
             seen["findings"] = json!(false);
         }
         if let Some(kind) = finding(seen, pr) {

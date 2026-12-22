@@ -47,7 +47,7 @@ impl SharedSnapshot {
 pub(crate) fn read(connection: &Connection) -> storage::Result<Snapshot> {
     let mut result = Snapshot {
         units: Vec::new(),
-        history: store::history(connection, 20)?
+        history: store::history(connection, 20, false)?
             .into_iter()
             .map(|row| row.record)
             .collect(),

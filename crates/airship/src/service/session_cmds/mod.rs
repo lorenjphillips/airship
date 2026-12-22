@@ -46,6 +46,7 @@ pub(super) use framework_jobs::{completion_input, gate_input};
 pub(super) use reparent::reparent_ready;
 mod maintenance;
 pub(super) use maintenance::collect_status;
+pub(super) use maintenance::followed;
 pub(super) use maintenance::framework_host_status;
 use maintenance::framework_snapshot;
 pub(super) use maintenance::framework_status;

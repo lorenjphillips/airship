@@ -12,7 +12,7 @@ use std::{
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Intent {
-    source: PathBuf,
+    pub source: PathBuf,
     pub path: PathBuf,
     pub branch: String,
     pub base: String,

@@ -3,10 +3,16 @@
 ## Unreleased
 
 - Tie lanes to the orchestrator that launched them. `stop` and `close` need `--with-lanes` when lanes are
-  running. Closing an orchestrator, or a sweep after it is gone, closes its finished lanes and keeps unsaved work.
+  running. Stopping or closing an orchestrator closes all its lanes and leaves unsaved work on disk.
   A stop without the flag never stops a live lane on any host; lanes left running are listed in the result.
   The iPhone app shows how many lanes will stop before you confirm.
 - `ls` and `status` count stopped units per owner; `--all` lists them. `lanes.max_depth` limits lane nesting.
+- Move finished lanes to history by themselves within about a minute. A lane stays listed only while it has unsaved
+  work or an unanswered question, and `lane.held` says which. History rows keep their owner's ID and title, and
+  `history ls --owner` filters by it.
+- Compute lane status from the PR's current facts, and guard PR feedback: stale messages are withdrawn, comment-only
+  wakes stop after 10 in a row, missing checks are flagged after 15 minutes, and a lane restarts at most 3 times in
+  5 minutes.
 - Make the service safer around reused process ids, sleep and lost connections. Session records
   left by an earlier process with the same id are ignored, time asleep no longer counts towards
   idle, stall, restart and move limits, host reconnects follow the cause of the failure, and a slow

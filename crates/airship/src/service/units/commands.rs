@@ -46,6 +46,7 @@ pub async fn dispatch(
                 }) {
                     observed.push(super::super::observations::public_unit(service, unit).await?);
                 }
+                super::super::public::drop_finished_lanes(&mut observed);
                 let mut data = json!({"stopped":super::super::public::count_stopped(&observed),"units":observed,"other":[]});
                 if !flag(invocation, "all") && !flag(invocation, "dead") {
                     super::super::public::hide_stopped(&mut data);
@@ -108,7 +109,33 @@ pub async fn dispatch(
                     .parse::<usize>()
                     .unwrap_or(20)
                     .min(1000);
-                json!({"records":snapshot.history.iter().filter(|row|name.is_empty()||row.record["name"]==name).take(limit).cloned().map(|row|row.record).collect::<Vec<_>>()})
+                let owner = units::lineage::unit_id(text(invocation, "owner"));
+                let open: BTreeSet<_> = active
+                    .iter()
+                    .filter(|unit| unit.spec.role == "lane")
+                    .map(|unit| &unit.launch_id)
+                    .collect();
+                let shown = snapshot.history.iter().filter(|row| {
+                    let owned = row.record["owner"].as_str().map(units::lineage::unit_id);
+                    (name.is_empty() || row.record["name"] == name)
+                        && (owner.is_empty() || owned == Some(owner))
+                        && !open.contains(&row.launch_id)
+                });
+                let mut records = Vec::new();
+                for row in shown.take(limit) {
+                    let mut record = row.record.clone();
+                    let mut saved = snapshot.units.iter();
+                    if let Some(unit) = saved.find(|unit| {
+                        unit.launch_id == row.launch_id && units::plain::is_plain(&unit.spec)
+                    }) && let Ok(Some(done)) =
+                        units::plain::result(&context.launcher.paths, unit)
+                    {
+                        record["exit"] = done["exit"].clone();
+                        record["result"] = units::plain::outcome(&done);
+                    }
+                    records.push(record);
+                }
+                json!({"records":records})
             }
             _ => return Err(error("bad_args", "unknown unit read")),
         };

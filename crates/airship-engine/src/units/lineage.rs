@@ -1,5 +1,12 @@
-use super::Unit;
+use super::{Snapshot, Unit};
 use serde_json::{Value, json};
+
+pub const REPORTABLE: u64 = 86400;
+
+pub fn reportable(unit: &Unit, now: u64) -> bool {
+    unit.closed
+        .is_none_or(|closed| now < closed.saturating_add(REPORTABLE))
+}
 
 pub enum Owner<'a> {
     Kept,
@@ -61,6 +68,21 @@ pub fn lanes<'a>(units: &'a [Unit], owner: &str) -> Vec<&'a Unit> {
 pub fn running<'a>(units: &'a [Unit], owner: &str) -> Vec<&'a Unit> {
     let mut lanes = lanes(units, owner);
     lanes.retain(|lane| lane.phase != "stopped");
+    lanes
+}
+
+pub fn finished(saved: &Snapshot) -> Vec<&Unit> {
+    let stopped = |unit: &Unit| {
+        let mut jobs = saved.jobs.iter();
+        jobs.any(|job| job.operation == unit.operation_id && job.command == "stop")
+    };
+    let mut lanes: Vec<_> = saved.units.iter().collect();
+    lanes.retain(|unit| {
+        unit.closed.is_none()
+            && unit.phase == "stopped"
+            && unit.spec.role == "lane"
+            && (!unit.spec.capabilities.contains("restart") || stopped(unit))
+    });
     lanes
 }
 

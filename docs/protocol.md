@@ -310,13 +310,29 @@ that controller remains in the inventory. A configured alias that fails is still
   lane on another host whose stop failed.
 - Lanes are matched on the owner's unit ID whatever host prefix they recorded, so a moved orchestrator still owns
   the lanes it left behind.
-- Closing an orchestrator also closes its finished local lanes (`reaped_lanes`). About ten minutes after an
-  owner closes, a sweep on the ordinary full tick closes any finished lanes it left, up to 64 per pass. An
-  owner on another host counts as gone only when that host answers that it closed there and did not move. An
-  unreachable host, or an owner with no record, keeps its lanes.
-- Close, reap and the sweep keep a lane whose workspace has uncommitted or unpushed work. The reason is
-  in `kept_lanes` or `skipped` and in the lane's diagnostic. A direct `close` still closes the lane but leaves the
-  workspace on disk.
+- Finished lanes go to history by themselves. A pass on every fast tick (`tick.fast_seconds`, 60 by default)
+  closes lanes that stopped at least 30 seconds ago, up to 32 per pass, so a backlog drains in batches. A lane
+  with the `restart` capability counts as finished only after an explicit stop. `lane-done` still reports the
+  result of a lane that closed within the last day, so closing never waits for a busy owner. `wait --until
+  exited` also accepts a closed lane.
+- `status` and `ls` never list or count finished lanes, even with `--all`. The exception is a held lane, whose
+  `lane.held` is `{reason, message}`: `unsaved_work` for uncommitted or unpushed work, `question` for an open
+  decision or, on a lane with no owner to tell, a `blocked` result. Its `lane.status` is `needs_input`. Unsaved
+  work is checked again every five minutes. `close` releases a held lane and leaves its workspace on disk.
+- Stopping or closing an orchestrator closes all its finished local lanes (`reaped_lanes`); lanes on other hosts
+  follow through their own host's pass. Unsaved work is never deleted: `kept_lanes` lists each closed lane whose
+  workspace stays on disk, and its history row says why in `reason`. An unsaved lane whose owner is already gone
+  is held for one hour, then closed the same way. An owner on another host counts as gone only when that host
+  answers that it closed there and did not move. An unreachable host, or an owner with no record, does not.
+- `lane reap` skips a lane with unsaved work and gives the reason in `skipped`.
+- `lane.status` is computed when read, never stored: the first match of `needs_input`, `ci_failed`,
+  `changes_requested`, `merge_conflict`, `mergeable`, then `working` or `idle`. `lane.no_checks` flags an open PR
+  that has reported no checks for 15 minutes.
+- `pr-feedback` tells a lane, or the owner of a finished one, about failed CI, requested changes and new comments.
+  PR facts of a closed lane are followed for an hour, and for as long as its PR is open, while its owner is open.
+  A queued message is checked against current facts before delivery and withdrawn when it no longer applies. A PR
+  gets at most 10 comment-only wakes in a row; a CI failure or requested change starts the count again.
+- A lane restarts automatically at most 3 times in 5 minutes.
 - `tick.check` requests carry `sleeps`, a list of `[from, to]` Unix-second intervals the host spent
   asleep since the service started (at most 256). Subtract them before comparing an age with an
   idle or stall limit, as the default `idle` and `stall` checks do.
@@ -376,12 +392,12 @@ the schema in `output_schema`.
 | Command | Schema | `data` |
 |---|---|---|
 | `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. Frames carry absolute timestamps only (`framework.updated_at`, never an age), so an unchanged host repeats exactly and a watch emits `host_beat`. `--no-history` replaces `history[]` with `history_count`; read the rows with `history ls`. A host frame is at most 256 KiB: stopped units are left out and counted in `stopped_omitted`, finished lanes that `lane reap` can clear first, then other roles and restartable units, oldest first within each. The count is rounded up to a multiple of 16 so small changes keep the same units (`ls --all` lists them all). By default stopped units are not listed at all: `stopped[]` counts them as `{host, owner, role, count}`, and `--all` returns them. Then live units lose their largest `last_message` fields and after those their largest `queue` fields, named in the unit's `fields_omitted`; an omitted queue is unknown, not empty, so read it with `queue ls`. The unit keeps the queue's revision in `queue_revision`, so a queue change still changes the frame: read again when it passes the revision you hold; a frame that still does not fit is an answered `store_busy` error. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
-| `ls`, `lane ls` | `unit` | `{units:[unit], stopped:[{host, owner, role, count}], other:[other]}`; stopped units are only counted unless `--all` or `--dead` is given |
+| `ls`, `lane ls` | `unit` | `{units:[unit], stopped:[{host, owner, role, count}], other:[other]}`; stopped units are only counted unless `--all` or `--dead` is given; finished lanes are in `history ls` |
 | `show` | `unit` | `{unit, spec, decisions[], exec, result, paths, history[], exit?, finished?}` |
 | `transcript` | `transcript` | `{unit, host, runtime, session_id, events[], before, cursor}` (§8.1) |
 | `peek` | `unit` | `{unit, host, target, activity, lines[], captured_at}` |
 | `wait` | `unit` | `{unit, until, met, activity, waited_s}` (timeout: exit 5 with `met:false`) |
-| `history ls` | `history` | `{records:[history]}`, newest first |
+| `history ls` | `history` | `{records:[history]}`, newest first. Each row keeps `owner` and `owner_title` after the owner closes; `--owner ID` filters by the owner's unit ID or `operator`. `owner_title` is null for an owner recorded only on another host: look its ID up in that host's rows. Lanes add `result` (`status`, `summary`) and `reason`. |
 | `decisions ls` / `get` | `decision` | `{decisions:[decision]}` (oldest first) / `{decision}` |
 | `dialog` | `blocked` | `{unit?, blocked, screen_tail}` (with `--choose`: `{unit, result:"chosen", chose, option, cleared:true}`) |
 | `doctor` | `check` | `{verdict, checks[]}` |

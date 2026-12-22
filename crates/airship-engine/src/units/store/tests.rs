@@ -1098,7 +1098,7 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
     let spec = *request.spec.ok_or(Error::MigrationRequired)?;
     let mut spec = spec;
     spec.launch.resume_id = spec.launch.session_id.clone();
-    let mut history = serde_json::json!({"id":"h-fixture","name":"sample","last_line":"retained text","exit":7,"resumable":true});
+    let mut history = serde_json::json!({"id":"h-fixture","name":"sample","last_line":"retained text","exit":7,"resumable":true,"owner":"operator","owner_title":null});
     let launch_id = request.launch_id.clone();
     let unit = Unit {
         id: "imported".into(),

@@ -555,10 +555,11 @@ pub(super) async fn status_units(
     data: &mut Value,
     view: Option<Arc<airship_engine::units::view::Snapshot>>,
 ) -> Result<(), ErrorRecord> {
-    let (units, history) = match view {
+    let (mut units, history) = match view {
         Some(view) => units::public_shared_view(service, view).await?,
         None => units::public_view(service, units::view(service).await?).await?,
     };
+    super::public::drop_finished_lanes(&mut units);
     data["stopped"] = super::public::count_stopped(&units);
     data["units"] = json!(units);
     data["history"] = json!(history);
