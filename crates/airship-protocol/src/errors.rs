@@ -339,6 +339,10 @@ pub const ERRORS: &[ErrorSpec] = &[
         kind: ExitKind::Refused,
     },
     ErrorSpec {
+        code: "lane_cannot_receive",
+        kind: ExitKind::Refused,
+    },
+    ErrorSpec {
         code: "ask_cap",
         kind: ExitKind::Refused,
     },

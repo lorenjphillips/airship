@@ -354,6 +354,10 @@ pub fn change_is_guarded(args: &serde_json::Map<String, Value>) -> bool {
 }
 
 impl Unit {
+    pub fn reads_messages(&self) -> bool {
+        self.spec.runner.is_none()
+    }
+
     pub fn accepts_change(&self, args: &serde_json::Map<String, Value>) -> bool {
         if let Some(target) = args.get("target").and_then(Value::as_str) {
             let target = target

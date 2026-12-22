@@ -168,7 +168,7 @@ fields `x-exit`, `x-codes`, `x-warnings`):
 | `usage` | `bad_args` `confirmation_required` `operator_flag_required` `as_required` `invalid_effort` `invalid_ctx_limit` `invalid_name` `invalid_ref` `reserved_name` `field_too_long` `no_tty` `unknown_key` `invalid_value` `role_requires_reparent` `stub_disabled` `config_invalid` `config_version` `upload_source_missing` `invalid_provider` |
 | `not_found` | `unit_not_found` `host_not_found` `pane_not_found` `decision_not_found` `move_not_found` `history_not_found` `role_not_found` `tier_not_found` `runtime_not_installed` `provider_not_found` |
 | `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable` `timeout` `not_answered` `sign_in_changed` `decision_delivery_unknown` `decision_not_unknown` |
-| `refused` | `operator_only` `lane_cannot_ask` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` `mobile_unauthorized` `mobile_request_refused` `mobile_token_invalid` |
+| `refused` | `operator_only` `lane_cannot_ask` `lane_cannot_receive` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` `mobile_unauthorized` `mobile_request_refused` `mobile_token_invalid` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` `mobile_outcome_unknown` |
 | `partial` | `partial` `stale_hosts` |
@@ -886,6 +886,14 @@ change or transcript reset occurs. `unit.interrupt_supported` advertises the ada
 Chat shows either result as temporary feedback for the transcript revision at request time.
 Transcript updates retire that feedback even if they arrive before the command reply. Only the
 runtime supplies persistent interruption notices.
+
+`send` to a lane that has a runner is refused with `lane_cannot_receive`, with or without `--queue`, and queues
+nothing. Queued messages are typed into the input box of an interactive session. A runner lane has none: its pane
+runs the runner, each step is a separate headless turn that gets its whole prompt at launch, and the Stop hook
+carries only decision answers. This covers every role with a `run` entry and every `lane run` command, in any
+phase. The hint names the nearest owner that reads messages, also in `details.owner` (null when there is none).
+A lane started without a runner is an interactive session, reads its queue and still accepts `send`. The refusal is
+in the service, so every client gets it. `pr-feedback` findings for a runner lane go to its owner once it stops.
 
 A queued `send --queue` returns `{unit,result:"queued",message_id,status:"pending",revision,reason}`.
 `queue ls TARGET` and `unit.queue` return `{revision,messages}` (the command also includes `unit`).

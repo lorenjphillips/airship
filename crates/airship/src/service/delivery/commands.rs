@@ -331,6 +331,7 @@ pub async fn dispatch(
             let unit = unit
                 .as_ref()
                 .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
+            require_reader(service, unit).await?;
             if flag(invocation, "stdin") || !text(invocation, "file").is_empty() {
                 return Err(error(
                     "bad_args",

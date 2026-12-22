@@ -1,5 +1,5 @@
 use super::super::bridge::{SEARCH_PATHS, inbound};
-use super::completion_tests::{launch, quieted};
+use super::completion_tests::{launch, launch_with, quiet, quieted};
 use super::start_tests::{Fixture, TestResult, failure, invocation, request_key, run, service_on};
 use super::*;
 use airship_engine::{
@@ -248,6 +248,72 @@ fn forwarded_lane_run_records_the_launching_unit_as_owner() -> TestResult {
         let parent = lane.ok_or("lane was not launched")?.spec.parent.clone();
         assert_eq!(parent, Some(format!("origin:{}", owner.id)));
         assert_eq!(parent.as_deref().map(lineage::unit_id), Some(&*owner.id));
+        Ok(())
+    })
+}
+
+#[test]
+fn send_is_refused_only_for_lanes_that_never_read_their_queue() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut service = quiet(&fixture.0).await?;
+        let context = service.units.as_mut().ok_or("missing context")?;
+        let adapter = airship_engine::runtimes::ReadAdapter::Claude;
+        context.read_adapters.insert("stub".into(), adapter);
+        let top = launch(&service, "top", None, 71).await?;
+        let planner = launch_with(&service, "planner", Some(&top.id), 72, |spec| {
+            spec["role"] = json!("orchestrator");
+            spec["oneshot"] = json!(false);
+            spec["runner"] = Value::Null;
+        })
+        .await?;
+        let interactive = launch_with(&service, "interactive", Some(&planner.id), 73, |spec| {
+            spec["runner"] = Value::Null;
+        })
+        .await?;
+        let lane = launch(&service, "lane", Some(&planner.id), 74).await?;
+        let nested = launch(&service, "nested", Some(&lane.id), 75).await?;
+        let away = launch(&service, "away", Some("absent:u-remote"), 76).await?;
+        let orphan = launch(&service, "orphan", Some("u-gone"), 77).await?;
+        let mut caller = session_cmds::service_caller(&service).map_err(failure)?;
+        let send = |target: &str, queue: bool| {
+            let mut send = lanes::targeting(CommandId::Send, target);
+            send.arguments.insert("text".into(), json!("change course"));
+            send.arguments.insert("queue".into(), json!(queue));
+            send
+        };
+        let planner_id = format!("{}:planner", service.host);
+        for (unit, owner) in [
+            (&lane, json!(planner_id)),
+            (&nested, json!(planner_id)),
+            (&away, json!("absent:u-remote")),
+            (&orphan, Value::Null),
+        ] {
+            for queue in [true, false] {
+                let key = Some(request_key()?);
+                let refused =
+                    delivery::dispatch(&service, &mut caller, &send(&unit.name, queue), key).await;
+                let refused = refused.err().ok_or("send to a runner lane was accepted")?;
+                assert_eq!(refused.code, "lane_cannot_receive", "{}", refused.message);
+                assert_eq!(refused.kind, airship_protocol::errors::ExitKind::Refused);
+                assert_eq!(refused.details["owner"], owner);
+                let hint = refused.hint.ok_or("missing hint")?;
+                assert!(owner.as_str().is_none_or(|owner| hint.contains(owner)));
+            }
+            let read = lanes::targeting(CommandId::QueueLs, &unit.name);
+            let queue = delivery::dispatch(&service, &mut caller, &read, None).await;
+            assert_eq!(queue.map_err(failure)?.0["messages"], json!([]));
+        }
+        for unit in [&planner, &interactive] {
+            let key = Some(request_key()?);
+            let sent =
+                delivery::dispatch(&service, &mut caller, &send(&unit.name, true), key).await;
+            assert_eq!(sent.map_err(failure)?.0["result"], "queued");
+            let read = lanes::targeting(CommandId::QueueLs, &unit.name);
+            let queue = delivery::dispatch(&service, &mut caller, &read, None).await;
+            let queue = queue.map_err(failure)?.0;
+            assert_eq!(queue["messages"][0]["text"], "change course");
+        }
         Ok(())
     })
 }
