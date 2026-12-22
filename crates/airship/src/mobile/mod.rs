@@ -50,7 +50,7 @@ fn unknown() -> ErrorRecord {
     failure.details = json!({"outcome":"unknown","retry":false});
     failure
 }
-fn matches_transcript(invocation: &Invocation, envelope: &Envelope) -> bool {
+fn matches_transcript(controller: &str, invocation: &Invocation, envelope: &Envelope) -> bool {
     let Some((host, _)) = invocation
         .arguments
         .get("target")
@@ -59,13 +59,15 @@ fn matches_transcript(invocation: &Invocation, envelope: &Envelope) -> bool {
     else {
         return false;
     };
-    envelope.host == host
-        && ((!envelope.ok && envelope.data.is_null())
-            || (envelope.data["host"] == host
-                && invocation
-                    .arguments
-                    .get("session")
-                    .is_none_or(|session| envelope.data["session_id"] == *session)))
+    let refused = !envelope.ok && envelope.error.is_some() && envelope.data.is_null();
+    refused && envelope.host == controller
+        || envelope.host == host
+            && (refused
+                || envelope.data["host"] == host
+                    && invocation
+                        .arguments
+                        .get("session")
+                        .is_none_or(|session| envelope.data["session_id"] == *session))
 }
 
 fn matches_dialog(invocation: &Invocation, envelope: &Envelope) -> bool {
@@ -157,7 +159,7 @@ async fn bounded_reply(
                 && (invocation.command != CommandId::Dialog
                     || matches_dialog(invocation, &envelope))
                 && (invocation.command != CommandId::Transcript
-                    || matches_transcript(invocation, &envelope)) =>
+                    || matches_transcript(host, invocation, &envelope)) =>
         {
             envelope
         }

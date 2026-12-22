@@ -154,8 +154,10 @@ pub(super) fn commit(
     if let Some(number) = Some(reference.strip_prefix('#').unwrap_or(reference))
         .filter(|number| digits(number) && number.len() <= 10)
     {
-        return origin_commit(host, spec, &format!("refs/pull/{number}/head"))?
-            .ok_or_else(unresolved);
+        let pull = origin_commit(host, spec, &format!("refs/pull/{number}/head"))?;
+        if pull.is_some() || reference.starts_with('#') || number.len() < 7 {
+            return pull.ok_or_else(unresolved);
+        }
     }
     if matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit()) {
         if local_commit(host, spec, reference)?.is_none() {
