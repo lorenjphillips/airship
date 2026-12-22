@@ -329,16 +329,17 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 return Err(Error::RevisionChanged);
             }
             let mut saved = state(&transaction, &unit)?;
-            let name: String =
-                transaction.query_row("SELECT name FROM units WHERE id=?1", [&unit], |row| {
-                    row.get(0)
-                })?;
+            let (name, owned_lane): (String, bool) = transaction.query_row(
+                "SELECT name,coalesce(json_extract(spec,'$.role')='lane' AND json_extract(spec,'$.parent') IS NOT NULL,0) FROM units WHERE id=?1",
+                [&unit],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             if saved.exited_seen.is_none() && next.exited_seen.is_some() {
                 crate::notifications::emit(
                     &transaction,
                     &crate::notifications::Event {
                         kind: "exited".into(),
-                        level: "normal".into(),
+                        level: if owned_lane { "quiet" } else { "normal" }.into(),
                         unit: Some(name.clone()),
                         title: format!("{name} exited"),
                         body: String::new(),
