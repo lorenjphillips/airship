@@ -156,6 +156,14 @@ pub(crate) async fn request_envelope(
 
 pub(crate) const RESTART_WAIT: Duration = Duration::from_secs(600);
 const RECONNECTED: Duration = Duration::from_secs(60);
+const LONGEST_ADVISED_WAIT: Duration = Duration::from_secs(15 * 60);
+
+fn advised_wait(failure: &ErrorRecord) -> Duration {
+    failure.details["retry_after_s"]
+        .as_u64()
+        .map_or(Duration::ZERO, Duration::from_secs)
+        .min(LONGEST_ADVISED_WAIT)
+}
 
 pub(super) struct Runner {
     pub(super) directory: PathBuf,
@@ -216,7 +224,7 @@ pub(super) async fn outlast_restart(
                 .map_err(|failure| error("internal", failure.to_string()))?;
             return Err(connection_failure("reconnect", service::INTERRUPTED, true));
         }
-        tokio::time::sleep(pause).await;
+        tokio::time::sleep(pause.max(advised_wait(failure))).await;
         pause = (pause * 2).min(Duration::from_secs(2));
     }
 }

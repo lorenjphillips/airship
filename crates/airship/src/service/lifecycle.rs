@@ -30,7 +30,7 @@ impl Admission {
                 "busy",
                 format!("{TURNS} runner turns are already open on this host; retry when one ends"),
             );
-            failure.details = json!({"retryable":true});
+            failure.details = json!({"retryable":true,"retry_after_s":5});
             failure
         })?;
         self.turn = Some(permit);
