@@ -877,6 +877,16 @@ fn a_lane_never_pushes_the_default_branch() -> Result<(), Box<dyn std::error::Er
             let head = format!("refs/heads/{head}");
             checkout.git(&origin, &["symbolic-ref", "HEAD", &head])?;
         }
+        for args in [
+            ["update-ref", "refs/remotes/origin/old", &base],
+            [
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/old",
+            ],
+        ] {
+            checkout.git(&source, &args)?;
+        }
         checkout.git(&source, &["checkout", "-B", branch])?;
         checkout.commit("feature")?;
         checkout.host.turn =
