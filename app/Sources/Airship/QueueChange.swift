@@ -1,7 +1,7 @@
 import Foundation
 
 struct QueueChange: Equatable {
-    enum Retry: Equatable { case again(QueueChange), done, refused(Envelope) }
+    enum Retry: Equatable { case again(QueueChange), done, refused(Envelope), conflict(Envelope) }
     var action: String
     var selector: String
     var message: QueuedMessage?
@@ -47,8 +47,9 @@ struct QueueChange: Equatable {
             guard current(row) else {
                 return refused("queue_changed", "That message belongs to a previous conversation and can no longer be edited")
             }
+            if row.text == text { return .done }
             guard row.text == message.text else {
-                return refused("queue_changed", "That message was edited somewhere else", hint: "The queue now shows the other edit. Save again to replace it with yours.")
+                return .conflict(.local("queue_changed", "That message was edited somewhere else", hint: "The queue now shows the other edit. Save again to replace it with yours."))
             }
             return .again(next)
         default: return .refused(failure)
@@ -58,16 +59,45 @@ struct QueueChange: Equatable {
 
 extension QueueChange {
     @MainActor func reportAway(_ failure: Envelope, target: TermTarget, store: AirshipStore) {
-        store.setToast(Toast(message: failure.sentence("Could not change the queue"), hint: "In " + target.title + ". Open that session to check its queue.",
+        store.setToast(Toast(message: failure.sentence("Could not change the queue"), hint: "In " + target.title + (action == "edit" ? ". Your text is still in the queue editor there." : ". Open that session to check its queue."),
                              command: "airship " + Shell.join(CLIArgs.full(arguments, host: target.host)), error: true))
     }
 }
 
+struct QueueEdit: Equatable {
+    var message: QueuedMessage
+    var text: String
+    var revision: Int?
+}
+
 extension ChatSession {
-    func refreshEdit(of message: QueuedMessage?, from latest: MessageQueue) {
-        guard let message, editingMessage?.id == message.id else { return }
-        queueEditRevision = latest.revision
-        editingMessage = latest.messages?.first { $0.id == message.id } ?? editingMessage
+    private var openEdit: QueueEdit? {
+        get { editingMessage.map { QueueEdit(message: $0, text: queueEditText, revision: queueEditRevision) } }
+        set { editingMessage = newValue?.message; queueEditText = newValue?.text ?? ""; queueEditRevision = newValue?.revision }
+    }
+
+    func switchEdit(to next: String, legacy: String) {
+        if let draftKey { queueEdits[draftKey] = openEdit }
+        let migrated = next == legacy ? nil : queueEdits.removeValue(forKey: legacy)
+        openEdit = queueEdits.removeValue(forKey: next) ?? migrated
+    }
+
+    private func updateEdit(of message: QueuedMessage?, scope: String, _ change: (QueueEdit) -> QueueEdit?) {
+        let open = draftKey == scope
+        guard let message, let edit = open ? openEdit : queueEdits[scope], edit.message.id == message.id else { return }
+        if open { openEdit = change(edit) } else { queueEdits[scope] = change(edit) }
+    }
+
+    func rebaseEdit(of message: QueuedMessage?, onto latest: MessageQueue?, scope: String, conflictShown: Bool) {
+        updateEdit(of: message, scope: scope) { edit in
+            guard let latest, let row = latest.messages?.first(where: { $0.id == edit.message.id }),
+                  conflictShown || row.text == edit.message.text else { return edit }
+            return QueueEdit(message: row, text: edit.text, revision: latest.revision)
+        }
+    }
+
+    func closeEdit(of message: QueuedMessage?, scope: String) {
+        updateEdit(of: message, scope: scope) { _ in nil }
     }
 }
 
@@ -90,7 +120,7 @@ extension CLIError {
 
     private var readableMessage: String? {
         guard let message = message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { return nil }
-        let debugForm = #"(?s)^[A-Za-z0-9_]+(::[A-Za-z0-9_]+)*(\(.*\)| \{.*\})?$|\b[A-Z][A-Za-z0-9]*\(""#
+        let debugForm = #"(?s)^[A-Za-z0-9_]+(::[A-Za-z0-9_]+)*(\(.*\)| \{.*\})?$|\b[A-Z][A-Za-z0-9]*\("|\b(?![0-9A-Fa-f]{1,4}::[0-9A-Fa-f]{1,4}\b)[A-Za-z_]\w*::[A-Za-z_]\w*"#
         if message.range(of: debugForm, options: .regularExpression) != nil { return nil }
         return message
     }

@@ -51,10 +51,10 @@ struct ChatQueue: View {
                     let current = pending.contains { $0.id == message.id && chat.isCurrentConversation($0) }
                     Hairline()
                     VStack(alignment: .leading, spacing: Space.x4) {
-                        ATextArea(text: $chat.queueEditText, placeholder: "Message").frame(height: Space.scaled(60))
+                        ATextArea(text: $chat.queueEditText, placeholder: "Message").frame(height: Space.scaled(60)).disabled(chat.queueBusy)
                         HStack(spacing: Space.x4) {
                             Spacer()
-                            AButton("Cancel", kind: .quiet, size: .sm) { chat.editingMessage = nil }
+                            AButton("Cancel", kind: .quiet, size: .sm) { chat.editingMessage = nil }.disabled(chat.queueBusy)
                             AButton("Save", kind: .secondary, size: .sm) {
                                 chat.changeQueue("edit", message: message, revision: chat.queueEditRevision, target: target, store: store)
                             }.disabled(chat.queueBusy || !editable || !current || chat.queueEditText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
