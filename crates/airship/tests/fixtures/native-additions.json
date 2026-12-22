@@ -488,10 +488,15 @@
       }
     },
     "status": {
+      "/$defs/history/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
+      "/$defs/history/properties/owner_title": {"type": ["string", "null"], "description": "Owner title, or its name; kept after the owner closes. Null for operator or an owner recorded only on another host."},
+      "/$defs/history/properties/reason": {"type": "string", "description": "Why the workspace of a closed lane was kept on disk, or empty."},
+      "/$defs/history/properties/result": {"type": ["object", "null"], "description": "How a lane ended; null when it was stopped before it reported, or closed by an older service.", "required": ["status", "summary"], "properties": {"status": {"type": "string"}, "summary": {"type": "string"}, "blocked": {"type": "array", "description": "Questions the lane ended on.", "items": {"type": "object", "properties": {"question": {"type": "string"}, "recommend": {"type": "string"}}, "required": ["question", "recommend"]}}}},
+      "/$defs/unit/properties/lane": {"type": "object", "description": "Lane state computed when read; absent on other roles. Sort by status in enum order. A stopped lane stays listed until it is closed into history.", "required": ["status", "no_checks", "held"], "properties": {"status": {"enum": ["needs_input", "ci_failed", "changes_requested", "merge_conflict", "mergeable", "working", "idle"]}, "no_checks": {"type": "boolean", "description": "The open PR has reported no checks for 15 minutes."}, "held": {"type": ["object", "null"], "description": "Why a finished lane has not gone to history.", "required": ["reason", "message"], "properties": {"reason": {"enum": ["unsaved_work", "question", "interrupted", "close_failed"]}, "message": {"type": "string"}}}}},
       "/$defs/blocked/properties/kind/enum": ["input_held"],
       "/$defs/blocked/properties/source/enum": ["queue"],
       "/$defs/unit/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
-      "/$defs/status_host/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
+      "/$defs/status_host/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given. Lanes are never counted here: a stopped lane stays in units[] until it is closed into history.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
       "/$defs/unit/properties/queue_revision": {
         "description": "Revision of an omitted queue; present only when queue is in fields_omitted. Read the queue again when it changes.",
         "type": "integer",
@@ -619,11 +624,16 @@
       }
     },
     "unit": {
+      "/$defs/history/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
+      "/$defs/history/properties/owner_title": {"type": ["string", "null"], "description": "Owner title, or its name; kept after the owner closes. Null for operator or an owner recorded only on another host."},
+      "/$defs/history/properties/reason": {"type": "string", "description": "Why the workspace of a closed lane was kept on disk, or empty."},
+      "/$defs/history/properties/result": {"type": ["object", "null"], "description": "How a lane ended; null when it was stopped before it reported, or closed by an older service.", "required": ["status", "summary"], "properties": {"status": {"type": "string"}, "summary": {"type": "string"}, "blocked": {"type": "array", "description": "Questions the lane ended on.", "items": {"type": "object", "properties": {"question": {"type": "string"}, "recommend": {"type": "string"}}, "required": ["question", "recommend"]}}}},
+      "/$defs/unit/properties/lane": {"type": "object", "description": "Lane state computed when read; absent on other roles. Sort by status in enum order. A stopped lane stays listed until it is closed into history.", "required": ["status", "no_checks", "held"], "properties": {"status": {"enum": ["needs_input", "ci_failed", "changes_requested", "merge_conflict", "mergeable", "working", "idle"]}, "no_checks": {"type": "boolean", "description": "The open PR has reported no checks for 15 minutes."}, "held": {"type": ["object", "null"], "description": "Why a finished lane has not gone to history.", "required": ["reason", "message"], "properties": {"reason": {"enum": ["unsaved_work", "question", "interrupted", "close_failed"]}, "message": {"type": "string"}}}}},
       "/$defs/blocked/properties/kind/enum": ["input_held"],
       "/$defs/blocked/properties/source/enum": ["queue"],
       "/$defs/unit/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
-      "/$defs/data_ls/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
-      "/$defs/data_lane_ls/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
+      "/$defs/data_ls/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given. Lanes are never counted here: a stopped lane stays in units[] until it is closed into history.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
+      "/$defs/data_lane_ls/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given. Lanes are never counted here: a stopped lane stays in units[] until it is closed into history.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
       "/$defs/unit/properties/queue_revision": {
         "description": "Revision of an omitted queue; present only when queue is in fields_omitted. Read the queue again when it changes.",
         "type": "integer",
@@ -742,6 +752,10 @@
       }
     },
     "history": {
+      "/$defs/history/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
+      "/$defs/history/properties/owner_title": {"type": ["string", "null"], "description": "Owner title, or its name; kept after the owner closes. Null for operator or an owner recorded only on another host."},
+      "/$defs/history/properties/reason": {"type": "string", "description": "Why the workspace of a closed lane was kept on disk, or empty."},
+      "/$defs/history/properties/result": {"type": ["object", "null"], "description": "How a lane ended; null when it was stopped before it reported, or closed by an older service.", "required": ["status", "summary"], "properties": {"status": {"type": "string"}, "summary": {"type": "string"}, "blocked": {"type": "array", "description": "Questions the lane ended on.", "items": {"type": "object", "properties": {"question": {"type": "string"}, "recommend": {"type": "string"}}, "required": ["question", "recommend"]}}}},
       "/$defs/history/properties/unit_id": {
         "type": "string"
       },

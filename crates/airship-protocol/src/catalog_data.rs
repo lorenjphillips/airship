@@ -1290,6 +1290,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         args: &[
             arg!("limit", ["--limit"], Int, "how many", default: DefaultValue::Integer(60), metavar: Some("N")),
             arg!("name", ["--name"], String, "only this unit name", metavar: Some("NAME")),
+            arg!("owner", ["--owner"], String, "only units this unit ID launched, or operator", metavar: Some("ID")),
         ],
         defaults: &[("aggregate_fields", DefaultValue::Strings(&["records"]))],
         output_schema: Some("history"),

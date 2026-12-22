@@ -1,9 +1,14 @@
 use super::*;
-use engine_units::lineage::{self, Owner};
+use engine_units::{
+    lane::Held,
+    lineage::{self, Owner},
+};
 use std::collections::BTreeSet;
 
-const GRACE: u64 = 600;
-const BATCH: usize = 64;
+const SETTLED: u64 = 30;
+const RECHECK: u64 = 300;
+const GRACE: u64 = 3600;
+const BATCH: usize = 32;
 
 async fn closed_elsewhere(service: &Service, host: &str, unit: &str) -> Option<Option<u64>> {
     let mut caller = service_caller(service).ok()?;
@@ -20,53 +25,92 @@ async fn closed_elsewhere(service: &Service, host: &str, unit: &str) -> Option<O
     }
 }
 
+async fn abandoned(
+    service: &Service,
+    owner: Owner<'_>,
+    silent: &mut BTreeSet<String>,
+    at: u64,
+) -> bool {
+    let closed = match owner {
+        Owner::Kept => None,
+        Owner::Gone(closed) => Some(closed),
+        Owner::Elsewhere { host, .. } if silent.contains(host) => None,
+        Owner::Elsewhere { host, unit } => {
+            let answer = closed_elsewhere(service, host, unit).await;
+            if answer.is_none() {
+                silent.insert(host.into());
+            }
+            answer.flatten()
+        }
+    };
+    closed.is_some_and(|closed| at >= closed.saturating_add(GRACE))
+}
+
 pub(crate) async fn sweep(service: &Service, at: u64) -> Result<Vec<String>, ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
-    let mut lanes = Vec::new();
-    for lane in snapshot.units.iter().filter(|unit| {
-        unit.closed.is_none()
-            && unit.phase == "stopped"
-            && unit.spec.role == "lane"
-            && !unit.spec.capabilities.contains("restart")
-    }) {
-        match lineage::owner(&snapshot.units, lane) {
-            Owner::Gone(closed) => lanes.push((lane, Ok(closed))),
-            Owner::Elsewhere { host, unit } => lanes.push((lane, Err((host, unit)))),
-            _ => {}
-        }
+    settle(service, &snapshot, at).await
+}
+
+pub(in crate::service) async fn settle(
+    service: &Service,
+    snapshot: &engine_units::Snapshot,
+    at: u64,
+) -> Result<Vec<String>, ErrorRecord> {
+    let mut lanes = lineage::stopped(&snapshot.units);
+    if let Some(mut checked) = units::settle::checked(service)? {
+        checked.retain(|launch, _| lanes.iter().any(|lane| &lane.launch_id == launch));
+        lanes.retain(|lane| {
+            let mut stopped = snapshot.history.iter();
+            let stopped = stopped.find(|row| row.launch_id == lane.launch_id);
+            let stopped = stopped.and_then(|row| row.record["closed"].as_u64());
+            stopped.is_none_or(|stopped| at >= stopped.saturating_add(SETTLED))
+                && checked.get(&lane.launch_id).is_none_or(|(last, held)| {
+                    at >= last.saturating_add(RECHECK)
+                        || held
+                            .as_ref()
+                            .is_some_and(|held| matches!(held.reason, "question" | "interrupted"))
+                })
+        });
+        lanes.sort_by_key(|lane| checked.get(&lane.launch_id).map(|(last, _)| *last));
     }
-    let turn = usize::try_from(at / GRACE).unwrap_or_default() * BATCH;
-    let start = turn % lanes.len().max(1);
-    lanes.rotate_left(start);
+    let mut closed = Vec::new();
+    if lanes.is_empty() {
+        return Ok(closed);
+    }
+    let askers = units::settle::askers(service).await?;
     let mut silent = BTreeSet::new();
-    let mut reaped = Vec::new();
-    for (lane, owner) in lanes.into_iter().take(BATCH) {
-        let closed = match owner {
-            Ok(closed) => Some(closed),
-            Err((host, _)) if silent.contains(host) => None,
-            Err((host, unit)) => {
-                let answer = closed_elsewhere(service, host, unit).await;
-                if answer.is_none() {
-                    silent.insert(host);
-                }
-                answer.flatten()
-            }
+    for lane in lanes.into_iter().take(BATCH) {
+        let mut held = if units::settle::finished(service, snapshot, lane).await? {
+            units::settle::question(service, lane, &askers).await?
+        } else {
+            Some(Held::interrupted())
         };
-        if closed.is_none_or(|closed| at < closed.saturating_add(GRACE))
-            || units::lanes::unsaved(service, lane, true).await?.is_some()
+        if held.is_none()
+            && let Some(reason) = units::lanes::unsaved(service, lane, true).await?
         {
-            continue;
+            let owner = lineage::owner(&snapshot.units, lane);
+            if !abandoned(service, owner, &mut silent, at).await {
+                held = Some(Held::unsaved(reason));
+            }
         }
-        let mut caller = service_caller(service)?;
-        let key = RequestKey::generate(now()).map_err(failure)?;
-        let key = airship_protocol::ipc::RequestKey {
-            random: key.random,
-            issued_at: key.issued_at,
-        };
-        let closed = lifecycle::close(service, &mut caller, lane, &key).await;
-        if closed.is_ok() {
-            reaped.push(lane.name.clone());
+        if held.is_none() {
+            let mut caller = service_caller(service)?;
+            let key = RequestKey::generate(now()).map_err(failure)?;
+            let key = airship_protocol::ipc::RequestKey {
+                random: key.random,
+                issued_at: key.issued_at,
+            };
+            match lifecycle::close(service, &mut caller, lane, &key, Some(&lane.launch_id)).await {
+                Ok(()) => {
+                    closed.push(lane.name.clone());
+                    continue;
+                }
+                Err(failure) => held = Some(Held::close_failed(&failure.message)),
+            }
+        }
+        if let Some(mut checked) = units::settle::checked(service)? {
+            checked.insert(lane.launch_id.clone(), (at, held));
         }
     }
-    Ok(reaped)
+    Ok(closed)
 }

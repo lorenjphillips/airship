@@ -2,6 +2,16 @@ use super::*;
 use crate::units::{lineage, session_ops::child_key};
 
 pub(super) fn admit(rows: &[Unit], request: &Begin) -> Result<()> {
+    if let Some(launch) = &request.settled
+        && !rows.iter().any(|unit| {
+            unit.name == request.name
+                && &unit.launch_id == launch
+                && unit.phase == "stopped"
+                && unit.closed.is_none()
+        })
+    {
+        return Err(Error::RevisionChanged);
+    }
     let parent = request.spec.as_ref().and_then(|spec| spec.parent.as_ref());
     let stopping = |unit: &Unit| matches!(&*unit.phase, "stop_intent" | "stopped" | "closed");
     if request.command == "start"

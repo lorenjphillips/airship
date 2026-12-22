@@ -13,13 +13,20 @@
   transcript over about 8 MB can still time out while it is first indexed; retrying continues from the part
   already indexed instead of starting over, even while the file grows.
 - Tie lanes to the orchestrator that launched them. `stop` and `close` need `--with-lanes` when lanes are
-  running. Closing an orchestrator, or a sweep after it is gone, closes its finished lanes and keeps unsaved work.
+  running. Stopping or closing an orchestrator closes all its lanes and leaves unsaved work on disk.
   A stop without the flag never stops a live lane on any host; lanes left running are listed in the result.
   The iPhone app shows how many lanes will stop before you confirm.
 - The Mac app nests running lanes under their orchestrator, including lanes on other hosts. A finished lane shows
   only when it is held for unsaved work or an unanswered question, with the reason. History groups sessions by
   orchestrator, then "Started by you". Stop and Close warn how many running lanes will stop too. Finished lanes only play a sound, and an orchestrator's finished notice waits for its lanes.
 - `ls` and `status` count stopped units per owner; `--all` lists them. `lanes.max_depth` limits lane nesting.
+- Move finished lanes to history by themselves within about a minute. A lane stays listed while it has unsaved
+  work or an unanswered question, and `lane.held` says which. A lane cut off by a reboot or crash is never closed
+  by itself: it stays listed until you restart or close it, and its owner is told. History rows keep their owner's ID and title, and
+  `history ls --owner` filters by it.
+- Compute lane status from the PR's current facts, and guard PR feedback: stale messages are withdrawn, comment-only
+  wakes stop after 10 in a row, missing checks are flagged after 15 minutes, and a lane restarts at most 3 times in
+  5 minutes.
 - Make the service safer around reused process ids, sleep and lost connections. Session records
   left by an earlier process with the same id are ignored, time asleep no longer counts towards
   idle, stall, restart and move limits, host reconnects follow the cause of the failure, and a slow

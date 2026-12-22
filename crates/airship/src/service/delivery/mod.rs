@@ -202,7 +202,7 @@ async fn request(service: &Service, request: Request) -> Result<Reply, ErrorReco
         .await
         .map_err(storage_error)
 }
-async fn decisions(service: &Service) -> Result<Vec<Decision>, ErrorRecord> {
+pub(super) async fn decisions(service: &Service) -> Result<Vec<Decision>, ErrorRecord> {
     match request(service, Request::Decisions).await? {
         Reply::Decisions(decisions) => Ok(decisions),
         _ => Err(error("internal", "decision reply")),
@@ -556,10 +556,14 @@ pub(super) async fn status_units(
     data: &mut Value,
     view: Option<Arc<airship_engine::units::view::Snapshot>>,
 ) -> Result<(), ErrorRecord> {
-    let (units, history) = match view {
+    let (units, mut history) = match view {
         Some(view) => units::public_shared_view(service, view).await?,
         None => units::public_view(service, units::view(service).await?).await?,
     };
+    let saved = units::snapshot(service).await?;
+    for record in &mut history {
+        super::lane_run::decorate_history(service, &saved.units, record);
+    }
     data["stopped"] = super::public::count_stopped(&units);
     data["units"] = json!(units);
     data["history"] = json!(history);

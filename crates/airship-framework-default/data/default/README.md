@@ -22,8 +22,8 @@ use `gate.host_tags` to keep gates off a host. Timeout and toolchain failures se
 `data.infrastructure`, skip the PR bisect and run again on resume. When a bisect run times out,
 `data.bisect` is `timed out` and `data.first_bad_pr` is null.
 
-Use `airship lane reap <name>` to archive one finished lane or omit the name to archive
-all eligible lanes on the selected host. Reap selects by name and closes by immutable ID.
+Finished lanes go to history by themselves. Use `airship lane reap <name>` to archive one at
+once, or omit the name to archive all eligible lanes on the selected host. Reap selects by name and closes by immutable ID.
 
 Tiers set effort only. Configure models through airship. Tune settings with `airship framework
 settings`; replace one block with `airship framework new mine --extends default --block roles.build`.

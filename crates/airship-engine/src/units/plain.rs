@@ -381,6 +381,11 @@ pub fn result(paths: &Paths, unit: &super::Unit) -> storage::Result<Option<Value
     Ok(Some(value))
 }
 
+pub fn outcome(result: &Value) -> Value {
+    let status = if result["exit"] == 0 { "ok" } else { "failed" };
+    json!({"status":status,"summary":format!("Command exited ({})", result["exit"])})
+}
+
 pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<()> {
     if !is_plain(spec) {
         return Ok(());

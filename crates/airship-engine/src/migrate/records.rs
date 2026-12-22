@@ -385,6 +385,7 @@ fn queue(unit: &Unit, value: &Value) -> Result<Queue> {
             messages.push(Message {
                 native_event_id: None,
                 control_receipt: None,
+                nudge: None,
                 conversation_revision: None,
                 operation: identity("message", &format!("{}/{id}", unit.id)),
                 id,

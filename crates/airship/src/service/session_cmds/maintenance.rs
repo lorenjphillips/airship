@@ -1,17 +1,84 @@
 use super::*;
+use std::collections::BTreeSet;
+
+const FOLLOWED: usize = 64;
+const FOLLOW: u64 = 3600;
+
+pub(in crate::service) fn followed(
+    units: &[engine_units::Unit],
+    known: &Value,
+    at: u64,
+) -> Vec<Value> {
+    let mut names: BTreeSet<&str> = BTreeSet::new();
+    let mut open: BTreeSet<&str> = BTreeSet::new();
+    for unit in units.iter().filter(|unit| unit.closed.is_none()) {
+        names.insert(&unit.name);
+        open.insert(&unit.id);
+    }
+    let mut closed: Vec<_> = units
+        .iter()
+        .filter(|unit| {
+            let data = &known[&unit.name]["data"];
+            let recent = |closed: u64| at < closed.saturating_add(FOLLOW);
+            unit.spec.role == "lane"
+                && unit.closed.is_some_and(|closed| {
+                    recent(closed) || data["unit_id"] == unit.id && data["pr"]["state"] == "OPEN"
+                })
+                && unit
+                    .spec
+                    .parent
+                    .as_deref()
+                    .is_some_and(|parent| open.contains(parent))
+                && engine_units::worktree::branch(&unit.spec).is_some()
+        })
+        .collect();
+    closed.sort_by_key(|unit| std::cmp::Reverse(unit.closed));
+    closed.retain(|unit| names.insert(&unit.name));
+    closed.truncate(FOLLOWED);
+    let open = units.iter().filter(|unit| unit.closed.is_none());
+    open.chain(closed)
+        .map(|unit| {
+            let mut value = engine_units::public_unit(unit);
+            value["branch"] = json!(engine_units::worktree::branch(&unit.spec));
+            value["framework"]["data"] = known[&unit.name]["data"].clone();
+            if let Some(intent) = unit
+                .spec
+                .worktree
+                .as_ref()
+                .filter(|_| unit.closed.is_some())
+            {
+                value["dir"] = json!(intent.source);
+            }
+            value
+        })
+        .collect()
+}
 
 pub(in crate::service) async fn collect_status(service: &Service) -> Result<(), ErrorRecord> {
     let framework = load_framework(service, None)?;
-    if framework.document["status"]["exec"].is_null() {
+    let status = &framework.document["status"];
+    if status["exec"].is_null() {
         return Ok(());
     }
-    let ttl = framework.document["status"]["ttl_s"]
-        .as_u64()
-        .unwrap_or(120);
-    if framework_due(service, &framework, "status.collect", "status", ttl).await? {
-        let snapshot = units::snapshot(service).await?;
-        let _=framework_hook(service,&framework,"/status/exec","status.collect","status",json!({"units":snapshot.units.iter().filter(|unit|unit.closed.is_none()).map(engine_units::public_unit).collect::<Vec<_>>()}),framework.document["status"]["timeout_s"].as_u64().unwrap_or(60)).await;
+    let ttl = status["ttl_s"].as_u64().unwrap_or(120);
+    if !framework_due(service, &framework, "status.collect", "status", ttl).await? {
+        return Ok(());
     }
+    let snapshot = units::snapshot(service).await?;
+    let known = framework_snapshot(service, &framework).await?;
+    let units = followed(&snapshot.units, &known["units"], now());
+    let timeout = status["timeout_s"].as_u64().unwrap_or(60);
+    let input = json!({"units":units});
+    let _ = framework_hook(
+        service,
+        &framework,
+        "/status/exec",
+        "status.collect",
+        "status",
+        input,
+        timeout,
+    )
+    .await;
     Ok(())
 }
 
@@ -145,7 +212,7 @@ pub(in crate::service) async fn framework_host_status(
     }
 }
 
-async fn framework_snapshot(
+pub(super) async fn framework_snapshot(
     service: &Service,
     framework: &airship_engine::framework::Framework,
 ) -> Result<Value, ErrorRecord> {

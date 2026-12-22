@@ -10,6 +10,16 @@ pub async fn dispatch(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
+    dispatch_settled(service, caller, invocation, key, None).await
+}
+
+pub(in crate::service) async fn dispatch_settled(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    settled: Option<&str>,
+) -> DispatchResult {
     let mutation = matches!(
         invocation.command,
         CommandId::Start
@@ -108,7 +118,25 @@ pub async fn dispatch(
                     .parse::<usize>()
                     .unwrap_or(20)
                     .min(1000);
-                json!({"records":snapshot.history.iter().filter(|row|name.is_empty()||row.record["name"]==name).take(limit).cloned().map(|row|row.record).collect::<Vec<_>>()})
+                let owner = units::lineage::unit_id(text(invocation, "owner"));
+                let open: BTreeSet<_> = active
+                    .iter()
+                    .filter(|unit| unit.spec.role == "lane")
+                    .map(|unit| &unit.launch_id)
+                    .collect();
+                let shown = snapshot.history.iter().filter(|row| {
+                    let owned = row.record["owner"].as_str().map(units::lineage::unit_id);
+                    (name.is_empty() || row.record["name"] == name)
+                        && (owner.is_empty() || owned == Some(owner))
+                        && !open.contains(&row.launch_id)
+                });
+                let mut records = Vec::new();
+                for row in shown.take(limit) {
+                    let mut record = row.record.clone();
+                    super::super::lane_run::decorate_history(service, &snapshot.units, &mut record);
+                    records.push(record);
+                }
+                json!({"records":records})
             }
             _ => return Err(error("bad_args", "unknown unit read")),
         };
@@ -496,6 +524,7 @@ pub async fn dispatch(
         launch_id: launch.clone(),
         slots: host["slots"].as_u64().unwrap_or(2),
         heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
+        settled: settled.map(String::from),
         dry_run,
     };
     let mut backoff = super::super::retry::Backoff::writer();

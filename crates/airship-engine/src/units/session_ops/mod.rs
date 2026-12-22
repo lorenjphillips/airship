@@ -139,8 +139,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
              LEFT JOIN runner_steps s ON s.unit=u.id AND s.key='_finish' AND s.launch=u.launch_id
                AND s.unfinished=0 AND json_extract(s.payload,'$.result.finished')=1
                AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=u.id AND key='_finish')
-             WHERE u.closed IS NULL AND json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
-             LIMIT 8")?;
+             WHERE json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id LIMIT 8")?;
         let mut rows = query.query([serde_json::to_string(&ids)?])?;
         let mut results = BTreeMap::new();
         while let Some(row) = rows.next()? {
@@ -372,6 +371,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             saved.restart_giveup = next.restart_giveup;
             saved.exited_seen = next.exited_seen;
             saved.restart_times = next.restart_times;
+            saved.recent_restarts = next.recent_restarts;
             saved.restart_launch = next.restart_launch;
             transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
             changed(&transaction, &unit, now)?;

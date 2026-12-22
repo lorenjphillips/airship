@@ -24,6 +24,7 @@ fn database() -> Result<(Connection, Unit)> {
         launch_id: super::super::new_launch_id()?,
         slots: 2,
         heavy_slots: 1,
+        settled: None,
         dry_run: false,
     };
     super::super::store::apply(
@@ -68,6 +69,7 @@ fn adoption_binds_runtime_identity_and_release_removes_authority() -> Result<()>
             launch_id: launch.clone(),
             slots: 2,
             heavy_slots: 1,
+            settled: None,
             dry_run: false,
         })),
         1000,
@@ -591,6 +593,7 @@ fn first_prompt_titles_a_thread_inside_its_launch_transaction() -> Result<()> {
         launch_id: super::super::new_launch_id()?,
         slots: 3,
         heavy_slots: 1,
+        settled: None,
         dry_run: true,
     };
     let start = |db: &mut Connection, begin: &Begin| {

@@ -27,7 +27,11 @@ pub(super) fn call(mode: &str, request: &Value, host: &mut impl Host) -> Result<
         "default.move" => preflight(&request["input"], host),
         "default.status" => status(request, host)?,
         "default.ticks" => {
-            let (result, next) = ticks(request, host)?;
+            let (result, next) = if request["id"] == "pr-feedback" {
+                feedback::tick(request, host)?
+            } else {
+                ticks(request, host)?
+            };
             state = Some(next);
             result
         }
@@ -194,6 +198,7 @@ fn status(request: &Value, host: &mut impl Host) -> Result<Value> {
     let mut cache: BTreeMap<String, (Value, Value)> = BTreeMap::new();
     let mut output = json!({});
     let mut output_bytes = 0usize;
+    let mut reads = 8;
     for unit in rows(&request["input"]["units"]) {
         let dir = unit["dir"]
             .as_str()
@@ -215,7 +220,11 @@ fn status(request: &Value, host: &mut impl Host) -> Result<Value> {
             String::new()
         };
         let mut chips = rows(&unit["result"]["chips"]).to_vec();
-        let mut data = json!({});
+        let mut data = if unit["role"] == "orchestrator" {
+            json!({})
+        } else {
+            json!({"unit_id":unit["unit_id"],"pr":feedback::known(unit)})
+        };
         let collected = (|| -> Result<()> {
             if !cache.contains_key(&key) {
                 let opened = forge::call(host, "pr-list", &spec, json!({}))?;
@@ -259,27 +268,10 @@ fn status(request: &Value, host: &mut impl Host) -> Result<Value> {
                     .or_else(|| unit["tags"]["branch"].as_str())
                     .or_else(|| unit["result"]["data"]["branch"].as_str())
                     .unwrap_or("");
-                if let Some(pr) = rows(opened)
-                    .iter()
-                    .find(|p| !branch.is_empty() && p["headRefName"] == branch)
-                {
-                    chips.push(json!({"text":format!("PR #{}",string(&pr["number"])),"tone":"info","url":text(pr,"url","")}));
-                    let checks = rows(&pr["statusCheckRollup"]);
-                    let failed = checks.iter().any(|c| {
-                        matches!(
-                            c["conclusion"].as_str(),
-                            Some("FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED")
-                        )
-                    });
-                    let pending = checks.iter().any(|c| c["status"] != "COMPLETED");
-                    chips.push(json!({"text":if failed {"✗"} else if pending || checks.is_empty() {"…"} else {"✓"},"tone":if failed {"bad"} else if pending {"muted"} else {"ok"}}));
-                    if matches!(
-                        pr["reviewDecision"].as_str(),
-                        Some("APPROVED" | "CHANGES_REQUESTED")
-                    ) {
-                        chips.push(json!({"text":if pr["reviewDecision"] == "APPROVED" {"approved"} else {"changes"},"tone":if pr["reviewDecision"] == "APPROVED" {"ok"} else {"warn"}}));
-                    }
-                }
+                let listed = (opened, merged);
+                let pr = feedback::track(host, &spec, unit, branch, listed, now, &mut reads)?;
+                feedback::chips(&pr, &mut chips);
+                data["pr"] = pr;
             }
             Ok(())
         })();

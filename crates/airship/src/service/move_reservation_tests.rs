@@ -92,6 +92,7 @@ async fn bound_unit(service: &Service, runtime: &str) -> TestResult<managed::Uni
             launch_id: managed::new_launch_id()?,
             slots: 4,
             heavy_slots: 4,
+            settled: None,
             dry_run: false,
         })),
     )

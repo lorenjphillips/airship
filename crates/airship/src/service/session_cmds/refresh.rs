@@ -7,7 +7,7 @@ pub(super) fn framework_for(
     load_framework(service, unit.spec.framework.split('@').next())
 }
 
-pub(super) fn load_framework(
+pub(in crate::service) fn load_framework(
     service: &Service,
     name: Option<&str>,
 ) -> Result<airship_engine::framework::Framework, ErrorRecord> {

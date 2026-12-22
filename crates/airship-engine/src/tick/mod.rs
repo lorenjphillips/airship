@@ -2,6 +2,9 @@ pub mod framework;
 use crate::units::{Unit, session_ops::State};
 use serde::{Deserialize, Serialize};
 
+const LANE_RESTARTS: usize = 3;
+const LANE_WINDOW: u64 = 300;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Policy {
     pub restart_after: u64,
@@ -71,7 +74,7 @@ pub fn plan(
     if exhausted(&mut next, now, policy) {
         return (Action::Giveup, next);
     }
-    if (policy.elapsed)(seen, now) < policy.restart_after {
+    if looping(unit, &mut next, now, policy) || (policy.elapsed)(seen, now) < policy.restart_after {
         return (Action::Waiting, next);
     }
     if !matches!(unit.phase.as_str(), "live" | "stopped") {
@@ -84,7 +87,16 @@ pub fn resume(unit: &Unit, mut next: State, now: u64, policy: Policy) -> (Action
     if exhausted(&mut next, now, policy) {
         return (Action::Giveup, next);
     }
+    if looping(unit, &mut next, now, policy) {
+        return (Action::Waiting, next);
+    }
     restarted(unit, next, now)
+}
+
+fn looping(unit: &Unit, next: &mut State, now: u64, policy: Policy) -> bool {
+    next.recent_restarts
+        .retain(|time| (policy.elapsed)(*time, now) < LANE_WINDOW);
+    unit.spec.role == "lane" && next.recent_restarts.len() >= LANE_RESTARTS
 }
 
 fn exhausted(next: &mut State, now: u64, policy: Policy) -> bool {
@@ -97,6 +109,7 @@ fn exhausted(next: &mut State, now: u64, policy: Policy) -> bool {
 
 fn restarted(unit: &Unit, mut next: State, now: u64) -> (Action, State) {
     next.restart_times.push(now);
+    next.recent_restarts.push(now);
     next.restart_launch = Some(unit.launch_id.clone());
     next.exited_seen = None;
     (Action::Restart, next)
@@ -161,6 +174,37 @@ mod tests {
         assert_eq!(action, Action::Giveup);
         assert!(state.restart_giveup);
         assert_eq!(resume(&unit, state, 300, policy).0, Action::Restart);
+        Ok(())
+    }
+
+    #[test]
+    fn a_crash_looping_lane_restarts_three_times_in_five_minutes() -> Result<(), serde_json::Error>
+    {
+        let mut unit = unit()?;
+        unit.spec.role = "lane".into();
+        let policy = Policy {
+            restart_after: 0,
+            max_restarts: 100,
+            elapsed: |since, now| now.saturating_sub(since),
+            ..Policy::default()
+        };
+        for interrupted in [false, true] {
+            let mut state = State::default();
+            let mut restarts = Vec::new();
+            for now in (1000..1400).step_by(20) {
+                let (action, next) = if interrupted {
+                    resume(&unit, state, now, policy)
+                } else {
+                    plan(&unit, &state, true, false, now, false, policy)
+                };
+                if action == Action::Restart {
+                    restarts.push(now);
+                    unit.launch_id = format!("launch-{now}");
+                }
+                state = plan(&unit, &next, false, false, now + 10, false, policy).1;
+            }
+            assert_eq!(restarts, [1000, 1020, 1040, 1300, 1320, 1340]);
+        }
         Ok(())
     }
 

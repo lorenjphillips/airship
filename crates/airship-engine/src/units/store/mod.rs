@@ -35,7 +35,7 @@ fn archive(transaction: &Transaction<'_>, unit: &Unit, now: u64) -> Result<()> {
         }
     }
     transaction.execute("INSERT OR IGNORE INTO unit_history(id,unit_id,launch_id,name,host,role,runtime,cwd,session_id,started,closed,model,tags) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![format!("h-{}",random_hex(6)?),unit.id,unit.launch_id,unit.name,unit.host,unit.spec.role,unit.spec.runtime,unit.spec.cwd,unit.session_id,db(unit.started)?,db(now)?,unit.spec.model,serde_json::to_string(&unit.spec.tags)?])?;
-    Ok(())
+    read::record_outcome(transaction, unit)
 }
 
 fn replay(

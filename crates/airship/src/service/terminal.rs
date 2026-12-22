@@ -2,7 +2,7 @@ use super::*;
 use airship_engine::{
     host::tmux::{ForeignServer, Pane, Socket},
     runtimes::Observation,
-    units::Unit,
+    units::{Unit, lineage},
 };
 
 pub(super) fn target_host(target: &str) -> Option<&str> {
@@ -17,6 +17,20 @@ async fn unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
         target,
         units::snapshot(service).await?.units.clone(),
     )
+}
+
+async fn closed_lane(service: &Service, target: &str) -> Result<Option<Unit>, ErrorRecord> {
+    let local = target.strip_prefix(&format!("{}:", service.host));
+    let name = local.unwrap_or(target);
+    let snapshot = units::snapshot(service).await?;
+    let lanes = snapshot.units.iter().filter(|unit| {
+        let record = || lineage::closed_record(&snapshot.units, &unit.id);
+        unit.spec.role == "lane"
+            && unit.closed.is_some()
+            && (unit.id == name || unit.name == name)
+            && record()["moved_to"].is_null()
+    });
+    Ok(lanes.max_by_key(|unit| unit.closed).cloned())
 }
 
 fn select_unit(host: &str, target: &str, units: Vec<Unit>) -> Result<Unit, ErrorRecord> {
@@ -281,7 +295,14 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
     {
         return other(service, invocation).await;
     }
-    let unit = unit(service, target).await?;
+    let unit = match unit(service, target).await {
+        Err(missing)
+            if invocation.command == CommandId::Wait && text(invocation, "until") == "exited" =>
+        {
+            closed_lane(service, target).await?.ok_or(missing)?
+        }
+        found => found?,
+    };
     let public = observations::public_unit(service, &unit).await?;
     let activity = public["activity"].as_str().unwrap_or("unknown");
     let data = match invocation.command {

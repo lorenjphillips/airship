@@ -335,7 +335,7 @@ pub(crate) async fn run_inner(
                         }
                         let _ =
                             boxed(|| session_cmds::health(&periodic_service, fast, false)).await;
-                        if !fast && sweep.as_ref().is_none_or(|worker| worker.is_finished()) {
+                        if sweep.as_ref().is_none_or(|worker| worker.is_finished()) {
                             let worker = periodic_service.clone();
                             let pass = async move {
                                 let _ = session_cmds::sweep(&worker, now()).await;

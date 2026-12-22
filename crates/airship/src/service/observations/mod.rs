@@ -733,6 +733,10 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
     super::moves::decorate(service, unit, &mut value).await?;
     super::session_cmds::decorate(service, unit, &mut value).await?;
     units::decorate_capabilities(service, unit, &mut value);
+    if unit.spec.role == "lane" {
+        let askers = units::settle::askers(service).await?;
+        units::settle::decorate(service, &mut value, &askers)?;
+    }
     if let Some(pending) = policy::pending(service, &unit.id).await?
         && !pending.applied
     {

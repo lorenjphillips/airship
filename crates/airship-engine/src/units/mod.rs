@@ -1,6 +1,7 @@
 pub(crate) mod audit;
 pub mod brief;
 pub mod conversation;
+pub mod lane;
 mod launch;
 pub mod lineage;
 pub(crate) mod move_conversation;
@@ -141,6 +142,7 @@ pub struct Begin {
     pub launch_id: String,
     pub slots: u64,
     pub heavy_slots: u64,
+    pub settled: Option<String>,
     pub dry_run: bool,
 }
 

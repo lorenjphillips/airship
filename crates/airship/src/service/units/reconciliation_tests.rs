@@ -38,6 +38,7 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         gate: Default::default(),
         move_input_gate: Default::default(),
         lane_passes: Default::default(),
+        finished: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
         authority: Default::default(),
@@ -84,7 +85,7 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }))?;
         let Reply::Accepted { unit, .. } = units::request(&service.writer, Request::Begin(Box::new(Begin {
             authorization, generation, key: RequestKey::generate(now())?, command: "start".into(), payload: json!({"name":"fixture"}),
-            name: "fixture".into(), spec: Some(Box::new(spec)), launch_id: units::new_launch_id()?, slots: 10, heavy_slots: 10, dry_run: false,
+            name: "fixture".into(), spec: Some(Box::new(spec)), launch_id: units::new_launch_id()?, slots: 10, heavy_slots: 10, settled: None, dry_run: false,
         }))).await? else { return Err("unit missing".into()); };
         units::request(&service.writer, Request::Receipt { launch: unit.launch_id.clone(), pane: "%1".into(), root: storage::LaunchRoot {
             launch_id: unit.launch_id.clone(), unit_id: unit.id.clone(), pid: 42, native_start: "ticks:1".into(), boot_id: "fixture-boot".into(),

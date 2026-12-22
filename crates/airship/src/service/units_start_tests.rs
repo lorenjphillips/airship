@@ -188,6 +188,7 @@ pub(in crate::service) async fn service_on(root: &Path, host: &str) -> TestResul
         gate: Default::default(),
         move_input_gate: Default::default(),
         lane_passes: Default::default(),
+        finished: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
         authority: Default::default(),
@@ -432,6 +433,7 @@ fn show_only_returns_finished_receipts_for_the_current_runner_launch() -> TestRe
             launch_id: units::new_launch_id()?,
             slots: 2,
             heavy_slots: 2,
+            settled: None,
             dry_run: false,
         };
         let writer = &service.writer;

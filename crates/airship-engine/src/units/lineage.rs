@@ -1,5 +1,27 @@
-use super::Unit;
+use super::{Snapshot, Unit};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+const REPORTABLE: usize = 128;
+
+pub fn reportable<'a>(units: &'a [Unit], owners: &BTreeSet<&str>) -> Vec<&'a Unit> {
+    let mut lanes: Vec<_> = units.iter().collect();
+    lanes.retain(|unit| {
+        let owner = unit.spec.parent.as_deref();
+        unit.spec.role == "lane"
+            && unit.spec.runner.is_some()
+            && unit.phase != "stop_intent"
+            && owner.is_some_and(|owner| owners.contains(owner))
+    });
+    lanes.sort_by_key(|unit| std::cmp::Reverse(unit.closed.unwrap_or(u64::MAX)));
+    let mut closed = BTreeMap::new();
+    lanes.retain(|unit| {
+        let count = closed.entry(&unit.spec.parent).or_insert(0);
+        *count += usize::from(unit.closed.is_some());
+        unit.closed.is_none() || *count <= REPORTABLE
+    });
+    lanes
+}
 
 pub enum Owner<'a> {
     Kept,
@@ -62,6 +84,19 @@ pub fn running<'a>(units: &'a [Unit], owner: &str) -> Vec<&'a Unit> {
     let mut lanes = lanes(units, owner);
     lanes.retain(|lane| lane.phase != "stopped");
     lanes
+}
+
+pub fn stopped(units: &[Unit]) -> Vec<&Unit> {
+    let mut lanes: Vec<_> = units.iter().collect();
+    lanes.retain(|unit| {
+        unit.closed.is_none() && unit.phase == "stopped" && unit.spec.role == "lane"
+    });
+    lanes
+}
+
+pub fn stop_requested(saved: &Snapshot, unit: &Unit) -> bool {
+    let mut jobs = saved.jobs.iter();
+    jobs.any(|job| job.operation == unit.operation_id && job.command == "stop")
 }
 
 pub fn lane_depth(units: &[Unit], parent: Option<&str>) -> u64 {

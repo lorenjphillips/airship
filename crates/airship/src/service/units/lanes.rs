@@ -124,7 +124,7 @@ async fn remote(service: &Service, owner: &Unit) -> Result<Remote, ErrorRecord> 
     Ok((lanes, unreachable))
 }
 
-fn may_own_lanes(unit: &Unit) -> bool {
+pub(super) fn may_own_lanes(unit: &Unit) -> bool {
     unit.spec.role != "lane" && unit.spec.runner.is_none()
 }
 
@@ -156,10 +156,11 @@ pub(super) async fn preview(service: &Service, invocation: &Invocation) -> Outco
     if lanes.is_empty() || dry_run {
         return Ok(report);
     }
-    let count = format!("This also stops running lanes: {}", lanes.len());
+    let noun = if lanes.len() == 1 { "lane" } else { "lanes" };
+    let count = format!("This also closes {} running {noun}", lanes.len());
     let mut failure = error("confirmation_required", count);
     failure.details = report;
-    failure.hint = Some("Repeat with --with-lanes to stop them too.".into());
+    failure.hint = Some("Repeat with --with-lanes to close them too.".into());
     Err(failure)
 }
 
@@ -336,28 +337,42 @@ pub(super) async fn stop(service: &Service, operation: &str, owner: &Unit) -> Ou
 
 pub(super) async fn reap(
     service: &Service,
-    operation: &str,
+    job: &units::Job,
     owner: &str,
     result: &mut Value,
 ) -> Result<(), ErrorRecord> {
-    let units = &snapshot(service).await?.units;
-    let (mut clean, mut kept) = (Vec::new(), Vec::new());
-    for lane in lineage::lanes(units, owner) {
+    let saved = snapshot(service).await?;
+    let askers = super::settle::askers(service).await?;
+    let (mut finished, mut kept) = (Vec::new(), Vec::new());
+    let (mut interrupted, mut asking) = (Vec::new(), Vec::new());
+    for lane in lineage::lanes(&saved.units, owner) {
         if lane.phase != "stopped" {
             continue;
         }
-        if let Some(reason) = unsaved(service, lane, true).await? {
-            kept.push(json!({"unit":format!("{}:{}",lane.host,lane.name),"reason":reason}));
-        } else {
-            clean.push(lane.id.clone());
+        let row =
+            |reason: &str| json!({"unit":format!("{}:{}",lane.host,lane.name),"reason":reason});
+        if !job.with_lanes && !super::settle::finished(service, &saved, lane).await? {
+            interrupted.push(row(units::lane::INTERRUPTED));
+            continue;
         }
+        if let Some(held) = super::settle::question(service, lane, &askers).await? {
+            asking.push(row(&held.message));
+        }
+        if let Some(reason) = unsaved(service, lane, true).await? {
+            kept.push(row(&reason));
+        }
+        finished.push(lane.id.clone());
     }
     let mut reaped = Vec::new();
-    if !clean.is_empty() {
-        (reaped, _) = cascade(service, operation, clean).await.unwrap_or_default();
+    if !finished.is_empty() {
+        (reaped, _) = cascade(service, &job.operation, finished)
+            .await
+            .unwrap_or_default();
     }
     result["reaped_lanes"] = json!(reaped);
     result["kept_lanes"] = json!(kept);
+    result["interrupted_lanes"] = json!(interrupted);
+    result["asking_lanes"] = json!(asking);
     Ok(())
 }
 

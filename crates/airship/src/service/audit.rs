@@ -402,6 +402,7 @@ mod tests {
                 launch_id: units::new_launch_id()?,
                 slots: 10,
                 heavy_slots: 10,
+                settled: None,
                 dry_run: false,
             })),
         )?
