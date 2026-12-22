@@ -1,5 +1,5 @@
 use crate::{
-    delivery::transcript::cursor::unchanged,
+    delivery::transcript::cursor::{extend, fingerprint, unchanged},
     operations::{hash, random_hex},
     paths::Paths,
     runtimes::{ReadAdapter, TranscriptEvent},
@@ -100,7 +100,8 @@ pub(super) fn open(paths: &Paths, now: u64) -> Result<Connection> {
     connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS index_meta(singleton INTEGER PRIMARY KEY,generation TEXT NOT NULL,version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,path TEXT NOT NULL,stamp TEXT NOT NULL,offset INTEGER NOT NULL,target INTEGER NOT NULL,complete INTEGER NOT NULL,warning TEXT);
-CREATE TABLE IF NOT EXISTS message_checkpoints(source TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,state TEXT NOT NULL);
+DROP TABLE IF EXISTS message_checkpoints;
+CREATE TABLE IF NOT EXISTS checkpoints(source TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,segments TEXT NOT NULL,messages TEXT);
 CREATE TABLE IF NOT EXISTS versions(source TEXT NOT NULL,id TEXT NOT NULL,born INTEGER NOT NULL,dead INTEGER,position INTEGER NOT NULL,ts REAL NOT NULL,byte_offset INTEGER NOT NULL,payload TEXT NOT NULL,text TEXT NOT NULL,folded TEXT NOT NULL,PRIMARY KEY(source,id,born));
 CREATE INDEX IF NOT EXISTS version_order ON versions(ts DESC,source,id);
 CREATE INDEX IF NOT EXISTS version_source ON versions(source,dead,position);
@@ -165,16 +166,11 @@ fn stamp(
     adapter: ReadAdapter,
     metadata: &std::fs::Metadata,
 ) -> Result<String> {
-    let mut stamp = format!(
-        "{}{}:{}:{}:{}:{}:{}:{}",
+    let mut identity = format!(
+        "{}{}:{}:",
         adapter.transcript_revision(),
         metadata.dev(),
-        metadata.ino(),
-        metadata.len(),
-        metadata.mtime(),
-        metadata.mtime_nsec(),
-        metadata.ctime(),
-        metadata.ctime_nsec()
+        metadata.ino()
     );
     if !adapter.transcript_revision().is_empty()
         && authority.table_exists(None, "delivery_native_receipts")?
@@ -191,9 +187,84 @@ fn stamp(
                 revisions.push_str(&format!("{}:{revision};", row.get::<_, String>(0)?));
             }
         }
-        stamp.push_str(&hash(revisions.as_bytes()));
+        identity.push_str(&hash(revisions.as_bytes()));
     }
-    Ok(stamp)
+    Ok(format!(
+        "{identity}#{}:{}:{}:{}:{}",
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec()
+    ))
+}
+
+fn identity(signature: &str) -> (&str, Option<&str>) {
+    let (stamp, attempt) = match signature.split_once('|') {
+        Some((stamp, attempt)) => (stamp, Some(attempt)),
+        None => (signature, None),
+    };
+    (
+        stamp
+            .split_once('#')
+            .map_or(stamp, |(identity, _)| identity),
+        attempt,
+    )
+}
+
+type Segments = Vec<(u64, String)>;
+
+fn checkpoint(index: &Connection, key: &str) -> Result<(Segments, Option<String>)> {
+    let saved: Option<(String, Option<String>)> = index
+        .query_row(
+            "SELECT segments,messages FROM checkpoints WHERE source=?1",
+            [key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(match saved {
+        Some((segments, messages)) => (serde_json::from_str(&segments)?, messages),
+        None => (Vec::new(), None),
+    })
+}
+
+fn intact(file: &File, segments: &Segments) -> Result<bool> {
+    let mut start = 0;
+    for (end, digest) in segments {
+        if !unchanged(file, start, *end, digest)? {
+            return Ok(false);
+        }
+        start = *end;
+    }
+    Ok(true)
+}
+
+fn verified(index: &Connection, key: &str, path: &str, offset: u64) -> Result<bool> {
+    let (segments, _) = checkpoint(index, key)?;
+    if segments.last().is_none_or(|(end, _)| *end != offset) {
+        return Ok(false);
+    }
+    File::open(path).map_or(Ok(false), |file| intact(&file, &segments))
+}
+
+fn restart(
+    index: &mut Connection,
+    key: &str,
+    path: &str,
+    signature: &str,
+    target: u64,
+) -> Result<()> {
+    let transaction = index.transaction()?;
+    let epoch = version(&transaction)?;
+    transaction.execute(
+        "UPDATE versions SET dead=?1 WHERE source=?2 AND dead IS NULL",
+        params![db(epoch)?, key],
+    )?;
+    transaction.execute("DELETE FROM token_totals WHERE source=?1", [key])?;
+    transaction.execute("DELETE FROM checkpoints WHERE source=?1", [key])?;
+    transaction.execute("INSERT INTO sources VALUES(?1,?2,?3,0,?4,0,NULL) ON CONFLICT(id) DO UPDATE SET path=excluded.path,stamp=excluded.stamp,offset=0,target=excluded.target,complete=0,warning=NULL",params![key,path,signature,db(target)?])?;
+    transaction.commit()?;
+    Ok(())
 }
 
 fn receipt_revisions(authority: &Connection) -> Result<BTreeMap<String, String>> {
@@ -287,35 +358,34 @@ pub(super) fn prepare(
             signature.push('|');
             signature.push_str(attempt);
         }
-        let previous: Option<(String, String)> = index
+        let key = reference.key();
+        let previous: Option<(String, String, u64, bool)> = index
             .query_row(
-                "SELECT path,stamp FROM sources WHERE id=?1",
-                [reference.key()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                "SELECT path,stamp,offset,complete FROM sources WHERE id=?1",
+                [&key],
+                |row| Ok((row.get(0)?, row.get(1)?, unsigned(row, 2)?, row.get(3)?)),
             )
             .optional()?;
         let path = path.to_string_lossy();
-        if previous
-            .as_ref()
-            .is_none_or(|(old_path, old)| old_path.as_str() != path.as_ref() || old != &signature)
+        if let Some((old_path, old, offset, complete)) = previous
+            && old_path == path
         {
-            let transaction = index.transaction()?;
-            let epoch = version(&transaction)?;
-            transaction.execute(
-                "UPDATE versions SET dead=?1 WHERE source=?2 AND dead IS NULL",
-                params![db(epoch)?, reference.key()],
-            )?;
-            transaction.execute(
-                "DELETE FROM token_totals WHERE source=?1",
-                [reference.key()],
-            )?;
-            transaction.execute(
-                "DELETE FROM message_checkpoints WHERE source=?1",
-                [reference.key()],
-            )?;
-            transaction.execute("INSERT INTO sources VALUES(?1,?2,?3,0,?4,0,NULL) ON CONFLICT(id) DO UPDATE SET path=excluded.path,stamp=excluded.stamp,offset=0,target=excluded.target,complete=0,warning=NULL",params![reference.key(),path.as_ref(),signature,db(metadata.len())?])?;
-            transaction.commit()?;
+            if old == signature {
+                continue;
+            }
+            if identity(&old) == identity(&signature)
+                && metadata.len() >= offset
+                && (!complete || offset >= LIMIT as u64)
+                && verified(index, &key, &path, offset)?
+            {
+                index.execute(
+                    "UPDATE sources SET stamp=?1,target=?2,complete=0 WHERE id=?3",
+                    params![signature, db(metadata.len())?, key],
+                )?;
+                continue;
+            }
         }
+        restart(index, &key, &path, &signature, metadata.len())?;
     }
     Ok(prepared)
 }
@@ -391,10 +461,10 @@ pub(super) fn ingest(
         let file_stamp = signature
             .split_once('|')
             .map_or(signature.as_str(), |(stamp, _)| stamp);
-        let first = offset == 0;
+        let current = stamp(authority, reference, adapter, &metadata)?;
         if !metadata.is_file()
-            || stamp(authority, reference, adapter, &metadata)? != file_stamp
-                && !(first && metadata.len() >= target)
+            || current != file_stamp
+                && (identity(&current).0 != identity(file_stamp).0 || metadata.len() < target)
         {
             warn(
                 warnings,
@@ -447,22 +517,26 @@ pub(super) fn ingest(
             },
         );
         let mut parser = adapter.index_parser(&reference.session, pending);
-        if offset > 0
-            && let Some(state) = index
-                .query_row(
-                    "SELECT state FROM message_checkpoints WHERE source=?1",
-                    [&key],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
+        let (mut segments, messages) = checkpoint(index, &key)?;
+        if let Some(messages) = messages {
+            parser.restore_messages(&messages)?;
+        }
+        let mut seen = Sha256::new();
+        let open = segments.len().saturating_sub(1);
+        let start = open.checked_sub(1).map_or(0, |last| segments[last].0);
+        if offset - start < LIMIT as u64
+            && let Some((_, digest)) = segments.pop()
         {
-            parser.restore_messages(&state)?;
+            extend(&file, &mut seen, start, offset)?;
+            if fingerprint(seen.clone()) != digest {
+                restart(index, &key, &path, &signature, target)?;
+                return Err(Error::RevisionChanged);
+            }
         }
         file.seek(SeekFrom::Start(offset))?;
         let mut reader = BufReader::new(file.take(target.saturating_sub(offset)));
         let transaction = index.transaction()?;
         let mut line = Vec::new();
-        let mut seen = Sha256::new();
         let mut warning: Option<&str> = None;
         let mut done = false;
         while remaining > 0 && Instant::now() < deadline {
@@ -564,20 +638,25 @@ pub(super) fn ingest(
                 break;
             }
         }
+        if segments.last().map_or(0, |(end, _)| *end) < offset {
+            segments.push((offset, fingerprint(seen)));
+        }
         let file = reader.get_ref().get_ref();
         if stamp(authority, reference, adapter, &file.metadata()?)? != file_stamp
-            && !(first && unchanged(file, 0, offset, seen)?)
+            && !intact(file, &segments)?
         {
+            transaction.rollback()?;
+            restart(index, &key, &path, &signature, target)?;
             return Err(Error::RevisionChanged);
         }
-        if !done && let Some(state) = parser.message_checkpoint()? {
-            transaction.execute(
-                "INSERT OR REPLACE INTO message_checkpoints VALUES(?1,?2)",
-                params![key, state],
-            )?;
-        } else {
-            transaction.execute("DELETE FROM message_checkpoints WHERE source=?1", [&key])?;
-        }
+        transaction.execute(
+            "INSERT OR REPLACE INTO checkpoints VALUES(?1,?2,?3)",
+            params![
+                key,
+                serde_json::to_string(&segments)?,
+                parser.message_checkpoint()?
+            ],
+        )?;
         transaction.execute(
             "UPDATE sources SET offset=?1,complete=?2,warning=coalesce(?3,warning) WHERE id=?4",
             params![db(offset)?, done, warning, key],

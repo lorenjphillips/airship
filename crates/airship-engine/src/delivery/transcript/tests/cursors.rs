@@ -174,11 +174,15 @@ fn scanned_bytes_are_compared_with_the_file_after_parsing() -> Result<()> {
             stop: u64::MAX,
             only: None,
             batch: None,
+            verify: true,
         };
         let parser = ReadAdapter::Claude.index_parser(SESSION, Vec::new());
         scan(&file, SESSION, range, (parser, None))
     };
-    let intact = |scan: Scan| cursor::unchanged(&file, scan.start, scan.end, scan.seen);
+    let intact = |scan: Scan| {
+        let digest = cursor::fingerprint(scan.seen.ok_or(Error::NotFound)?);
+        cursor::unchanged(&file, scan.start, scan.end, &digest)
+    };
     let before = parse()?;
     fixture.append(&[user(2, "next")])?;
     assert!(intact(before)?);

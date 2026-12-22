@@ -124,6 +124,7 @@ impl Snapshot {
                     stop: native.offset + 1,
                     only: Some(&receipt.native_id),
                     batch: None,
+                    verify: false,
                 },
                 (adapter.index_parser(session, Vec::new()), None),
             )?;

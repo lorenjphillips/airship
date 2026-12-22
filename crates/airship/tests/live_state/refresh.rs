@@ -198,6 +198,7 @@ fn transcript_reads_succeed_while_the_runtime_is_still_appending() -> TestResult
         while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
             serde_json::to_writer(&mut file, &record)?;
             std::io::Write::write_all(&mut file, b"\n")?;
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         Ok(())
     });
