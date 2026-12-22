@@ -6,7 +6,7 @@ fn conversation(runtime: &str, flags: &str) -> TestResult<(Fixture, Value)> {
     conversation_with_prompt(&format!("ref-{runtime}"), runtime, flags, "Review notes")
 }
 
-fn conversation_with_prompt(
+pub(super) fn conversation_with_prompt(
     label: &str,
     runtime: &str,
     flags: &str,

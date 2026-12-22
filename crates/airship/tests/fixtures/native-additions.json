@@ -36,6 +36,8 @@
       }
     },
     "blocked": {
+      "/$defs/blocked/properties/kind/enum": ["input_held"],
+      "/$defs/blocked/properties/source/enum": ["queue"],
       "/$defs/data_dialog/properties/unit_id": {"type":"string"},
       "/$defs/data_dialog/properties/fingerprint": {"type":"string"},
       "/$defs/data_dialog/properties/choices": {"type":"array","uniqueItems":true,"items":{"type":"integer","minimum":1,"maximum":32},"description":"One-based option indices available for a reviewed reply."}
@@ -485,6 +487,8 @@
       }
     },
     "status": {
+      "/$defs/blocked/properties/kind/enum": ["input_held"],
+      "/$defs/blocked/properties/source/enum": ["queue"],
       "/$defs/unit/properties/queue_revision": {
         "description": "Revision of an omitted queue; present only when queue is in fields_omitted. Read the queue again when it changes.",
         "type": "integer",
@@ -612,6 +616,8 @@
       }
     },
     "unit": {
+      "/$defs/blocked/properties/kind/enum": ["input_held"],
+      "/$defs/blocked/properties/source/enum": ["queue"],
       "/$defs/unit/properties/queue_revision": {
         "description": "Revision of an omitted queue; present only when queue is in fields_omitted. Read the queue again when it changes.",
         "type": "integer",

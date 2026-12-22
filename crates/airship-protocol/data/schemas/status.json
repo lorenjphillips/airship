@@ -28,6 +28,7 @@
             "bypass_confirm",
             "trust",
             "login",
+            "input_held",
             "picker"
           ]
         },
@@ -53,6 +54,7 @@
           "enum": [
             "hook",
             "session",
+            "queue",
             "screen"
           ]
         }

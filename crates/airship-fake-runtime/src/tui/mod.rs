@@ -60,6 +60,7 @@ pub struct Tui {
     collapse_paste: bool,
     paste_render_delay: Duration,
     columns: usize,
+    composer_rows: usize,
     render_prefix: Option<usize>,
     render_pending: bool,
     paste_busy: Duration,

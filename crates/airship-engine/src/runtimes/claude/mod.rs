@@ -13,6 +13,7 @@ pub(crate) const ENDPOINT: super::providers::EndpointSpec = super::providers::En
     models_path: "/v1/models",
 };
 
+pub(crate) mod composer;
 mod hooks;
 mod launch;
 pub(crate) mod roster;

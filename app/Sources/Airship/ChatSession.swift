@@ -403,6 +403,7 @@ import Observation
         dialogToken = UUID(); let reading = dialogToken
         if dialog?.fingerprint != blocked.fingerprint { dialog = blocked; dialogOutput = nil }
         dialogFailure = nil
+        guard blocked.kind != "input_held" else { return }
         let result = await read(["dialog", requestTarget(target, store: store)], host: target.host, store: store)
         guard reading == dialogToken, store.terminal?.id == target.id, store.sessionSurfaceVisible else { return }
         if result.succeeded {

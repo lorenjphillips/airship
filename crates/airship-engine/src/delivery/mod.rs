@@ -11,7 +11,7 @@ use crate::{
     storage::{self, Error, Result},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub fn forbid_forgery(text: &str) -> Result<()> {
     if text.match_indices('[').any(|(index, _)| {
@@ -127,6 +127,39 @@ fn input_gate(
     } else {
         ""
     }
+}
+
+pub fn mark_held(value: &mut Value, projection: &crate::observations::Projection) {
+    use crate::runtimes::composer::display_characters;
+    let squash = |text: &Value| display_characters(text.as_str().unwrap_or_default());
+    let draft = squash(&projection.data["observation"]["draft"]);
+    let rows = value["queue"]["messages"].as_array();
+    let rows = rows.map_or(&[][..], Vec::as_slice);
+    let ready = matches!(value["activity"].as_str(), Some("idle" | "asked"))
+        && value["blocked"].is_null()
+        && !rows.iter().any(|row| row["status"] == "delivering");
+    let Some(waiting) = rows.iter().find(|row| row["status"] == "pending") else {
+        return;
+    };
+    if draft.is_empty() || !ready {
+        return;
+    }
+    let holder = if rows
+        .iter()
+        .any(|row| row["status"] == "delivery_unknown" && squash(&row["text"]).contains(&draft))
+    {
+        "an earlier message that was typed but not confirmed"
+    } else {
+        "text that Airship did not send"
+    };
+    let text = json!(format!(
+        "Queued messages are held: the input box contains {holder}. Open Terminal, then submit or clear that text."
+    ));
+    let id = waiting["id"].as_str().unwrap_or_default();
+    value["blocked"] = json!({"kind": "input_held", "text": text, "options": [], "source": "queue", "fingerprint": format!("input:{id}"), "since": waiting["created"]});
+    value["activity"] = json!("needs_you");
+    value["reason"] = text.clone();
+    value["wait_reason"] = text;
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -332,6 +365,14 @@ impl Attempt {
         !self.confirmed
             && self.effect_intended()
             && (!self.receipt_closed || self.control.is_none() && self.message.is_some())
+    }
+
+    pub fn pasted_only(&self) -> bool {
+        !self.submit_intended
+            && self.input_stage == Some(InputStage::PasteRequested)
+            && self.message.is_some()
+            && self.control.is_none()
+            && matches!(self.channel.as_str(), "terminal" | "tick")
     }
 
     pub fn effect_intended(&self) -> bool {

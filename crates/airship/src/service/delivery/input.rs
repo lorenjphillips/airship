@@ -6,6 +6,38 @@ pub(in crate::service) async fn input(
     projection: &Projection,
     attempt: &Attempt,
 ) -> Result<(), ErrorRecord> {
+    input_from(service, unit, projection, attempt, false).await
+}
+
+pub(super) async fn submit_leftover(
+    service: &Service,
+    unit: &Unit,
+    projection: &Projection,
+) -> Result<(), ErrorRecord> {
+    let queue = queue(service, &unit.id).await?;
+    let Some(attempt) = attempts(service, &unit.id)
+        .await?
+        .into_iter()
+        .rfind(|attempt| {
+            attempt.pasted_only()
+                && queue.messages.iter().any(|message| {
+                    Some(&message.id) == attempt.message.as_ref()
+                        && message.status == "delivery_unknown"
+                })
+        })
+    else {
+        return Ok(());
+    };
+    input_from(service, unit, projection, &attempt, true).await
+}
+
+async fn input_from(
+    service: &Service,
+    unit: &Unit,
+    projection: &Projection,
+    attempt: &Attempt,
+    resume: bool,
+) -> Result<(), ErrorRecord> {
     let context = service
         .units
         .as_ref()
@@ -117,6 +149,9 @@ pub(in crate::service) async fn input(
             if observed.blocked.is_some() { return Err(refused("Input stopped because a native dialog opened")); }
             let mut rendered = !pasted;
             if pasted {
+                if resume && !adapter.composer_holds_only(&frame, &proof.text) {
+                    return Err(refused("Input box text is not provably this message"));
+                }
                 match adapter.input_render(&frame, &proof.text) {
                     airship_engine::runtimes::InputRender::Ready(clean) => { frame = clean; rendered = true; }
                     airship_engine::runtimes::InputRender::Pending(clean) => { frame = clean; }
@@ -152,7 +187,7 @@ pub(in crate::service) async fn input(
             *failure.borrow_mut() = Some(reason);
             GateClosed
         });
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(if resume { 2 } else { 30 });
         super::super::observations::fault::wait(&fault_home, &saved.id, "before")?;
         let before_paste = || check(false).and_then(|probe| match probe {
             RenderProbe::Pending(reason) => Err(refused(&format!("Native input is waiting before paste: {reason}"))),
@@ -160,6 +195,7 @@ pub(in crate::service) async fn input(
             probe => Ok(probe),
         });
         loop {
+            if resume { break; }
             wait_for_paste_render(until.saturating_duration_since(std::time::Instant::now()), before_paste)?;
             let _effect = effect_gate.blocking_lock();
             let retry = std::cell::Cell::new(false);
@@ -213,6 +249,9 @@ pub(in crate::service) async fn input(
         }
     }).await;
     let failed = !matches!(result, Ok(Ok(())));
+    if failed && resume {
+        return Ok(());
+    }
     let no_effect = failed
         && matches!(
             request(

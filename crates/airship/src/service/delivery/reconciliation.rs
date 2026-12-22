@@ -262,6 +262,10 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         Ok(result) => result,
         Err(_) => return Ok(()),
     };
+    if reason == "draft_in_input" {
+        drop(_guard);
+        return submit_leftover(service, &unit, &projection).await;
+    }
     if !reason.is_empty() {
         return Ok(());
     }

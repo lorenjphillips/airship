@@ -59,6 +59,7 @@ import Foundation
         precondition(reason("working") == "Agent busy · waits for this turn to finish" && reason("running") == "Agent busy · waits for this turn to finish")
         precondition(reason("needs_you") == "Waits for you to answer the agent" && reason("working", blocked: Blocked(kind: "dialog")) == "Waits for you to answer the agent")
         precondition(reason("idle", blocked: Blocked(kind: "limit")) == "Waits for the usage limit to reset")
+        precondition(reason("needs_you", blocked: Blocked(kind: "input_held")) == "Held · submit or clear the text in Terminal" && Blocked(kind: "input_held").terminalOnly)
         precondition(reason("starting") == "Waits for the agent to start" && reason("moving") == "Waits for the move to finish" && reason("stopped") == "Session unavailable · waits for restart")
         precondition(reason("idle") == "Sends at the next ready point" && pending.waitReason(unit: nil, ahead: 0, current: true) == "Session unavailable · showing saved queue")
         precondition(reason("working", ahead: 1) == "Waits for the message ahead of it" && reason("working", ahead: 3) == "Waits for 3 messages ahead of it")

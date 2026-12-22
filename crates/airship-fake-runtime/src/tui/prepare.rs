@@ -36,6 +36,7 @@ impl Tui {
         let mut header_on_paste = false;
         let mut paste_torn = Duration::ZERO;
         let mut columns = 80;
+        let mut composer_rows = usize::MAX;
         let mut never_render_paste = false;
         let mut crash_before_input = false;
         let mut hold_receipt = false;
@@ -97,6 +98,9 @@ impl Tui {
                     if !(20..=240).contains(&columns) {
                         return Err(io::Error::other("columns out of bounds"));
                     }
+                }
+                "--composer-rows" => {
+                    composer_rows = value()?.parse::<usize>().map_err(io::Error::other)?.max(1)
                 }
                 "--paste-busy-hook" => paste_busy_hook = true,
                 "--source-conflict-on-paste" => source_conflict_on_paste = true,
@@ -310,6 +314,7 @@ impl Tui {
             collapse_paste,
             paste_render_delay,
             columns,
+            composer_rows,
             render_prefix: None,
             render_pending: false,
             paste_busy,

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Deliver long messages to idle sessions. Text that scrolls inside the input box is submitted,
+  suggested prompts count as an empty box, and nothing is pasted onto leftover text. A queue held
+  by text in the box says why, and what to do, in status and the apps.
 - Keep up with new models and runtime releases. Default tiers use Claude's moving aliases unless
   you pin a model, and the model list comes from the runtime itself. `airship runtimes update
   [--host all]` updates runtime CLIs that no unit is using and reports old and new versions.

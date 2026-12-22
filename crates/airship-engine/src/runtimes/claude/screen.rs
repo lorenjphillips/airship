@@ -7,6 +7,7 @@ use super::super::{
 use super::{session, string};
 
 pub fn visible(frame: &str, drop_dim: bool) -> String {
+    let frame = &super::composer::without_suggestion_cursor(frame, drop_dim);
     let mut output = String::new();
     let mut chars = frame.chars().peekable();
     let mut dim = false;
@@ -114,7 +115,7 @@ fn composer(lines: &[String]) -> bool {
         .any(|(i, s)| selected.is_none_or(|j| i > j) && pointer(s).is_some() && option(s).is_none())
 }
 
-fn composer_prefix(line: &str) -> Option<(&str, &str)> {
+pub(super) fn composer_prefix(line: &str) -> Option<(&str, &str)> {
     let line = line.strip_prefix("│ ").unwrap_or(line);
     let marker = line
         .chars()
@@ -126,10 +127,6 @@ fn composer_prefix(line: &str) -> Option<(&str, &str)> {
     let separator = composer_separator(line, marker)?;
     let end = marker.len_utf8() + separator.len_utf8();
     Some((&line[..end], &line[end..]))
-}
-
-pub(crate) fn composer_input(frame: &str) -> Option<super::super::delivery::Composer> {
-    super::super::delivery::composer_region(&visible(frame, true), composer_prefix, composer_footer)
 }
 
 pub(crate) fn composer_separator(line: &str, marker: char) -> Option<char> {
@@ -291,8 +288,11 @@ fn options(region: &[String]) -> Vec<String> {
 }
 
 pub fn input_draft(frame: &str) -> String {
+    if let Some(composer) = super::composer::scrolled(frame) {
+        return composer.text.trim().into();
+    }
     let dialog = !menu(&lines(frame)).is_empty();
-    for line in frame.lines().rev().take(25) {
+    for line in frame.lines().rev() {
         let undimmed = visible(line, true);
         let clean = undimmed.trim().trim_matches('│').trim();
         if let Some(draft) = pointer(clean) {
