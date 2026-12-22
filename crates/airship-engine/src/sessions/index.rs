@@ -408,6 +408,7 @@ pub(super) fn ingest(
     deadline: Instant,
 ) -> Result<bool> {
     let mut remaining = LIMIT;
+    let mut started = false;
     let mut seen = BTreeSet::new();
     for reference in references {
         let key = reference.key();
@@ -442,7 +443,7 @@ pub(super) fn ingest(
         if complete {
             continue;
         }
-        if remaining == 0 || Instant::now() >= deadline {
+        if remaining == 0 || started && Instant::now() >= deadline {
             return Ok(false);
         }
         let mut file = match File::open(&path) {
@@ -527,10 +528,20 @@ pub(super) fn ingest(
         if offset - start < LIMIT as u64
             && let Some((_, digest)) = segments.pop()
         {
-            extend(&file, &mut seen, start, offset)?;
-            if fingerprint(seen.clone()) != digest {
+            let same = match extend(&file, &mut seen, start, offset) {
+                Ok(()) => fingerprint(seen.clone()) == digest,
+                Err(Error::RevisionChanged) => false,
+                Err(failure) => return Err(failure),
+            };
+            if !same {
                 restart(index, &key, &path, &signature, target)?;
-                return Err(Error::RevisionChanged);
+                warn(
+                    warnings,
+                    &reference.runtime,
+                    &reference.session,
+                    "transcript_changed_retry",
+                );
+                return Ok(false);
             }
         }
         file.seek(SeekFrom::Start(offset))?;
@@ -539,7 +550,8 @@ pub(super) fn ingest(
         let mut line = Vec::new();
         let mut warning: Option<&str> = None;
         let mut done = false;
-        while remaining > 0 && Instant::now() < deadline {
+        let first = !std::mem::replace(&mut started, true);
+        while remaining > 0 && (first || Instant::now() < deadline) {
             line.clear();
             let count = (&mut reader)
                 .take((RECORD + 1) as u64)
@@ -647,7 +659,13 @@ pub(super) fn ingest(
         {
             transaction.rollback()?;
             restart(index, &key, &path, &signature, target)?;
-            return Err(Error::RevisionChanged);
+            warn(
+                warnings,
+                &reference.runtime,
+                &reference.session,
+                "transcript_changed_retry",
+            );
+            return Ok(false);
         }
         transaction.execute(
             "INSERT OR REPLACE INTO checkpoints VALUES(?1,?2,?3)",

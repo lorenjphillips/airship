@@ -33,6 +33,21 @@ fn ingest(fixture: &Fixture, index: &mut Connection, warnings: &mut Vec<Value>) 
     index::ingest(&fixture.database, index, &references, warnings, later())
 }
 
+fn ingest_late(
+    fixture: &Fixture,
+    index: &mut Connection,
+    warnings: &mut Vec<Value>,
+) -> Result<bool> {
+    let references = index::references(&fixture.database, "")?;
+    index::ingest(
+        &fixture.database,
+        index,
+        &references,
+        warnings,
+        Instant::now(),
+    )
+}
+
 fn progress(index: &Connection) -> Result<(usize, u64, u64)> {
     Ok(index.query_row(
         "SELECT offset,(SELECT count(*) FROM versions WHERE dead IS NULL),(SELECT count(*) FROM versions WHERE dead IS NOT NULL) FROM sources",
@@ -73,7 +88,7 @@ fn a_growing_transcript_past_one_pass_resumes_instead_of_restarting() -> Result<
     fixture.append(&path, large("grown-between-reads", 101))?;
     prepare(&fixture, &mut index, warnings)?;
     assert_eq!(progress(&index)?.0, second);
-    assert!(ingest(&fixture, &mut index, warnings)?);
+    assert!(ingest_late(&fixture, &mut index, warnings)?);
     assert_eq!(progress(&index)?.1, 20);
 
     fixture.append(&path, large("grown-after-completion", 102))?;
@@ -87,19 +102,64 @@ fn a_growing_transcript_past_one_pass_resumes_instead_of_restarting() -> Result<
 }
 
 #[test]
+fn an_expired_deadline_allows_one_pass_over_one_source() -> Result<()> {
+    let (fixture, _) = session(10)?;
+    fixture.unit("tiny", "tiny")?;
+    fixture.file("tiny", &[message("tiny", "small", 1, "body")])?;
+    let mut index = index::open(&fixture.paths, 1000)?;
+    let references = index::references(&fixture.database, "")?;
+    let warnings = &mut Vec::new();
+    index::prepare(
+        &fixture.database,
+        &mut index,
+        &references,
+        warnings,
+        later(),
+        0,
+    )?;
+    let unfinished = |index: &Connection| -> Result<i64> {
+        let count = "SELECT count(*) FROM sources WHERE complete=0";
+        Ok(index.query_row(count, [], |row| row.get(0))?)
+    };
+    let mut left = vec![unfinished(&index)?];
+    while !ingest_late(&fixture, &mut index, warnings)? {
+        left.push(unfinished(&index)?);
+        assert!(left.len() < 8);
+    }
+    left.push(unfinished(&index)?);
+    assert_eq!(left.first(), Some(&2));
+    assert!(left.contains(&1), "{left:?}");
+    assert_eq!(left.last(), Some(&0));
+    Ok(())
+}
+
+#[test]
 fn a_rewritten_prefix_is_indexed_again_from_the_start() -> Result<()> {
-    for prepared in [false, true] {
+    for (event, prepared) in [(0, false), (0, true), (9, false)] {
         let (fixture, path) = session(10)?;
+        let (old, new) = (format!("event-{event}"), format!("fresh-{event}"));
         let mut index = index::open(&fixture.paths, 1000)?;
         prepare(&fixture, &mut index, &mut Vec::new())?;
         assert!(!ingest(&fixture, &mut index, &mut Vec::new())?);
-        rewrite(&path, "event-0 x", "fresh-0 x")?;
-        fixture.append(&path, large("grown", 100))?;
+        if event == 9 {
+            assert!(ingest(&fixture, &mut index, &mut Vec::new())?);
+            fixture.append(&path, large("grown", 100))?;
+            prepare(&fixture, &mut index, &mut Vec::new())?;
+            assert_eq!(progress(&index)?.1, 10);
+        }
+        rewrite(&path, &format!("{old} x"), &format!("{new} x"))?;
+        if event == 0 {
+            fixture.append(&path, large("grown", 100))?;
+        }
         if prepared {
             prepare(&fixture, &mut index, &mut Vec::new())?;
         } else {
-            let refused = ingest(&fixture, &mut index, &mut Vec::new());
-            assert!(matches!(refused, Err(Error::RevisionChanged)));
+            let mut warnings = Vec::new();
+            assert!(!ingest(&fixture, &mut index, &mut warnings)?);
+            assert_eq!(
+                warnings,
+                [json!("claude/session: transcript_changed_retry")]
+            );
         }
         assert_eq!((progress(&index)?.0, progress(&index)?.1), (0, 0));
         search::passes(later(), |warnings| {
@@ -108,10 +168,41 @@ fn a_rewritten_prefix_is_indexed_again_from_the_start() -> Result<()> {
         })?;
         let texts = "SELECT count(*) FROM versions WHERE dead IS NULL AND text LIKE ?1";
         let count = |text: &str| index.query_row(texts, [text], |row| row.get::<_, i64>(0));
-        assert_eq!(count("event-0 %")?, 0);
-        assert_eq!(count("fresh-0 %")?, 1);
+        assert_eq!(count(&format!("{old} %"))?, 0);
+        assert_eq!(count(&format!("{new} %"))?, 1);
         assert_eq!(count("%")?, 11);
     }
+    Ok(())
+}
+
+#[test]
+fn a_search_over_a_rewritten_file_stays_partial_and_then_finds_the_new_text() -> Result<()> {
+    let (fixture, path) = session(10)?;
+    let request = |before: &str| {
+        search::run(
+            &fixture.database,
+            &fixture.paths,
+            Search {
+                host: "local".into(),
+                query: "fresh-0".into(),
+                unit: String::new(),
+                limit: 10,
+                before: before.into(),
+            },
+            1000,
+        )
+    };
+    let first = request("")?;
+    assert_eq!(first["complete"], false);
+    rewrite(&path, "event-0 x", "fresh-0 x")?;
+    let changed = request(token(&first, "before")?)?;
+    assert_eq!(changed["complete"], false);
+    assert_eq!(
+        changed["warnings"],
+        json!(["claude/session: transcript_changed_retry"])
+    );
+    let settled = fixture.search("fresh-0", 10, token(&changed, "before")?)?;
+    assert_eq!(settled["results"].as_array().map(Vec::len), Some(1));
     Ok(())
 }
 
