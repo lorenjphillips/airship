@@ -13,6 +13,7 @@ use jobs::runnable;
 use jobs::unused_native_session;
 pub(super) mod lanes;
 mod reconciliation;
+pub(super) mod settle;
 pub use reconciliation::reconcile;
 #[cfg(test)]
 use reconciliation::{Pace, Urgency, reconciliation_due, urgency};
@@ -41,6 +42,7 @@ pub struct Context {
     pub gate: Arc<tokio::sync::Mutex<()>>,
     pub move_input_gate: Arc<tokio::sync::Mutex<()>>,
     pub lane_passes: lanes::Passes,
+    workspaces: std::sync::Mutex<settle::Workspaces>,
     reconciled: std::sync::Mutex<reconciliation::Pace>,
     audit: Arc<std::sync::Mutex<super::audit::Stable>>,
     pub(super) authority: tokio::sync::Mutex<Option<(u64, Vec<ManagedRoot>)>>,
@@ -258,6 +260,7 @@ pub fn initialize(
         gate: Arc::new(tokio::sync::Mutex::new(())),
         move_input_gate: Default::default(),
         lane_passes: Default::default(),
+        workspaces: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
         authority: Default::default(),
@@ -369,6 +372,7 @@ async fn public_rows<'a>(
         airship_engine::moves::Reply::Records(records) => records,
         _ => return Err(error("internal", "unexpected move view")),
     };
+    let askers = settle::askers(service).await?;
     let mut frameworks = BTreeMap::new();
     let mut values = Vec::new();
     for (unit, mut value) in rows {
@@ -384,6 +388,7 @@ async fn public_rows<'a>(
             value["framework"] = extras["units"][&unit.name].clone();
         }
         decorate_capabilities(service, &unit, &mut value);
+        settle::decorate(service, &mut value, &askers)?;
         values.push(value);
     }
     Ok((values, history))
@@ -613,3 +618,6 @@ mod completion_tests;
 
 #[cfg(test)]
 mod lanes_tests;
+
+#[cfg(test)]
+mod settle_tests;

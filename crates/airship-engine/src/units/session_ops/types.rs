@@ -36,6 +36,8 @@ pub struct State {
     pub exited_seen: Option<u64>,
     #[serde(default)]
     pub restart_times: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_restarts: Vec<u64>,
     #[serde(default)]
     pub restart_launch: Option<String>,
     #[serde(default)]

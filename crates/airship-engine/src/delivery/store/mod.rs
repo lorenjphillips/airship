@@ -1,5 +1,5 @@
 mod mutations;
-use mutations::mutation;
+use mutations::{mutation, withdraw};
 mod intent;
 #[cfg(test)]
 use intent::intent;

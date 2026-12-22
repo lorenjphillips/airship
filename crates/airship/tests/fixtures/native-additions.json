@@ -486,6 +486,7 @@
       }
     },
     "status": {
+      "/$defs/unit/properties/lane": {"type": "object", "description": "Lane state computed when read; absent on other roles. Sort by status in enum order. Settled lanes fold away.", "required": ["status", "no_checks", "settled"], "properties": {"status": {"enum": ["needs_input", "ci_failed", "changes_requested", "merge_conflict", "mergeable", "working", "idle"]}, "no_checks": {"type": "boolean", "description": "The open PR has reported no checks for 15 minutes."}, "settled": {"type": ["object", "null"], "required": ["reason", "at"], "properties": {"reason": {"enum": ["merged", "closed", "idle"]}, "at": {"type": "integer"}}}}},
       "/$defs/unit/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
       "/$defs/status_host/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
       "/$defs/unit/properties/queue_revision": {
@@ -615,6 +616,7 @@
       }
     },
     "unit": {
+      "/$defs/unit/properties/lane": {"type": "object", "description": "Lane state computed when read; absent on other roles. Sort by status in enum order. Settled lanes fold away.", "required": ["status", "no_checks", "settled"], "properties": {"status": {"enum": ["needs_input", "ci_failed", "changes_requested", "merge_conflict", "mergeable", "working", "idle"]}, "no_checks": {"type": "boolean", "description": "The open PR has reported no checks for 15 minutes."}, "settled": {"type": ["object", "null"], "required": ["reason", "at"], "properties": {"reason": {"enum": ["merged", "closed", "idle"]}, "at": {"type": "integer"}}}}},
       "/$defs/unit/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
       "/$defs/data_ls/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
       "/$defs/data_lane_ls/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},

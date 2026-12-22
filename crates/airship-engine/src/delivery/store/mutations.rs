@@ -47,6 +47,29 @@ fn framework_message(
     save(unit, &saved)
 }
 
+fn remove(tx: &Transaction<'_>, queue: &mut Queue, message: &Message, now: u64) -> Result<()> {
+    let uncertain = message.status == "delivery_unknown";
+    tx.execute("UPDATE operations SET phase='cancelled',outcome=?4,revision=revision+1,updated_at=?1,result=?2 WHERE id=?3", params![integer(now)?,json!({"unit":queue.unit,"result":"cancelled","operation_id":message.operation,"message_id":message.id,"status":"cancelled"}).to_string(),message.operation, if uncertain { "unknown" } else { "confirmed" }])?;
+    queue.messages.retain(|saved| saved.id != message.id);
+    Ok(())
+}
+
+pub(super) fn withdraw(db: &mut Connection, unit: &str, id: &str, now: u64) -> Result<Reply> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut queue = queue(&tx, unit)?;
+    let found = queue
+        .messages
+        .iter()
+        .find(|message| message.id == id && message.status == "pending" && message.nudge.is_some());
+    let Some(message) = found.cloned() else {
+        return Ok(Reply::Updated(false));
+    };
+    remove(&tx, &mut queue, &message, now)?;
+    save_queue(&tx, &mut queue, now)?;
+    tx.commit()?;
+    Ok(Reply::Updated(true))
+}
+
 pub(super) fn mutation(
     db: &mut Connection,
     mutation: Mutation,
@@ -156,6 +179,7 @@ pub(super) fn mutation(
                 conversation_revision: Some(current_conversation),
                 native_event_id: None,
                 control_receipt: None,
+                nudge: framework.as_ref().and_then(|message| message.nudge.clone()),
                 operation: operation.clone(),
                 draft: *draft,
             });
@@ -195,9 +219,8 @@ pub(super) fn mutation(
                     if !matches!(message.status.as_str(), "pending" | "delivery_unknown") {
                         return Err(code("queue_delivering"));
                     }
-                    let uncertain = message.status == "delivery_unknown";
-                    tx.execute("UPDATE operations SET phase='cancelled',outcome=?4,revision=revision+1,updated_at=?1,result=?2 WHERE id=?3", params![integer(now)?,json!({"unit":unit,"result":"cancelled","operation_id":message.operation,"message_id":id,"status":"cancelled"}).to_string(),message.operation, if uncertain { "unknown" } else { "confirmed" }])?;
-                    queue.messages.retain(|message| message.id != *id);
+                    let message = message.clone();
+                    remove(&tx, &mut queue, &message, now)?;
                 }
                 Action::Reorder { ids, .. } => {
                     if queue

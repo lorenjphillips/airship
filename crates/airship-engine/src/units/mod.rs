@@ -1,6 +1,7 @@
 pub(crate) mod audit;
 pub mod brief;
 pub mod conversation;
+pub mod lane;
 mod launch;
 pub mod lineage;
 pub(crate) mod move_conversation;

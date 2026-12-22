@@ -535,6 +535,14 @@
         },
         "every_minutes": 10,
         "applies_to": "orchestrator"
+      },
+      {
+        "id": "pr-feedback",
+        "exec": {
+          "builtin": "default.ticks"
+        },
+        "every_minutes": 10,
+        "applies_to": ["lane", "orchestrator"]
       }
     ]
   },

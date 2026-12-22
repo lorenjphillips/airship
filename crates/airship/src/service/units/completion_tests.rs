@@ -15,7 +15,7 @@ pub(super) async fn launch(
     launch_with(service, name, parent, pid, |_| {}).await
 }
 
-async fn launch_with(
+pub(super) async fn launch_with(
     service: &Service,
     name: &str,
     parent: Option<&str>,
@@ -453,6 +453,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
                 outbox::FrameworkMessage {
                     min_gap: 0,
                     completions: serde_json::from_value(action["completions"].clone())?,
+                    nudge: None,
                 },
             ))
         };
@@ -561,7 +562,7 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
     })
 }
 
-async fn quiet(root: &Path) -> TestResult<Service> {
+pub(super) async fn quiet(root: &Path) -> TestResult<Service> {
     quieted(service(root).await?, root)
 }
 
@@ -576,7 +577,7 @@ pub(super) fn quieted(mut service: Service, root: &Path) -> TestResult<Service> 
     Ok(service)
 }
 
-async fn transition(service: &Service, unit: &Unit, phase: &str) -> TestResult {
+pub(super) async fn transition(service: &Service, unit: &Unit, phase: &str) -> TestResult {
     let request = Request::Transition {
         unit: unit.id.clone(),
         operation: unit.operation_id.clone(),
@@ -607,7 +608,7 @@ fn sweep_reaps_orphaned_finished_lanes_and_keeps_live_and_unreachable_ones() -> 
         }
         transition(&service, &gone, "stopped").await?;
         transition(&service, &gone, "closed").await?;
-        for (wait, expected) in [(0, &[][..]), (700, &["orphan"])] {
+        for (wait, expected) in [(0, &[][..]), (3700, &["orphan"])] {
             let reaped = session_cmds::sweep(&service, now() + wait).await;
             assert_eq!(reaped.map_err(failure)?, expected);
         }

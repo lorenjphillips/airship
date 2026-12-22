@@ -447,3 +447,25 @@ fn check_codex_literal(event: Option<serde_json::Value>) -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_stale_nudge_is_withdrawn_but_an_ordinary_message_is_not() -> Result<()> {
+    let mut db = database()?;
+    let ordinary = enqueue(&mut db, "operator request")?;
+    let nudge = enqueue(&mut db, "CI failed on PR #7")?;
+    db.execute(
+        "UPDATE delivery_queues SET payload=json_set(payload,'$.messages[1].nudge',json(?1))",
+        [json!({"url":"pr/7","head":"abc","kind":"ci"}).to_string()],
+    )?;
+    for (id, withdrawn) in [(&ordinary, false), (&nudge, true), (&nudge, false)] {
+        let request = Request::Withdraw {
+            unit: "unit".into(),
+            id: id.clone(),
+        };
+        let reply = apply(&mut db, request, 1001)?;
+        assert!(matches!(reply, Reply::Updated(done) if done == withdrawn));
+    }
+    let left = queue(&db, "unit")?.messages;
+    assert_eq!(left.iter().map(|m| &m.id).collect::<Vec<_>>(), [&ordinary]);
+    Ok(())
+}

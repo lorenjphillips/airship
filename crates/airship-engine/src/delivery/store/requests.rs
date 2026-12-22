@@ -357,6 +357,7 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             tx.commit()?;
             Ok(Reply::Result(value))
         }
+        Request::Withdraw { unit, id } => withdraw(db, &unit, &id, now),
         Request::MessageError {
             unit,
             id,

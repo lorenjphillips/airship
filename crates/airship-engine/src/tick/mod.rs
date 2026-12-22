@@ -2,6 +2,9 @@ pub mod framework;
 use crate::units::{Unit, session_ops::State};
 use serde::{Deserialize, Serialize};
 
+const LANE_RESTARTS: usize = 3;
+const LANE_WINDOW: u64 = 300;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Policy {
     pub restart_after: u64,
@@ -74,13 +77,17 @@ pub fn plan(
         next.restart_giveup = true;
         return (Action::Giveup, next);
     }
-    if (policy.elapsed)(seen, now) < policy.restart_after {
+    next.recent_restarts
+        .retain(|time| (policy.elapsed)(*time, now) < LANE_WINDOW);
+    let looping = unit.spec.role == "lane" && next.recent_restarts.len() >= LANE_RESTARTS;
+    if looping || (policy.elapsed)(seen, now) < policy.restart_after {
         return (Action::Waiting, next);
     }
     if !matches!(unit.phase.as_str(), "live" | "stopped") {
         return (Action::Waiting, next);
     }
     next.restart_times.push(now);
+    next.recent_restarts.push(now);
     next.restart_launch = Some(unit.launch_id.clone());
     next.exited_seen = None;
     (Action::Restart, next)
@@ -139,6 +146,31 @@ mod tests {
             plan(&unit, &State::default(), true, false, 100, true, policy).0,
             Action::Stopped
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_crash_looping_lane_restarts_three_times_in_five_minutes() -> Result<(), serde_json::Error>
+    {
+        let mut unit = unit()?;
+        unit.spec.role = "lane".into();
+        let policy = Policy {
+            restart_after: 0,
+            max_restarts: 100,
+            elapsed: |since, now| now.saturating_sub(since),
+            ..Policy::default()
+        };
+        let mut state = State::default();
+        let mut restarts = Vec::new();
+        for now in (1000..1400).step_by(20) {
+            let (action, next) = plan(&unit, &state, true, false, now, false, policy);
+            if action == Action::Restart {
+                restarts.push(now);
+                unit.launch_id = format!("launch-{now}");
+            }
+            state = plan(&unit, &next, false, false, now + 10, false, policy).1;
+        }
+        assert_eq!(restarts, [1000, 1020, 1040, 1300, 1320, 1340]);
         Ok(())
     }
 

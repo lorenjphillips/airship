@@ -251,10 +251,24 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
 pub async fn flush(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
     flush_channel(service, unit, "terminal").await
 }
+async fn refresh_nudge(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    let queue = queue(service, &unit.id).await?;
+    let next = queue.next_message(unit.conversation_revision);
+    if next.is_some_and(|message| message.nudge.is_some() && message.status == "pending")
+        && gate(service, unit)
+            .await
+            .is_ok_and(|(reason, _)| reason.is_empty())
+    {
+        let _ = session_cmds::collect_status(service).await;
+    }
+    Ok(())
+}
+
 async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<(), ErrorRecord> {
     let Some(context) = &service.units else {
         return Ok(());
     };
+    refresh_nudge(service, unit).await?;
     let _guard = context.gate.lock().await;
     let unit = find_unit(service, &unit.id).await?;
     reconcile(service, &unit).await?;
@@ -277,6 +291,14 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         };
         if message.status != "pending" {
             return Ok(());
+        }
+        if let Some(nudge) = &message.nudge {
+            let known = session_cmds::framework_host_status(service).await?;
+            if nudge.stale(&known["units"]) {
+                let (unit, id) = (unit.id.clone(), message.id.clone());
+                request(service, Request::Withdraw { unit, id }).await?;
+                return Ok(());
+            }
         }
         if let Err(failure) = adapter(service, &unit)?.input_control(&message.text) {
             request(

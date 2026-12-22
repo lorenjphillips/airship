@@ -367,12 +367,13 @@ pub(super) async fn framework_pass(
             continue;
         }
         let completion = native::completion_check(check);
+        let feedback = native::feedback_check(check);
         let applicable = candidates
             .iter()
             .copied()
             .filter(|unit| {
                 let last = last_sent[&unit.name].as_u64().unwrap_or(0);
-                !completion
+                !(completion || feedback)
                     || !sent.contains(&unit.id)
                         && (last == 0 || now() >= last.saturating_add(min_gap))
             })
@@ -398,12 +399,19 @@ pub(super) async fn framework_pass(
                 .iter()
                 .map(|unit| &ready[&unit.id])
                 .collect::<Vec<_>>();
-            let all = snapshot
+            let mut all = snapshot
                 .units
                 .iter()
                 .filter(|unit| unit.closed.is_none())
                 .map(engine_units::public_unit)
                 .collect::<Vec<_>>();
+            if feedback {
+                let known = framework_snapshot(service, &framework).await?;
+                for unit in &mut all {
+                    let name = unit["name"].as_str().unwrap_or_default();
+                    unit["framework"]["data"] = known["units"][name]["data"].clone();
+                }
+            }
             json!({"units":public,"all":{"hosts":[{"id":service.host,"units":all}]},"last_sent":last_sent})
         };
         let result = framework_hook(
@@ -542,6 +550,7 @@ pub(super) async fn framework_pass(
             let send = airship_engine::delivery::FrameworkMessage {
                 min_gap,
                 completions,
+                nudge: serde_json::from_value(action["nudge"].clone()).ok(),
             };
             let delivery = delivery::dispatch_with_framework(
                 service,

@@ -124,6 +124,7 @@ mod tests {
                 conversation_revision: None,
                 native_event_id: None,
                 control_receipt: None,
+                nudge: None,
                 operation: format!("message-{id}"),
                 draft: false,
             })

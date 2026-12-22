@@ -2,7 +2,8 @@ use super::*;
 use engine_units::lineage::{self, Owner};
 use std::collections::BTreeSet;
 
-const GRACE: u64 = 600;
+const GRACE: u64 = 3600;
+const TURN: u64 = 600;
 const BATCH: usize = 64;
 
 async fn closed_elsewhere(service: &Service, host: &str, unit: &str) -> Option<Option<u64>> {
@@ -22,6 +23,7 @@ async fn closed_elsewhere(service: &Service, host: &str, unit: &str) -> Option<O
 
 pub(crate) async fn sweep(service: &Service, at: u64) -> Result<Vec<String>, ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
+    let settled = units::settle::settled(service).await?;
     let mut lanes = Vec::new();
     for lane in snapshot.units.iter().filter(|unit| {
         unit.closed.is_none()
@@ -31,11 +33,12 @@ pub(crate) async fn sweep(service: &Service, at: u64) -> Result<Vec<String>, Err
     }) {
         match lineage::owner(&snapshot.units, lane) {
             Owner::Gone(closed) => lanes.push((lane, Ok(closed))),
+            _ if let Some(at) = settled.get(&lane.id) => lanes.push((lane, Ok(*at))),
             Owner::Elsewhere { host, unit } => lanes.push((lane, Err((host, unit)))),
             _ => {}
         }
     }
-    let turn = usize::try_from(at / GRACE).unwrap_or_default() * BATCH;
+    let turn = usize::try_from(at / TURN).unwrap_or_default() * BATCH;
     let start = turn % lanes.len().max(1);
     lanes.rotate_left(start);
     let mut silent = BTreeSet::new();

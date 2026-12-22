@@ -1,17 +1,44 @@
 use super::*;
 
 pub(in crate::service) async fn collect_status(service: &Service) -> Result<(), ErrorRecord> {
+    let collected = collect_facts(service).await;
+    units::settle::check(service).await?;
+    collected
+}
+
+async fn collect_facts(service: &Service) -> Result<(), ErrorRecord> {
     let framework = load_framework(service, None)?;
-    if framework.document["status"]["exec"].is_null() {
+    let status = &framework.document["status"];
+    if status["exec"].is_null() {
         return Ok(());
     }
-    let ttl = framework.document["status"]["ttl_s"]
-        .as_u64()
-        .unwrap_or(120);
-    if framework_due(service, &framework, "status.collect", "status", ttl).await? {
-        let snapshot = units::snapshot(service).await?;
-        let _=framework_hook(service,&framework,"/status/exec","status.collect","status",json!({"units":snapshot.units.iter().filter(|unit|unit.closed.is_none()).map(engine_units::public_unit).collect::<Vec<_>>()}),framework.document["status"]["timeout_s"].as_u64().unwrap_or(60)).await;
+    let ttl = status["ttl_s"].as_u64().unwrap_or(120);
+    if !framework_due(service, &framework, "status.collect", "status", ttl).await? {
+        return Ok(());
     }
+    let snapshot = units::snapshot(service).await?;
+    let known = framework_snapshot(service, &framework).await?;
+    let open = snapshot.units.iter().filter(|unit| unit.closed.is_none());
+    let units = open
+        .map(|unit| {
+            let mut value = engine_units::public_unit(unit);
+            value["branch"] = json!(engine_units::worktree::branch(&unit.spec));
+            value["framework"]["data"] = known["units"][&unit.name]["data"].clone();
+            value
+        })
+        .collect::<Vec<_>>();
+    let timeout = status["timeout_s"].as_u64().unwrap_or(60);
+    let input = json!({"units":units});
+    let _ = framework_hook(
+        service,
+        &framework,
+        "/status/exec",
+        "status.collect",
+        "status",
+        input,
+        timeout,
+    )
+    .await;
     Ok(())
 }
 
@@ -145,7 +172,7 @@ pub(in crate::service) async fn framework_host_status(
     }
 }
 
-async fn framework_snapshot(
+pub(super) async fn framework_snapshot(
     service: &Service,
     framework: &airship_engine::framework::Framework,
 ) -> Result<Value, ErrorRecord> {

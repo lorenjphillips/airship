@@ -626,6 +626,15 @@ pub fn prepare(paths: &Paths, spec: &Spec) -> storage::Result<()> {
     Ok(())
 }
 
+pub fn branch(spec: &Spec) -> Option<&str> {
+    let intent = spec.worktree.as_ref().filter(|intent| !intent.detach);
+    intent.map(|intent| &*intent.branch).or_else(|| {
+        spec.runner.as_ref()?.specification["worktree"]["branch"]
+            .as_str()
+            .filter(|_| spec.worktree.is_none())
+    })
+}
+
 pub fn unsaved(spec: &Spec) -> storage::Result<Option<String>> {
     let plain = spec
         .runner

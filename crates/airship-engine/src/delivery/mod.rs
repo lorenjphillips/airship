@@ -9,6 +9,7 @@ use crate::{
     observations::Fence,
     operations::{Authorization, RequestKey},
     storage::{self, Error, Result},
+    units::lane::Nudge,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -149,6 +150,8 @@ pub struct Message {
     pub native_event_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_receipt: Option<ControlReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge: Option<Nudge>,
     pub operation: String,
     pub draft: bool,
 }
@@ -409,6 +412,7 @@ pub struct NativeReceipt {
 pub struct FrameworkMessage {
     pub min_gap: u64,
     pub completions: Vec<(String, String)>,
+    pub nudge: Option<Nudge>,
 }
 
 pub enum Request {
@@ -470,6 +474,10 @@ pub enum Request {
         session: String,
     },
     Poll(String),
+    Withdraw {
+        unit: String,
+        id: String,
+    },
     MessageError {
         unit: String,
         id: String,

@@ -201,7 +201,7 @@ async fn request(service: &Service, request: Request) -> Result<Reply, ErrorReco
         .await
         .map_err(storage_error)
 }
-async fn decisions(service: &Service) -> Result<Vec<Decision>, ErrorRecord> {
+pub(super) async fn decisions(service: &Service) -> Result<Vec<Decision>, ErrorRecord> {
     match request(service, Request::Decisions).await? {
         Reply::Decisions(decisions) => Ok(decisions),
         _ => Err(error("internal", "decision reply")),

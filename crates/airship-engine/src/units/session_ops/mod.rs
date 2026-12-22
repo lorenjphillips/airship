@@ -372,6 +372,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             saved.restart_giveup = next.restart_giveup;
             saved.exited_seen = next.exited_seen;
             saved.restart_times = next.restart_times;
+            saved.recent_restarts = next.recent_restarts;
             saved.restart_launch = next.restart_launch;
             transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
             changed(&transaction, &unit, now)?;
