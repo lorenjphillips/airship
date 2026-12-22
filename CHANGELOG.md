@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read a transcript while its runtime is still writing. `airship transcript` and chat no longer fail with
+  "This changed before the update applied" when a record lands during the read.
 - Tie lanes to the orchestrator that launched them. `stop` and `close` need `--with-lanes` when lanes are
   running. Closing an orchestrator, or a sweep after it is gone, closes its finished lanes and keeps unsaved work.
   A stop without the flag never stops a live lane on any host; lanes left running are listed in the result.

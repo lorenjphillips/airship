@@ -171,3 +171,47 @@ fn confirmed_claude_reminder_examples_survive_chat_reads() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn transcript_reads_succeed_while_the_runtime_is_still_appending() -> TestResult {
+    let (fixture, row) = conversation_with_prompt("growing", "claude", "", "Review notes")?;
+    let session = row["session_id"].as_str().ok_or("session")?;
+    let name = format!("{session}.jsonl");
+    let mut pending = vec![fixture.root.join("user/.claude/projects")];
+    let mut path = None;
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(directory)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                pending.push(entry.path());
+            } else if entry.file_name().to_str() == Some(&name) {
+                path = Some(entry.path());
+            }
+        }
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(path.ok_or("transcript file")?)?;
+    let (stop, stopped) = mpsc::channel::<()>();
+    let record = serde_json::json!({"type":"mode","sessionId":session,"mode":"synthetic"});
+    let writer = std::thread::spawn(move || -> std::io::Result<()> {
+        while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
+            serde_json::to_writer(&mut file, &record)?;
+            std::io::Write::write_all(&mut file, b"\n")?;
+        }
+        Ok(())
+    });
+    let live = ["transcript", "probe", "--tail", "20"];
+    let retained = ["transcript", "probe", "--tail", "20", "--session", session];
+    let replies: Vec<_> = (0..6)
+        .map(|read| fixture.run(if read % 2 == 0 { &live } else { &retained }))
+        .collect();
+    drop(stop);
+    writer.join().map_err(|_| "writer")??;
+    for reply in replies {
+        let reply = reply.ok_or("transcript")?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply["data"]["events"].to_string().contains("Review"));
+    }
+    Ok(())
+}

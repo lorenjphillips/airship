@@ -68,7 +68,7 @@ pub struct Transcript {
     pub around: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub enum Request {
     Search(Search),
     Transcript(Transcript),

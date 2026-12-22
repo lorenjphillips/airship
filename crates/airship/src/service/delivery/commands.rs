@@ -1,5 +1,42 @@
 use super::*;
 
+async fn chat_snapshot(
+    service: &Service,
+    adapter: ReadAdapter,
+    unit: String,
+    session: String,
+    read: impl FnOnce(&str, &str) -> storage::Result<Option<delivery::transcript::Snapshot>>
+    + Send
+    + 'static,
+) -> storage::Result<Option<delivery::transcript::Snapshot>> {
+    let failed = |_| storage::Error::Io(io::Error::other("transcript reader failed"));
+    let (unit, session, snapshot) = tokio::task::spawn_blocking(move || {
+        let snapshot = read(&unit, &session);
+        (unit, session, snapshot)
+    })
+    .await
+    .map_err(failed)?;
+    let Some(snapshot) = snapshot? else {
+        return Ok(None);
+    };
+    let native_ids = snapshot.receipt_ids();
+    if native_ids.is_empty() {
+        return Ok(Some(snapshot));
+    }
+    let request = Request::Receipts {
+        native_ids,
+        unit,
+        session: session.clone(),
+    };
+    let Reply::Receipts(receipts) = delivery::request(&service.writer, request).await? else {
+        return Err(storage::Error::Closed);
+    };
+    tokio::task::spawn_blocking(move || snapshot.project_receipts(adapter, &session, &receipts))
+        .await
+        .map_err(failed)?
+        .map(Some)
+}
+
 pub async fn dispatch(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -147,72 +184,58 @@ pub async fn dispatch(
             .map(|source| std::path::PathBuf::from(source.path));
         let config = adapter.config_home(&unit.spec.launch.env);
         let cwd = std::path::PathBuf::from(&unit.spec.cwd);
-        let saved_session = session.clone();
         let paths = service
             .units
             .as_ref()
             .map(|context| context.launcher.paths.clone());
-        let unit_id = unit.id.clone();
         let selection = [full, before, after].map(str::to_owned);
         let following = flag(invocation, "follow");
-        let snapshot = tokio::task::spawn_blocking(move || -> storage::Result<_> {
-            use delivery::transcript::Window;
-            let path = match observed {
-                Some(path) => Some(path),
-                None => adapter.retained_transcript(&config, &cwd, &saved_session)?,
-            };
-            let [full, before, after] = &selection;
-            let window = if !full.is_empty() {
-                Window::Full(full)
-            } else if !before.is_empty() {
-                Window::Before(before, tail)
-            } else if following && !after.is_empty() {
-                Window::Follow(after, tail)
-            } else if !after.is_empty() {
-                Window::After(after, tail)
-            } else {
-                Window::Tail(tail)
-            };
-            path.map(|path| {
-                adapter.read_chat(
-                    &path,
-                    &saved_session,
-                    window,
-                    paths.as_ref().map(|paths| (paths, unit_id.as_str())),
+        let read = || {
+            let (observed, config, cwd) = (observed.clone(), config.clone(), cwd.clone());
+            let (paths, selection) = (paths.clone(), selection.clone());
+            let (unit_id, session) = (unit.id.clone(), session.clone());
+            async move {
+                chat_snapshot(
+                    service,
+                    adapter,
+                    unit_id,
+                    session,
+                    move |unit_id, session| {
+                        use delivery::transcript::Window;
+                        let path = match observed {
+                            Some(path) => Some(path),
+                            None => adapter.retained_transcript(&config, &cwd, session)?,
+                        };
+                        let [full, before, after] = &selection;
+                        let window = if !full.is_empty() {
+                            Window::Full(full)
+                        } else if !before.is_empty() {
+                            Window::Before(before, tail)
+                        } else if following && !after.is_empty() {
+                            Window::Follow(after, tail)
+                        } else if !after.is_empty() {
+                            Window::After(after, tail)
+                        } else {
+                            Window::Tail(tail)
+                        };
+                        path.map(|path| {
+                            let authority = paths.as_ref().map(|paths| (paths, unit_id));
+                            adapter.read_chat(&path, session, window, authority)
+                        })
+                        .transpose()
+                    },
                 )
-            })
-            .transpose()
-        })
-        .await
-        .map_err(|_| error("internal", "transcript reader failed"))?
-        .map_err(storage_error)?;
-        let Some(mut snapshot) = snapshot else {
+                .await
+            }
+        };
+        let Some(snapshot) = super::super::retry::settled(read)
+            .await
+            .map_err(super::super::retry::conflict)?
+        else {
             let mut value = base;
             value["reason"] = json!("transcript_missing");
             return Ok((value, None));
         };
-        let native_ids = snapshot.receipt_ids();
-        if !native_ids.is_empty() {
-            let Reply::Receipts(receipts) = request(
-                service,
-                Request::Receipts {
-                    native_ids,
-                    unit: unit.id.clone(),
-                    session: session.clone(),
-                },
-            )
-            .await?
-            else {
-                return Err(error("internal", "attachment receipt reply"));
-            };
-            let session = session.clone();
-            snapshot = tokio::task::spawn_blocking(move || {
-                snapshot.project_receipts(adapter, &session, &receipts)
-            })
-            .await
-            .map_err(|_| error("internal", "transcript projection failed"))?
-            .map_err(storage_error)?;
-        }
         let mut result = base;
         if let Some(fields) = snapshot.page().as_object() {
             for (key, value) in fields {
