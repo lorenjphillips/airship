@@ -152,6 +152,10 @@ async fn input_from(
                 if resume && !adapter.composer_holds_only(&frame, &proof.text) {
                     return Err(refused("Input box text is not provably this message"));
                 }
+                if resume && !active.source.as_ref()
+                    .is_some_and(|source| adapter.proves_no_user_input(source).unwrap_or(false)) {
+                    return Err(refused("The transcript does not prove this message is still unsent"));
+                }
                 match adapter.input_render(&frame, &proof.text) {
                     airship_engine::runtimes::InputRender::Ready(clean) => { frame = clean; rendered = true; }
                     airship_engine::runtimes::InputRender::Pending(clean) => { frame = clean; }

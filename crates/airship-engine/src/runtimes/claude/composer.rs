@@ -25,14 +25,26 @@ fn hidden_rows(line: &str) -> Option<usize> {
         .flatten()
 }
 
-pub(super) fn scrolled(frame: &str) -> Option<Composer> {
+fn scrolled(frame: &str) -> Option<Composer> {
     let screen = visible(frame, false);
     let lines: Vec<_> = screen.lines().collect();
     let start = lines.iter().rposition(|line| hidden_rows(line).is_some())?;
-    let end = (start + 1..lines.len()).find(|index| lines[*index].starts_with("───"))?;
-    if !composer_footer(&lines[end..]) {
+    if lines[start..]
+        .iter()
+        .any(|line| composer_prefix(line).is_some())
+    {
         return None;
     }
+    let end = (start + 1..lines.len())
+        .find(|index| lines[*index].starts_with("───"))
+        .filter(|end| composer_footer(&lines[*end..]));
+    let Some(end) = end else {
+        return Some(Composer {
+            text: lines[start..].join("\n"),
+            cleared: screen.clone(),
+            scrolled: None,
+        });
+    };
     let cleared = [&lines[..start], &[lines[end], "❯ "], &lines[end..]].concat();
     Some(Composer {
         text: lines[start + 1..end].join("\n"),
@@ -52,4 +64,15 @@ pub(crate) fn composer_input(frame: &str) -> Option<Composer> {
             composer_footer,
         )
     })
+}
+
+pub(super) fn draft(frame: &str) -> Option<String> {
+    let composer = composer_input(frame)?;
+    let boxed = |row: &str| row.is_empty() || row.starts_with([' ', '│']) || row.starts_with("───");
+    let rows = composer.text.lines().enumerate();
+    let rows: Vec<_> = rows
+        .take_while(|(index, row)| *index == 0 || boxed(row))
+        .map(|(_, row)| row.trim().trim_matches('│').trim())
+        .collect();
+    Some(rows.join("\n").trim().into())
 }

@@ -94,7 +94,7 @@ fn typed_draft_is_untouched_and_the_hold_is_visible() -> TestResult {
     assert_eq!(held["activity"], "needs_you");
     let text = held["blocked"]["text"].as_str().ok_or("hold text")?;
     assert!(
-        text.contains("text that Airship did not send. Open Terminal"),
+        text.contains("text that Airship can't confirm. It may be an earlier message"),
         "{text}"
     );
     let status = fixture.run(&["status"]).ok_or("status")?;
@@ -114,4 +114,53 @@ fn typed_draft_is_untouched_and_the_hold_is_visible() -> TestResult {
     assert_eq!(received(&fixture)[1..], ["First message", "Second message"]);
     assert!(unit(&fixture)["blocked"].is_null());
     Ok(())
+}
+
+fn screen(fixture: &Fixture) -> TestResult<String> {
+    let screen = fixture.tmux(&["capture-pane", "-p"]).ok_or("capture")?;
+    Ok(String::from_utf8(screen.stdout)?)
+}
+
+fn holds(fixture: &Fixture, sent: &[&str], draft: &str) -> TestResult {
+    let held = |row: &Value| row["blocked"]["kind"] == "input_held";
+    until(fixture, held)?;
+    std::thread::sleep(Duration::from_secs(2));
+    until(fixture, held)?;
+    assert_eq!(received(fixture)[1..], *sent);
+    let screen = screen(fixture)?;
+    assert!(screen.contains(draft), "{screen}");
+    assert!(!screen.contains("Second message"), "{screen}");
+    Ok(())
+}
+
+#[test]
+fn leftover_a_person_submitted_is_never_submitted_again() -> TestResult {
+    let flags = "--paste-torn-ms 1500";
+    let (fixture, _) = conversation_with_prompt("resent", "codex", flags, "Review notes")?;
+    send(&fixture, "continue")?;
+    until(&fixture, |row| reached(row, "continue", "delivery_unknown"))?;
+    fixture.tmux(&["send-keys", "Enter"]).ok_or("enter")?;
+    until(&fixture, |row| {
+        row["activity"] == "idle" && received(&fixture).len() == 2
+    })?;
+    fixture
+        .tmux(&["send-keys", "-l", "continue"])
+        .ok_or("type")?;
+    until(&fixture, |_| {
+        screen(&fixture).is_ok_and(|screen| screen.contains("› continue"))
+    })?;
+    send(&fixture, "Second message")?;
+    holds(&fixture, &["continue"], "› continue")
+}
+
+#[test]
+fn draft_with_a_blank_first_line_is_never_pasted_onto() -> TestResult {
+    let (fixture, _) = conversation_with_prompt("blank", "claude", "", "Review notes")?;
+    let draft = "\x1b[200~\nperson text\x1b[201~";
+    fixture.tmux(&["send-keys", "-l", draft]).ok_or("type")?;
+    until(&fixture, |_| {
+        screen(&fixture).is_ok_and(|screen| screen.contains("person text"))
+    })?;
+    send(&fixture, "Second message")?;
+    holds(&fixture, &[], "person text")
 }

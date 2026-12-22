@@ -130,9 +130,7 @@ fn input_gate(
 }
 
 pub fn mark_held(value: &mut Value, projection: &crate::observations::Projection) {
-    use crate::runtimes::composer::display_characters;
-    let squash = |text: &Value| display_characters(text.as_str().unwrap_or_default());
-    let draft = squash(&projection.data["observation"]["draft"]);
+    let draft = projection.data["observation"]["draft"].as_str();
     let rows = value["queue"]["messages"].as_array();
     let rows = rows.map_or(&[][..], Vec::as_slice);
     let ready = matches!(value["activity"].as_str(), Some("idle" | "asked"))
@@ -141,20 +139,12 @@ pub fn mark_held(value: &mut Value, projection: &crate::observations::Projection
     let Some(waiting) = rows.iter().find(|row| row["status"] == "pending") else {
         return;
     };
-    if draft.is_empty() || !ready {
+    if draft.is_none_or(|draft| draft.trim().is_empty()) || !ready {
         return;
     }
-    let holder = if rows
-        .iter()
-        .any(|row| row["status"] == "delivery_unknown" && squash(&row["text"]).contains(&draft))
-    {
-        "an earlier message that was typed but not confirmed"
-    } else {
-        "text that Airship did not send"
-    };
-    let text = json!(format!(
-        "Queued messages are held: the input box contains {holder}. Open Terminal, then submit or clear that text."
-    ));
+    let text = json!(
+        "Queued messages are held: the input box contains text that Airship can't confirm. It may be an earlier message that was typed but not submitted. Read it in Terminal, then submit or clear it."
+    );
     let id = waiting["id"].as_str().unwrap_or_default();
     value["blocked"] = json!({"kind": "input_held", "text": text, "options": [], "source": "queue", "fingerprint": format!("input:{id}"), "since": waiting["created"]});
     value["activity"] = json!("needs_you");

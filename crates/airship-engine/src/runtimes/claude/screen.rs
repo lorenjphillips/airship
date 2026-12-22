@@ -288,10 +288,10 @@ fn options(region: &[String]) -> Vec<String> {
 }
 
 pub fn input_draft(frame: &str) -> String {
-    if let Some(composer) = super::composer::scrolled(frame) {
-        return composer.text.trim().into();
-    }
     let dialog = !menu(&lines(frame)).is_empty();
+    if !dialog && let Some(draft) = super::composer::draft(frame) {
+        return draft;
+    }
     for line in frame.lines().rev() {
         let undimmed = visible(line, true);
         let clean = undimmed.trim().trim_matches('│').trim();

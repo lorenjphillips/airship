@@ -40,7 +40,47 @@ fn scrolled_composer_is_read_without_its_marker() {
 #[test]
 fn tall_pane_keeps_a_draft_above_the_last_screen_rows() {
     let frame = format!("❯ unsent\n{}{}\n", "  row\n".repeat(30), "─".repeat(100));
-    assert_eq!(claude::screen::input_draft(&frame), "unsent");
+    assert!(claude::screen::input_draft(&frame).starts_with("unsent\nrow"));
+}
+
+#[test]
+fn draft_below_a_blank_first_row_is_not_an_empty_box() {
+    let rule = "─".repeat(40);
+    let draft = |rows: &str| {
+        claude::screen::input_draft(&format!("❯\u{a0}{rows}\n{rule}\n? for shortcuts\n"))
+    };
+    assert_eq!(draft("\n  person text\x1b[7m \x1b[0m"), "person text");
+    assert_eq!(draft("first\n\n  second"), "first\n\nsecond");
+    assert_eq!(draft("\x1b[7m \x1b[0m\n"), "");
+    assert_eq!(draft(&format!("\n{:─<40}", "─── ↓ 2 more ")).lines().count(), 3);
+    assert_eq!(claude::screen::input_draft("❯ \nSign-in expired\n"), "");
+    let boxed = format!("│ >{}│\n╰{rule}╯\n", " ".repeat(20));
+    assert_eq!(claude::screen::input_draft(&boxed), "");
+}
+
+#[test]
+fn scrolled_box_with_an_unknown_lower_border_is_occupied() {
+    let rule = "─".repeat(100);
+    let frame = claude(3, &["visible words".into()]);
+    for changed in [
+        frame.replace(&rule, &format!("{:─<100}", "─── ↓ 2 more ")),
+        frame.replace(&rule, "unknown border"),
+    ] {
+        let current = &changed[changed.find("─── ↑").unwrap_or_default()..];
+        for screen in [changed.as_str(), current] {
+            assert!(claude::screen::input_draft(screen).contains("visible words"));
+            assert!(!ReadAdapter::Claude.composer_holds_only(screen, "visible words"));
+            assert_eq!(
+                ReadAdapter::Claude.input_render(screen, "visible words"),
+                InputRender::Mismatch
+            );
+        }
+    }
+    let past = format!(
+        "{:─<100}\n  old\n❯ \n{rule}\n? for shortcuts\n",
+        "─── ↑ 3 more "
+    );
+    assert_eq!(claude::screen::input_draft(&past), "");
 }
 
 #[test]
