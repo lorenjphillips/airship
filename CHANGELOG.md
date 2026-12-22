@@ -4,6 +4,8 @@
 
 - Tie lanes to the orchestrator that launched them. `stop` and `close` need `--with-lanes` when lanes are
   running. Closing an orchestrator, or a sweep after it is gone, closes its finished lanes and keeps unsaved work.
+  A stop without the flag never stops a live lane on any host; lanes left running are listed in the result.
+  The iPhone app shows how many lanes will stop before you confirm.
 - `ls` and `status` count stopped units per owner; `--all` lists them. `lanes.max_depth` limits lane nesting.
 - Make the service safer around reused process ids, sleep and lost connections. Session records
   left by an earlier process with the same id are ignored, time asleep no longer counts towards

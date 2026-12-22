@@ -269,6 +269,7 @@ pub(crate) async fn run_inner(
         let mut background = audit::Background::default();
         let mut retry: Option<tokio::task::AbortHandle> = None;
         let mut sweep: Option<tokio::task::AbortHandle> = None;
+        let mut lanes: Option<tokio::task::AbortHandle> = None;
         let mut busy = true;
         loop {
             match race(
@@ -294,6 +295,18 @@ pub(crate) async fn run_inner(
                     }
                     let moving = background.moves(&periodic_service).await;
                     let urgent = units::reconcile(&periodic_service).await;
+                    if lanes.as_ref().is_none_or(|worker| worker.is_finished())
+                        && let Ok(owed) = units::lanes::owed(&periodic_service).await
+                        && !owed.is_empty()
+                    {
+                        let worker = periodic_service.clone();
+                        let pass = async move {
+                            for operation in owed {
+                                let _ = units::lanes::remote_pass(&worker, &operation).await;
+                            }
+                        };
+                        lanes = Some(periodic_service.jobs.spawn(pass).await);
+                    }
                     let delivering = background.delivery(&periodic_service).await;
                     let _ = background.notices(&periodic_service).await;
                     let tagging = background.tags(&periodic_service).await;

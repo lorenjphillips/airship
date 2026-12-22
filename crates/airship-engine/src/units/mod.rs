@@ -152,6 +152,7 @@ pub struct Job {
     pub launch: String,
     pub spec: Spec,
     pub phase: String,
+    pub with_lanes: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -312,6 +313,7 @@ pub enum Reply {
     Cascade {
         pending: Vec<String>,
         lanes: Vec<String>,
+        left: Vec<String>,
     },
     VerificationRoots(Vec<crate::identity::ManagedRoot>),
     Snapshot(Snapshot),

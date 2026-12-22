@@ -300,10 +300,16 @@ that controller remains in the inventory. A configured alias that fails is still
   a deeper start is `role_refused`.
 - `stop` and `close` also stop the unit's running lanes, nested and remote ones included. Without
   `--with-lanes` they refuse with `confirmation_required`; that error's `details` and the `--dry-run` result carry
-  `running_lanes` (the count), `lanes` and `unreachable_hosts`. The unit stops admitting lanes first, then
-  every local lane is marked stopping in one transaction before any is killed, so none sends a late report. That
-  repeats until no local lane runs; lanes on other hosts are then stopped in one pass. The result lists
-  `stopped_lanes`, and `unreachable_hosts` whose lanes were not checked and do not block the stop.
+  `running_lanes` (the count), `lanes` and `unreachable_hosts`. The unit stops admitting lanes first. Other hosts
+  are then asked at once under one 3-second deadline, and their lanes get 20 seconds in total to stop. Then every
+  local lane is marked stopping in one transaction before any is killed, so none sends a late report, and that
+  repeats until no local lane runs. The result lists `stopped_lanes`, and `unreachable_hosts` whose lanes were not
+  checked and do not block the stop.
+- A stop accepted without `--with-lanes` never stops a lane on any host. A lane found later, for example on a host
+  that was silent when the stop was checked, keeps running. `left_lanes` lists it as `{unit, reason}`, as it does a
+  lane on another host whose stop failed.
+- Lanes are matched on the owner's unit ID whatever host prefix they recorded, so a moved orchestrator still owns
+  the lanes it left behind.
 - Closing an orchestrator also closes its finished local lanes (`reaped_lanes`). About ten minutes after an
   owner closes, a sweep on the ordinary full tick closes any finished lanes it left, up to 64 per pass. An
   owner on another host counts as gone only when that host answers that it closed there and did not move. An

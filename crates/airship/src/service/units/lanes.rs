@@ -1,11 +1,51 @@
 use super::*;
+use crate::async_util::join_all;
 use units::{Unit, lineage};
 
 const HOST_WAIT: Duration = Duration::from_secs(3);
+const STOP_WAIT: Duration = Duration::from_secs(20);
 const PASSES: usize = 8;
+const RUNNING: &str = "Still running: this stop was accepted without --with-lanes.";
 
 type Remote = (Vec<(String, String, String)>, Vec<String>);
 type Outcome = Result<Value, ErrorRecord>;
+
+#[derive(Default)]
+pub struct Passes(std::sync::Mutex<BTreeMap<String, Pass>>);
+
+#[derive(Default)]
+struct Pass {
+    turn: Arc<tokio::sync::Mutex<()>>,
+    outcome: Option<Value>,
+}
+
+impl Passes {
+    fn update<T>(
+        &self,
+        change: impl FnOnce(&mut BTreeMap<String, Pass>) -> T,
+    ) -> Result<T, ErrorRecord> {
+        let mut passes = self
+            .0
+            .lock()
+            .map_err(|_| error("internal", "lane stop records unavailable"))?;
+        Ok(change(&mut passes))
+    }
+
+    fn outcome(&self, operation: &str) -> Result<Option<Value>, ErrorRecord> {
+        self.update(|passes| passes.get(operation)?.outcome.clone())
+    }
+
+    pub(super) fn finish(&self, operation: &str) -> Result<(), ErrorRecord> {
+        self.update(|passes| passes.remove(operation)).map(|_| ())
+    }
+}
+
+pub(in crate::service) fn records_owner(command: CommandId) -> bool {
+    matches!(
+        command,
+        CommandId::Start | CommandId::Lane | CommandId::LaneRun | CommandId::HistoryResume
+    )
+}
 
 pub(in crate::service) async fn caller_parent(
     service: &Service,
@@ -52,22 +92,27 @@ pub(in crate::service) fn targeting(command: CommandId, target: &str) -> Invocat
 
 async fn remote(service: &Service, owner: &Unit) -> Result<Remote, ErrorRecord> {
     let (mut lanes, mut unreachable) = Remote::default();
-    if owner.spec.role == "lane" || owner.spec.runner.is_some() {
-        return Ok((lanes, unreachable));
-    }
-    let parent = format!("{}:{}", service.host, owner.id);
     let hosts = Config::load(&service.home)?.hosts;
-    for host in hosts.into_iter().filter(|host| host != &service.host) {
-        let mut caller = super::super::session_cmds::service_caller(service)?;
-        let mut list = targeting(CommandId::Ls, "");
-        list.arguments.clear();
-        let request = super::super::config::remote(service, &mut caller, list, &host, None);
-        let Ok(Ok(data)) = tokio::time::timeout(HOST_WAIT, request).await else {
+    let queries = hosts
+        .into_iter()
+        .filter(|host| host != &service.host)
+        .map(|host| async move {
+            let query = async {
+                let mut caller = super::super::session_cmds::service_caller(service)?;
+                let mut list = targeting(CommandId::Ls, "");
+                list.arguments.clear();
+                super::super::config::remote(service, &mut caller, list, &host, None).await
+            };
+            let answer = tokio::time::timeout(HOST_WAIT, query).await;
+            (host, answer)
+        });
+    for (host, answer) in join_all(queries).await {
+        let Ok(Ok(data)) = answer else {
             unreachable.push(host);
             continue;
         };
         for lane in data["units"].as_array().into_iter().flatten() {
-            if lane["owner"] == parent
+            if lane["owner"].as_str().map(lineage::unit_id) == Some(&owner.id)
                 && lane["role"] == "lane"
                 && lane["phase"] != "stopped"
                 && let (Some(id), Some(name)) = (lane["unit_id"].as_str(), lane["name"].as_str())
@@ -77,6 +122,10 @@ async fn remote(service: &Service, owner: &Unit) -> Result<Remote, ErrorRecord> 
         }
     }
     Ok((lanes, unreachable))
+}
+
+fn may_own_lanes(unit: &Unit) -> bool {
+    unit.spec.role != "lane" && unit.spec.runner.is_none()
 }
 
 pub(super) async fn preview(service: &Service, invocation: &Invocation) -> Outcome {
@@ -95,7 +144,11 @@ pub(super) async fn preview(service: &Service, invocation: &Invocation) -> Outco
         .iter()
         .map(|lane| format!("{}:{}", lane.host, lane.name))
         .collect();
-    let (remote, unreachable) = remote(service, owner).await?;
+    let (remote, unreachable) = if may_own_lanes(owner) {
+        remote(service, owner).await?
+    } else {
+        Remote::default()
+    };
     for (host, _, name) in remote {
         lanes.push(format!("{host}:{name}"));
     }
@@ -110,8 +163,8 @@ pub(super) async fn preview(service: &Service, invocation: &Invocation) -> Outco
     Err(failure)
 }
 
-type Cascade<'a> =
-    std::pin::Pin<Box<dyn Future<Output = Result<Vec<String>, ErrorRecord>> + Send + 'a>>;
+type Local = (Vec<String>, Vec<String>);
+type Cascade<'a> = std::pin::Pin<Box<dyn Future<Output = Result<Local, ErrorRecord>> + Send + 'a>>;
 
 fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Vec<String>) -> Cascade<'a> {
     Box::pin(async move {
@@ -120,14 +173,18 @@ fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Vec<String>) -> C
                 operation: operation.into(),
                 reap: reap.clone(),
             };
-            let Reply::Cascade { pending, lanes } = units::request(&service.writer, request)
+            let Reply::Cascade {
+                pending,
+                lanes,
+                left,
+            } = units::request(&service.writer, request)
                 .await
                 .map_err(unit_error)?
             else {
                 return Err(error("internal", "unexpected lane cascade reply"));
             };
             if pending.is_empty() {
-                return Ok(lanes);
+                return Ok((lanes, left));
             }
             for child in pending {
                 let _ = execute_job(service, &child).await;
@@ -137,21 +194,144 @@ fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Vec<String>) -> C
     })
 }
 
-pub(super) async fn stop(service: &Service, operation: &str, owner: &Unit) -> Outcome {
-    let mut lanes: Vec<_> = cascade(service, operation, Vec::new())
-        .await?
+fn owes_pass(saved: &Snapshot, job: &units::Job) -> bool {
+    matches!(job.command.as_str(), "stop" | "close")
+        && runnable(job, &saved.units)
+        && saved
+            .units
+            .iter()
+            .any(|unit| unit.id == job.unit && may_own_lanes(unit))
+}
+
+pub(in crate::service) async fn owed(service: &Service) -> Result<Vec<String>, ErrorRecord> {
+    let Some(context) = service.units.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let saved = snapshot(service).await?;
+    let mut owed: Vec<_> = saved
+        .jobs
         .iter()
-        .map(|name| format!("{}:{name}", service.host))
+        .filter(|job| owes_pass(&saved, job))
+        .map(|job| job.operation.clone())
         .collect();
-    let (remote, unreachable) = remote(service, owner).await?;
-    for (host, id, name) in remote {
-        let mut caller = super::super::session_cmds::service_caller(service)?;
-        let mut stop = targeting(CommandId::Stop, &id);
-        stop.arguments.insert("with_lanes".into(), json!(true));
-        super::super::config::remote(service, &mut caller, stop, &host, None).await?;
-        lanes.push(format!("{host}:{name}"));
+    if !owed.is_empty() {
+        context.lane_passes.update(|passes| {
+            owed.retain(|operation| {
+                passes
+                    .get(operation)
+                    .is_none_or(|pass| pass.outcome.is_none() && pass.turn.try_lock().is_ok())
+            });
+        })?;
     }
-    Ok(json!({"stopped_lanes":lanes,"unreachable_hosts":unreachable}))
+    Ok(owed)
+}
+
+pub(in crate::service) async fn remote_pass(
+    service: &Service,
+    operation: &str,
+) -> Result<(), ErrorRecord> {
+    let Some(context) = service.units.as_ref() else {
+        return Ok(());
+    };
+    let saved = snapshot(service).await?;
+    let find = |job: &&units::Job| job.operation == operation && owes_pass(&saved, job);
+    let Some(job) = saved.jobs.iter().find(find) else {
+        return Ok(());
+    };
+    let Some(owner) = saved.units.iter().find(|unit| unit.id == job.unit) else {
+        return Ok(());
+    };
+    let turn = context.lane_passes.update(|passes| {
+        passes.retain(|operation, _| {
+            let mut jobs = saved.jobs.iter();
+            jobs.any(|job| &job.operation == operation && owes_pass(&saved, job))
+        });
+        passes.entry(operation.into()).or_default().turn.clone()
+    })?;
+    let _turn = turn.lock().await;
+    if context.lane_passes.outcome(operation)?.is_some() {
+        return Ok(());
+    }
+    let (lanes, unreachable) = remote(service, owner).await?;
+    let (mut stopped, mut left) = (Vec::new(), Vec::new());
+    let mut hosts: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for (host, id, name) in lanes {
+        if job.with_lanes {
+            hosts.entry(host).or_default().push((id, name));
+        } else {
+            left.push(json!({"unit":format!("{host}:{name}"),"reason":RUNNING}));
+        }
+    }
+    let deadline = tokio::time::Instant::now() + STOP_WAIT;
+    let stops = hosts.into_iter().map(|(host, lanes)| async move {
+        let mut outcomes = Vec::new();
+        for (id, name) in lanes {
+            let outcome = stop_remote(service, &host, &id, deadline).await;
+            outcomes.push((format!("{host}:{name}"), outcome));
+        }
+        outcomes
+    });
+    for (unit, outcome) in join_all(stops).await.into_iter().flatten() {
+        match outcome {
+            Ok(()) => stopped.push(unit),
+            Err(failure) => left.push(json!({"unit":unit,"reason":failure.message})),
+        }
+    }
+    let outcome =
+        json!({"stopped_lanes":stopped,"left_lanes":left,"unreachable_hosts":unreachable});
+    context.lane_passes.update(|passes| {
+        passes.entry(operation.into()).or_default().outcome = Some(outcome);
+    })
+}
+
+async fn stop_remote(
+    service: &Service,
+    host: &str,
+    lane: &str,
+    deadline: tokio::time::Instant,
+) -> Result<(), ErrorRecord> {
+    let late = || error("timeout", "The stop was not confirmed in time.");
+    if tokio::time::Instant::now() >= deadline {
+        return Err(late());
+    }
+    let mut caller = super::super::session_cmds::service_caller(service)?;
+    let mut stop = targeting(CommandId::Stop, lane);
+    stop.arguments.insert("with_lanes".into(), json!(true));
+    let request = super::super::config::remote(service, &mut caller, stop, host, None);
+    tokio::time::timeout_at(deadline, request)
+        .await
+        .map_err(|_| late())??;
+    Ok(())
+}
+
+pub(super) async fn stop(service: &Service, operation: &str, owner: &Unit) -> Outcome {
+    let mut result = json!({});
+    if may_own_lanes(owner) {
+        let context = service
+            .units
+            .as_ref()
+            .ok_or_else(|| error("internal", "unit context unavailable"))?;
+        result = context
+            .lane_passes
+            .outcome(operation)?
+            .ok_or_else(|| error("busy", "waiting for this unit's lanes on other hosts"))?;
+    }
+    let (stopped, left) = cascade(service, operation, Vec::new()).await?;
+    let qualified = |name: String| format!("{}:{name}", service.host);
+    let stopped = stopped.into_iter().map(|name| json!(qualified(name)));
+    let left = left
+        .into_iter()
+        .map(|name| json!({"unit":qualified(name),"reason":RUNNING}));
+    let local: [(&str, Vec<Value>); 2] = [
+        ("stopped_lanes", stopped.collect()),
+        ("left_lanes", left.collect()),
+    ];
+    for (key, rows) in local {
+        let mut all = rows;
+        all.extend(result[key].as_array().into_iter().flatten().cloned());
+        result[key] = json!(all);
+    }
+    Ok(result)
 }
 
 pub(super) async fn reap(
@@ -174,7 +354,7 @@ pub(super) async fn reap(
     }
     let mut reaped = Vec::new();
     if !clean.is_empty() {
-        reaped = cascade(service, operation, clean).await.unwrap_or_default();
+        (reaped, _) = cascade(service, operation, clean).await.unwrap_or_default();
     }
     result["reaped_lanes"] = json!(reaped);
     result["kept_lanes"] = json!(kept);

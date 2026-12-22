@@ -40,11 +40,12 @@ pub(super) const STOP_OR_CLOSE: &[ArgSpec] = &[
     arg!("conversation_revision", ["--conversation-revision"], Int, "require this conversation revision", metavar: Some("N")),
     arg!("expected_session", ["--expected-session"], String, "require this native session", metavar: Some("ID")),
     arg!("expected_phase", ["--expected-phase"], Enum, "require this session phase", choices: Some(&["live", "stopped"])),
-    arg!(
-        "with_lanes",
-        ["--with-lanes"],
-        Bool,
-        "also stop the unit's running lanes"
-    ),
+    WITH_LANES,
 ];
+pub(super) const WITH_LANES: ArgSpec = arg!(
+    "with_lanes",
+    ["--with-lanes"],
+    Bool,
+    "also stop the unit's running lanes"
+);
 pub(super) const ALL: ArgSpec = arg!("all", ["--all"], Bool, "include stopped units");

@@ -31,16 +31,31 @@ pub(super) fn apply(
     now: u64,
 ) -> Result<Reply> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let query = "SELECT unit FROM unit_jobs WHERE operation=?1 AND command IN ('stop','close') AND phase NOT IN ('finished','cancelled')";
-    let owner = transaction.query_row(query, [operation], |row| row.get::<_, String>(0));
-    let owner = owner.optional()?.ok_or(Error::RevisionChanged)?;
+    let query = "SELECT j.unit,o.payload FROM unit_jobs j JOIN operations o ON o.id=j.operation WHERE j.operation=?1 AND j.command IN ('stop','close') AND j.phase NOT IN ('finished','cancelled')";
+    let accepted = transaction.query_row(query, [operation], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+    });
+    let (owner, accepted) = accepted.optional()?.ok_or(Error::RevisionChanged)?;
+    let accepted: Value = serde_json::from_slice(&accepted.unwrap_or_else(|| b"null".into()))?;
     let payload = serde_json::to_vec(&serde_json::json!({"cascade":operation}))?;
     let rows = units(&transaction)?;
     let (command, targets) = if reap.is_empty() {
-        ("stop", lineage::running(&rows, &owner))
+        let running = lineage::running(&rows, &owner);
+        if accepted[1]["arguments"]["with_lanes"] != true {
+            let asked = accepted["cascade"].is_null();
+            let names = running.iter().map(|lane| lane.name.clone());
+            return Ok(Reply::Cascade {
+                pending: Vec::new(),
+                lanes: Vec::new(),
+                left: names.filter(|_| asked).collect(),
+            });
+        }
+        ("stop", running)
     } else {
         let mut lanes = lineage::lanes(&rows, &owner);
-        lanes.retain(|lane| lane.phase != "live" && reap.contains(&lane.id));
+        lanes.retain(|lane| {
+            !matches!(lane.phase.as_str(), "live" | "launch_unknown") && reap.contains(&lane.id)
+        });
         ("close", lanes)
     };
     let mut pending = Vec::new();
@@ -76,5 +91,9 @@ pub(super) fn apply(
         .collect::<std::result::Result<_, _>>()?;
     drop(statement);
     transaction.commit()?;
-    Ok(Reply::Cascade { pending, lanes })
+    Ok(Reply::Cascade {
+        pending,
+        lanes,
+        left: Vec::new(),
+    })
 }

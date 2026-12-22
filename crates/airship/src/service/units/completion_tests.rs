@@ -6,7 +6,12 @@ use airship_engine::{
 };
 use airship_framework_default::native;
 
-async fn launch(service: &Service, name: &str, parent: Option<&str>, pid: u32) -> TestResult<Unit> {
+pub(super) async fn launch(
+    service: &Service,
+    name: &str,
+    parent: Option<&str>,
+    pid: u32,
+) -> TestResult<Unit> {
     launch_with(service, name, parent, pid, |_| {}).await
 }
 
@@ -557,7 +562,10 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
 }
 
 async fn quiet(root: &Path) -> TestResult<Service> {
-    let mut service = service(root).await?;
+    quieted(service(root).await?, root)
+}
+
+pub(super) fn quieted(mut service: Service, root: &Path) -> TestResult<Service> {
     let context = service.units.as_mut().ok_or("missing context")?;
     context.launcher.server = Client::new(
         "/usr/bin/true".into(),
@@ -664,7 +672,7 @@ fn orchestrator_close_reports_its_lanes_then_stops_and_reaps_them() -> TestResul
             phase: "ready".into(),
         };
         units::request(&service.writer, ready).await?;
-        let result = execute_job(&service, &job).await.map_err(failure)?;
+        let result = run_job(&service, &job).await.map_err(failure)?;
         assert_eq!(result["stopped_lanes"].as_array().map(Vec::len), Some(3));
         assert_eq!(result["reaped_lanes"].as_array().map(Vec::len), Some(3));
         let saved = snapshot(&service).await.map_err(failure)?;

@@ -61,8 +61,13 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
-    let _guard = context.gate.lock().await;
-    let outcome = execute_job(service, operation).await;
+    let outcome = match super::lanes::remote_pass(service, operation).await {
+        Ok(()) => {
+            let _guard = context.gate.lock().await;
+            execute_job(service, operation).await
+        }
+        Err(failure) => Err(failure),
+    };
     outcome.map_err(|failure| {
         let mut unknown=error("operation_outcome_unknown",failure.message);
         unknown.details=json!({"operation_id":operation,"inspect":format!("airship operation show {operation}"),"cause":failure.code});
@@ -335,6 +340,9 @@ pub(in crate::service) async fn execute_job(
     )
     .await
     .map_err(unit_error)?;
+    if stops {
+        let _ = context.lane_passes.finish(operation);
+    }
     if unit.phase == "live" {
         let _ = super::super::observations::request_input_observation(service, unit);
     }

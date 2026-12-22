@@ -1527,6 +1527,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | true | [host:]name |
+| `--with-lanes` | false | also stop the unit's running lanes |
 
 ## lane reap
 

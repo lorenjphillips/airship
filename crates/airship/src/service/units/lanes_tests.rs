@@ -1,0 +1,248 @@
+use super::super::bridge::{SEARCH_PATHS, inbound};
+use super::completion_tests::{launch, quieted};
+use super::start_tests::{Fixture, TestResult, failure, invocation, request_key, run, service_on};
+use super::*;
+use airship_engine::{
+    transport::inventory,
+    units::{Unit, lineage},
+};
+use std::os::unix::fs::PermissionsExt;
+
+struct Pair {
+    origin: Arc<Service>,
+    peer: Arc<Service>,
+    link: PathBuf,
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        if let Ok(mut paths) = SEARCH_PATHS.lock() {
+            paths.remove(&self.origin.home);
+        }
+    }
+}
+
+async fn enrollment(service: &Service) -> TestResult<airship_engine::transport::Enrollment> {
+    let request = inventory::Request::InitializeIdentity;
+    let inventory::Reply::Identity(identity) = inventory::request(&service.writer, request).await?
+    else {
+        return Err("fixture identity missing".into());
+    };
+    Ok(identity)
+}
+
+async fn pair(root: &Path) -> TestResult<Pair> {
+    let mut services = Vec::new();
+    for host in ["origin", "peer"] {
+        let home = root.join(host);
+        std::fs::create_dir(&home)?;
+        let mut service = quieted(service_on(&home, host).await?, &home)?;
+        std::fs::write(
+            service.home.join("config.json"),
+            serde_json::to_vec(
+                &json!({"self":host,"controller":host,"framework":"none","hosts":{
+                "origin":{"ssh":"origin","slots":20,"min_free_pct":0,"min_disk_gb":0},
+                "peer":{"ssh":"peer","slots":20,"min_free_pct":0,"min_disk_gb":0}}}),
+            )?,
+        )?;
+        let identity = enrollment(&service).await?;
+        service.generation = identity.endpoint.generation.clone();
+        services.push((Arc::new(service), identity));
+    }
+    let [(origin, first), (peer, second)] =
+        <[_; 2]>::try_from(services).map_err(|_| "two services")?;
+    for (service, other) in [(&origin, second), (&peer, first)] {
+        inventory::request(&service.writer, inventory::Request::Enroll(other)).await?;
+    }
+    let link = root.join("link");
+    let ssh = root.join("bin/ssh");
+    std::fs::create_dir(root.join("bin"))?;
+    std::fs::write(
+        &ssh,
+        format!("#!/bin/sh\nexec /usr/bin/nc -U '{}'\n", link.display()),
+    )?;
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700))?;
+    SEARCH_PATHS
+        .lock()
+        .map_err(|_| "search paths poisoned")?
+        .insert(origin.home.clone(), root.join("bin"));
+    Ok(Pair { origin, peer, link })
+}
+
+impl Pair {
+    async fn connect(&self) -> TestResult {
+        let listener = UnixListener::bind(&self.link)?;
+        let peer = self.peer.clone();
+        self.peer
+            .jobs
+            .spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let served = peer.clone();
+                    tokio::spawn(async move {
+                        let _ = inbound(stream, served).await;
+                    });
+                }
+            })
+            .await;
+        Ok(())
+    }
+}
+
+async fn started(service: &Service, name: &str, parent: &str, pid: u32) -> TestResult<Unit> {
+    let lane = launch(service, name, Some(parent), pid).await?;
+    let done = Request::Complete {
+        unit: lane.id.clone(),
+        operation: lane.operation_id.clone(),
+        command: "start".into(),
+        result: json!({}),
+    };
+    units::request(&service.writer, done).await?;
+    Ok(lane)
+}
+
+async fn accept(service: &Service, target: &str, with_lanes: bool) -> TestResult<String> {
+    let mut caller = session_cmds::service_caller(service).map_err(failure)?;
+    let mut stop = lanes::targeting(CommandId::Stop, target);
+    stop.arguments
+        .insert("with_lanes".into(), json!(with_lanes));
+    let accepted = dispatch(service, &mut caller, &stop, Some(request_key()?)).await;
+    let receipt = accepted.map_err(failure)?.1.ok_or("missing receipt")?;
+    let job = receipt.job.ok_or("missing job")?;
+    let ready = Request::JobPhase {
+        operation: job.clone(),
+        from: "accepted".into(),
+        phase: "ready".into(),
+    };
+    units::request(&service.writer, ready).await?;
+    Ok(job)
+}
+
+async fn phase(service: &Service, name: &str) -> TestResult<String> {
+    let saved = snapshot(service).await.map_err(failure)?;
+    let unit = saved.units.iter().find(|unit| unit.name == name);
+    Ok(unit.ok_or("missing unit")?.phase.clone())
+}
+
+#[test]
+fn unflagged_stop_spares_live_lanes_on_a_host_that_was_silent_when_checked() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let pair = pair(&fixture.0).await?;
+        let owner = launch(&pair.origin, "planner", None, 71).await?;
+        started(&pair.peer, "far", &format!("origin:{}", owner.id), 72).await?;
+        let job = accept(&pair.origin, "planner", false).await?;
+        let early = execute_job(&pair.origin, &job).await;
+        assert!(early.is_err_and(|refused| refused.code == "busy"));
+        assert_eq!(phase(&pair.origin, "planner").await?, "stop_intent");
+        assert_eq!(
+            lanes::owed(&pair.origin).await.map_err(failure)?,
+            [job.as_str()]
+        );
+        pair.connect().await?;
+        tokio::time::sleep(Duration::from_millis(1400)).await;
+        let result = run_job(&pair.origin, &job).await.map_err(failure)?;
+        assert_eq!(result["left_lanes"][0]["unit"], "peer:far", "{result}");
+        assert!(result["stopped_lanes"].is_null());
+        assert_eq!(phase(&pair.origin, "planner").await?, "stopped");
+        assert_eq!(phase(&pair.peer, "far").await?, "live");
+        assert!(lanes::owed(&pair.origin).await.map_err(failure)?.is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn moved_owner_reports_and_stops_the_lanes_it_left_on_another_host() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let pair = pair(&fixture.0).await?;
+        pair.connect().await?;
+        let owner = launch(&pair.origin, "planner", None, 71).await?;
+        started(&pair.peer, "left-behind", &owner.id, 72).await?;
+        started(&pair.peer, "older", &format!("gone-host:{}", owner.id), 73).await?;
+        started(&pair.peer, "unrelated", "u-other", 74).await?;
+        let mut caller = session_cmds::service_caller(&pair.origin).map_err(failure)?;
+        let stop = lanes::targeting(CommandId::Stop, "planner");
+        let refused = dispatch(&pair.origin, &mut caller, &stop, Some(request_key()?)).await;
+        let refused = refused.err().ok_or("stop was not refused")?;
+        assert_eq!(refused.code, "confirmation_required");
+        assert_eq!(refused.details["running_lanes"], 2);
+        let job = accept(&pair.origin, "planner", true).await?;
+        let result = run_job(&pair.origin, &job).await.map_err(failure)?;
+        assert_eq!(result["stopped_lanes"].as_array().map(Vec::len), Some(2));
+        for (name, expected) in [
+            ("left-behind", "stopped"),
+            ("older", "stopped"),
+            ("unrelated", "live"),
+        ] {
+            assert_eq!(phase(&pair.peer, name).await?, expected);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn failed_remote_stop_is_reported_and_does_not_hold_the_owner() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let pair = pair(&fixture.0).await?;
+        pair.connect().await?;
+        let owner = launch(&pair.origin, "planner", None, 71).await?;
+        started(&pair.peer, "stuck", &format!("origin:{}", owner.id), 72).await?;
+        accept(&pair.peer, "stuck", false).await?;
+        let job = accept(&pair.origin, "planner", true).await?;
+        let result = run_job(&pair.origin, &job).await.map_err(failure)?;
+        assert_eq!(result["left_lanes"][0]["unit"], "peer:stuck", "{result}");
+        assert_eq!(phase(&pair.origin, "planner").await?, "stopped");
+        Ok(())
+    })
+}
+
+#[test]
+fn forwarded_lane_run_records_the_launching_unit_as_owner() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let pair = pair(&fixture.0).await?;
+        pair.connect().await?;
+        let mut external = session_cmds::service_caller(&pair.origin).map_err(failure)?;
+        let start = invocation(&fixture.0);
+        dispatch(&pair.origin, &mut external, &start, Some(request_key()?))
+            .await
+            .map_err(failure)?;
+        let saved = snapshot(&pair.origin).await.map_err(failure)?;
+        let owner = saved.units.first().ok_or("missing owner")?;
+        let process = NativeProcessInspector.inspect(std::process::id())?;
+        let managed = ManagedRoot {
+            process: process.identity.clone(),
+            unit_id: owner.id.clone(),
+            launch_id: owner.launch_id.clone(),
+            restrictions: Default::default(),
+            known_descendants: Vec::new(),
+        };
+        let receipt = Request::Receipt {
+            launch: owner.launch_id.clone(),
+            pane: "%1".into(),
+            root: storage::LaunchRoot::from_managed(&managed, process.gid, now()),
+        };
+        units::request(&pair.origin.writer, receipt).await?;
+        let mut caller = identity::verify_local(
+            PeerCredentials {
+                uid: pair.origin.uid,
+                gid: process.gid,
+                pid: Some(process.identity.pid),
+            },
+            &NativeProcessInspector,
+            &scope(&pair.origin.host, pair.origin.uid, &[managed]),
+        )?;
+        let mut run = lanes::targeting(CommandId::LaneRun, "");
+        run.arguments = serde_json::from_value(
+            json!({"name":"remote-check","cwd":pair.peer.home,"argv":["/usr/bin/true"]}),
+        )?;
+        let _ = super::super::config::remote(&pair.origin, &mut caller, run, "peer", None).await;
+        let saved = snapshot(&pair.peer).await.map_err(failure)?;
+        let lane = saved.units.iter().find(|unit| unit.name == "remote-check");
+        let parent = lane.ok_or("lane was not launched")?.spec.parent.clone();
+        assert_eq!(parent, Some(format!("origin:{}", owner.id)));
+        assert_eq!(parent.as_deref().map(lineage::unit_id), Some(&*owner.id));
+        Ok(())
+    })
+}

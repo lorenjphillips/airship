@@ -1757,6 +1757,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Stop a lane (= stop)";
         args: &[
             arg!("target", [], Target, "[host:]name", required: true, dynamic_choices: Some("units")),
+            titles::WITH_LANES,
         ],
         dry_run: true,
         exits: &[0, 4, 5, 6, 7, 9],

@@ -7,15 +7,19 @@ pub enum Owner<'a> {
     Gone(u64),
 }
 
+pub fn unit_id(owner: &str) -> &str {
+    owner.split_once(':').map_or(owner, |(_, id)| id)
+}
+
 pub fn owner<'a>(units: &'a [Unit], lane: &'a Unit) -> Owner<'a> {
     let Some(parent) = lane.spec.parent.as_deref() else {
         return Owner::Kept;
     };
     let (host, id) = parent.split_once(':').unwrap_or((&lane.host, parent));
-    if host != lane.host {
-        return Owner::Elsewhere { host, unit: id };
-    }
     let Some(owner) = units.iter().find(|unit| unit.id == id) else {
+        if host != lane.host {
+            return Owner::Elsewhere { host, unit: id };
+        }
         return Owner::Kept;
     };
     match (owner.closed, super::move_hooks::moved_to(owner)) {
@@ -41,12 +45,9 @@ pub fn lanes<'a>(units: &'a [Unit], owner: &str) -> Vec<&'a Unit> {
     let mut next = vec![owner];
     while let Some(id) = next.pop() {
         for lane in units.iter().filter(|unit| {
-            let parent = unit.spec.parent.as_deref();
             unit.closed.is_none()
                 && unit.spec.role == "lane"
-                && parent.is_some_and(|parent| {
-                    parent == id || parent.split_once(':') == Some((&unit.host, id))
-                })
+                && unit.spec.parent.as_deref().map(unit_id) == Some(id)
         }) {
             if lane.id != owner && !found.iter().any(|saved| saved.id == lane.id) {
                 next.push(&lane.id);
@@ -65,8 +66,8 @@ pub fn running<'a>(units: &'a [Unit], owner: &str) -> Vec<&'a Unit> {
 
 pub fn lane_depth(units: &[Unit], parent: Option<&str>) -> u64 {
     let find = |id: &str| units.iter().find(|unit| unit.id == id);
-    std::iter::successors(parent.and_then(find), |unit| {
-        unit.spec.parent.as_deref().and_then(find)
+    std::iter::successors(parent.map(unit_id).and_then(find), |unit| {
+        unit.spec.parent.as_deref().map(unit_id).and_then(find)
     })
     .take(64)
     .filter(|unit| unit.spec.role == "lane")
