@@ -636,7 +636,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         || turn.complete
             && turn.history_seen
             && turn.retained.is_some()
-            && projection.data["degraded"] == observations::TRANSCRIPT_STORE_BOUND
+            && bound_reached(&projection.data["degraded"])
     {
         projection.data["degraded"] = Value::Null;
     }

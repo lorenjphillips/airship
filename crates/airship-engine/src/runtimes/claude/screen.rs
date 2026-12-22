@@ -36,7 +36,7 @@ pub fn visible(frame: &str, drop_dim: bool) -> String {
                 }
                 parameters.push(c);
             }
-        } else if !drop_dim || !dim {
+        } else if !drop_dim || !dim || c == '\n' {
             output.push(c);
         }
     }

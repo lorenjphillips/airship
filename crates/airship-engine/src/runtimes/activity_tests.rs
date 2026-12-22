@@ -103,7 +103,7 @@ fn frame(adapter: ReadAdapter) -> &'static str {
     match adapter {
         ReadAdapter::Antigravity => unreachable!(),
         ReadAdapter::Claude => {
-            "● native reply\n✻ Churned for 4s · done 2:45 PM\n❯ \u{1b}[2mTry a synthetic prompt\u{1b}[0m\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+            "● native reply\n✻ Churned for 4s · done 2:45 PM\n❯ \u{1b}[7mT\u{1b}[0;2mry a synthetic prompt\n\u{1b}[0m────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
         }
         ReadAdapter::Codex => {
             "• native reply\n› \u{1b}[2mAsk Codex to do anything\u{1b}[0m\n  ? for shortcuts"
@@ -201,6 +201,32 @@ fn completed_old_turn_cannot_clear_new_input_or_compaction()
     }
     Ok(())
 }
+
+#[test]
+fn compaction_leaves_a_finished_turn_ready_and_an_open_turn_working()
+-> Result<(), Box<dyn std::error::Error>> {
+    let adapter = ReadAdapter::Claude;
+    let session = "12345678-1234-4234-8234-123456789abc";
+    let tail = [
+        json!({"type":"system","subtype":"compact_boundary","sessionId":session,"timestamp":149}),
+        json!({"type":"user","isCompactSummary":true,"sessionId":session,"timestamp":149,"message":{"content":"summary"}}),
+    ]
+    .map(|row| format!("{row}\n"))
+    .concat();
+    for (ended, hook, updated, activity) in [
+        (true, "compacting", 148, "idle"),
+        (true, "compacting", 150, "working"),
+        (true, "working", 148, "working"),
+        (true, "working", 101, "idle"),
+        (false, "compacting", 148, "working"),
+    ] {
+        let turn = check_state(adapter, ended, true, frame(adapter), &tail, hook, updated)?;
+        assert!(turn.complete, "{:?}", turn.diagnostic);
+        assert_eq!(turn.observation.activity, activity, "{ended} {hook}");
+    }
+    Ok(())
+}
+
 #[test]
 fn claude_status_time_is_reported_in_seconds() {
     assert_eq!(
