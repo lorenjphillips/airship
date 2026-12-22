@@ -341,6 +341,7 @@ struct NativeChecksMain {
         case "title-compatibility": try checks.titleCompatibility()
         case "explorer": try checks.shared(["ExplorerListingHarness"])
         case "drafts": try checks.shared(["DraftHarness"])
+        case "queue": try checks.shared(["QueueHarness"])
         case "transcript": try checks.shared(["TranscriptHarness"])
         case "overlay": try checks.compilerOverlay()
         case "shell-layout": try checks.shared(["ShellLayoutHarness"])

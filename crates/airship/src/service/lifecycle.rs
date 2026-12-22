@@ -116,7 +116,7 @@ pub(crate) async fn run_inner(
             Ok(directory) => {
                 directory.try_lock().map_err(|failure| match failure {
                     std::fs::TryLockError::WouldBlock => {
-                        error("store_busy", "home already has an owner")
+                        error("store_busy", "Home already has an owner")
                     }
                     std::fs::TryLockError::Error(failure) => error("internal", failure.to_string()),
                 })?;
@@ -132,7 +132,7 @@ pub(crate) async fn run_inner(
                             .map_err(|failure| error("internal", failure.to_string()))?;
                         lock.try_lock().map_err(|failure| match failure {
                             std::fs::TryLockError::WouldBlock => {
-                                error("store_busy", "home already has an owner")
+                                error("store_busy", "Home already has an owner")
                             }
                             std::fs::TryLockError::Error(failure) => {
                                 error("internal", failure.to_string())

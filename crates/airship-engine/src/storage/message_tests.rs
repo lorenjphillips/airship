@@ -51,7 +51,7 @@ fn delivery_codes_read_as_sentences() {
 fn storage_errors_never_show_debug_forms() {
     let errors = [
         Error::InvalidRequest("revision"),
-        Error::FieldTooLong("question"),
+        Error::FieldTooLong("canary_receipt"),
         Error::AnswerForgery,
         Error::AskCap,
         Error::AskCapHost,
@@ -69,8 +69,7 @@ fn storage_errors_never_show_debug_forms() {
     for error in errors {
         let message = error.to_string();
         let debug = format!("{error:?}");
-        assert!(!message.is_empty(), "{debug}");
-        assert!(!message.contains(['(', '"']), "{debug}: {message}");
+        assert!(readable(&message), "{debug}: {message}");
         assert!(message.contains(' '), "{debug}: {message}");
     }
 }

@@ -54,7 +54,7 @@ import Observation
     var queueBusy = false
     var editingMessage: QueuedMessage?
     var queueEditText = ""
-    var queueEditRevision: Int?
+    var queueEditRevision: Int?; var queueEdits: [String: QueueEdit] = [:]
     func attachmentScope(_ target: TermTarget, store: AirshipStore) -> String {
         if store.terminal?.id == target.id { selectDraft(target, store: store) }
         return key(target)
@@ -98,7 +98,7 @@ import Observation
         }
         persistDraft(); restoringDraft = true
         composerCommands.cancelHandoff()
-        storageKeys[target.id] = nextKey; draftKey = nextKey
+        switchEdit(to: nextKey, legacy: target.id); storageKeys[target.id] = nextKey; draftKey = nextKey
         draftBinding = binding
         draftTarget = target.id
         draftTitle = target.title
@@ -119,7 +119,7 @@ import Observation
         failedSendTargetID = saved.failure == nil ? nil : target.id
         composerCommands.invalidate(ComposerCommands.identity(target, store: store))
         composerCommands.selected = saved.slashSelection; composerCommands.dismissed = saved.slashDismissed
-        interruptFailure = nil; interruptFeedback = nil; queueFailure = nil; editingMessage = nil
+        interruptFailure = nil; interruptFeedback = nil; queueFailure = nil
         restoringDraft = false
         if let queue = unit?.queue { observeQueue(queue, target: target) }
         persistDraft()
@@ -682,34 +682,38 @@ import Observation
               store.unitForDisplay(target)?.conversationBinding == draftBinding,
               store.canCompose(target), !queueBusy else { return }
         if action == "edit", let message, !isCurrentConversation(message) { return }
-        let scope = key(target), selector = requestTarget(target, store: store)
+        let scope = key(target), selector = requestTarget(target, store: store), owner = draftBinding
         var change = QueueChange(action: action, selector: selector, message: message, order: order, text: queueEditText, revision: revision ?? queue(nil).revision ?? 0)
         queueBusy = true; queueFailure = nil; queueCommand = change.arguments
         Task {
             var result = await store.cli.run(change.arguments, host: target.host)
-            var settled = result.succeeded, latest: MessageQueue?
+            var settled = result.succeeded, conflict = false, latest: MessageQueue?
             if !settled {
-                let fresh = await read(["queue", "ls", selector], host: target.host, store: store)
+                let fresh = await store.cli.run(["queue", "ls", selector], host: target.host)
                 if fresh.succeeded, let queue = fresh.data(as: MessageQueue.self), queue.belongs(to: target.target) { latest = queue }
                 if let latest { retainQueue(latest, target: target, scope: scope) }
-                if let latest, draftTarget == target.id, draftKey == scope { queueEditRevision = latest.revision }
-                switch latest.map({ change.retry(after: result, on: $0, editable: isCurrentConversation) }) {
+                let binding = store.unitForDisplay(target)?.conversationBinding ?? owner
+                switch latest.map({ change.retry(after: result, on: $0, current: { $0.conversation_revision == binding.revision }) }) {
                 case .done: settled = true
                 case .refused(let refusal): result = refusal
+                case .conflict(let refusal): result = refusal; conflict = true
                 case .again(let next): change = next; result = await store.cli.run(next.arguments, host: target.host); settled = result.succeeded
                 case nil: break
                 }
             }
             store.refresh(); queueBusy = false
-            let shown = draftTarget == target.id && draftKey == scope
-            guard settled else { if shown { queueFailure = result; queueCommand = change.arguments }; return }
+            let shown = store.terminal?.id == target.id && draftTarget == target.id && draftKey == scope
+            guard settled else {
+                rebaseEdit(of: message, onto: latest, scope: scope, conflictShown: conflict && shown)
+                if shown { queueFailure = result; queueCommand = change.arguments } else { change.reportAway(result, target: target, store: store) }; return
+            }
             if action == "cancel", let message {
                 var saved = drafts.get(scope)
                 for index in (saved.inputs ?? []).indices where saved.inputs?[index].matches(message) == true { saved.inputs?[index].phase = .cancelled; saved.inputs?[index].failure = nil }
                 drafts.put(saved, key: scope)
             }
             if let snapshot = result.data(as: MessageQueue.self) ?? latest { retainQueue(snapshot, target: target, scope: scope) }
-            if shown { editingMessage = nil; queueFailure = nil }
+            closeEdit(of: message, scope: scope); if shown { queueFailure = nil }
         }
     }
 }
