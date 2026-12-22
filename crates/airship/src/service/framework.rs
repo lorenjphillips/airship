@@ -7,7 +7,10 @@ use airship_engine::{
     identity::{CallbackScope, HelperRoot, ManagedRoot, Restrictions},
     storage::LaunchRoot,
 };
-use std::{collections::BTreeMap, ffi::OsString};
+use std::{collections::BTreeMap, ffi::OsString, time::Instant};
+
+const RESOLVER_WAIT: Duration = Duration::from_secs(12);
+const QUEUED_LAUNCH: Duration = Duration::from_secs(24);
 
 pub(super) async fn roots(service: &Service) -> Result<Arc<Vec<HelperRoot>>, ErrorRecord> {
     match jobs::request(&service.writer, jobs::Request::Roots)
@@ -165,6 +168,45 @@ fn redact(line: &str, context: &hooks::Context) -> String {
 fn redacted_lines(values: impl Iterator<Item = String>, context: &hooks::Context) -> Vec<String> {
     values.take(40).map(|line| redact(&line, context)).collect()
 }
+fn admit(
+    writer: &Writer,
+    intent: &mut Intent,
+    timeout: &mut Duration,
+    patience: Duration,
+    cancelled: &watch::Receiver<bool>,
+) -> Result<(Value, Value, u64), ErrorRecord> {
+    let started = Instant::now();
+    let mut pause = Duration::from_millis(25);
+    loop {
+        intent.policy_revision = match submit(writer, jobs::Request::Policy)? {
+            jobs::Reply::Policy(policy) => policy,
+            _ => return Err(error("internal", "policy unavailable")),
+        };
+        intent.deadline = SystemClock.now().saturating_add(timeout.as_secs().max(1));
+        match submit(writer, jobs::Request::Begin(intent.clone())) {
+            Ok(jobs::Reply::Cached {
+                state,
+                result,
+                updated_at,
+                ..
+            }) => return Ok((state, result, updated_at)),
+            Ok(_) => return Err(error("internal", "hook state unavailable")),
+            Err(failure) if failure.code == "store_busy" && !patience.is_zero() => {}
+            Err(failure) => return Err(failure),
+        }
+        let left = patience.saturating_sub(started.elapsed());
+        if left.is_zero() || *cancelled.borrow() {
+            return Err(error(
+                "busy",
+                "other launches are still resolving their roles; nothing was launched",
+            ));
+        }
+        std::thread::sleep(pause.min(left));
+        pause = (pause * 2).min(Duration::from_millis(200));
+        *timeout = (*timeout).min(QUEUED_LAUNCH.saturating_sub(started.elapsed()));
+    }
+}
+
 pub(super) fn dispatch(
     writer: &Writer,
     context: &hooks::Context,
@@ -172,40 +214,27 @@ pub(super) fn dispatch(
 ) -> Result<Outcome, ErrorRecord> {
     let isolation =
         hooks::isolation(hook.hook).map_err(|failure| error(&failure.code, failure.message))?;
-    let revision = match submit(writer, jobs::Request::Policy)? {
-        jobs::Reply::Policy(policy) => policy,
-        _ => return Err(error("internal", "policy unavailable")),
-    };
-    let cached = submit(
-        writer,
-        jobs::Request::Cached {
-            framework: hook.entry.framework.clone(),
-            hook: hook.hook.into(),
-            hook_id: hook.id.into(),
-        },
-    )?;
-    let (state, cache, updated_at) = match cached {
-        jobs::Reply::Cached {
-            state,
-            result,
-            updated_at,
-            ..
-        } => (state, result, updated_at),
-        _ => return Err(error("internal", "hook state unavailable")),
-    };
-    hook.request["state"] = state;
-    let intent = Intent {
+    let mut intent = Intent {
         id: hook.job_id,
         framework: hook.entry.framework.clone(),
         hook: hook.hook.into(),
         hook_id: hook.id.into(),
         scope: hook.scope,
-        policy_revision: revision,
-        deadline: SystemClock
-            .now()
-            .saturating_add(hook.timeout.as_secs().max(1)),
+        policy_revision: 0,
+        deadline: 0,
     };
-    submit(writer, jobs::Request::Begin(intent.clone()))?;
+    let patience = match isolation {
+        hooks::Isolation::RefuseRole => RESOLVER_WAIT,
+        _ => Duration::ZERO,
+    };
+    let (state, cache, updated_at) = admit(
+        writer,
+        &mut intent,
+        &mut hook.timeout,
+        patience,
+        &hook.cancelled,
+    )?;
+    hook.request["state"] = state;
     let mut admission = Admission {
         writer,
         intent: &intent,
@@ -346,4 +375,66 @@ pub(super) fn context(
         python,
         environment,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::units::start_tests::{Fixture, TestResult, failure, run, service};
+
+    #[test]
+    fn a_queued_launch_answers_inside_the_reply_deadline() -> TestResult {
+        assert!(RESOLVER_WAIT < QUEUED_LAUNCH);
+        assert!(QUEUED_LAUNCH < Duration::from_secs(30));
+        run(async {
+            let fixture = Fixture::new()?;
+            let service = service(&fixture.0).await?;
+            let writer = service.writer.clone();
+            let (_stop, cancelled) = watch::channel(false);
+            tokio::task::spawn_blocking(move || -> TestResult {
+                let start = |id: &str, role: &str, patience: u64| {
+                    let mut timeout = Duration::from_secs(60);
+                    let mut intent = Intent {
+                        id: id.into(),
+                        framework: "sample@1".into(),
+                        hook: "role.resolve".into(),
+                        hook_id: role.into(),
+                        scope: CallbackScope {
+                            framework_label: "sample".into(),
+                            served: None,
+                        },
+                        policy_revision: 0,
+                        deadline: 0,
+                    };
+                    let patience = Duration::from_millis(patience);
+                    admit(&writer, &mut intent, &mut timeout, patience, &cancelled).map(|_| timeout)
+                };
+                for role in ["a", "b", "c", "d"] {
+                    let timeout = start(role, role, 100).map_err(failure)?;
+                    assert_eq!(timeout, Duration::from_secs(60));
+                }
+                for role in ["a", "e"] {
+                    let refused = start("late", role, 100).err().ok_or("admitted")?;
+                    assert_eq!(refused.code, "busy");
+                    let refused = start("late", role, 0).err().ok_or("admitted")?;
+                    assert_eq!(refused.code, "store_busy");
+                }
+                std::thread::scope(|scope| -> TestResult {
+                    let queued = scope.spawn(|| start("late", "e", 5000));
+                    std::thread::sleep(Duration::from_millis(100));
+                    let done = jobs::Request::Complete {
+                        job: "a".into(),
+                        response: None,
+                        failure: Some("synthetic".into()),
+                        logs: vec![],
+                    };
+                    submit(&writer, done).map_err(failure)?;
+                    let timeout = queued.join().map_err(|_| "queued launch panicked")?;
+                    assert!(timeout.map_err(failure)? <= QUEUED_LAUNCH);
+                    Ok(())
+                })
+            })
+            .await?
+        })
+    }
 }
