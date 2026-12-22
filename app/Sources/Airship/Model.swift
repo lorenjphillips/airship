@@ -240,10 +240,11 @@ struct HostStatus: Codable, Equatable {
     var framework: FrameworkStatus?
     var roster_at: Double?
     var config_stale: Bool?
-    var truncated: Bool?; var stopped_omitted: Int?
+    var truncated: Bool?; var stopped_omitted: Int?; var stopped: [StoppedCount]?
     var error: BriefError?
 }
 
+struct StoppedCount: Codable, Equatable { var owner: String?; var role: String?; var count: Int? }
 struct UnitCaps: Codable, Equatable {
     var refresh, auto, inbox, restart, oneshot: Bool?
     var canToggleAuto: Bool { auto ?? refresh ?? false }
@@ -360,7 +361,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var permissions: UnitPermissions?
     var pending: JSONValue?
     var auto: Bool?
-    var parent: String?
+    var parent: String?; var owner: String?; var phase: String?
     var dir: String?
     var started: Double?
     var framework: UnitFramework?

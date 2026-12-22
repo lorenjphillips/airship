@@ -77,6 +77,46 @@ import Foundation
         print("Historical selection checks passed: \(checks)")
     }
 
+    private final class LaneRunner: CLIRunner, @unchecked Sendable {
+        let path: String? = "/mock/airship"
+        var calls: [[String]] = [], replies: [Envelope] = []
+        func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope { calls.append(args); return replies.isEmpty ? .success() : replies.removeFirst() }
+        func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { .success() }
+    }
+
+    @MainActor static func laneStops() async {
+        let shell = ShellState.shared, runner = LaneRunner()
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner, feedsEnabled: false)
+        defer { shell.expandedParents = []; store.shutdown() }
+        for closing in [false, true] {
+            let verb = closing ? "close" : "stop", unit = Unit(name: "planner", role: "orchestrator", unit_id: "u-planner")
+            var refusal = Envelope.local("confirmation_required", "This also stops running lanes: 3")
+            refusal.error?.details = .object(["running_lanes": .number(3), "unreachable_hosts": .array([.string("box-b")])])
+            runner.calls = []; store.toast = nil
+            runner.replies = [refusal, .success(.object(["stopped_lanes": .array([.string("a"), .string("b")]), "left_lanes": .array([.object([:])])]))]
+            await UnitActions.run("box-a", unit, store, closing: closing)
+            guard case .laneStop(let stop)? = store.sheet else { preconditionFailure("Running lanes must be confirmed") }
+            precondition(runner.calls == [[verb, "u-planner"]] && store.toast == nil, "The warning replaces the failure toast")
+            precondition(stop.warning == "This also stops 3 running lanes" && stop.message(label: { $0 }).contains("box-b did not answer"))
+            store.sheet = nil
+            await stop.confirm(store)
+            precondition(runner.calls.last == [verb, "u-planner", "--with-lanes"] && store.toast?.message.contains("planner and 2 lanes") == true)
+            precondition(store.toast?.hint?.hasPrefix("1 lane still running") == true)
+        }
+        runner.calls = []
+        await UnitActions.run("box-a", Unit(name: "solo"), store, closing: false)
+        precondition(runner.calls == [["stop", "solo"]] && store.sheet == nil, "Units without lanes stop at once")
+        store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "planner", role: "orchestrator", unit_id: "u-planner")])
+        store.frames["box-b"] = HostStatus(id: "box-b", units: [
+            Unit(name: "far", role: "lane", activity: "working", owner: "box-a:u-planner", phase: "live"),
+            Unit(name: "past", role: "lane", activity: "done", owner: "box-a:u-planner", phase: "stopped")])
+        precondition(SidebarTree.order(store) == ["unit:box-a:planner"])
+        SidebarTree.reveal("box-b", "far", store)
+        precondition(SidebarTree.order(store) == ["unit:box-a:planner", "unit:box-b:far"], "A lane on another host nests under its owner and finished lanes have no row")
+        let count = LaneCount(host: "box-a", lanes: SidebarTree.tree("box-a", store).lanes(of: "box-a:planner"))
+        precondition(count.lanes.label == "2 lanes" && count.lanes.finished.map(\.key) == ["box-b:past"], "Finished lanes stay reachable from the count")
+    }
+
     @MainActor static func navigation() {
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
@@ -333,6 +373,7 @@ import Foundation
         await pushedQueue()
         await historicalSelection()
         navigation()
+        await laneStops()
         await reservations()
         try await controlReceipts()
         await sheetRecovery()

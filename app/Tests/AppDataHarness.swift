@@ -210,6 +210,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(HostTrouble.of("box-a", store) == nil, "A trimmed frame is a healthy report")
         check(OmittedThreads.of("box-a", store.frames["box-a"]) == OmittedThreads(text: "12 older stopped threads hidden", command: "airship lane reap --host box-a"))
         check(OmittedThreads.of("box-a", HostStatus(id: "box-a")) == nil)
+        check(OmittedThreads.of("box-a", HostStatus(id: "box-a", stopped_omitted: 16, stopped: [StoppedCount(owner: "u-planner", role: "lane", count: 16)])) == nil, "Lanes are counted on their owner instead")
     }
 
     @MainActor static func testOmittedQueueIsReadInsteadOfTreatedAsEmpty() async throws {

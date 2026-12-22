@@ -1,6 +1,40 @@
 import Foundation
 
 @main struct ProgrammaticHarness {
+    static func ownedLanes() {
+        func unit(_ name: String, _ role: String, owner: String, activity: String = "working", phase: String? = "live", id: String? = nil) -> Unit {
+            Unit(name: name, role: role, activity: activity, owner: owner, phase: phase, unit_id: id ?? "u-" + name)
+        }
+        let home = [unit("planner", "orchestrator", owner: "operator"), unit("other", "orchestrator", owner: "u-planner"),
+                    unit("build", "lane", owner: "u-planner"), unit("quiet", "lane", owner: "u-planner", activity: "stopped"),
+                    unit("done", "lane", owner: "u-planner", activity: "done", phase: "stopped"),
+                    unit("nested", "lane", owner: "u-done"), unit("mine", "lane", owner: "operator"),
+                    unit("late", "lane", owner: "u-gone", activity: "failed", phase: "stopped")]
+        let away = [unit("remote", "lane", owner: "host-a:u-planner"), unit("build", "lane", owner: "host-c:u-planner", id: "u-build-b"),
+                    unit("ended", "lane", owner: "host-a:u-planner", activity: "stopped", phase: "stopped")]
+        let hosts: [(String, HostStatus?)] = [
+            ("host-a", HostStatus(units: home, stopped: [StoppedCount(owner: "u-planner", role: "lane", count: 5), StoppedCount(owner: "operator", role: "agent", count: 9)])),
+            ("host-b", HostStatus(units: away, stopped: [StoppedCount(owner: "u-gone", role: "lane", count: 2)]))]
+        let roll = LaneRoll(hosts)
+        let tree = SessionTree(units: home, host: "host-a", roll: roll)
+        let open: Set<String> = ["host-a:planner", tree.lanesKey]
+        let rows = tree.rows(expanded: open)
+        precondition(rows.map(\.key) == ["host-a:other", "host-a:planner", "host-a:build", "host-b:build", "host-a:nested", "host-a:quiet", "host-b:remote", "host-a:mine"])
+        precondition(rows.map(\.depth) == [0, 0, 1, 1, 1, 1, 1, 1], "Live lanes nest under their owner; launched orchestrators stay top-level")
+        let planner = tree.lanes(of: "host-a:planner")
+        precondition(planner.running == 5 && planner.finished.map(\.key) == ["host-a:done", "host-b:ended"] && planner.omitted == 4 && planner.label == "11 lanes")
+        precondition(tree.lanes(of: tree.lanesKey).finished.map(\.unit.displayName) == ["late"])
+        precondition(tree.rows(expanded: [], matching: { ["done", "late"].contains($0.displayName) }).isEmpty, "Filtering never reveals finished lanes")
+        let running = tree.orchestrators
+        precondition(running.map(\.0.unit.displayName) == ["planner", "other"] && running.map(\.1) == [5, 0])
+        let remote = SessionTree(units: away, host: "host-b", roll: roll)
+        precondition(remote.units.isEmpty && remote.lanes(of: remote.lanesKey).omitted == 2 && !remote.isEmpty)
+        var settled = unit("settled", "lane", owner: "u-planner", activity: "stopped", phase: "stopped")
+        precondition(settled.isSettledLane)
+        settled.move = MoveInfo(state: "active")
+        precondition(!settled.isSettledLane, "A moving lane keeps its row")
+        precondition(LaneSummary(running: 1).label == "1 lane")
+    }
     static func main() throws {
         func unit(_ name: String, role: String = "agent", parent: String? = nil, kind: String = "session", runtime: String? = "example", activity: String = "working") -> Unit {
             Unit(name: name, role: role, kind: kind, runtime: runtime, activity: activity, parent: parent)
@@ -14,7 +48,7 @@ import Foundation
         let opened = tree.rows(expanded: ["host-a:root", "host-a:worker"])
         precondition(opened.map(\.unit.displayName) == ["root", "worker", "check"])
         precondition(opened.map(\.depth) == [0, 1, 2])
-        precondition(tree.parent(of: "check") == "worker")
+        precondition(tree.parent(of: "host-a:check") == "host-a:worker")
         precondition(tree.rows(expanded: ["host-a:root"]).map(\.unit.displayName) == ["root", "worker"])
         let matches = tree.rows(expanded: [], matching: { $0.displayName == "check" })
         precondition(matches.map(\.unit.displayName) == ["root", "worker", "check"])
@@ -32,10 +66,10 @@ import Foundation
         let missing = unit("missing", role: "lane", parent: "gone")
         let nestedRoot = unit("top", role: "orchestrator", parent: "root")
         let grouped = SessionTree(units: [orphan, remote, missing, owned, nestedRoot, identified], host: "host-a")
-        precondition(grouped.parent(of: "owned") == "root")
-        precondition(grouped.parent(of: "top") == nil)
-        precondition(grouped.parent(of: "remote") == nil)
-        precondition(grouped.isInLanesGroup("remote") && !grouped.isInLanesGroup("owned"))
+        precondition(grouped.parent(of: "host-a:owned") == "host-a:root")
+        precondition(grouped.parent(of: "host-a:top") == nil)
+        precondition(grouped.parent(of: "host-a:remote") == nil)
+        precondition(grouped.isInLanesGroup("host-a:remote") && !grouped.isInLanesGroup("host-a:owned"))
         precondition(grouped.rows(expanded: []).map(\.unit.displayName) == ["root", "top"])
         let groupsOpen: Set<String> = ["host-a:root", grouped.lanesKey]
         let groupedRows = grouped.rows(expanded: groupsOpen)
@@ -47,13 +81,14 @@ import Foundation
         let filtered = grouped.rows(expanded: [], matching: { $0.displayName == "remote" })
         precondition(filtered.count == 1 && filtered[0].inLanesGroup && filtered[0].depth == 1)
         let localID = SessionTree(units: [identified, unit("local-id", role: "lane", parent: "host-a:u-root")], host: "host-a")
-        precondition(localID.parent(of: "local-id") == "root")
+        precondition(localID.parent(of: "host-a:local-id") == "host-a:root")
         let broken = SessionTree(units: [unit("self", role: "lane", parent: "self"),
                                         unit("cycle-a", role: "lane", parent: "cycle-b"),
                                         unit("cycle-b", role: "lane", parent: "cycle-a"),
                                         unit("standalone"), unit("child", role: "lane", parent: "standalone")], host: "host-a")
         precondition(broken.unownedLanes.count == 4)
         precondition(broken.rows(expanded: [broken.lanesKey]).count == 5)
+        ownedLanes()
         for activity in Activity.allCases {
             let orchestrator = SessionIndicator(role: "orchestrator", activity: activity)
             let lane = SessionIndicator(role: "lane", activity: activity)
