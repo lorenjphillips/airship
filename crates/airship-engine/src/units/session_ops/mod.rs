@@ -285,6 +285,11 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     |row| row.get(0),
                 )?;
                 let success = previous.phase == "resuming";
+                let outcome = if success {
+                    "context refreshed"
+                } else {
+                    "refresh stopped"
+                };
                 crate::notifications::emit(
                     &transaction,
                     &crate::notifications::Event {
@@ -296,14 +301,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                         .into(),
                         level: if success { "quiet" } else { "normal" }.into(),
                         unit: Some(name.clone()),
-                        title: format!(
-                            "{name}: {}",
-                            if success {
-                                "context refreshed"
-                            } else {
-                                "refresh stopped"
-                            }
-                        ),
+                        title: format!("{name}: {outcome}"),
                         body: String::new(),
                         key: format!("refresh:{name}:{}", previous.id),
                         data: serde_json::json!({"cycle":previous.id}),
