@@ -46,6 +46,7 @@ mod launch;
 mod moves;
 mod observations;
 mod placement;
+mod readings;
 mod repo_cmds;
 mod retry;
 mod runners;

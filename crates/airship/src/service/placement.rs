@@ -32,22 +32,8 @@ fn capacity(config: &Value, used: u64, reserved: u64, heavy_used: u64) -> Capaci
     }
 }
 
-#[cfg(not(test))]
-async fn sample(home: &Path) -> Metrics {
-    airship_engine::host::metrics::collect(home).await
-}
-
-#[cfg(test)]
-async fn sample(_: &Path) -> Metrics {
-    Metrics {
-        mem_free_pct: Some(50.0),
-        disk_free_gb: Some(100.0),
-        ..Metrics::default()
-    }
-}
-
 pub(super) async fn local(service: &Service) -> Result<Candidate, ErrorRecord> {
-    local_with_metrics(service, sample(&service.home).await).await
+    local_with_metrics(service, super::readings::sample(&service.home).await).await
 }
 
 async fn local_with_metrics(service: &Service, metrics: Metrics) -> Result<Candidate, ErrorRecord> {
@@ -88,7 +74,7 @@ pub(super) async fn publish(service: &Service, data: &mut Value) -> Result<(), E
         {
             metrics.clone()
         } else {
-            let metrics = sample(&service.home).await;
+            let metrics = super::readings::sample(&service.home).await;
             *cached = Some((
                 service.home.clone(),
                 tokio::time::Instant::now(),
