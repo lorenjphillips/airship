@@ -4,7 +4,7 @@ pub(crate) fn bootstrap_input(
     home: &Path,
     request: &Invocation,
 ) -> Result<Option<airship_engine::host::deploy::Bootstrap>, ErrorRecord> {
-    if !flag(request, "host_mode") || flag(request, "dry_run") {
+    if !flag(request, "host_mode") || dry_run(request) {
         return Ok(None);
     }
     use std::io::Read;
@@ -451,16 +451,7 @@ pub(super) async fn deploy(
         if !config_host(service, &id)? {
             return Err(error("host_not_found", "host is absent from inventory"));
         }
-        match deploy_one(
-            service,
-            caller,
-            &id,
-            key.clone(),
-            flag(request, "dry_run"),
-            None,
-        )
-        .await
-        {
+        match deploy_one(service, caller, &id, key.clone(), dry_run(request), None).await {
             Ok(data) => {
                 hosts.insert(id, data);
             }

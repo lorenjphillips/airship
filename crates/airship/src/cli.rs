@@ -131,7 +131,7 @@ fn usage(code: &str, message: String, hint: Option<&str>) -> ErrorRecord {
 fn validate_globals(spec: &CommandSpec, matches: &ArgMatches) -> Result<(), ErrorRecord> {
     if bool_arg(matches, "dry_run") && !spec.dry_run {
         return Err(ErrorRecord::usage(format!(
-            "`{}` does not take --dry-run (it changes nothing)",
+            "`{}` does not take --dry-run",
             spec.id.wire()
         )));
     }
