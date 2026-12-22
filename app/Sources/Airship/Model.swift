@@ -331,7 +331,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var name: String?; var host: String?
     var role: String?
     var kind: String?; var process_kind: String?
-    var result: JSONValue?
+    var result: JSONValue?; var lane: JSONValue?
     var caps: UnitCaps?
     var caps_reason: String?
     var runtime: String?
@@ -476,7 +476,7 @@ struct HistoryEntry: Codable, Equatable, Identifiable {
     var session_id: String?
     var started: Double?
     var closed: Double?
-    var exit: Int?
+    var exit: Int?; var result: JSONValue?
     var last_line: String?
     var model: String?
     var provider: String?
@@ -485,7 +485,7 @@ struct HistoryEntry: Codable, Equatable, Identifiable {
     var resumable: Bool?
 
     var isResumable: Bool { resumable ?? true }
-    var failed: Bool { (exit ?? 0) != 0 }
+    var failed: Bool { result?["status"]?.string.map { $0 == "failed" } ?? ((exit ?? 0) != 0) }
 }
 
 struct MoveRecord: Codable, Equatable, Identifiable {

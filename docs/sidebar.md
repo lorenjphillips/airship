@@ -56,6 +56,20 @@ the orchestrator and the independent "Started by you" group.
   Records without `owner`, written by earlier services, go under "Started by you".
 - The warning reads "This also closes N running lanes" for Close and "This also stops N running lanes" for Stop.
 
+## Interrupted lanes and results (issue 270)
+
+- `lane.held` decides whether a stopped lane keeps its row, and its `message` is the reason shown. The older signals
+  above are used only when the service sends no `lane` with a `held` object. An unknown reason reads "Needs attention".
+- An `interrupted` or `close_failed` lane shows its reason with Restart and Close above its result when it is opened.
+  The row menu keeps both actions.
+- A history row is marked failed when `result.status` is `failed`. Without a result the exit code decides. Up to two
+  questions from `result.blocked` are shown under the name, with the summary and questions in the tooltip.
+- Decision: interrupted and asking lanes are named in the result message of Stop and Close, not in the confirmation
+  sheet, because the service knows them only after the stop.
+- Decision: frames carry the newest 20 records, so opening History reads up to 200 from each machine that answers, and
+  from one that starts answering while the pane is open. Later frames replace the newest part and keep older rows. A
+  frame that shares no record with the shown rows causes another read. Nothing is read before the pane is opened.
+
 Validation covers tree ordering, depth, collapse/reopen, filtering, parent IDs,
 remote ownership, role/state labels, logo choice and reduced-motion pulse policy.
 No GUI or preview tests are run on contributor machines.
