@@ -1,5 +1,8 @@
 use super::*;
 
+const MAX_FORMER_NAMES: usize = 4;
+const FORMER_NAME_SECONDS: u64 = 7 * 24 * 60 * 60;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Cycle {
     pub id: String,
@@ -22,6 +25,8 @@ pub struct State {
     pub adoption: Option<crate::host::tmux::Adoption>,
     #[serde(default)]
     pub alias_launches: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub former_names: BTreeMap<String, u64>,
     #[serde(default)]
     pub framework_sent_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,6 +47,26 @@ pub struct State {
     pub restart_launch: Option<String>,
     #[serde(default)]
     pub restart_giveup: bool,
+}
+
+impl State {
+    pub(super) fn remember_name(&mut self, prior: &str, current: &str, now: u64) {
+        self.former_names.insert(prior.into(), now);
+        self.former_names.remove(current);
+        while self.former_names.len() > MAX_FORMER_NAMES {
+            let oldest = self.former_names.iter().min_by_key(|(_, at)| **at);
+            let Some(oldest) = oldest.map(|(name, _)| name.clone()) else {
+                return;
+            };
+            self.former_names.remove(&oldest);
+        }
+    }
+    pub fn former_names(&self, now: u64) -> impl Iterator<Item = &str> {
+        self.former_names
+            .iter()
+            .filter(move |(_, at)| now.saturating_sub(**at) <= FORMER_NAME_SECONDS)
+            .map(|(name, _)| name.as_str())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

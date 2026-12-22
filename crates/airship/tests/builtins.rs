@@ -445,6 +445,12 @@ impl airship_framework_default::native::Host for Commands {
                 return reply("https://example.invalid/project/pull/9");
             }
             ["gh", ..] | ["/fixture/airship", "_rehydrate", ..] => return reply(""),
+            ["/fixture/airship", "repo", "ls", ..] => {
+                return reply(
+                    &serde_json::json!({"data":{"repos":[{"trusted":true,"identity":{},"path":cwd}]}})
+                        .to_string(),
+                );
+            }
             _ => {}
         }
         let output = std::process::Command::new(&argv[0])
@@ -695,6 +701,73 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
         result["summary"],
         format!("gate passed for topic at {}", &pushed[..10])
     );
+    Ok(())
+}
+
+#[test]
+fn gate_reports_a_ref_that_changes_its_own_script() -> Result<(), Box<dyn std::error::Error>> {
+    let mut checkout = Checkout::new()?;
+    let source = checkout.source.clone();
+    let script = |body: &str| -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = source.join(".airship/gate");
+        std::fs::create_dir_all(source.join(".airship"))?;
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+    };
+    std::fs::write(source.join("Makefile"), "check:\n\ttrue\n")?;
+    script("test -f base")?;
+    let original = checkout.commit("original")?;
+    checkout.git(&source, &["push", "origin", "main"])?;
+    let behind = checkout.commit("behind")?;
+    script("test -f changed && exit 0; exit 1")?;
+    let changed = checkout.commit("changed")?;
+    std::fs::remove_file(source.join(".airship/gate"))?;
+    let removed = checkout.commit("removed")?;
+    checkout.git(&source, &["checkout", "-B", "main", &original])?;
+    script("exit 1")?;
+    checkout.commit("advanced")?;
+    checkout.git(&source, &["push", "origin", "main"])?;
+    checkout.git(
+        &source,
+        &["push", "origin", &format!("{changed}:refs/heads/trunk")],
+    )?;
+    let origin = checkout.host.root.join("origin");
+    checkout.git(&origin, &["symbolic-ref", "HEAD", "refs/heads/trunk"])?;
+    let tested = checkout.host.root.join("tested");
+    let path = tested.display().to_string();
+    checkout.git(&source, &["worktree", "add", "--detach", &path, &original])?;
+    for (index, (commit, default, expected)) in [
+        (&behind, "main", serde_json::json!(false)),
+        (&changed, "main", serde_json::json!(true)),
+        (&removed, "main", serde_json::json!(true)),
+        (&changed, "missing", serde_json::Value::Null),
+        (&changed, "", serde_json::json!(false)),
+        (&removed, "", serde_json::json!(true)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        checkout.git(&tested, &["checkout", "--detach", commit])?;
+        let unit = checkout.host.root.join(format!("unit-{index}"));
+        std::fs::create_dir(&unit)?;
+        let result = airship_framework_default::native::runner(
+            "default.gate",
+            serde_json::json!({"unit":"gate","unit_id":"u-gate","launch_id":"first","base":commit,
+                "ref":"topic","cwd":tested,"flags":{},"settings":{},"repo":{"default_branch":default}}),
+            &unit,
+            &mut checkout.host,
+        )?;
+        assert_eq!(result["status"], "done", "{index}: {result}");
+        assert_eq!(result["data"]["gate_script_changed"], expected, "{index}");
+        assert_eq!(
+            result["summary"]
+                .as_str()
+                .is_some_and(|summary| summary.contains(".airship/gate")),
+            expected == true,
+            "{index}: {result}"
+        );
+    }
     Ok(())
 }
 

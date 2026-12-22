@@ -651,11 +651,8 @@ impl<H: Host> Runner<'_, H> {
             }
             Ok(json!({"head":r.git(&["rev-parse","HEAD"],true)?}))
         })?;
-        self.step("deps", |r| {
-            let bin = r.host.airship_bin().display().to_string();
-            let dir = string(&r.spec["cwd"]);
-            Ok(json!({"output":r.execute(&[&bin,"_rehydrate",&dir,"--json"],true)?.stdout}))
-        })?;
+        gate_run::dependencies(self)?;
+        let script_changed = gate_run::script_changed(self)?;
         let command = self.gate_command()?;
         let result = match self.state["steps"].get("run") {
             Some(result) => gate_run::restore(result.clone())?,
@@ -697,6 +694,7 @@ impl<H: Host> Runner<'_, H> {
             &result,
             &bisect,
             &setup["head"],
+            &script_changed,
         ))
     }
 }

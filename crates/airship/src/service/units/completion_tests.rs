@@ -317,6 +317,64 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
     })
 }
 
+#[test]
+fn gate_due_keeps_a_renamed_owners_former_label() -> TestResult {
+    use airship_engine::units::session_ops::{self, Action, Mutation};
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        let framework = crate::framework_builtin::loader(&service.home, &json!({}), false)
+            .load("default", &Value::Null)?;
+        launch(&service, "planner", None, 71).await?;
+        let owner = snapshot(&service).await.map_err(failure)?.units[0].clone();
+        let caller = local(service.uid, &service.host, "fixture", "launch")?;
+        let mut spec = owner.spec.clone();
+        spec.launch.unit = "lead".into();
+        let rename = session_ops::Request::Mutate(Box::new(Mutation {
+            authorization: Authorization::for_caller(&caller, false, Some("fixture"))?,
+            generation: service.generation.clone(),
+            key: RequestKey::generate(now())?,
+            command: "rename".into(),
+            payload: json!({}),
+            unit: Some(owner.id.clone()),
+            revision: owner.revision,
+            action: Action::Rename {
+                name: "lead".into(),
+                spec: Box::new(spec),
+            },
+            dry_run: false,
+        }));
+        let session_ops::Reply::Intent(operation) =
+            session_ops::request(&service.writer, rename).await?
+        else {
+            return Err("missing rename intent".into());
+        };
+        let finish = session_ops::Request::Finish {
+            operation,
+            result: json!({}),
+        };
+        session_ops::request(&service.writer, finish).await?;
+        for (reused, expected) in [(false, json!(["planner"])), (true, json!([]))] {
+            if reused {
+                launch(&service, "planner", None, 72).await?;
+            }
+            let saved = snapshot(&service).await.map_err(failure)?;
+            let lead = saved
+                .units
+                .iter()
+                .find(|unit| unit.id == owner.id)
+                .ok_or("missing owner")?;
+            let input =
+                session_cmds::gate_input(&service, &saved.units, &[lead], &framework, &json!({}))
+                    .await
+                    .map_err(failure)?;
+            assert_eq!(input["units"][0]["name"], "lead");
+            assert_eq!(input["units"][0]["former_names"], expected);
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn unit_dir(service: &Service, name: &str) -> TestResult<std::path::PathBuf> {
     let dir = service.home.join("units").join(name);
     let mut private = std::fs::DirBuilder::new();
