@@ -59,17 +59,6 @@ enum HostReport: Equatable {
     }
 }
 
-struct OmittedThreads: Equatable {
-    let text: String
-    let command: String
-
-    static func of(_ host: String, _ status: HostStatus?) -> OmittedThreads? {
-        guard let count = status?.stopped_omitted, count > 0 else { return nil }
-        return OmittedThreads(text: "\(count) older stopped \(count == 1 ? "thread" : "threads") hidden",
-                              command: "airship " + Shell.join(["lane", "reap", "--host", host]))
-    }
-}
-
 struct HostTroubleButton: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -137,7 +126,7 @@ struct SidebarHostHeader: View {
             if let trouble {
                 HostTroubleButton(host: host, trouble: trouble).layoutPriority(2)
             } else {
-                HostModeIndicator(mode: store.permissions(host)?.mode, note: staleNote).layoutPriority(2)
+                HostModeIndicator(mode: store.permissions(host)?.mode, note: store.permissionNote(host)).layoutPriority(2)
             }
             Spacer(minLength: 0)
             AIconButton(.plus, size: .sm, tint: P.text3, help: "New thread on " + label) { store.beginNew(host: host) }
@@ -169,13 +158,6 @@ struct SidebarHostHeader: View {
         }
         if let trouble { lines.append(trouble.sentence ?? trouble.title) }
         return lines.joined(separator: "\n")
-    }
-
-    private var staleNote: String? {
-        let p = store.permissions(host)
-        if p?.policy_stale == true { return "\(store.label(host)) hasn't received the change yet (unreachable)" }
-        if let d = p?.degraded, !d.isEmpty { return d.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n") }
-        return nil
     }
 }
 

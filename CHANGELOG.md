@@ -2,10 +2,15 @@
 
 ## Unreleased
 
+- Read a transcript while its runtime is still writing. `airship transcript` and chat no longer fail with
+  "This changed before the update applied" when a record lands during the read.
 - Tie lanes to the orchestrator that launched them. `stop` and `close` need `--with-lanes` when lanes are
   running. Stopping or closing an orchestrator closes all its lanes and leaves unsaved work on disk.
   A stop without the flag never stops a live lane on any host; lanes left running are listed in the result.
   The iPhone app shows how many lanes will stop before you confirm.
+- The Mac app nests running lanes under their orchestrator, including lanes on other hosts. A finished lane shows
+  only when it is held for unsaved work or an unanswered question, with the reason. History groups sessions by
+  orchestrator, then "Started by you". Stop and Close warn how many running lanes will stop too. Finished lanes only play a sound, and an orchestrator's finished notice waits for its lanes.
 - `ls` and `status` count stopped units per owner; `--all` lists them. `lanes.max_depth` limits lane nesting.
 - Move finished lanes to history by themselves within about a minute. A lane stays listed only while it has unsaved
   work or an unanswered question, and `lane.held` says which. History rows keep their owner's ID and title, and

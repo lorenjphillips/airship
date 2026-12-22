@@ -76,6 +76,10 @@ fn config_validation_types_constraints_and_codes() {
         json!({"notify":{"command":"shell"}}),
         json!({"notify":{"desktop":"yes"}}),
         json!({"context":{"synthetic":{"limit":-1}}}),
+        json!({"context":{"claude":{"limit_pct":0}}}),
+        json!({"context":{"claude":{"limit_pct":95.5}}}),
+        json!({"context":{"claude":{"limit_pct":"70"}}}),
+        json!({"hosts":{"box":{"context":{"codex":{"limit_pct":0.5}}}}}),
         json!({"models":{"synthetic":{"lane":{"model":1}}}}),
         json!({"hosts":{"box":{"repos":{"url":8}}}}),
         json!({"tick":{"fast_seconds":0}}),
@@ -97,6 +101,8 @@ fn config_validation_types_constraints_and_codes() {
         json!({"notify":{"desktop":true,"command":["/fixture/notifier"]}}),
         json!({"notify":{"desktop":"app"}}),
         json!({"context":{"claude":{"limit_pct":null}}}),
+        json!({"context":{"claude":{"limit_pct":70.0}}}),
+        json!({"hosts":{"box":{"context":{"claude":{"limit_pct":62.5}}}}}),
     ] {
         assert!(validate(&value).is_ok(), "{value}");
     }

@@ -16,13 +16,13 @@ struct ConnectionStatus: View {
                     if local && [.starting, .connecting, .reconnecting].contains(store.connection) {
                         ASpinner(size: 12, color: P.text3)
                     }
-                    Text(name + " · " + (local ? store.connection.title : "Reconnecting…"))
+                    Text(name + " · " + (local ? store.connection.title : error == nil ? "Reconnecting…" : "Unavailable"))
                         .textStyle(.small).foregroundStyle(P.text2)
                     Spacer(minLength: 0)
                     AButton(local ? "Reconnect" : "Recheck", kind: .quiet, size: .sm) { store.recoverConnection(host) }
                 }
                 if local, let failure = store.connectionFailure {
-                    ErrorBlock(message: failure.error?.message ?? "Connection unavailable", hint: failure.error?.hint,
+                    ErrorBlock(message: failure.error?.message ?? "Connection unavailable", hint: CLIArgs.connectionFailure(failure) ? "Choose Reconnect to start the service again. If it keeps failing, run the command below to see why." : failure.error?.hint,
                                command: "airship " + Shell.join(CLIArgs.full(store.connectionCommand, host: nil)), maxDetailHeight: 80)
                 } else if let error {
                     ErrorBlock(message: error.message ?? "Machine unavailable", hint: error.hint,

@@ -281,16 +281,7 @@ import AppKit
         let st = ShellState.shared
         let key = st.shownKey(s)
         if case .unit(let host, let name)? = RowID(key: key) {
-            let tree = SidebarTree.tree(host, s)
-            if tree.units.contains(where: { $0.displayName == name }) {
-                st.collapsedHosts.remove(host)
-                if tree.isInLanesGroup(name) { st.expandedParents.insert(tree.lanesKey) }
-                var parent = tree.parent(of: name)
-                while let name = parent {
-                    st.expandedParents.insert(host + ":" + name)
-                    parent = tree.parent(of: name)
-                }
-            }
+            SidebarTree.reveal(host, name, s)
         }
         let units = visualUnits(s); guard !units.isEmpty else { return }
         let current = units.firstIndex { RowID.unit(host: $0.0, name: $0.1.displayName).key == key }

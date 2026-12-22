@@ -1260,12 +1260,7 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
         id: "a".repeat(32),
         directory: "/fixture/step".into(),
         window: format!("step-{}", "a".repeat(32)),
-        pane: None,
-        client: None,
-        root: None,
-        members: Vec::new(),
-        stopped: false,
-        dispatching: false,
+        ..Default::default()
     };
     let claim = |revision| steps::Request::Execution {
         unit: unit.id.clone(),
@@ -1393,8 +1388,8 @@ fn verification_snapshot_includes_only_current_live_step_roots() -> Result<()> {
                 group: 43,
                 session: 42,
             }],
-            stopped: false,
             dispatching: true,
+            ..Default::default()
         }),
     };
     connection.execute(

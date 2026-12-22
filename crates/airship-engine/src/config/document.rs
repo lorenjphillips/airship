@@ -679,16 +679,20 @@ fn validate_shape(key: &str, value: &Value, expected: &Value) -> Result<(), Erro
             Err(invalid_key(key, "must be a nonnegative number"))
         };
     }
+    if key.ends_with(".limit_pct") {
+        return if value.is_null() || super::models::valid_percent(value) {
+            Ok(())
+        } else {
+            Err(invalid_key(key, "must be 1–95 or null"))
+        };
+    }
     let valid = match expected {
         Value::Object(_) => value.is_object(),
         Value::Array(_) => value
             .as_array()
             .is_some_and(|values| values.iter().all(Value::is_string)),
         Value::Bool(_) => value.is_boolean(),
-        Value::Number(_) => {
-            value.is_null() && (key.ends_with(".limit_pct") || key.ends_with(".limit"))
-                || value.as_u64().is_some()
-        }
+        Value::Number(_) => value.is_null() && key.ends_with(".limit") || value.as_u64().is_some(),
         Value::String(_) => value.is_string(),
         Value::Null => true,
     };
@@ -750,9 +754,10 @@ fn validate_model_sections(raw: &Value, prefix: &str) -> Result<(), ErrorRecord>
             super::models::Limit::parse_value(limit)
                 .map_err(|_| invalid_key(&format!("{key}.limit"), "invalid context limit"))?;
         }
-        if value.get("limit_pct").is_some_and(|value| {
-            !value.is_null() && !value.as_u64().is_some_and(|n| (1..=95).contains(&n))
-        }) {
+        if value
+            .get("limit_pct")
+            .is_some_and(|value| !value.is_null() && !super::models::valid_percent(value))
+        {
             return Err(invalid_key(
                 &format!("{key}.limit_pct"),
                 "must be 1–95 or null",

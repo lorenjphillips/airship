@@ -148,6 +148,12 @@ import Foundation
         runner.startFailure = .local("timeout", "The CLI timed out")
         await store.launchDraft(restored)
         check(restored.failure?.code == "timeout" && restored.opened == nil && restored.pendingLabel == "Start unconfirmed", "A slow start stays retryable without claiming failure")
+        let relaunched = AirshipStore(env: [:], runner: runner, preferences: prefs).savedDraft()
+        check(relaunched?.requestID == restored.requestID && relaunched?.attempted == restored.attempted && relaunched?.text == restored.text, "Quitting after an unconfirmed start keeps the request it already sent")
+        store.closeTerminal(); store.beginNew()
+        let recovered = store.pendingSession!
+        check(recovered !== restored && recovered.requestID == restored.requestID && recovered.attempted == restored.attempted, "A reopened unconfirmed draft retries the same request")
+        store.pendingSession = restored
         runner.startFailure = nil
         let beforeStart = runner.calls.count
         await store.launchDraft(restored)
@@ -239,6 +245,38 @@ import Foundation
         check(option(rotated, "--request-id") != secondID && option(rotated, "--request-id") != firstID && option(rotated, "--prompt") == "Second wording" && option(rotated, "--model") == "alpha-small"
               && store.unitForDisplay(edited.opened!)?.unit_id == "unit-" + edited.requestID, "Changed options start the edited request instead of returning the earlier session")
 
+        store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew()
+        let unsure = store.pendingSession!
+        unsure.text = "/plan one"
+        runner.startFailure = .local("timeout", "The CLI timed out")
+        await store.launchDraft(unsure)
+        let idleID = unsure.requestID
+        store.closeTerminal(); store.beginNew()
+        let retried = store.pendingSession!
+        await store.launchDraft(retried)
+        check(retried !== unsure && retried.requestID == idleID, "An unchanged idle start repeats its request after the draft is reopened")
+        retried.text = "/plan two"
+        await store.launchDraft(retried)
+        let retexted = retried.requestID
+        retried.attach([URL(fileURLWithPath: "/synthetic/plan.md")])
+        await store.launchDraft(retried)
+        let refiled = retried.requestID
+        await store.launchDraft(retried, terminal: true)
+        check(Set([idleID, retexted, refiled, retried.requestID]).count == 4, "Changed text, files or terminal choice make an idle start a new request")
+        retried.attachments = []
+        runner.startFailure = nil; runner.holdStart = true
+        let running = Task { await store.launchDraft(retried) }
+        for _ in 0..<200 where runner.heldStart == nil { await Task.yield() }
+        store.closeTerminal(); store.beginNew()
+        let copy = store.pendingSession!
+        check(copy !== retried && copy.requestID == retried.requestID, "A draft reopened during its start keeps the running request")
+        runner.holdStart = false
+        runner.heldStart?.resume(); runner.heldStart = nil
+        await running.value
+        store.saveNewDraft(copy)
+        check(retried.opened != nil && copy.opened == nil && copy.requestID != retried.requestID && copy.attempted == nil && store.savedDraft()?.requestID == nil, "A start that succeeds releases its request from the reopened draft")
+        store.pendingSession = nil; prefs.removeObject(forKey: AirshipStore.draftKey)
+
         let notes = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("session-draft-notes-" + UUID().uuidString + ".md")
         try Data("synthetic notes".utf8).write(to: notes)
         defer { try? FileManager.default.removeItem(at: notes) }
@@ -261,6 +299,20 @@ import Foundation
         check(store.terminal?.target == "fresh-1" && store.chat.attachments(for: away, scope: scope).map(\.path) == [notes.path], "Files staged on a draft the user left are attached to the new thread's chat draft")
         check(store.toast?.message.contains("1 file kept in the chat draft of " + away.title) == true && store.toast?.error == false && store.terminalModes[away.id] == false, "The kept files are announced and the thread opens in chat")
         check(!runner.calls.contains { $0.first == "send" || $0.first == "upload" }, "Staged files are never sent or uploaded on their own")
+        store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew()
+        let leaving = store.pendingSession!
+        leaving.attach([notes])
+        runner.holdStart = true
+        let terminalFlight = Task { await store.launchDraft(leaving, terminal: true) }
+        for _ in 0..<200 where runner.heldStart == nil { await Task.yield() }
+        store.openTerminal("studio", "fresh-1", unit: unit)
+        check(runner.heldStart != nil, "The user can leave a Terminal start while it is in flight")
+        runner.holdStart = false
+        runner.heldStart?.resume(); runner.heldStart = nil
+        await terminalFlight.value
+        let left = leaving.opened!
+        check(store.terminal?.target == "fresh-1" && store.showsTerminal(left) && store.toast?.hint == StagedFiles.hint(terminal: true),
+              "A Terminal start the user left still opens in Terminal, and the kept files say to switch to chat")
         store.toast = nil
         store.deliver([notes], draft: nil, target: away)
         check(store.toast?.error == true && store.toast?.message.contains("not added to " + away.title) == true && store.chat.attachments(for: away, scope: scope).count == 1 && store.fileTransfers.isEmpty,
