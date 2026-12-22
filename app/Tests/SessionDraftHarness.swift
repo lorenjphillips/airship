@@ -9,6 +9,7 @@ import Foundation
     var late = false
     var lateAgents = [("claude", "default")]
     var lateAccepts: [String]?
+    var buildAccepts = ["agent", "lane"]
     var starts: [String: Int] = [:]
     var heldOptions: CheckedContinuation<Envelope, Never>?
     var holdOptions = false
@@ -36,7 +37,7 @@ import Foundation
                 .object(["host": .string("studio"), "reachable": .bool(true), "accepts": .array([.string("orchestrator"), .string("agent")]),
                          "agents": .array([Self.agent("claude", "default"), Self.agent("codex", "default"), Self.agent("codex", "work")]),
                          "last": .object(["cwd": .string("/workspace/project"), "runtime": .string("codex"), "account": .string("codex:work"), "model": .string("alpha-small"), "effort": .string("low")])]),
-                .object(["host": .string("build-box"), "reachable": .bool(true), "accepts": .array([.string("agent"), .string("lane")]), "agents": .array([Self.agent("claude", "default")]),
+                .object(["host": .string("build-box"), "reachable": .bool(true), "accepts": .array(buildAccepts.map(JSONValue.string)), "agents": .array([Self.agent("claude", "default")]),
                          "last": .object(["cwd": .string("/srv/service"), "runtime": .string("claude"), "account": .string("claude:default")])]),
             ] + (late ? [.object(["host": .string("late-box"), "reachable": .bool(true), "accepts": lateAccepts.map { .array($0.map(JSONValue.string)) } ?? .null, "agents": .array(lateAgents.map { Self.agent($0.0, $0.1) }),
                                   "last": .object(["cwd": .string("/srv/late"), "runtime": .string("claude"), "account": .string("claude:default")])])] : []))]), command: "launch-options")
@@ -63,6 +64,7 @@ import Foundation
             return .success(.object(["unit": .object(["host": .string(value("--host")), "name": .string("fresh-" + String(starts.count)), "role": .string(value("--role")), "runtime": .string(value("--runtime")),
                                                       "dir": .string(value("--cwd")), "activity": .string("starting"), "unit_id": .string("unit-" + request)])]))
         case "lane":
+            if let startFailure { return startFailure }
             return .success(.object(["unit": .object(["host": .string(value("--host")), "name": .string("lane-1"), "role": .string("lane"), "activity": .string("starting"), "unit_id": .string("lane-unit")])]))
         default: return .success()
         }
@@ -355,8 +357,21 @@ import Foundation
         store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew(lane: true)
         let lane = store.pendingSession!
         lane.lane = LaneChoice(role: "review", ref: " 42 ")
+        lane.text = "Kept beside the lane"
+        store.editDraft(lane) { $0.host = "build-box" }
+        runner.buildAccepts = ["lane"]
+        store.refreshLaunchCatalog(force: true)
+        await store.launchCatalog.settle()
+        runner.startFailure = .local("no_capacity", "No free slots")
         await store.startLane(lane)
+        let firstLane = runner.calls.last { $0.first == "lane" }, threads = runner.calls.filter { $0.first == "start" }.count
+        lane.lane = nil
+        check(store.threadBlock("build-box") != nil && store.canRetry(lane), "A lane can be retried on a machine that takes only lanes")
+        runner.startFailure = nil
+        await store.retryLaunch(lane)?.value
         let laneCall = runner.calls.last { $0.first == "lane" }
+        check(laneCall == firstLane && runner.calls.filter { $0.first == "lane" }.count == 2 && runner.calls.filter { $0.first == "start" }.count == threads, "Retry after a failed lane start repeats the lane request and starts no thread")
+        runner.buildAccepts = ["agent", "lane"]
         check(laneCall.map { Array($0.prefix(3)) } == ["lane", "review", "42"] && lane.opened?.target == "lane-1", "Start as lane dispatches the framework role with a trimmed reference")
 
         let unit = Unit(name: "fresh-1", role: "orchestrator", runtime: "codex", activity: "idle", dir: "/workspace/other")

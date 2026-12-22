@@ -68,10 +68,21 @@ import AppKit
             store.frames["box-a"]?.units?[1].caps = nil
             check(store.canCompose(target), "An agent without caps is typeable")
             store.frames["box-a"]?.units?[1].role = "lane"
-            check(!store.canCompose(target), "A lane without caps is not typeable")
+            store.frames["box-a"]?.units?[1].process_kind = nil
+            check(!store.canCompose(target), "A lane that reports neither caps nor a process kind is not typeable")
             store.shutdown()
         }
         var lane = child; lane.name = "build"; lane.unit_id = "u-build"; lane.role = "lane"; lane.caps = UnitCaps(oneshot: true)
+        do {
+            let (store, runner, target) = open([root, lane], "build")
+            store.chat.draft = "Also cover the empty case"
+            check(store.chat.canSubmit(target, store: store), "A lane started without a runner accepts a message")
+            store.chat.send(target, store: store)
+            await settle { store.chat.inputs.last?.phase == .queued }
+            check(runner.calls.first { $0.first == "send" }?[1] == "u-build", "The message reaches the interactive lane")
+            store.shutdown()
+        }
+        lane.process_kind = "runner"
         do {
             var command = lane; command.name = "tests"; command.unit_id = "u-tests"; command.parent = "u-build"; command.process_kind = "command"; command.runtime = nil; command.activity = "done"
             let (store, runner, target) = open([root, lane, command], "build")

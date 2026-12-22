@@ -4,6 +4,7 @@ extension Unit {
     var isCommand: Bool { [kind, process_kind].contains("command") || (roleName == "lane" && runtime?.isEmpty != false) }
     var isFinished: Bool { ["done", "failed", "stopped"].contains(activity ?? "") || result?.object?.isEmpty == false }
     var isLane: Bool { caps?.oneshot ?? (roleName == "lane") }
+    var worksFromBrief: Bool { process_kind.map { $0 == "runner" } ?? isLane }
     var isMoving: Bool { activity == "moving" || move.map { !["done", "rolled_back"].contains($0.state ?? "active") } == true }
     var isSettledLane: Bool {
         guard roleName == "lane", !isMoving else { return false }
@@ -14,7 +15,7 @@ extension Unit {
         guard let owner, !owner.isEmpty, owner != "operator" else { return nil }
         return owner.split(separator: ":", maxSplits: 1).last.map(String.init)
     }
-    var isTypeable: Bool { !isLane && !isCommand && (!isFinished || isMoving) }
+    var isTypeable: Bool { !worksFromBrief && !isCommand && (!isFinished || isMoving) }
 }
 
 enum ComposerAction: String, CaseIterable, Identifiable {
@@ -27,8 +28,8 @@ enum ComposerState: Equatable {
 
     init(_ unit: Unit?, reachable: Bool, connecting: Bool = false) {
         guard let unit else { self = connecting ? .connecting : .missing; return }
-        if unit.isCommand || unit.isLane { self = unit.isFinished ? .finished : unit.isCommand ? .command : .lane }
-        else if !unit.isTypeable { self = .stopped }
+        if unit.isCommand || unit.worksFromBrief { self = unit.isFinished ? .finished : unit.isCommand ? .command : .lane }
+        else if !unit.isTypeable { self = unit.isLane ? .finished : .stopped }
         else { self = connecting ? .connecting : !reachable ? .offline : unit.isMoving ? .moving : .ready }
     }
 

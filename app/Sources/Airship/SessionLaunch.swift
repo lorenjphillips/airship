@@ -6,6 +6,11 @@ struct LaneChoice: Equatable {
     var ref = ""
 }
 
+struct LaneRequest: Equatable {
+    var host: String
+    var args: [String]
+}
+
 @MainActor @Observable final class ThreadDraft {
     var target: LaunchTarget
     var text = ""
@@ -19,6 +24,7 @@ struct LaneChoice: Equatable {
     var failure: Envelope?
     var command: [String] = []
     var lane: LaneChoice?
+    var requestedLane: LaneRequest?
     var opened: TermTarget?
     var pristine = false
     var inherited: (host: String, cwd: String)?
@@ -191,11 +197,13 @@ struct SavedThreadDraft: Codable, Equatable {
     }
 
     func canRetry(_ draft: ThreadDraft) -> Bool {
-        !draft.busy && (draft.hasText || draft.requested.terminal || draft.requested.prompt != nil) && canMutate(draft.target.host) && threadBlock(draft.target.host) == nil
+        if let lane = draft.requestedLane { return draft.opened == nil && !draft.busy && canMutate(lane.host) && !machineRemoved(lane.host) }
+        return !draft.busy && (draft.hasText || draft.requested.terminal || draft.requested.prompt != nil) && canMutate(draft.target.host) && threadBlock(draft.target.host) == nil
     }
 
     @discardableResult func retryLaunch(_ draft: ThreadDraft) -> Task<Void, Never>? {
         guard canRetry(draft) else { return nil }
+        if let lane = draft.requestedLane { return beginLane(draft, lane) }
         return beginLaunch(draft, terminal: draft.requested.terminal, prompt: draft.requested.prompt)
     }
 
@@ -204,7 +212,7 @@ struct SavedThreadDraft: Codable, Equatable {
         guard draft.opened == nil, !draft.busy, terminal || override != nil || draft.hasText else { return nil }
         if let blocked = threadBlock(draft.target.host) {
             guard !draft.unconfirmed else { return nil }
-            draft.requested = (terminal, override)
+            draft.requested = (terminal, override); draft.requestedLane = nil
             draft.command = ["host", "ls"]
             draft.failure = machineRemoved(draft.target.host) ? .local("host_removed", blocked, hint: "Choose another machine. The draft is kept.")
                 : .local("not_accepting", blocked, hint: "Choose another machine, or let this one accept orchestrators or agents.")
@@ -214,7 +222,7 @@ struct SavedThreadDraft: Codable, Equatable {
         let staged = draft.attachments, files = staged.map(\.path)
         let unedited = draft.attempt.flatMap { $0.target == draft.target && $0.text == text && $0.files == files ? $0 : nil }
         let terminal = terminal || (override == nil && unedited?.terminal == true)
-        draft.requested = (terminal, override)
+        draft.requested = (terminal, override); draft.requestedLane = nil
         let sent = unedited.flatMap { $0.terminal == terminal && $0.prompt == override ? $0 : nil }
         let prompt = override ?? (terminal || !staged.isEmpty || text.hasPrefix("/") ? "" : text)
         let multiple = sent?.multipleAccounts ?? LaunchResolver.multipleAccounts(launchCatalog.snapshot, host: draft.target.host, runtime: draft.target.runtime)
@@ -255,7 +263,7 @@ struct SavedThreadDraft: Codable, Equatable {
     private func acceptStart(_ result: Envelope, draft: ThreadDraft, text: String, staged: [URL], terminal: Bool) {
         guard let unit = result.data(as: StartSessionResult.self)?.unit,
               let name = unit.name ?? unit.id?.split(separator: ":").last.map(String.init) else {
-            draft.failure = .local("start_response", "Started, but the session address was missing", hint: "Retry is safe: it returns the session that already started.")
+            draft.failure = .local("start_response", "Started, but the session address was missing", hint: draft.requestedLane == nil ? "Retry is safe: it returns the session that already started." : "Look for the lane in the sidebar. Retry starts another one.")
             return
         }
         let parts = unit.id?.split(separator: ":") ?? []
@@ -315,9 +323,19 @@ struct SavedThreadDraft: Codable, Equatable {
         if !draft.target.runtime.isEmpty { args += ["--runtime", draft.target.runtime] }
         if !draft.target.model.isEmpty { args += ["--model", draft.target.model] }
         if !draft.target.effort.isEmpty { args += ["--effort", draft.target.effort] }
+        await beginLane(draft, LaneRequest(host: draft.target.host, args: args))?.value
+    }
+
+    private func beginLane(_ draft: ThreadDraft, _ request: LaneRequest) -> Task<Void, Never>? {
+        guard draft.opened == nil, !draft.busy, canMutate(request.host) else { return nil }
+        draft.requestedLane = request
         draft.busy = true; draft.failure = nil; draft.message = "Starting lane…"
-        let result = await cli.run(args, host: nil, timeout: 120)
-        draft.command = args
+        return Task { await finishLane(draft, request) }
+    }
+
+    private func finishLane(_ draft: ThreadDraft, _ request: LaneRequest) async {
+        let result = await cli.run(request.args, host: nil, timeout: 120)
+        draft.command = request.args
         refresh()
         draft.busy = false; draft.message = ""
         guard result.succeeded else { draft.failure = result; return }
