@@ -67,7 +67,7 @@ pub(in crate::service) async fn health(
                     && pane.launch == unit.launch_id
                     && !pane.dead
             });
-        let (action, next) =
+        let (mut action, mut next) =
             airship_engine::tick::plan(&unit, &original, dead, moving, now(), fast, policy);
         let target = format!("{}:{}", unit.host, unit.name);
         actions.push(json!({"unit":target,"step":"health","result":action,"dry_run":dry_run}));
@@ -81,6 +81,18 @@ pub(in crate::service) async fn health(
                 );
             }
             continue;
+        }
+        if runners::interrupted(service, &unit).await? {
+            match runners::record_published(service, &unit).await {
+                Ok(true) => continue,
+                Ok(false) if original.disabled => {}
+                Ok(false) => {
+                    (action, next) = airship_engine::tick::resume(&unit, next, now(), policy);
+                    actions.push(json!({"unit":target,"step":"resume","result":action}));
+                }
+                Err(failure) => actions
+                    .push(json!({"unit":target,"step":"finish","result":"failed","error":failure})),
+            }
         }
         if serde_json::to_value(&original).map_err(|e| error("internal", e.to_string()))?
             != serde_json::to_value(&next).map_err(|e| error("internal", e.to_string()))?
@@ -149,38 +161,10 @@ pub(in crate::service) async fn health(
                 }
             }
         }
-        if action == airship_engine::tick::Action::Restart {
-            let mut caller = service_caller(service)?;
-            let invocation = Invocation {
-                command: CommandId::Restart,
-                arguments: json!({"target":target})
-                    .as_object()
-                    .cloned()
-                    .ok_or_else(|| error("internal", "restart arguments unavailable"))?,
-                options: Default::default(),
-            };
-            let key = RequestKey::generate(now()).map_err(failure)?;
-            let result = units::dispatch(
-                service,
-                &mut caller,
-                &invocation,
-                Some(airship_protocol::ipc::RequestKey {
-                    random: key.random,
-                    issued_at: key.issued_at,
-                }),
-            )
-            .await;
-            match result {
-                Ok((_, Some(receipt))) => {
-                    if let Some(operation) = receipt.job {
-                        arm_unit_job(service, &operation).await?;
-                        units::run_job(service, &operation).await?;
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => actions
-                    .push(json!({"unit":target,"step":"restart","result":"failed","error":error})),
-            }
+        if action == airship_engine::tick::Action::Restart
+            && let Err(error) = Box::pin(restart(service, &target)).await
+        {
+            actions.push(json!({"unit":target,"step":"restart","result":"failed","error":error}));
         }
     }
     if !fast {
@@ -204,6 +188,26 @@ pub(in crate::service) async fn health(
         notification_channels(service).await?;
     }
     Ok(json!({"host":service.host,"fast":fast,"actions":actions}))
+}
+
+async fn restart(service: &Service, target: &str) -> Result<(), ErrorRecord> {
+    let mut caller = service_caller(service)?;
+    let key = RequestKey::generate(now()).map_err(failure)?;
+    let (_, receipt) = units::dispatch(
+        service,
+        &mut caller,
+        &units::lanes::targeting(CommandId::Restart, target),
+        Some(airship_protocol::ipc::RequestKey {
+            random: key.random,
+            issued_at: key.issued_at,
+        }),
+    )
+    .await?;
+    if let Some(operation) = receipt.and_then(|receipt| receipt.job) {
+        arm_unit_job(service, &operation).await?;
+        units::run_job(service, &operation).await?;
+    }
+    Ok(())
 }
 
 pub(in crate::service) async fn notification_status(

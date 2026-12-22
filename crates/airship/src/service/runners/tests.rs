@@ -102,6 +102,7 @@ fn held_turns_leave_connections_for_control_commands() -> Result<(), Box<dyn std
         .err()
         .ok_or("admitted")?;
     assert_eq!(failure.code, "busy");
+    assert_eq!(failure.details["retryable"], true);
     assert!(refused.hold(&command(CommandId::Exec, true)).is_ok());
     drop(held);
     assert_eq!(turns.available_permits(), 1);

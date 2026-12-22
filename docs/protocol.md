@@ -261,6 +261,17 @@ that controller remains in the inventory. A configured alias that fails is still
   even after a rename. This records a separate launch receipt and leaves interrupted
   steps recoverable. Gate tails retain at most 40 lines and 16 KiB. Serialized results
   over 512 KiB fall back to a summary marked `truncated`, leaving room for the receipt.
+- A service restart does not end a lane. A runner's `exec`, `_rehydrate`, `_finish` and `repo ls`
+  calls wait up to 10 minutes for the service to return, then rejoin the same step. The turn keeps
+  running in its own terminal window meanwhile. After a request that may have been delivered, the
+  retry drops `--again`, so a turn is never started twice. If the service stays away longer, the
+  runner records its launch in `interrupted` in the unit directory and exits. After the service
+  starts, its first tick (`tick.fast_seconds`) restarts that lane from its checkpoint and native
+  session. These restarts count toward `tick.max_restarts`, and stopping the lane cancels them. A
+  turn that had already ended is read from its saved output, not run again. If the runner had
+  already written its own `result.json`, the tick records that completion and does not restart the
+  lane. One exception fails the gate: a framework's own `move.rehydrate` hook that was running when
+  the service stopped is never replayed, because its outcome is unknown.
 - The default `lane-done` check on an ordinary tick reports current-launch completions
   for open local lanes to their owning orchestrator. Each pass checks up to 128
   lanes, continuing on the next pass, with up to 12 results per owner in one message.

@@ -100,6 +100,35 @@ pub(super) async fn completion(
         .and_then(|mut receipt| receipt.get_mut("result").map(Value::take)))
 }
 
+fn directory(service: &Service, unit: &Unit) -> PathBuf {
+    service.home.join("units").join(&unit.name)
+}
+pub(super) async fn interrupted(service: &Service, unit: &Unit) -> Result<bool, ErrorRecord> {
+    Ok(unit.phase == "stopped"
+        && unit.spec.runner.is_some()
+        && !engine_units::plain::is_plain(&unit.spec)
+        && fs::read_to_string(directory(service, unit).join(INTERRUPTED))
+            .is_ok_and(|launch| launch == unit.launch_id)
+        && completion(service, unit).await?.is_none())
+}
+pub(super) fn forget_interruption(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    match fs::remove_file(directory(service, unit).join(INTERRUPTED)) {
+        Err(failure) if failure.kind() != io::ErrorKind::NotFound => {
+            Err(error("internal", failure.to_string()))
+        }
+        _ => Ok(()),
+    }
+}
+pub(super) async fn record_published(service: &Service, unit: &Unit) -> Result<bool, ErrorRecord> {
+    let Some(result) = published(service, unit)
+        .ok()
+        .filter(|result| result["launch_id"] == unit.launch_id)
+    else {
+        return Ok(false);
+    };
+    record(service, None, unit, result).await.map(|_| true)
+}
+
 async fn read(service: &Service, unit: &Unit, key: &str) -> Result<Option<Step>, ErrorRecord> {
     steps::request(
         &service.writer,
@@ -241,24 +270,7 @@ async fn finish(
             .clone()
             .ok_or_else(|| error("internal", "finish receipt missing"));
     }
-    let directory = service
-        .units
-        .as_ref()
-        .ok_or_else(|| error("internal", "unit context unavailable"))?
-        .launcher
-        .paths
-        .home()
-        .join("units")
-        .join(&unit.name);
-    let mut bytes = Vec::new();
-    fs::File::open(directory.join("result.json"))
-        .and_then(|file| file.take(1024 * 1024 + 1).read_to_end(&mut bytes))
-        .map_err(|failure| error("invalid_value", failure.to_string()))?;
-    if bytes.len() > 1024 * 1024 {
-        return Err(error("content_too_large", "runner result exceeds 1 MiB"));
-    }
-    let result: Value = serde_json::from_slice(&bytes)
-        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    let result = published(service, unit)?;
     let replacement = prior.is_some_and(|step| step.launch_id != unit.launch_id);
     if (replacement || result.get("launch_id").is_some()) && result["launch_id"] != unit.launch_id {
         return Err(error(
@@ -266,6 +278,20 @@ async fn finish(
             "finish belongs to a stale launch",
         ));
     }
+    let authorization = authorization(service, caller).await?;
+    record(service, Some(authorization), unit, result).await
+}
+
+fn published(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
+    let mut bytes = Vec::new();
+    fs::File::open(directory(service, unit).join("result.json"))
+        .and_then(|file| file.take(1024 * 1024 + 1).read_to_end(&mut bytes))
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(error("content_too_large", "runner result exceeds 1 MiB"));
+    }
+    let result: Value = serde_json::from_slice(&bytes)
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
     if !result.is_object()
         || !matches!(
             result["status"].as_str(),
@@ -277,10 +303,19 @@ async fn finish(
             "runner result requires a recognized status",
         ));
     }
+    Ok(result)
+}
+
+async fn record(
+    service: &Service,
+    authorization: Option<Authorization>,
+    unit: &Unit,
+    result: Value,
+) -> Result<Value, ErrorRecord> {
     steps::request(
         &service.writer,
         steps::Request::Finish {
-            authorization: authorization(service, caller).await?,
+            authorization,
             unit: unit.id.clone(),
             launch: unit.launch_id.clone(),
             receipt: json!({"unit":unit.name,"finished":true,"result":result}),

@@ -365,11 +365,13 @@ impl ProcessHost {
 impl Host for ProcessHost {
     fn run(&mut self, argv: &[String], cwd: Option<&Path>) -> native::Result<Output> {
         let limit = if argv.first().is_some_and(|program| program == "gh") {
-            60
+            Duration::from_secs(60)
+        } else if argv.get(1).is_some_and(|command| command == "_rehydrate") {
+            Duration::from_secs(900) + crate::client::RESTART_WAIT
         } else {
-            900
+            Duration::from_secs(900)
         };
-        self.command(argv, cwd, Some(Duration::from_secs(limit)))
+        self.command(argv, cwd, Some(limit))
     }
     fn turn(&mut self, argv: &[String], cwd: Option<&Path>) -> native::Result<Output> {
         self.command(argv, cwd, None)
@@ -482,7 +484,11 @@ fn entry(args: &[String], input: &mut impl Read) -> native::Result<Output> {
             unit,
             "--json".into(),
         ];
-        let receipt = host.command(&finish, Some(&dir), Some(Duration::from_secs(30)))?;
+        let receipt = host.command(
+            &finish,
+            Some(&dir),
+            Some(crate::client::RESTART_WAIT + Duration::from_secs(60)),
+        )?;
         if receipt.code != 0 {
             return Err("could not record runner completion with airship _finish".into());
         }

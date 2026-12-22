@@ -94,6 +94,8 @@ use tokio::{
     task::JoinSet,
 };
 
+pub(crate) const INTERRUPTED: &str = "interrupted";
+
 pub fn error(code: &str, message: impl Into<String>) -> ErrorRecord {
     let message = message.into();
     ErrorRecord::registered(code, &message).unwrap_or_else(|| ErrorRecord::usage(message))
