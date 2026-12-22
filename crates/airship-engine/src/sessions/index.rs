@@ -1,4 +1,5 @@
 use crate::{
+    delivery::transcript::cursor::unchanged,
     operations::{hash, random_hex},
     paths::Paths,
     runtimes::{ReadAdapter, TranscriptEvent},
@@ -6,6 +7,7 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
@@ -389,7 +391,11 @@ pub(super) fn ingest(
         let file_stamp = signature
             .split_once('|')
             .map_or(signature.as_str(), |(stamp, _)| stamp);
-        if !metadata.is_file() || stamp(authority, reference, adapter, &metadata)? != file_stamp {
+        let first = offset == 0;
+        if !metadata.is_file()
+            || stamp(authority, reference, adapter, &metadata)? != file_stamp
+                && !(first && metadata.len() >= target)
+        {
             warn(
                 warnings,
                 &reference.runtime,
@@ -456,6 +462,7 @@ pub(super) fn ingest(
         let mut reader = BufReader::new(file.take(target.saturating_sub(offset)));
         let transaction = index.transaction()?;
         let mut line = Vec::new();
+        let mut seen = Sha256::new();
         let mut warning: Option<&str> = None;
         let mut done = false;
         while remaining > 0 && Instant::now() < deadline {
@@ -478,6 +485,7 @@ pub(super) fn ingest(
             }
             let start = offset;
             offset += count as u64;
+            seen.update(&line);
             remaining = remaining.saturating_sub(count);
             let record: Value = match serde_json::from_slice(&line) {
                 Ok(record) => record,
@@ -556,12 +564,9 @@ pub(super) fn ingest(
                 break;
             }
         }
-        if stamp(
-            authority,
-            reference,
-            adapter,
-            &reader.get_ref().get_ref().metadata()?,
-        )? != file_stamp
+        let file = reader.get_ref().get_ref();
+        if stamp(authority, reference, adapter, &file.metadata()?)? != file_stamp
+            && !(first && unchanged(file, 0, offset, seen)?)
         {
             return Err(Error::RevisionChanged);
         }

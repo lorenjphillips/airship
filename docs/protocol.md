@@ -504,6 +504,10 @@ airship transcript <unit> [--host H] [--tail N] [--before CURSOR] [--follow] [--
   the session. The observer releases larger buffers after each record or source reset.
   Invalid or oversized records still prevent the observer from certifying complete history.
 - Default: the last `--tail` events (default 200). `--before CURSOR` pages earlier history.
+- A runtime appending to the file never fails a read. The page covers the bytes that were read, which are
+  compared with the file again before its cursor is issued, and later records arrive on the next read. A file
+  rewritten in place during the read is read again within the store writer's retry bound, then reported as `busy`
+  (`timeout` with `--session`).
 - `--follow`: emit the tail, then stream new events as the file grows, until stdin closes or the unit's
   session changes. Never busy-poll: block on file growth (kqueue/inotify where available, else a sleep of
   at least 250 ms between stat checks), and exit cleanly on EOF of stdin or a broken pipe without a traceback.

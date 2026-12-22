@@ -308,16 +308,20 @@ pub(super) fn transcript(
         }
         let mut warnings = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(2);
-        if index::prepare(
+        let mut ready = index::prepare(
             connection,
             &mut index,
             &references,
             &mut warnings,
             deadline,
             0,
-        )? != references.len()
-            || !index::ingest(connection, &mut index, &references, &mut warnings, deadline)?
-        {
+        )? == references.len()
+            && index::ingest(connection, &mut index, &references, &mut warnings, deadline)?;
+        if !ready && Instant::now() < deadline {
+            warnings.clear();
+            ready = index::ingest(connection, &mut index, &references, &mut warnings, deadline)?;
+        }
+        if !ready {
             return Err(Error::DeliveryCode("timeout"));
         }
         let root = random_hex(24)?;

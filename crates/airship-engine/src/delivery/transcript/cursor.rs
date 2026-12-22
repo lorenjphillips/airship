@@ -45,6 +45,12 @@ fn extend(mut file: &File, history: &mut Sha256, start: u64, end: u64) -> Result
     Ok(())
 }
 
+pub(crate) fn unchanged(file: &File, start: u64, end: u64, seen: Sha256) -> Result<bool> {
+    let mut current = Sha256::new();
+    extend(file, &mut current, start, end)?;
+    Ok(fingerprint(current) == fingerprint(seen))
+}
+
 fn fingerprint(history: Sha256) -> String {
     history
         .finalize()

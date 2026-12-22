@@ -70,7 +70,7 @@ pub(super) async fn dispatch(
         }
         _ => return Err(error("bad_args", "unexpected session read command")),
     };
-    let value = sessions::request(&service.writer, request)
+    let value = super::retry::settled(|| sessions::request(&service.writer, request.clone()))
         .await
         .map_err(failure)?;
     Ok((value, None))

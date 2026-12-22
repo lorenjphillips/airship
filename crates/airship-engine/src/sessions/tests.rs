@@ -175,6 +175,42 @@ fn cursor_pins_event_versions_and_ownership_across_append_and_rename() -> Result
 }
 
 #[test]
+fn a_transcript_that_grows_before_it_is_indexed_is_read_in_the_same_pass() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit("unit", "session")?;
+    let path = fixture.file("session", &[message("session", "first", 1, "before")])?;
+    let mut index = index::open(&fixture.paths, 1000)?;
+    let references = index::references(&fixture.database, "unit")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut warnings = Vec::new();
+    let authority = &fixture.database;
+    index::prepare(
+        authority,
+        &mut index,
+        &references,
+        &mut warnings,
+        deadline,
+        0,
+    )?;
+    fixture.append(&path, message("session", "second", 2, "after"))?;
+    assert!(index::ingest(
+        authority,
+        &mut index,
+        &references,
+        &mut warnings,
+        deadline
+    )?);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let ids = "SELECT group_concat(json_extract(payload,'$.text')) FROM versions";
+    let indexed: String = index.query_row(ids, [], |row| row.get(0))?;
+    assert_eq!(indexed, "before");
+    drop(index);
+    let page = fixture.transcript("session", 100, "", "", "")?;
+    assert_eq!(page["events"].as_array().map(Vec::len), Some(2));
+    Ok(())
+}
+
+#[test]
 fn unicode_folds_map_expansions_to_original_scalar_ranges() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.unit("unit", "session")?;
