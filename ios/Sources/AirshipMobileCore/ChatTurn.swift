@@ -11,7 +11,7 @@ public struct ChatTurn: Identifiable, Equatable, Sendable {
     public let isTruncated: Bool
     public let blocks: [ChatBlock]
 
-    public init(_ event: TranscriptEvent) {
+    public init(_ event: TranscriptEvent, whole: Bool = false) {
         id = event.id
         copyText = event.text ?? ""
         isTruncated = event.truncated == true
@@ -20,7 +20,7 @@ public struct ChatTurn: Identifiable, Equatable, Sendable {
         case "assistant": kind = .agent
         case "thinking": kind = .thinking
         case "notice": kind = .notice
-        case "tool": kind = .tool(ChatTool(event.tool))
+        case "tool": kind = .tool(ChatTool(event.tool, whole: whole))
         default: kind = .unknown(event.kind)
         }
 
@@ -49,13 +49,13 @@ public struct ChatTool: Equatable, Sendable {
     public let exit: Int?
     public let diff: ChatCode?
 
-    init(_ tool: TranscriptTool?) {
+    init(_ tool: TranscriptTool?, whole: Bool = false) {
         name = tool?.name
         title = [tool?.title, name].compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) } ?? "Tool call"
         status = tool?.status
         func excerpt(_ text: String?, language: String? = nil) -> ChatCode? {
             guard let text, !text.isEmpty else { return nil }
-            return ChatCode(text, language: language, shortened: true)
+            return ChatCode(text, language: language, shortened: !whole)
         }
         output = excerpt(tool?.result?.text)
         exit = tool?.result?.exit
@@ -148,7 +148,7 @@ public struct ChatCode: Equatable, Sendable {
         }
     }
 
-    private static func excerpt(_ text: String) -> String {
+    static func excerpt(_ text: String) -> String {
         var bytes = 0, breaks = 0
         var end = text.startIndex
         while end < text.endIndex, breaks < 200 {

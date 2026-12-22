@@ -7,6 +7,7 @@ final class TranscriptReader {
     private(set) var issue: MobileError?
     private(set) var binding: TranscriptBinding?
     private let reads: MobileStore.Reads
+    @ObservationIgnored private var active: TranscriptRead?
     @ObservationIgnored private var histories = TimelineCache()
 
     init(reads: MobileStore.Reads) { self.reads = reads }
@@ -14,6 +15,12 @@ final class TranscriptReader {
     func cancel() {
         guard let target = binding?.target else { return }
         reads.cancel(host: target.host, kind: .transcript, request: .transcript(target))
+    }
+
+    func interrupt() {
+        guard let target = binding?.target, reads.loading.contains(.transcript(target)) else { return }
+        if let active { markFailed(active) }
+        cancel()
     }
 
     func clear() {
@@ -34,6 +41,7 @@ final class TranscriptReader {
                current: @escaping @MainActor () -> Bool) -> MobileStore.Reads.Ticket? {
         guard let key = binding else { return nil }
         let session = timeline.session
+        if !reads.loading.contains(.transcript(key.target)) { active = initial }
         let ticket = reads.start(host: key.target.host, kind: .transcript, request: .transcript(key.target),
                                  scheduled: scheduled) { [weak self] in
             var read = initial
@@ -43,6 +51,7 @@ final class TranscriptReader {
                     let result = try await client.transcript(key, read, session: selected)
                     guard let self, !Task.isCancelled, current(), self.binding == key else { return }
                     try self.timeline.apply(result.value, for: read)
+                    self.markFailed(read)
                     self.issue = result.partial.map {
                         MobileError(.server, $0.message ?? "Incomplete conversation", hint: $0.hint, code: $0.code)
                     }
@@ -67,6 +76,10 @@ final class TranscriptReader {
 
     private func fail(_ read: TranscriptRead, _ issue: MobileError) {
         self.issue = issue
+        markFailed(read)
+    }
+
+    private func markFailed(_ read: TranscriptRead) {
         if case .full(let id) = read, timeline.events.contains(where: { $0.id == id && $0.truncated == true }) {
             timeline.failedFull.insert(id)
         }
@@ -123,7 +136,7 @@ extension MobileStore {
         let key = TranscriptBinding(current, status)
         transcripts.activate(key)
         guard availability(of: .transcript, on: target.host) == .available else {
-            transcripts.cancel()
+            transcripts.interrupt()
             return nil
         }
         guard !loadingTimeline, let read = timeline.refresh else { return nil }

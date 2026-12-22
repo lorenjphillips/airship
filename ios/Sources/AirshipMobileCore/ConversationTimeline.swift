@@ -22,6 +22,7 @@ public struct ConversationTimeline: Sendable {
     public var browsing: Bool { anchor != nil }
     public private(set) var positionRevision = UUID()
     public private(set) var expanded: Set<String> = []
+    public private(set) var whole: Set<String> = []
     public internal(set) var failedFull: Set<String> = []
     private var pending: Set<String> = []
     private var browsingCursor: String?
@@ -30,12 +31,17 @@ public struct ConversationTimeline: Sendable {
     private(set) var eventBytes = 0
     var bytes: Int {
         let metadata = [session, anchor, reason, cursor, browsingCursor].reduce(1024) { $0 + ($1?.utf8.count ?? 0) }
-        return pending.reduce(metadata + eventBytes + (expanded.count + failedFull.count) * 64) { $0 + $1.utf8.count }
+        return pending.reduce(metadata + eventBytes + (expanded.count + whole.count + failedFull.count) * 64) { $0 + $1.utf8.count }
     }
 
     mutating func toggle(_ id: String) {
         guard events.contains(where: { $0.id == id && ($0.kind == "thinking" || $0.kind == "tool") }) else { return }
         if !expanded.insert(id).inserted { expanded.remove(id) }
+    }
+
+    mutating func showAll(_ id: String) {
+        guard events.contains(where: { $0.id == id && $0.kind == "tool" }) else { return }
+        whole.insert(id)
     }
 
     var refresh: TranscriptRead? {
@@ -91,7 +97,7 @@ public struct ConversationTimeline: Sendable {
         guard page.events.allSatisfy({ $0.bytes <= Self.byteLimit }) else {
             throw MobileError(.invalidResponse, "Message exceeds the timeline limit.")
         }
-        let previous = session == page.session_id ? expanded : []
+        let previous: (expanded: Set<String>, whole: Set<String>) = session == page.session_id ? (expanded, whole) : ([], [])
         switch read {
         case .tail:
             replace(page)
@@ -128,9 +134,13 @@ public struct ConversationTimeline: Sendable {
             guard size <= Self.byteLimit else { throw MobileError(.invalidResponse, "Full message exceeds the timeline limit.") }
             events[index] = event
             eventBytes = size
+            showAll(id)
         }
-        if !previous.isEmpty {
-            expanded = previous.intersection(events.lazy.filter { $0.kind == "thinking" || $0.kind == "tool" }.map(\.id))
+        if !previous.expanded.isEmpty {
+            expanded = previous.expanded.intersection(events.lazy.filter { $0.kind == "thinking" || $0.kind == "tool" }.map(\.id))
+        }
+        if !previous.whole.isEmpty {
+            whole = previous.whole.union(whole).intersection(events.lazy.filter { $0.kind == "tool" }.map(\.id))
         }
         if !failedFull.isEmpty {
             failedFull.formIntersection(events.lazy.filter { $0.truncated == true }.map(\.id))

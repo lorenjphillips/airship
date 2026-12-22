@@ -18,6 +18,7 @@ struct ChatTimeline: View {
             LazyVStack(alignment: .leading, spacing: 18) {
                 ForEach(timeline.events) { event in
                     TurnRow(event: event, detail: detail, expanded: timeline.expanded.contains(event.id),
+                            whole: timeline.whole.contains(event.id),
                             failed: timeline.failedFull.contains(event.id)).id(event.id)
                 }
             }
@@ -43,10 +44,12 @@ struct TurnRow: View {
     let event: TranscriptEvent
     let detail: SessionDetailState?
     let expanded: Bool
+    var whole = false
     let failed: Bool
+    @State private var showsAll = false
 
     var body: some View {
-        let turn = detail?.turn(for: event) ?? ChatTurn(event)
+        let turn = detail?.turn(for: event, whole: whole) ?? ChatTurn(event, whole: showsAll)
         VStack(alignment: .leading, spacing: 8) {
             if turn.collapsible, let detail {
                 Button {
@@ -65,9 +68,9 @@ struct TurnRow: View {
                     BlockView(content: block.content)
                 }
                 if case .tool(let tool) = turn.kind {
-                    if let input = tool.input { CodeView(title: "Input", code: input) }
-                    if let output = tool.output { CodeView(title: "Output", code: output) }
-                    if let diff = tool.diff { CodeView(title: "Diff", code: diff) }
+                    if let input = tool.input { CodeView(title: "Input", code: input, showAll: showAll) }
+                    if let output = tool.output { CodeView(title: "Output", code: output, showAll: showAll) }
+                    if let diff = tool.diff { CodeView(title: "Diff", code: diff, showAll: showAll) }
                     if let exit = tool.exit { Text("Exit \(exit)").font(.caption) }
                 }
                 if turn.isTruncated && detail == nil { Text("Partial message").font(.caption) }
@@ -84,6 +87,10 @@ struct TurnRow: View {
         .padding(turn.kind == .human ? 14 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(turn.kind == .human ? MobilePalette.inset : Color.clear, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func showAll() {
+        if let detail { detail.showAll(event.id) } else { showsAll = true }
     }
 }
 
@@ -139,6 +146,7 @@ private struct BlockView: View {
 private struct CodeView: View {
     var title: String?
     let code: ChatCode
+    var showAll: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -160,7 +168,9 @@ private struct CodeView: View {
             }
             .font(.system(.callout, design: .monospaced))
             if code.isShortened {
-                Text("Showing the beginning. Copy for more.").font(.caption).foregroundStyle(MobilePalette.secondary)
+                Button("Show all", action: showAll)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel(title.map { "Show all \($0.lowercased())" } ?? "Show all")
             }
         }
         .padding(12)

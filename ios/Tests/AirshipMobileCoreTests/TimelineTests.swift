@@ -221,6 +221,42 @@ final class TimelineTests {
         try await gate.release("transcript", payload: history(#"{"id":"a","truncated":true}"#))
     }
 
+    func testInterruptedFullRead() async throws {
+        let gate = GatedTransport()
+        let reachable = LockedBox(true), missing = LockedBox(true)
+        let transport = RecordingTransport { request in
+            switch request.url?.lastPathComponent {
+            case "status":
+                let hosts = reachable.get() ? snapshot() : #"{"hosts":[{"id":"workshop","reachable":false}]}"#
+                return reply(request, payload: hosts, groups: #"["transcript"]"#)
+            case "transcript":
+                guard request.url?.query?.contains("full=a") == true else {
+                    return reply(request, payload: history(#"{"id":"a","truncated":true}"#, fields: #","cursor":"now""#))
+                }
+                if missing.get() { return reply(request, payload: history("", fields: #","reason":"transcript_missing""#)) }
+                return try await gate.data(for: request)
+            default: return statusReply(request)
+            }
+        }
+        let store = await connect(transport)
+        defer { store.disconnect() }
+        await store.selectUnit(target, owner: UUID(), timeline: true)
+        await store.loadFullMessage("a")
+        try expectEqual(store.timeline.reason, "transcript_missing")
+        try expectEqual(store.timeline.failedFull, ["a"])
+        await store.jumpToLatest()
+        try expectEqual(store.timeline.failedFull, [])
+        missing.set(false)
+        await gate.hold("transcript")
+        let read = Task { await store.loadFullMessage("a") }
+        await gate.waitFor("transcript")
+        reachable.set(false)
+        await store.refresh()
+        await read.value
+        try expectEqual(store.timeline.failedFull, ["a"])
+        try await gate.release("transcript", payload: history(#"{"id":"a","truncated":true}"#))
+    }
+
     func testRecovery() async throws {
         let canRecover = LockedBox(true)
         let transport = RecordingTransport { request in
