@@ -4,9 +4,8 @@ private func joined(_ parts: [String?], with separator: String = " · ") -> Stri
     parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: separator)
 }
 
-private func elapsed(seconds: Double?, since: Double?, now: Date) -> String? {
-    let age = seconds ?? since.map { now.timeIntervalSince1970 - $0 }
-    guard let age, age >= 0, let total = Int(exactly: age.rounded(.down)) else { return nil }
+private func elapsed(since: Double?, now: Date) -> String? {
+    guard let age = since.map({ now.timeIntervalSince1970 - $0 }), age >= 0, let total = Int(exactly: age.rounded(.down)) else { return nil }
     switch total {
     case 0..<60: return "Just now"
     case 60..<3600: return "\(total / 60)m ago"
@@ -27,9 +26,7 @@ public extension DecisionAction {
     var scope: String {
         switch kind {
         case "host.add": "Install Airship on \(host_id ?? "an unknown host") via SSH alias \(ssh ?? "unknown")."
-        case "settings.change":
-            if let runs, !runs.isEmpty { "Affects \(runs)." }
-            else { "Review the affected hosts on the controller." }
+        case "settings.change": "Review every affected host on the controller."
         default: "The impact of this action is unknown."
         }
     }
@@ -39,7 +36,7 @@ public extension DecisionAction {
         case "host.add": "Verify the destination and review the host checks before enrollment."
         case "settings.change":
             if let runs, !runs.isEmpty {
-                "Changes what runs on \(runs). Verify the executable and search paths."
+                "Changes what runs on \(runs) and possibly other hosts. Verify the executable and search paths."
             } else {
                 "Verify the command and affected settings on the controller."
             }
@@ -87,8 +84,6 @@ public extension Blocked {
         default: return "Inspect the session in Terminal on the Mac."
         }
     }
-
-    func age(now: Date = Date()) -> String? { elapsed(seconds: nil, since: since, now: now) }
 }
 
 public struct DecisionCard: Identifiable, Sendable {
@@ -97,6 +92,9 @@ public struct DecisionCard: Identifiable, Sendable {
     public let decision: Decision
     public let session: UnitReference?
     public let attribution: String
+    public func attribution(at now: Date) -> String {
+        joined([attribution, elapsed(since: decision.created, now: now)])
+    }
     public var inspection: String? {
         guard !decision.isOpen else { return nil }
         let move = decision.status == "moving" || decision.moving_to != nil
@@ -108,7 +106,7 @@ public struct DecisionCard: Identifiable, Sendable {
         return move ?? "Refresh to check the decision status on the controller."
     }
 
-    init(_ decision: Decision, reference: DecisionReference?, index: Int, in directory: SessionDirectory, now: Date) {
+    init(_ decision: Decision, reference: DecisionReference?, index: Int, in directory: SessionDirectory) {
         self.reference = reference
         id = reference?.id ?? "unavailable-\(index)"
         self.decision = decision
@@ -125,8 +123,7 @@ public struct DecisionCard: Identifiable, Sendable {
         let who = external
             ? joined([asker?.label ?? "External", name.map { "via \($0)" }, origin.map { "on \($0)" }], with: " ")
             : asker?.displayName
-        let age = elapsed(seconds: decision.age_s, since: decision.created, now: now)
-        attribution = joined([title == name ? nil : title, who ?? "Unknown asker", decision.host.map { "Host \($0)" }, age])
+        attribution = joined([title == name ? nil : title, who ?? "Unknown asker", decision.host.map { "Host \($0)" }])
     }
 }
 
@@ -138,11 +135,15 @@ public struct Inbox: Sendable {
 }
 
 public extension MobileStore {
-    func card(for target: DecisionReference, now: Date = Date()) -> DecisionCard? {
-        decision(target).map { DecisionCard($0, reference: target, index: 0, in: directory, now: now) }
+    func age(of blocked: Blocked, at now: Date) -> String? {
+        elapsed(since: blocked.since, now: now + clockOffset)
     }
 
-    func inbox(matching query: String, now: Date = Date()) -> Inbox {
+    func card(for target: DecisionReference) -> DecisionCard? {
+        decision(target).map { DecisionCard($0, reference: target, index: 0, in: directory) }
+    }
+
+    func inbox(matching query: String) -> Inbox {
         let filter = query.trimmingCharacters(in: .whitespacesAndNewlines)
         func matches(_ fields: [String?]) -> Bool {
             filter.isEmpty || fields.contains { $0?.localizedCaseInsensitiveContains(filter) == true }
@@ -151,7 +152,7 @@ public extension MobileStore {
         let counts = Dictionary(references.compactMap { $0 }.map { ($0, 1) }, uniquingKeysWith: +)
         let cards = decisions.enumerated().compactMap { index, decision -> DecisionCard? in
             let reference = references[index].flatMap { counts[$0] == 1 ? $0 : nil }
-            let card = DecisionCard(decision, reference: reference, index: index, in: directory, now: now)
+            let card = DecisionCard(decision, reference: reference, index: index, in: directory)
             if filter.isEmpty { return card }
             let action = decision.action
             guard matches([card.attribution, card.session?.unit, decision.id, host(decision.host ?? "")?.label,

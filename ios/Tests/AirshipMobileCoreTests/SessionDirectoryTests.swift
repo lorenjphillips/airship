@@ -108,8 +108,7 @@ struct SessionDirectoryTests {
         try expectTrue(state.expanded(.lanes(second.id)))
         try expectFalse(state.expanded(.session(root)))
         let conversation = try require(store.conversation(for: task.id))
-        try expectFalse(store.canSend(task.id))
-        store.takeOver(conversation)
+        try expectTrue(store.canSend(task.id))
         try expectTrue(await store.send(to: conversation, text: "Please continue"))
         await store.loadOutput(task.id)
         try expectTrue(store.outputs[task.id]?.lines?.contains("> Please continue") == true)
@@ -189,12 +188,11 @@ struct SessionDirectoryTests {
                 return reply(request, payload: #"{"hosts":[{"id":"box-a","reachable":true}]}"#,
                              ok: false, error: #"{"kind":"partial","message":"Try later","details":{"hosts":{"box-a":{"code":"version_skew"}}}}"#)
             }
-            return reply(request, payload: #"{"hosts":[{"id":"box-a","reachable":true,"units":[{"name":"owner","role":"orchestrator"},{"name":"task","role":"lane","runtime":"stub","parent":"owner"}]}]}"#)
+            return reply(request, payload: #"{"hosts":[{"id":"box-a","reachable":true,"units":[{"name":"owner","role":"orchestrator"},{"name":"task","role":"agent","runtime":"stub","parent":"owner"}]}]}"#)
         }
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
         await store.connect(serverURL: "https://controller.example", token: "demo-only")
         let child = try require(store.directory.sections.first?.sessions.last?.id)
-        store.takeOver(try require(store.conversation(for: child)))
         try expectTrue(store.canSend(child))
         failed.set(true)
         await store.refresh()

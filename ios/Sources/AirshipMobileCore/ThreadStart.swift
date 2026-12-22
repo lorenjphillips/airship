@@ -161,7 +161,7 @@ extension MobileStore {
         guard let attempt = startAttempt, attempt.generation == generation,
               let target = receipt.reference(on: attempt.folder.host), isLive(target),
               (host(target.host)?.stale_s ?? 0) == 0,
-              let current = unit(target), attempt.matches(current), current.readOnlyReason == nil,
+              let current = unit(target), attempt.matches(current), current.isOpen,
               current.launch_id == receipt.launch_id else { return nil }
         return target
     }

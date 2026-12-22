@@ -234,18 +234,32 @@ struct SessionDetail: View {
         if let conversation = store.conversation(for: target) {
             switch store.composerMode(for: conversation) {
             case .readOnly(let reason):
-                Text(reason).font(.subheadline).padding()
-            case .takeoverRequired:
                 VStack {
                     WriteFeedback(store: store, key: .send(conversation))
-                    Text("This session is managed by automation. Take over to write a message.")
-                    Button("Take over") { store.takeOver(conversation) }
-                        .buttonStyle(.bordered)
-                        .disabled(!store.canTakeOver(conversation))
+                    Text(reason).font(.subheadline)
+                    ViewThatFits(in: .horizontal) {
+                        HStack { lockedActions(conversation) }
+                        VStack { lockedActions(conversation) }
+                    }.buttonStyle(.bordered)
                 }.padding()
-            case .editable:
+            case .paused, .editable:
                 editor(conversation).id(conversation)
             }
+        }
+    }
+
+    private func lockedActions(_ conversation: ConversationReference) -> some View {
+        ForEach(store.composerActions(for: conversation), id: \.self) { action in
+            Button { perform(action, conversation) } label: { Text(action.label).frame(minHeight: 44) }
+        }
+    }
+
+    private func perform(_ action: ComposerAction, _ conversation: ConversationReference) {
+        switch action {
+        case .openOrchestrator(let orchestrator): store.openSession(orchestrator)
+        case .restart: sessionReview = store.reviewSession(.restart, for: conversation)
+        case .inspect: inspection = Inspection(store: store, host: target.host, session: conversation)
+        case .refresh: Task { await store.refresh() }
         }
     }
 
@@ -256,7 +270,9 @@ struct SessionDetail: View {
             MessageInput(store: store, source: conversation, owner: outputOwner, composing: $composing)
                 .disabled(store.writeStates[key] == .sending)
             WriteFeedback(store: store, key: key)
-            if !store.canSend(target) {
+            if case .paused(let reason) = store.composerMode(for: conversation) {
+                Text(reason).font(.caption).foregroundStyle(MobilePalette.secondary)
+            } else if !store.canSend(target) {
                 Text(store.phase == .online ? "Sending unavailable for this session" : "Sending paused")
                     .font(.caption).foregroundStyle(MobilePalette.secondary)
             }

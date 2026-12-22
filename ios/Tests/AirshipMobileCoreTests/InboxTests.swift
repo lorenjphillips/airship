@@ -3,8 +3,9 @@ import Foundation
 
 @MainActor
 struct InboxTests {
-    private func connect(_ transport: RecordingTransport) async -> MobileStore {
+    private func connect(_ transport: RecordingTransport, at time: TimeInterval? = nil) async -> MobileStore {
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
+        if let time { store.clock = { time } }
         await store.connect(serverURL: "https://controller.example", token: "fixture-secret")
         return store
     }
@@ -38,8 +39,9 @@ struct InboxTests {
             default: return statusReply(request)
             }
         }
-        let store = await connect(transport)
-        let inbox = store.inbox(matching: "", now: Date(timeIntervalSince1970: 3700))
+        let store = await connect(transport, at: 3700)
+        let now = Date(timeIntervalSince1970: 3700)
+        let inbox = store.inbox(matching: "")
         let ask = try require(inbox.asks.first)
         let proposal = try require(inbox.proposals.first)
         let target = try require(ask.reference)
@@ -49,11 +51,11 @@ struct InboxTests {
         try expectEqual(ask.session?.id, "workshop:u-first")
         try expectEqual(proposal.session, ask.session)
         try expectTrue(proposal.attribution.contains("on workshop · Host studio"))
-        try expectTrue(ask.attribution.contains("2m ago"))
-        try expectTrue(proposal.attribution.contains("1h ago"))
+        try expectTrue(ask.attribution(at: now).contains("2m ago"))
+        try expectTrue(proposal.attribution(at: now).contains("1h ago"))
         let change = try require(proposal.decision.action)
         try expectEqual(change.summary, "  config set python example  ")
-        try expectEqual(change.scope, "Affects studio.")
+        try expectFalse(change.scope.contains("studio"))
         try expectTrue(change.warning.contains("studio"))
         try expectEqual(store.inbox(matching: " HELPER ").proposals.first?.reference, other)
         try expectEqual(store.inbox(matching: "design room").proposals.count, 1)
@@ -62,6 +64,10 @@ struct InboxTests {
         try expectTrue(store.inbox(matching: "absent").isEmpty)
         try expectEqual(store.needsCount, 2)
         try expectFalse(await store.answer(other, text: "Approve"))
+        store.clock = { 4000 }
+        await store.refresh()
+        let later = Date(timeIntervalSince1970: 7600)
+        try expectTrue(try require(store.card(for: target)).attribution(at: later).contains("1h ago"))
         partial.set(true)
         await store.refresh()
         try expectEqual(store.card(for: other)?.decision, proposal.decision)
@@ -153,7 +159,7 @@ struct InboxTests {
         let transport = RecordingTransport { request in
             guard request.url?.lastPathComponent == "status" else { return statusReply(request) }
             return reply(request, payload: #"""
-            {"hosts":[{"id":"workshop","reachable":true,"units":[
+            {"ts":160,"hosts":[{"id":"workshop","reachable":true,"units":[
             {"name":"limited","activity":"working","blocked":{"kind":"limit","since":100,"until":1800000000,"account":"demo"}},
             {"name":"folder","blocked":{"kind":"trust","text":"Inspect project"}},
             {"name":"signin","blocked":{"kind":"login","text":false}},
@@ -161,7 +167,7 @@ struct InboxTests {
             {"name":"confirm","activity":"idle","blocked":{"kind":"bypass_confirm"}}]}]}
             """#)
         }
-        let store = await connect(transport)
+        let store = await connect(transport, at: 40)
         let blockers = store.inbox(matching: "").blocked
         try expectEqual(blockers.count, 5)
         for (kind, hint) in ["limit":"switch accounts", "trust":"folder", "login":"Sign in", "picker":"conversation", "bypass_confirm":"skipped"] {
@@ -169,7 +175,7 @@ struct InboxTests {
             try expectTrue(blocked.guidance.contains(hint))
         }
         let limit = try require(store.inbox(matching: "DEMO").blocked.first?.unit.blocked)
-        try expectEqual(limit.age(now: Date(timeIntervalSince1970: 220)), "2m ago")
+        try expectEqual(store.age(of: limit, at: Date(timeIntervalSince1970: 100)), "2m ago")
         try expectTrue(limit.guidance.contains(Date(timeIntervalSince1970: 1800000000).formatted()))
         try expectEqual(store.inbox(matching: "project").blocked.first?.id.unit, "folder")
         try expectEqual(store.needsCount, 6)

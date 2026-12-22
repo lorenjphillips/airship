@@ -96,6 +96,17 @@ extension MobileStore {
             guard generation == link.generation else { return false }
             route = link.id
         }
+        return go(to: route)
+    }
+
+    @discardableResult
+    public func openSession(_ target: UnitReference) -> Bool {
+        guard isEstablished, isForeground, let status = unit(target),
+              let link = SessionLink(target, status) else { return false }
+        return go(to: .session(link))
+    }
+
+    private func go(to route: MobileRoute) -> Bool {
         guard let current = resolve(route) else { return false }
         tab = current.tab
         pendingRoute = current

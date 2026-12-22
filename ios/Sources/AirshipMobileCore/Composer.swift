@@ -89,7 +89,7 @@ extension MobileStore {
         let source = selection.source, key = WriteKey.send(source), text = selection.text
         let changed = MobileError(.invalidInput, "The draft or selection changed. Try again.")
         guard generation == selection.generation, isSelected(source, owner: selection.owner),
-              composerMode(for: source) == .editable, writeStates[key] != .sending,
+              composerMode(for: source).acceptsDraft, writeStates[key] != .sending,
               draft(for: key).utf8.elementsEqual(text.utf8),
               selection.range.location >= 0, selection.range.location <= text.utf16.count,
               selection.range.length >= 0, selection.range.length <= text.utf16.count - selection.range.location,

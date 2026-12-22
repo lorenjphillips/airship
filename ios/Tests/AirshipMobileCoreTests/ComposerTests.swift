@@ -202,8 +202,6 @@ final class ComposerTests {
         try expectTrue(store.canInterrupt(source, owner: owner))
         await store.startDemo()
         await store.selectUnit(source.target, owner: owner)
-        try expectFalse(store.canInterrupt(source, owner: owner))
-        store.takeOver(source)
         store.setDraft("/re", for: .send(source))
         let point = store.selection(source, owner: owner, range: nil)
         await store.loadCommands(try require(store.commandScope(point)))

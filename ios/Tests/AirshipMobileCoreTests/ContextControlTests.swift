@@ -171,7 +171,6 @@ final class ContextControlTests {
         let option = try require(store.dialog?.options.first)
         store.selectDialogOption(option)
         await store.confirmDialogOption(option)
-        store.takeOver(source)
         let off = try require(store.reviewContext(.auto(false), for: source, owner: owner))
         try expectTrue(await store.confirmContext(off))
         try expectEqual(store.unit(target)?.auto, false)

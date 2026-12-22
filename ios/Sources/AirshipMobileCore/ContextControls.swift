@@ -80,11 +80,11 @@ extension MobileStore {
         }
         guard capabilities.contains(action == .refresh ? .refresh : .auto) else { return "Disabled on the controller." }
         guard unit.permissions?.read_only != true, host(target.host)?.permissions?.read_only != true else { return "Read-only session." }
-        if unit.move != nil && !["done", "rolled_back"].contains(unit.move?.state ?? "") || unit.activity == "moving" {
-            return "Wait for the move to finish."
+        switch composerMode(for: source) {
+        case .readOnly(let reason): return reason
+        case .paused: return "Wait for the move to finish."
+        case .editable: break
         }
-        if let reason = unit.readOnlyReason { return reason }
-        guard composerMode(for: source) == .editable else { return "Take over this session first." }
         guard let refresh = unit.refresh else { return "Refresh state unavailable." }
         guard refresh.phase.isEmpty else { return "A refresh is already in progress." }
         guard unit.phase == "live", unit.activity == "idle", unit.blocked == nil, unit.pending == nil else {

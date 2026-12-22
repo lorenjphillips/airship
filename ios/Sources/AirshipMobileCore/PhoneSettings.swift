@@ -130,7 +130,7 @@ extension MobileStore {
         let mode = isDemo ? "Demo" : "Controller"
         let features = capabilities.map(\.rawValue).sorted().joined(separator: ", ")
         let issues = [connectionError, statusError, inboxError].compactMap { $0.map { String(describing: $0.kind) } }
-        let report = [
+        return [
             "Airship \(Self.phoneVersion) · airship/v1",
             "\(mode) · \(phase.label)",
             "Snapshot hosts \(hosts.count) · unavailable \(hosts.filter { !$0.acceptsWrites }.count)",
@@ -138,7 +138,6 @@ extension MobileStore {
             "Read errors · \(issues.isEmpty ? "none" : issues.joined(separator: ", "))",
             "Advertised · \(features.isEmpty ? "none" : features)"
         ].joined(separator: "\n")
-        return redactDiagnostic(report)
     }
 
     public static var phoneVersion: String {

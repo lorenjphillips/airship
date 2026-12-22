@@ -37,6 +37,24 @@ public struct SessionDirectory: Sendable {
         guard let ref = aliases[key], ref.host == host else { return nil }
         return ref
     }
+
+    func orchestrator(of target: UnitReference) -> UnitReference? {
+        var seen: Set<UnitReference> = [target], cursor = target
+        while let next = owner(of: cursor), seen.insert(next).inserted {
+            if units[next]?.role == "orchestrator" { return next }
+            cursor = next
+        }
+        return nil
+    }
+
+    private func owner(of target: UnitReference) -> UnitReference? {
+        guard let unit = units[target], let raw = unit.owner ?? unit.parent, raw != "operator" else { return nil }
+        let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)
+        guard let name = parts.last else { return nil }
+        let matches = units.filter { $0.key.unitID == name }.sorted { $0.key.host < $1.key.host }
+        return (matches.first { $0.value.phase != "stopped" } ?? matches.first)?.key
+            ?? session(named: name, on: parts.count == 2 ? parts[0] : target.host)
+    }
 }
 
 public struct SessionItem: Identifiable, Sendable {

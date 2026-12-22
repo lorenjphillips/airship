@@ -65,7 +65,7 @@ extension MobileStore {
     public func canReviewDialog(_ target: UnitReference) -> Bool {
         guard let id = target.unitID, id.hasPrefix("u-"), id.utf8.count == 34,
               id.dropFirst(2).allSatisfy({ "0123456789abcdef".contains($0) }),
-              let status = unit(target), status.readOnlyReason == nil, let blocker = status.blocked,
+              let status = unit(target), status.isOpen, let blocker = status.blocked,
               blocker.source == nil || blocker.source == "screen",
               ["permission", "question"].contains(blocker.kind ?? "") else { return false }
         return availability(of: .dialogRead, on: target.host) == .available

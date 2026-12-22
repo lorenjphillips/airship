@@ -16,7 +16,8 @@ public final class MobileStore {
     public var tab = MobileTab.sessions
     public internal(set) var pendingRoute: MobileRoute?
     public internal(set) var alerts = ForegroundAlerts()
-    @ObservationIgnored var alertClock: () -> TimeInterval = { Date().timeIntervalSince1970 }
+    private(set) var clockOffset: TimeInterval = 0
+    @ObservationIgnored var clock: () -> TimeInterval = { Date().timeIntervalSince1970 }
     public var hosts: [HostStatus] { directory.hosts }
     public var needsCount: Int { decisions.count + directory.blocked.count }
     public private(set) var decisions: [Decision] = []
@@ -69,7 +70,6 @@ public final class MobileStore {
     private var staleOutputs: Set<UnitReference> = []
     public private(set) var writeStates: [WriteKey: WriteState] = [:]
     public private(set) var drafts: [WriteKey: String] = [:]
-    private(set) var takeover: ConversationReference?
     public private(set) var isWriting = false
     public private(set) var demoOffline = false
 
@@ -101,8 +101,6 @@ public final class MobileStore {
         self.automaticallyPoll = automaticallyPoll
         self.transportFactory = transportFactory
     }
-
-    func redactDiagnostic(_ text: String) -> String { connection?.redacting(text) ?? text }
 
     public func restore() async {
         guard !isEstablished, phase != .connecting, !isDemo, isForeground else { return }
@@ -284,7 +282,6 @@ public final class MobileStore {
         if selectedOutputOwner != owner { leaveSelection?() }
         leaveSelection = leaving
         if let old = selectedUnit, old != target || prefersTimeline != timeline { cancelOutput(old) }
-        if let takeover, takeover.target != target { self.takeover = nil }
         prefersTimeline = timeline
         if selectedOutputOwner != owner || selectedUnit != target { invalidateComposer(reset: true) }
         selectedUnit = target
@@ -293,7 +290,6 @@ public final class MobileStore {
     }
     public func unselectUnit(_ target: UnitReference, owner: UUID) {
         if selectedUnit == target, selectedOutputOwner == owner {
-            takeover = nil
             leaveSelection = nil
             transcripts.activate(nil)
             invalidateComposer(reset: true)
@@ -349,11 +345,6 @@ public final class MobileStore {
         guard isEstablished else { return }
         if case .send = key, !Self.validDraft(text) { return }
         drafts[key] = text.isEmpty ? nil : text
-    }
-
-    public func takeOver(_ conversation: ConversationReference) {
-        guard canTakeOver(conversation) else { return }
-        takeover = conversation
     }
 
     @discardableResult
@@ -416,7 +407,6 @@ public final class MobileStore {
         settings = nil
         dismissDialog()
         retireStart()
-        takeover = nil
         invalidateComposer(reset: true)
         generation = UUID()
         polling?.cancel()
@@ -447,6 +437,7 @@ public final class MobileStore {
         reads.sync(directory, client: nil)
         decisions = []
         lastUpdated = nil
+        clockOffset = 0
         statusError = nil
         inboxError = nil
         inboxHostErrors = [:]
@@ -516,18 +507,8 @@ public final class MobileStore {
                     updated.append(retained)
                 }
             }
-            if updated != hosts {
-                let next = SessionDirectory(updated)
-                if let target = takeover?.target, unit(target)?.session_id != next.unit(target)?.session_id ||
-                    unit(target)?.started != next.unit(target)?.started {
-                    takeover = nil
-                }
-                directory = next
-            }
-            if let takeover, host(takeover.target.host)?.acceptsWrites != true ||
-                unit(takeover.target)?.programmatic != true || liveComposerMode(for: takeover) != .editable {
-                self.takeover = nil
-            }
+            if updated != hosts { directory = SessionDirectory(updated) }
+            clockOffset = result.value.ts.map { $0 - clock() } ?? 0
             invalidateChangedSettings()
             writeStates = writeStates.filter { retainWrite($0.key, $0.value) }
             for case .report(let id) in reads.loading where host(id)?.acceptsWrites != true {
@@ -550,7 +531,6 @@ public final class MobileStore {
             reads.cancelAll(in: directory)
             invalidateReports()
             staleOutputs = Set(outputs.keys)
-            takeover = nil
             settings = nil
             phase = .offline
             statusError = issue
@@ -571,7 +551,12 @@ public final class MobileStore {
         reconcileStart()
         switch snapshot.decisions {
         case .success(let result):
-            var next = result.value.decisions ?? []
+            let received = clock()
+            var next = (result.value.decisions ?? []).map { row in
+                var decision = row
+                if let age = row.age_s { decision.created = received - age }
+                return decision
+            }
             inboxHostErrors = [:]
             inboxError = nil
             if let partial = result.partial {

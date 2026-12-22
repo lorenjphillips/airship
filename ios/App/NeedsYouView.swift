@@ -39,7 +39,9 @@ struct NeedsYouView: View {
                                     SessionRow(unit: item.unit, host: item.id.host, stale: store.phase != .online || store.host(item.id.host)?.acceptsWrites != true)
                                     if let blocked = item.unit.blocked {
                                         Text(blocked.title).font(.subheadline).foregroundStyle(MobilePalette.warning)
-                                        if let age = blocked.age() { Text(age).font(.caption) }
+                                        TimelineView(.periodic(from: .now, by: 30)) { clock in
+                                            if let age = store.age(of: blocked, at: clock.date) { Text(age).font(.caption) }
+                                        }
                                     }
                                 }
                             }
@@ -91,7 +93,9 @@ struct NeedsYouView: View {
                         NavigationLink(value: NeedsSelection.decision(reference)) {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(decision.question ?? decision.action?.title ?? "Decision").font(.headline)
-                                Text(card.attribution).font(.caption).foregroundStyle(MobilePalette.secondary)
+                                TimelineView(.periodic(from: .now, by: 30)) { clock in
+                                    Text(card.attribution(at: clock.date)).font(.caption).foregroundStyle(MobilePalette.secondary)
+                                }
                                 if !decision.isOpen {
                                     Text(decision.deliveryLabel).font(.caption).foregroundStyle(MobilePalette.warning)
                                 } else if store.writeStates[.answer(reference)]?.isUncertain == true {
@@ -127,7 +131,9 @@ private struct DecisionDetail: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(decision.question ?? "Decision").font(.title2.weight(.semibold))
                             .accessibilityAddTraits(.isHeader).textSelection(.enabled)
-                        Text(card.attribution).font(.subheadline).foregroundStyle(MobilePalette.secondary)
+                        TimelineView(.periodic(from: .now, by: 30)) { clock in
+                            Text(card.attribution(at: clock.date)).font(.subheadline).foregroundStyle(MobilePalette.secondary)
+                        }
                         Text(target.id).font(.caption).textSelection(.enabled)
                         if let session = card.session {
                             NavigationLink("Open session · \(session.host):\(session.unit)") {

@@ -39,23 +39,46 @@ public struct ConversationReference: Hashable, Sendable {
 }
 
 public enum ComposerMode: Equatable, Sendable {
-    case readOnly(String), takeoverRequired, editable
+    case readOnly(String), paused(String), editable
+
+    var acceptsDraft: Bool {
+        if case .readOnly = self { return false }
+        return true
+    }
+}
+
+public enum ComposerAction: Hashable, Sendable {
+    case openOrchestrator(UnitReference), restart, inspect, refresh
+
+    public var label: String {
+        switch self {
+        case .openOrchestrator: "Open orchestrator"
+        case .restart: "Restart…"
+        case .inspect: "Inspect session"
+        case .refresh: "Refresh"
+        }
+    }
 }
 
 extension UnitStatus {
     public var isCommand: Bool { process_kind == "command" }
 
+    private var runsCommand: Bool { isCommand || (role == "lane" && runtime?.isEmpty != false) }
+    private var isLane: Bool { caps?.oneshot ?? (role == "lane") }
+    private var isFinished: Bool { result != nil || ["done", "failed", "stopped"].contains(activity ?? "") }
+    var isMoving: Bool {
+        activity == "moving" || (move != nil && !["done", "rolled_back"].contains(move?.state ?? ""))
+    }
+    var isOpen: Bool { !runsCommand && !isFinished && !isMoving }
+    var isRun: Bool { runsCommand || isLane }
+
     var readOnlyReason: String? {
-        if process_kind == "command" || (role == "lane" && runtime?.isEmpty != false) {
-            return "Command output is read-only."
+        if isRun {
+            if isFinished { return "Finished. This run can’t receive messages." }
+            return runsCommand ? "Command running. There is no agent to message."
+                : "Lane running. It works from its brief and can’t receive messages."
         }
-        if result != nil || ["done", "failed", "stopped"].contains(activity ?? "") {
-            return "This session has finished."
-        }
-        if activity == "moving" || (move != nil && !["done", "rolled_back"].contains(move?.state ?? "")) {
-            return "Sending is paused during the move."
-        }
-        return nil
+        return isFinished && !isMoving ? "Session stopped. Restart it to send a message." : nil
     }
 
     var programmatic: Bool {
@@ -90,7 +113,18 @@ extension MobileStore {
         if capabilities.contains(.conversationSend) && !conversation.supportsGuard {
             return .readOnly("Missing conversation details. Refresh before sending.")
         }
-        return status.programmatic && takeover != conversation ? .takeoverRequired : .editable
+        return status.isMoving ? .paused("This session is moving. You can send when the move finishes.") : .editable
+    }
+
+    public func composerActions(for conversation: ConversationReference) -> [ComposerAction] {
+        guard case .readOnly = liveComposerMode(for: conversation) else { return [] }
+        let target = conversation.target
+        guard self.conversation(for: target) == conversation, let status = unit(target),
+              status.readOnlyReason != nil else { return [.refresh] }
+        if status.isRun {
+            return (directory.orchestrator(of: target).map { [.openOrchestrator($0)] } ?? []) + [.inspect]
+        }
+        return (sessionActions(for: target).contains(.restart) ? [.restart] : []) + [.inspect]
     }
 
     func isLive(_ target: UnitReference) -> Bool {
@@ -140,10 +174,6 @@ extension MobileStore {
     public func discard(_ source: ConversationReference) {
         guard canDiscard(source) else { return }
         setDraft("", for: .send(source))
-    }
-
-    public func canTakeOver(_ conversation: ConversationReference) -> Bool {
-        isLive(conversation.target) && composerMode(for: conversation) == .takeoverRequired
     }
 
     @discardableResult
