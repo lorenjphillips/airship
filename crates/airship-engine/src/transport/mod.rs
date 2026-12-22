@@ -22,6 +22,7 @@ use std::{fmt, io};
 pub enum Error {
     Authentication,
     Certificate,
+    Refused,
     Incompatible,
     Delegation,
     Generation,
@@ -57,6 +58,7 @@ impl fmt::Display for Error {
             }
             Self::Authentication => "service peer authentication failed",
             Self::Certificate => "service peer certificate was refused",
+            Self::Refused => "service peer refused this host's certificate",
             Self::Delegation => "delegation binding is invalid",
             Self::Generation => "delegation database generation changed",
             Self::Replay => "delegation sequence was replayed or reordered",

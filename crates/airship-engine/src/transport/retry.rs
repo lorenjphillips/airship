@@ -3,7 +3,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 const TIMEOUT_RETRIES: u32 = 3;
-const TIMEOUT_HOLD: Duration = Duration::from_secs(300);
+const HOLD: Duration = Duration::from_secs(300);
 const NETWORK_RETRIES: u32 = 40;
 const NETWORK_SLOW: Duration = Duration::from_secs(60);
 
@@ -12,18 +12,22 @@ pub(super) enum Failure {
     Network,
     Timeout,
     Certificate,
+    Refused,
     Dropped,
 }
 
 impl Failure {
-    pub(super) fn of(failure: &Error, diagnostic: &str) -> Self {
+    pub(super) fn of(failure: &Error, diagnostic: &str, answered: bool) -> Self {
         if matches!(failure, Error::Certificate)
             || diagnostic.contains("Host key verification failed")
         {
             Self::Certificate
+        } else if matches!(failure, Error::Refused) {
+            Self::Refused
         } else if ["connect to host", "Could not resolve hostname"]
             .iter()
             .any(|phrase| diagnostic.contains(phrase))
+            || matches!(failure, Error::Deadline) && !answered
         {
             Self::Network
         } else if matches!(failure, Error::Deadline) {
@@ -58,12 +62,16 @@ impl Retry {
                 self.refused = Some(trust);
                 return;
             }
+            Failure::Refused => {
+                self.held = true;
+                HOLD
+            }
             Failure::Network if self.network >= NETWORK_RETRIES => NETWORK_SLOW,
             Failure::Network => stepped(&mut self.network),
             Failure::Timeout if self.timeouts >= TIMEOUT_RETRIES => {
                 self.timeouts = 0;
                 self.held = true;
-                TIMEOUT_HOLD
+                HOLD
             }
             Failure::Timeout => stepped(&mut self.timeouts),
             Failure::Dropped => stepped(&mut self.dropped),
@@ -129,19 +137,17 @@ pub(super) fn handshake_error(error: &std::io::Error) -> Error {
             rustls::Error::NoApplicationProtocol
             | rustls::Error::AlertReceived(Alert::NoApplicationProtocol),
         ) => Error::Incompatible,
-        Some(
-            rustls::Error::InvalidCertificate(_)
-            | rustls::Error::AlertReceived(
-                Alert::BadCertificate
-                | Alert::UnsupportedCertificate
-                | Alert::CertificateRevoked
-                | Alert::CertificateExpired
-                | Alert::CertificateUnknown
-                | Alert::UnknownCA
-                | Alert::DecryptError
-                | Alert::CertificateRequired,
-            ),
-        ) => Error::Certificate,
+        Some(rustls::Error::AlertReceived(
+            Alert::BadCertificate
+            | Alert::UnsupportedCertificate
+            | Alert::CertificateRevoked
+            | Alert::CertificateExpired
+            | Alert::CertificateUnknown
+            | Alert::UnknownCA
+            | Alert::DecryptError
+            | Alert::CertificateRequired,
+        )) => Error::Refused,
+        Some(rustls::Error::InvalidCertificate(_)) => Error::Certificate,
         _ => Error::Authentication,
     }
 }
@@ -161,15 +167,17 @@ mod tests {
     fn failures_are_classified_by_cause() {
         let refused = "ssh: connect to host box-b port 22: Connection refused";
         let changed = "Host key verification failed.";
-        for (failure, diagnostic, expected) in [
-            (Error::Authentication, refused, Failure::Network),
-            (Error::Deadline, refused, Failure::Network),
-            (Error::Deadline, "", Failure::Timeout),
-            (Error::Certificate, "", Failure::Certificate),
-            (Error::Authentication, changed, Failure::Certificate),
-            (Error::Codec, "", Failure::Dropped),
+        for (failure, diagnostic, answered, expected) in [
+            (Error::Authentication, refused, false, Failure::Network),
+            (Error::Deadline, refused, false, Failure::Network),
+            (Error::Deadline, "", false, Failure::Network),
+            (Error::Deadline, "", true, Failure::Timeout),
+            (Error::Certificate, "", true, Failure::Certificate),
+            (Error::Refused, "", true, Failure::Refused),
+            (Error::Authentication, changed, false, Failure::Certificate),
+            (Error::Codec, "", true, Failure::Dropped),
         ] {
-            assert_eq!(Failure::of(&failure, diagnostic), expected);
+            assert_eq!(Failure::of(&failure, diagnostic, answered), expected);
         }
     }
 
@@ -206,6 +214,19 @@ mod tests {
         woken.wake();
         assert_eq!(woken.hold(1, now), None);
         assert_eq!(wait(&retry, now + Duration::from_secs(299)), Some(1));
+        retry.release();
+        assert_eq!(retry.hold(1, now), None);
+    }
+
+    #[test]
+    fn a_refusal_by_the_other_host_is_retried_slowly_without_new_trust() {
+        let now = Instant::now();
+        let mut retry = Retry::default();
+        for _ in 0..2 {
+            retry.failed(Failure::Refused, 1, now);
+            assert_eq!(wait(&retry, now), Some(300));
+            assert_eq!(retry.hold(1, now + HOLD), None);
+        }
         retry.release();
         assert_eq!(retry.hold(1, now), None);
     }

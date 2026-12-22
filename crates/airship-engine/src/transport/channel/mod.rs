@@ -151,11 +151,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
             } = receive(&mut stream)
                 .await
                 .map_err(|failure| match failure {
-                    Error::Io(failure)
-                        if matches!(handshake_error(&failure), Error::Certificate) =>
-                    {
-                        Error::Certificate
-                    }
+                    Error::Io(failure) => match handshake_error(&failure) {
+                        refused @ (Error::Certificate | Error::Refused) => refused,
+                        _ => Error::Incompatible,
+                    },
                     _ => Error::Incompatible,
                 })?
             else {

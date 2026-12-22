@@ -41,7 +41,7 @@ fn complete_watch_frame_uses_one_write_and_preserves_jsonl()
 }
 
 #[tokio::test]
-async fn overflowed_watch_reconnects_for_a_snapshot_instead_of_missed_events()
+async fn overflowed_or_disconnected_watch_reconnects_for_a_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     let home = std::env::temp_dir().join(format!(
         "as-watch-{}",
@@ -51,7 +51,7 @@ async fn overflowed_watch_reconnects_for_a_snapshot_instead_of_missed_events()
     let listener = tokio::net::UnixListener::bind(home.join("run/service.sock"))?;
     let server = async {
         let mut cursors = Vec::new();
-        for _ in 0..2 {
+        for step in 0..4 {
             let (mut stream, _) = listener.accept().await?;
             let _ = wire::receive(&mut stream).await?;
             let hello = Message::Hello {
@@ -66,6 +66,25 @@ async fn overflowed_watch_reconnects_for_a_snapshot_instead_of_missed_events()
                 return Err(io::Error::other("expected subscription"));
             };
             cursors.push(cursor);
+            if step == 2 {
+                let event = Message::Event {
+                    id,
+                    cursor: airship_protocol::ipc::Cursor {
+                        generation: "generation-fixture".into(),
+                        seq: 0,
+                    },
+                    entity_kind: "host".into(),
+                    entity_id: "host-fixture".into(),
+                    revision: 0,
+                    event_type: "host_beat".into(),
+                    data: Value::Null,
+                };
+                wire::send(&mut stream, event).await?;
+                continue;
+            }
+            if step == 3 {
+                continue;
+            }
             let resync = Message::ResyncRequired {
                 id,
                 reason: "subscriber fell behind".into(),
@@ -87,7 +106,7 @@ async fn overflowed_watch_reconnects_for_a_snapshot_instead_of_missed_events()
         let (_refresh, mut refresh) = tokio::sync::mpsc::channel(1);
         let mut budget = ResyncBudget::default();
         let mut open = true;
-        for _ in 0..2 {
+        for step in 0..4 {
             let again = watch::watch_once(
                 &home,
                 &invocation,
@@ -96,12 +115,12 @@ async fn overflowed_watch_reconnects_for_a_snapshot_instead_of_missed_events()
                 &mut refresh,
                 &mut open,
             );
-            assert_eq!(again.await, Ok(true));
+            assert_eq!(again.await.is_ok_and(|again| again), step < 3);
         }
     };
     let (cursors, ()) = tokio::join!(server, client);
     std::fs::remove_dir_all(&home)?;
-    assert_eq!(cursors?, [None, None]);
+    assert_eq!(cursors?, [None, None, None, None]);
     Ok(())
 }
 

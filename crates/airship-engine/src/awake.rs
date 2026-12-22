@@ -1,4 +1,10 @@
-use std::{collections::VecDeque, io, sync::Mutex, time::Duration};
+use crate::storage::{Clock, SystemClock};
+use std::{
+    collections::VecDeque,
+    io,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
 
 const KEPT: usize = 256;
 
@@ -69,25 +75,28 @@ fn asleep_since_boot() -> io::Result<Duration> {
     Ok(Duration::from(running.now()?).saturating_sub(awake))
 }
 
-pub fn observe(now: u64) {
-    if let Ok(total) = asleep_since_boot()
-        && let Ok(mut sleeps) = SLEEPS.lock()
-    {
-        sleeps.observe(total, now);
+fn current() -> Option<MutexGuard<'static, Sleeps>> {
+    let mut sleeps = SLEEPS.lock().ok()?;
+    if let Ok(total) = asleep_since_boot() {
+        sleeps.observe(total, SystemClock.now());
     }
+    Some(sleeps)
+}
+
+pub fn observe() {
+    drop(current());
 }
 
 pub fn elapsed(since: u64, now: u64) -> u64 {
-    SLEEPS.lock().map_or(now.saturating_sub(since), |sleeps| {
+    current().map_or(now.saturating_sub(since), |sleeps| {
         sleeps.elapsed(since, now)
     })
 }
 
 pub fn intervals() -> Vec<(u64, u64)> {
-    SLEEPS.lock().map_or_else(
-        |_| Vec::new(),
-        |sleeps| sleeps.intervals.iter().copied().collect(),
-    )
+    current().map_or_else(Vec::new, |sleeps| {
+        sleeps.intervals.iter().copied().collect()
+    })
 }
 
 #[cfg(test)]

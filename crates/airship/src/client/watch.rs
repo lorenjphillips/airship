@@ -118,8 +118,9 @@ pub(super) async fn watch_once(
     let mut heartbeat = None;
     let mut snapshot = Value::Null;
     let mut last = Value::Null;
+    let mut presented = false;
     loop {
-        let Some(message) = next_message(
+        let next = next_message(
             &mut reader,
             &mut stream,
             refresh,
@@ -127,9 +128,15 @@ pub(super) async fn watch_once(
             &mut heartbeat,
             &host,
         )
-        .await?
-        else {
-            return Ok(false);
+        .await;
+        let message = match next {
+            Ok(Some(message)) => message,
+            Ok(None) => return Ok(false),
+            Err(failure) if presented && failure.code == unavailable().code => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                return Ok(true);
+            }
+            Err(failure) => return Err(failure),
         };
         let data = match message {
             Message::Event {
@@ -145,6 +152,7 @@ pub(super) async fn watch_once(
                     }
                     return Err(error("internal", failure.to_string()));
                 }
+                presented = true;
                 continue;
             }
             Message::SnapshotBegin { .. } => {
@@ -180,6 +188,7 @@ pub(super) async fn watch_once(
             return Err(error("internal", failure.to_string()));
         }
         last = data;
+        presented = true;
 
         if !routed && heartbeat.is_none() {
             heartbeat = Some(watch_heartbeat(interval));

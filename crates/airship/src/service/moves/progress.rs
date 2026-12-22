@@ -777,34 +777,32 @@ pub(in crate::service) async fn poll(service: &Service) -> Result<(), ErrorRecor
         }
     }
     for id in ids.into_iter().take(16) {
-        if let Ok(source) = record(service, &id, Role::Source).await {
-            let stale_before = SystemClock.now().saturating_sub(
-                raw["moves"]["self_heal_min"]
-                    .as_u64()
-                    .unwrap_or(30)
-                    .saturating_mul(60),
-            );
-            if source.binding.source == service.host
-                && matches!(source.state, State::Frozen | State::Snapshotted)
-                && source.driver.beat <= stale_before
-            {
-                if let Some(context) = &service.units {
-                    let _guard = context.gate.lock().await;
-                    if let Ok(Reply::Record(restoring)) = moves::request(
-                        &service.writer,
-                        Request::SelfHeal {
-                            id: id.clone(),
-                            revision: source.revision,
-                            stale_before,
-                        },
-                    )
-                    .await
-                    {
-                        let _ = rollback_launch(service, &restoring).await;
-                    }
+        if let Ok(source) = record(service, &id, Role::Source).await
+            && source.binding.source == service.host
+            && matches!(source.state, State::Frozen | State::Snapshotted)
+            && moves::rollback::abandoned(
+                source.driver.beat,
+                SystemClock.now(),
+                raw["moves"]["self_heal_min"].as_u64().unwrap_or(30),
+                airship_engine::awake::elapsed,
+            )
+        {
+            if let Some(context) = &service.units {
+                let _guard = context.gate.lock().await;
+                if let Ok(Reply::Record(restoring)) = moves::request(
+                    &service.writer,
+                    Request::SelfHeal {
+                        id: id.clone(),
+                        revision: source.revision,
+                        stale_before: source.driver.beat,
+                    },
+                )
+                .await
+                {
+                    let _ = rollback_launch(service, &restoring).await;
                 }
-                continue;
             }
+            continue;
         }
         if let Err(failure) = Box::pin(advance(service, &id)).await
             && failure.kind == airship_protocol::errors::ExitKind::NotReady

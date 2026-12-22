@@ -134,8 +134,9 @@ line with `ok` is final and always last.
 - `status --watch` never ends on its own. Per host it sends `host` (a full `status.hosts[]`
   object, only when something changed), `host_beat` (nothing changed) or `host_error`
   (`{code, message, hint}`). Writing a line `refresh` to its stdin forces a full frame from
-  every host; EOF on stdin is ignored. A watcher that reads too slowly to keep up is disconnected
-  from the service; the CLI reconnects and prints a full `host` frame, never the frames it missed.
+  every host; EOF on stdin is ignored. A watcher that reads too slowly or stops reading is
+  disconnected from the service; the CLI reconnects and prints a full `host` frame, never the frames
+  it missed. A connection lost before its first frame ends the watch with `service_unavailable`.
 
 Schema: `airship schema event`.
 
@@ -1003,13 +1004,14 @@ Reliability rules:
   process only after confirming all four, and ignores a runtime session record written before the
   process that now holds its id started.
 - Time asleep does not count towards idle and stall nudges, the restart delay, the silent-turn
-  limit, or move transport and handoff limits.
+  limit, or move transport, handoff and self-heal limits.
 - Reconnects to another host depend on why the last attempt failed. An unreachable network is
   retried after 1, 2, 4, 8 and then every 15 seconds, slowing to once a minute after 40 failures.
-  A connection that opens but never answers is retried 3 times, then left alone for 5 minutes. A
-  refused certificate or SSH host key is not retried until the host is enrolled again.
-  `airship host check ID` ends the last two waits; waking from sleep ends every wait except a
-  refused certificate.
+  An attempt that times out before the other host sends anything counts as an unreachable network. A
+  host that starts to answer and then stalls is retried 3 times, then left alone for 5 minutes. A
+  host that refuses this host's certificate is retried every 5 minutes. A certificate or SSH host key
+  this host refuses is not retried until the host is enrolled again. `airship host check ID` ends
+  the last three waits; waking from sleep ends every wait except the last.
 - Each status watcher has its own bounded queue. On overflow the service drops the queue, sends
   `resync_required` and closes the subscription without slowing other watchers.
 

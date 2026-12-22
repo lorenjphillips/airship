@@ -3,6 +3,10 @@ use crate::storage::{Error, Result, db};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
 
+pub fn abandoned(beat: u64, now: u64, minutes: u64, elapsed: fn(u64, u64) -> u64) -> bool {
+    elapsed(beat, now) >= minutes.saturating_mul(60)
+}
+
 pub fn forced(record: &Record) -> bool {
     record.report["forced_dest_down"].as_str() == Some(record.binding.destination.as_str())
         && record.binding.source != record.binding.destination
@@ -225,4 +229,20 @@ pub(super) fn complete(
         save(transaction, &mut record, now)?;
     }
     Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleeping_through_the_self_heal_window_does_not_abandon_a_move() {
+        fn slept_an_hour(since: u64, now: u64) -> u64 {
+            now.saturating_sub(since).saturating_sub(3600)
+        }
+        assert!(!abandoned(1000, 1000 + 3600, 30, slept_an_hour));
+        assert!(!abandoned(1000, 1000 + 3600 + 1799, 30, slept_an_hour));
+        assert!(abandoned(1000, 1000 + 3600 + 1800, 30, slept_an_hour));
+        assert!(abandoned(1000, 1000 + 1800, 30, u64::abs_diff));
+    }
 }

@@ -10,7 +10,10 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{
+        Arc, Mutex as StdMutex,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::{Duration, SystemTime},
 };
@@ -48,7 +51,7 @@ fn slept(
 
 fn unreachable(failure: Error, diagnostics: &Diagnostics) -> Error {
     match failure {
-        Error::Certificate => Error::Unreachable(failure.to_string()),
+        Error::Certificate | Error::Refused => Error::Unreachable(failure.to_string()),
         Error::Authentication | Error::Deadline | Error::Io(_) | Error::Codec => {
             let cause = failure.to_string();
             let detail = diagnostics.last_line().unwrap_or(cause);
@@ -126,11 +129,14 @@ pub struct SshStream {
 }
 
 #[derive(Clone, Default)]
-struct Diagnostics(Arc<StdMutex<Vec<u8>>>);
+struct Diagnostics {
+    tail: Arc<StdMutex<Vec<u8>>>,
+    answered: Arc<AtomicBool>,
+}
 
 impl Diagnostics {
     fn record(&self, bytes: &[u8]) {
-        if let Ok(mut tail) = self.0.lock() {
+        if let Ok(mut tail) = self.tail.lock() {
             tail.extend_from_slice(bytes);
             let excess = tail.len().saturating_sub(1024);
             tail.drain(..excess);
@@ -138,7 +144,7 @@ impl Diagnostics {
     }
 
     fn last_line(&self) -> Option<String> {
-        let tail = self.0.lock().ok()?;
+        let tail = self.tail.lock().ok()?;
         String::from_utf8_lossy(&tail)
             .lines()
             .rev()
@@ -252,7 +258,11 @@ impl SshRoute {
             }
             Err(failure) => {
                 let diagnostic = diagnostics.last_line().unwrap_or_default();
-                let class = Failure::of(&failure, &diagnostic);
+                let class = Failure::of(
+                    &failure,
+                    &diagnostic,
+                    diagnostics.answered.load(Ordering::Relaxed),
+                );
                 retry.failed(class, revision, tokio::time::Instant::now());
                 bridge.retry = retry;
                 let failure = unreachable(failure, &diagnostics);
@@ -372,7 +382,12 @@ impl AsyncRead for SshStream {
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         self.drain_errors(cx);
-        Pin::new(&mut self.output).poll_read(cx, buffer)
+        let before = buffer.filled().len();
+        let read = Pin::new(&mut self.output).poll_read(cx, buffer);
+        if buffer.filled().len() > before {
+            self.diagnostics.answered.store(true, Ordering::Relaxed);
+        }
+        read
     }
 }
 impl AsyncWrite for SshStream {

@@ -207,7 +207,10 @@ fn a_certificate_refused_by_either_side_is_reported_as_one() -> TestResult {
     let impostor = renewed("box-b", "b", "generation-b")?;
     let stranger = renewed("box-a", "a", "generation-a")?;
     runtime()?.block_on(async {
-        for (server, enrolled) in [(&impostor, &fixture.origin), (&fixture.peer, &stranger)] {
+        for (server, enrolled, local) in [
+            (&impostor, &fixture.origin, true),
+            (&fixture.peer, &stranger, false),
+        ] {
             let trust = TrustStore::new(server);
             trust.enroll(Enrollment {
                 endpoint: enrolled.endpoint().clone(),
@@ -227,7 +230,11 @@ fn a_certificate_refused_by_either_side_is_reported_as_one() -> TestResult {
             )
             .await;
             assert!(
-                matches!(connected, Err(Error::Certificate)),
+                match connected {
+                    Err(Error::Certificate) => local,
+                    Err(Error::Refused) => !local,
+                    _ => false,
+                },
                 "{:?}",
                 connected.err()
             );
