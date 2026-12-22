@@ -30,7 +30,7 @@ public struct RecentSession: Identifiable, Sendable {
             guard case .host(let host) = section.id, validHost(host), machine == nil || machine == host else { continue }
             let live = section.sessions.compactMap { item -> Self? in
                 let unit = item.unit
-                guard !unit.programmatic, unit.readOnlyReason == nil else { return nil }
+                guard !unit.programmatic, unit.isOpen else { return nil }
                 return Self(id: .live(item.id), host: host, title: unit.visibleTitle, path: unit.dir,
                             time: max(seconds(unit.since), seconds(unit.started)), session: unit.session_id, key: item.id.id)
             }

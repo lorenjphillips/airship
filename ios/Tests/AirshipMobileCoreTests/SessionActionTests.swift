@@ -28,6 +28,7 @@ final class SessionActionTests {
         try expectFalse(store.sessionActions(for: target).contains(.stop))
         try expectEqual(store.repairedSelection(target), target)
         try expectTrue(store.canUndoStop(source))
+        try expectEqual(store.composerActions(for: source), [.restart, .inspect])
         try expectFalse(await store.confirmSession(stop))
         let undo = try require(store.reviewSession(.restart, for: source))
         store.cancelSession(undo)
@@ -61,7 +62,6 @@ final class SessionActionTests {
         let (store, source) = try await demo()
         let owner = UUID()
         await store.selectUnit(source.target, owner: owner)
-        store.takeOver(source)
         let edit = try require(store.reviewSession(.title, for: source))
         try expectNil(store.reviewSession(.automatic, for: source))
         for text in ["  ", "two\nlines", String(repeating: "a", count: 121)] {

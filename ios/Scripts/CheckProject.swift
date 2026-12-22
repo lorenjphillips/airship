@@ -1,8 +1,5 @@
 import Foundation
 import ImageIO
-#if canImport(FoundationXML)
-import FoundationXML
-#endif
 
 struct ProjectFailure: Error, CustomStringConvertible {
     let description: String

@@ -36,7 +36,7 @@ From the repository root on a Mac with Swift 6 Command Line Tools, run
 
 ```sh
 export AIRSHIP_TEST_NO_SERVICES=1
-PATH=$HOME/.cargo/bin:/usr/local/bin:$PATH CARGO_BUILD_JOBS=4 make check </dev/null
+CARGO_BUILD_JOBS=4 make check </dev/null
 make lint </dev/null
 ios/Scripts/check.sh </dev/null
 (cd ios && swift build --jobs 2 </dev/null)
@@ -63,7 +63,7 @@ write, attempts reads and writes while paused, reconnects and receives a late
 receipt. The draft stays unconfirmed and the request log must show no background
 traffic or replay. A replacement connection must reject the previous status reply
 and clear cached content before disconnect. The checks inspect bearer isolation
-and diagnostic redaction with synthetic tokens.
+and check that diagnostics omit synthetic tokens.
 
 ### Outstanding release evidence
 
@@ -197,10 +197,17 @@ Without that capability it uses `/v1/send`, which cannot detect a change between
 the last status read and delivery. Older snapshots lacking a launch or revision use
 available start and session metadata to distinguish conversations locally.
 
-Commands, finished sessions and active moves are read-only. Select **Take over**
-before composing in a live lane, runner or child session. This unlocks the composer
-for that conversation only. It does not stop automation. Leaving the session,
-losing connectivity or backgrounding the app resets takeover.
+Sessions that accept messages open ready to type, including children of another
+session. Runner lanes, commands and finished sessions are locked. A lane whose
+`process_kind` is `session` reads its queue and stays open until it finishes.
+`caps.oneshot` is true for every lane, so it only decides when a controller omits
+`process_kind`. A locked lane or command offers **Open orchestrator** when its owner chain
+reaches one, on any host. A stopped session offers **Restart** when the controller
+allows it. Otherwise the message says it cannot be restarted from the phone right
+now. **Inspect session** is always available. If conversation details are
+missing, the action is **Refresh**. During a move you can keep typing while sending
+waits. If the session arrives on another host, open it there and use **Recover
+drafts** to restore the text. If the move rolls back, the draft is still in place.
 
 ### Host, session and lane inspection
 
@@ -247,7 +254,7 @@ Repair sign-in and keys on the owning computer.
 ### Live thread settings
 
 Enable both `launch-read` and [`live-settings`](mobile.md#request-contract). In the demo,
-open **review-ui**, take over and select **Session settings**. Core loads the roster
+open **review-ui** and select **Session settings**. Core loads the roster
 and account limits on demand. Provider and model form one choice. The phone edits the
 refresh limit only for refresh-capable sessions. Windows, defaults and keys stay on Mac.
 Pending settings are read-only until settled. Reviews expire after five minutes and
@@ -278,7 +285,7 @@ In Xcode, check both menus, cancellation, selection after close and retained dra
 
 ### Context and nudges
 
-In demo, answer the **review-ui** dialog and take over the session. Expand **Context
+In demo, answer the **review-ui** dialog. Expand **Context
 and nudges**, review turning nudges off, then request a refresh. The demo keeps the
 handoff pending. In Xcode, inspect the current token count, limit, cooldown, disabled
 reasons, confirmation and cancellation on a narrow display and with VoiceOver.
@@ -305,7 +312,7 @@ an empty or mismatched receipt leaves delivery unconfirmed.
 
 ### Composer and interrupt
 
-In demo, take over **build-search**, type `/re` and select the review skill. The composer
+In demo, open **build-search**, type `/re` and select the review skill. The composer
 inserts its native invocation and preserves trailing arguments. At the end of a slash
 token, up to eight case-insensitive prefix matches show hints and mark Mac-only commands.
 Core caches up to 512 [unit-commands](mobile.md#request-contract) entries for 30 seconds
@@ -323,7 +330,7 @@ confirmation and cancellation on a narrow display.
 ### Server queue
 
 Expand **Server queue** in session detail to inspect the last status snapshot.
-In demo, open **build-search**, choose **Take over**, then use **Actions** on the
+In demo, open **build-search**, then use **Actions** on the
 first pending message to edit it or move it later. Check VoiceOver order, cancelling
 an edit and a delivery change while editing on an Xcode host.
 
@@ -478,12 +485,15 @@ Search filters operator asks, proposals and runtime blockers without changing th
 Decisions use the inventory host and decision ID together. A repeated pair is ambiguous
 and disables answers. Asker links use the session directory on the decision host, or the
 reported caller host for an external request via a session. A missing, ambiguous or
-inactive asker has no link. Ages use the reported seconds or the creation time.
+inactive asker has no link. A decision's age counts from the reported seconds when the
+phone received it, or from the creation time. A blocker's age is corrected by the clock
+difference in the last status. Both keep advancing while polling is paused.
 
 Only open asks with an absent or null `action` accept text. Every other action value,
 including malformed and unfamiliar records, requires Mac review. Machine proposals show
-the destination, SSH alias and check results. Settings proposals show the command, rollout
-scope and any warning about programs launched on affected hosts. Moving decisions stay
+the destination, SSH alias and check results. Settings proposals show the command and any
+warning about launched programs. The warning can name only one host of a larger change, so
+review every affected host on the controller. Moving decisions stay
 read-only until arrival. If delivery was uncertain before the move, inspect Terminal
 on the Mac before resolving it. The phone never queues an answer for a move.
 
@@ -516,7 +526,8 @@ host and conversation or decision, across selection changes and foreground trans
 A rename preserves the draft. A replacement, relaunch or new revision starts with
 a separate composer and receipt. **Recover drafts** lists displaced drafts in Sessions
 and session detail. Review uncertain delivery first, then discard the draft or restore
-it into an empty composer on the same host. Recovery never sends a message. A confirmed
+it into an empty composer on the same host, or into the same unit ID on the host it
+moved to. Recovery never sends a message. A confirmed
 write clears a draft only if its UTF-8 bytes still match the submitted text. Failures and
 unconfirmed writes preserve it. Disconnect or connection replacement discards drafts and
 feedback. Drafts are never saved to disk.
@@ -665,7 +676,7 @@ and the feature sections above for current behavior.
 | Chat-first sessions, remembered Terminal toggle, transcript follow, pagination, recovery, working state, scroll position, jump to latest (`ChatSession`, `ChatTimeline`, `ChatPaging`, `Transcript`) | Structured chat, earlier pages, follow and pending counts | Use Recent output for unsupported controllers and recovery. |
 | Selectable turns, Markdown, tables, lists, quotes, links, fenced code, copy, diffs, tools, thinking, notices and truncated messages (`Markdown`, `MessageText`, `ChatView`) | Selectable chat blocks, copy and expandable details | Prepare blocks in Core and render visible turns on demand. Never infer turns from a terminal capture. |
 | Find, history search, context around a hit, retained sessions and return to live (`ConversationSearch`, `ChatHistory`) | Local find and bounded history search with read-only context | Verify focus, stepping and return to latest in Xcode. |
-| Multiline drafts, saved drafts, send sheet, send or queue, delivery inspection, slash commands, skills, interrupt and takeover (`ChatView`, `ConversationDrafts`, `UnitMessageDraft`, `ComposerCommands`) | In-memory drafts, queued text, single submission, uncertain feedback. No revision guard or takeover. | Bind to conversation, preserve unsent work and require explicit takeover in 04. Add scoped commands and interrupt in 14. Keep sensitive drafts off disk. |
+| Multiline drafts, saved drafts, send sheet, send or queue, delivery inspection, slash commands, skills, interrupt and locked states (`ChatView`, `ConversationDrafts`, `UnitMessageDraft`, `ComposerCommands`) | In-memory drafts, queued text, single submission, uncertain feedback. No revision guard. | Bind to conversation and preserve unsent work in 04. Lock only runner lanes, commands and finished sessions. Add scoped commands and interrupt in 14. Keep sensitive drafts off disk. |
 | Queue progress, kept messages, edit, cancel, reorder and dismiss (`ChatQueue`, `QueueChange`) | Receipt only. The status snapshot carries queue data. | Show server state and use revision-checked actions in 13. Never use a client retry queue. |
 | File drops, staged attachments, ranges, chips and draft ownership (`FileDrops`, `ChatAttachments`) | Text only | Accept pasted text and explicit path insertion in 14. Defer binary transfer until a scoped upload, retention and revocation contract exists. A phone URL cannot name a controller file. |
 | New thread, recent sessions and folders, host search, project index, directory browsing, inherited defaults, worktree, idle or first prompt (`NewThreadPane`, `NewThreadSuggestions`, `LaunchTarget`, `ProjectFinder`, `SessionLaunch`) | Reviewed idle or prompted start, host and folder picker, runtime options, live thread links and in-memory drafts | Keep execution and shared-worktree overrides on Mac. |

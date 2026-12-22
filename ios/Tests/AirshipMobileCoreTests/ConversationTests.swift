@@ -82,7 +82,9 @@ final class ConversationTests {
             try expectFalse(await store.send(to: original, text: "Stale"))
         }
         for extra in [#","process_kind":"command""#, #","role":"lane""#,
-                      #","activity":"moving""#, #","move":{"state":"active"}"#, #","activity":"done""#,
+                      #","role":"lane","runtime":"stub","process_kind":"runner","caps":{"oneshot":true}"#,
+                      #","role":"lane","runtime":"stub","process_kind":"session","activity":"done""#, #","role":"lane","runtime":"stub""#,
+                      #","caps":{"oneshot":true}"#, #","activity":"done""#,
                       #","activity":"stopped""#, #","activity":"failed""#,
                       #","result":{"exit_code":0,"summary":{"detail":"Complete"}}"#] {
             status.set(snapshot(extra))
@@ -90,7 +92,7 @@ final class ConversationTests {
             try expectEqual(store.phase, .online)
             let source = try current(store)
             guard case .readOnly = store.composerMode(for: source) else { try fail("Expected read-only for \(extra)") }
-            store.takeOver(source)
+            try expectTrue(store.composerActions(for: source).contains(.inspect))
             try expectFalse(await store.send(to: source, text: "Blocked"))
         }
         for malformed in [snapshot(launch: ""), snapshot(id: "planner"), statusFixture] {
@@ -98,6 +100,7 @@ final class ConversationTests {
             await store.refresh()
             let id = try require(store.directory.sections.first?.sessions.first { $0.id.unit == "planner" }?.id)
             try expectFalse(await store.send(to: require(store.conversation(for: id)), text: "No downgrade"))
+            try expectEqual(store.composerActions(for: try require(store.conversation(for: id))), [.refresh])
         }
         try expectFalse(await transport.requests.contains { $0.httpMethod == "POST" })
     }
@@ -107,14 +110,13 @@ final class ConversationTests {
         status.set(row)
         let (store, transport) = await connect(guarded: false)
         let original = try current(store)
-        store.takeOver(original)
         store.setDraft("Keep", for: .send(original))
         try expectFalse(store.canDiscard(original))
         for changed in [row.replacingOccurrences(of: "first", with: "second"), row.replacingOccurrences(of: "1", with: "2")] {
             status.set(changed)
             await store.refresh()
             let replacement = try current(store)
-            try expectEqual(store.composerMode(for: replacement), .takeoverRequired)
+            try expectEqual(store.composerMode(for: replacement), .editable)
             try expectEqual(store.draft(for: .send(replacement)), "")
             try expectFalse(await store.send(to: original, text: "Keep"))
             try expectEqual(store.recoverableDrafts, [original])
@@ -126,50 +128,87 @@ final class ConversationTests {
         try expectFalse(await transport.requests.contains { $0.httpMethod == "POST" })
     }
 
-    func testTakeoverAndRecovery() async throws {
-        let runner = #","process_kind":"runner""#
-        status.set(snapshot(runner))
+    func testManagedSessionsAndRecovery() async throws {
+        let session = #","process_kind":"session","parent":"other""#
+        status.set(snapshot(session))
         let (store, transport) = await connect()
         let old = try current(store)
         let text = "  Keep e\u{301}  \n"
-        try expectFalse(await store.send(to: old, text: text))
-        store.takeOver(old)
         store.setDraft(text, for: .send(old))
         try expectTrue(store.canSubmit(old))
-        status.set(snapshot(runner + #","session_id":"bound""#))
-        await store.refresh()
-        try expectEqual(store.composerMode(for: old), .takeoverRequired)
-        store.takeOver(old)
-        status.set(snapshot(runner + #","session_id":"bound""#, revision: 1))
+        for moving in [#","activity":"moving""#, #","activity":"stopped","move":{"state":"active"}"#] {
+            status.set(snapshot(session + moving))
+            await store.refresh()
+            guard case .paused = store.composerMode(for: old) else { try fail("Expected a paused composer") }
+            try expectFalse(await store.send(to: old, text: text))
+            try expectTrue(store.recoverableDrafts.isEmpty)
+        }
+        status.set(snapshot(session, revision: 1))
         await store.refresh()
         let revised = try current(store)
-        try expectEqual(store.composerMode(for: revised), .takeoverRequired)
         try expectEqual(store.recoverableDrafts, [old])
-        try expectFalse(store.recover(old, into: revised))
-        store.takeOver(revised)
         store.setDraft("New", for: .send(revised))
         try expectFalse(store.recover(old, into: revised))
         store.setDraft("", for: .send(revised))
         try expectTrue(store.recover(old, into: revised))
         try expectEqual(Data(store.draft(for: .send(revised)).utf8), Data(text.utf8))
         try expectTrue(store.recoverableDrafts.isEmpty)
-        status.set(snapshot(#","parent":"owner""#, launch: nextLaunch, revision: 1))
-        await store.refresh()
-        let relaunched = try current(store)
-        try expectEqual(store.composerMode(for: relaunched), .takeoverRequired)
-        store.takeOver(relaunched)
-        status.set(snapshot(#","role":"lane","runtime":"stub""#, id: nextID, launch: nextLaunch, revision: 1))
+        status.set(snapshot(#","role":"lane","runtime":"stub","process_kind":"session","caps":{"oneshot":true}"#, id: nextID, launch: nextLaunch, revision: 1))
         await store.refresh()
         let replacement = try current(store)
-        try expectEqual(store.composerMode(for: replacement), .takeoverRequired)
+        try expectEqual(store.composerMode(for: replacement), .editable)
         try expectEqual(store.draft(for: .send(replacement)), "")
-        store.takeOver(replacement)
         try expectTrue(store.recover(revised, into: replacement))
-        store.setForeground(false)
-        try expectEqual(store.composerMode(for: replacement), .takeoverRequired)
         try expectFalse(await transport.requests.contains { $0.httpMethod == "POST" })
         store.disconnect()
         try expectTrue(store.drafts.isEmpty)
+    }
+
+    func testDraftFollowsMove() async throws {
+        let row = { (host: String, id: String, extra: String, reachable: Bool) in
+            #"{"id":"\#(host)","reachable":\#(reachable),"units":[{"name":"planner","unit_id":"\#(id)","launch_id":"\#(host == "box-a" ? firstLaunch : nextLaunch)","conversation_revision":0,"process_kind":"session"\#(extra)}]}"#
+        }
+        let moving = #","activity":"moving""#
+        for source in [#"{"id":"box-a","reachable":true,"units":[]}"#, row("box-a", firstID, moving, true),
+                       row("box-a", firstID, "", false)] {
+            status.set(snapshot(moving))
+            let (store, transport) = await connect()
+            let old = try current(store)
+            store.setDraft("Keep", for: .send(old))
+            status.set(#"{"hosts":[\#(source),\#(row("box-b", firstID, moving, true))]}"#)
+            await store.refresh()
+            let target = try UnitReference(host: "box-b", unit: "planner", unitID: firstID)
+            try expectFalse(store.canRecover(old, into: require(store.conversation(for: target))))
+            status.set(#"{"hosts":[\#(source),\#(row("box-b", nextID, "", true))]}"#)
+            await store.refresh()
+            let stranger = try UnitReference(host: "box-b", unit: "planner", unitID: nextID)
+            try expectFalse(store.canRecover(old, into: require(store.conversation(for: stranger))))
+            status.set(#"{"hosts":[\#(source),\#(row("box-b", firstID, "", true))]}"#)
+            await store.refresh()
+            let arrived = try require(store.conversation(for: target))
+            try expectEqual(store.recoverableDrafts, [old])
+            try expectEqual(store.draft(for: .send(arrived)), "")
+            try expectTrue(store.recover(old, into: arrived))
+            try expectEqual(store.draft(for: .send(arrived)), "Keep")
+            try expectTrue(store.recoverableDrafts.isEmpty)
+            try expectTrue(store.canSubmit(arrived))
+            try expectFalse(await transport.requests.contains { $0.httpMethod == "POST" })
+        }
+    }
+
+    func testLockedLaneOpensOrchestrator() async throws {
+        let lead = #"{"name":"lead","unit_id":"\#(nextID)","role":"orchestrator"}"#
+        for owner in [#""owner":"box-a:\#(nextID)""#, #""parent":"box-b:lead""#] {
+            status.set(#"{"hosts":[{"id":"box-a","reachable":true,"units":[{"name":"nested","unit_id":"\#(firstID)","role":"lane","runtime":"stub","parent":"outer"},{"name":"outer","role":"lane","runtime":"stub",\#(owner)}]},{"id":"box-b","reachable":true,"units":[\#(lead)]}]}"#)
+            let (store, _) = await connect(guarded: false)
+            let lane = try current(store)
+            let target = try require(store.directory.session(named: "lead", on: "box-b"))
+            try expectEqual(store.composerActions(for: lane), [.openOrchestrator(target), .inspect])
+            store.tab = .needs
+            try expectTrue(store.openSession(target))
+            guard case .session(let link) = store.takeRoute(for: .sessions) else { try fail("Missing session route") }
+            try expectEqual(link.target, target)
+        }
     }
 
     func testSlowSend() async throws {

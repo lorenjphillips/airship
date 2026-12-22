@@ -39,23 +39,50 @@ public struct ConversationReference: Hashable, Sendable {
 }
 
 public enum ComposerMode: Equatable, Sendable {
-    case readOnly(String), takeoverRequired, editable
+    case readOnly(String), paused(String), editable
+
+    var acceptsDraft: Bool {
+        if case .readOnly = self { return false }
+        return true
+    }
+}
+
+public enum ComposerAction: Hashable, Sendable {
+    case openOrchestrator(UnitReference), restart, inspect, refresh
+
+    public var label: String {
+        switch self {
+        case .openOrchestrator: "Open orchestrator"
+        case .restart: "Restart…"
+        case .inspect: "Inspect session"
+        case .refresh: "Refresh"
+        }
+    }
 }
 
 extension UnitStatus {
     public var isCommand: Bool { process_kind == "command" }
 
-    var readOnlyReason: String? {
-        if process_kind == "command" || (role == "lane" && runtime?.isEmpty != false) {
-            return "Command output is read-only."
+    private var runsCommand: Bool { isCommand || (role == "lane" && runtime?.isEmpty != false) }
+    private var isRunner: Bool {
+        process_kind.map { $0 == "runner" } ?? caps?.oneshot ?? (role == "lane")
+    }
+    private var isFinished: Bool { result != nil || ["done", "failed", "stopped"].contains(activity ?? "") }
+    var isMoving: Bool {
+        activity == "moving" || (move != nil && !["done", "rolled_back"].contains(move?.state ?? ""))
+    }
+    var isOpen: Bool { !runsCommand && !isFinished && !isMoving }
+    var isRun: Bool { runsCommand || isRunner || role == "lane" }
+    var isLocked: Bool { runsCommand || isRunner || (isFinished && !isMoving) }
+
+    func lockedReason(canRestart: Bool) -> String {
+        if isRun {
+            if isFinished { return "Finished. This run can’t receive messages." }
+            return runsCommand ? "Command running. There is no agent to message."
+                : "Lane running. It works from its brief and can’t receive messages."
         }
-        if result != nil || ["done", "failed", "stopped"].contains(activity ?? "") {
-            return "This session has finished."
-        }
-        if activity == "moving" || (move != nil && !["done", "rolled_back"].contains(move?.state ?? "")) {
-            return "Sending is paused during the move."
-        }
-        return nil
+        return canRestart ? "Session stopped. Restart it to send a message."
+            : "Session stopped. It can’t be restarted from this phone right now."
     }
 
     var programmatic: Bool {
@@ -86,11 +113,24 @@ extension MobileStore {
         guard self.conversation(for: target) == conversation, let status = unit(target) else {
             return .readOnly("The conversation changed. Refresh before sending.")
         }
-        if let reason = status.readOnlyReason { return .readOnly(reason) }
+        if status.isLocked {
+            return .readOnly(status.lockedReason(canRestart: sessionActions(for: target).contains(.restart)))
+        }
         if capabilities.contains(.conversationSend) && !conversation.supportsGuard {
             return .readOnly("Missing conversation details. Refresh before sending.")
         }
-        return status.programmatic && takeover != conversation ? .takeoverRequired : .editable
+        return status.isMoving ? .paused("This session is moving, so sending waits. If it changes host, open it there and use Recover drafts.") : .editable
+    }
+
+    public func composerActions(for conversation: ConversationReference) -> [ComposerAction] {
+        guard case .readOnly = liveComposerMode(for: conversation) else { return [] }
+        let target = conversation.target
+        guard self.conversation(for: target) == conversation, let status = unit(target),
+              status.isLocked else { return [.refresh] }
+        if status.isRun {
+            return (directory.orchestrator(of: target).map { [.openOrchestrator($0)] } ?? []) + [.inspect]
+        }
+        return (sessionActions(for: target).contains(.restart) ? [.restart] : []) + [.inspect]
     }
 
     func isLive(_ target: UnitReference) -> Bool {
@@ -109,16 +149,36 @@ extension MobileStore {
             && !requiresTerminal(draft(for: key), for: conversation)
     }
 
+    private func hasArrivedElsewhere(_ source: ConversationReference) -> Bool {
+        guard let unitID = source.target.unitID else { return false }
+        return hosts.contains { host in
+            guard let id = host.id, id != source.target.host,
+                  let status = host.units?.first(where: { $0.unit_id == unitID }),
+                  let target = status.reference(on: id), isLive(target),
+                  let arrival = conversation(for: target) else { return false }
+            return liveComposerMode(for: arrival) == .editable
+        }
+    }
+
+    private func isDisplaced(_ source: ConversationReference) -> Bool {
+        switch liveComposerMode(for: source) {
+        case .readOnly: true
+        case .paused: hasArrivedElsewhere(source)
+        case .editable: !isLive(source.target) && hasArrivedElsewhere(source)
+        }
+    }
+
     public var recoverableDrafts: [ConversationReference] {
         drafts.keys.compactMap { key in
-            guard case .send(let source) = key, case .readOnly = liveComposerMode(for: source) else { return nil }
+            guard case .send(let source) = key, isDisplaced(source) else { return nil }
             return source
         }.sorted { $0.label < $1.label }
     }
 
     public func canRecover(_ source: ConversationReference, into destination: ConversationReference) -> Bool {
-        guard case .readOnly = liveComposerMode(for: source), drafts[.send(source)] != nil,
-              source.target.host == destination.target.host, composerMode(for: destination) == .editable,
+        let sameUnit = source.target.unitID != nil && source.target.unitID == destination.target.unitID
+        guard isDisplaced(source), drafts[.send(source)] != nil,
+              source.target.host == destination.target.host || sameUnit, composerMode(for: destination) == .editable,
               drafts[.send(destination)] == nil else { return false }
         return maySubmit(.send(source)) && maySubmit(.send(destination))
     }
@@ -133,17 +193,13 @@ extension MobileStore {
 
     public func canDiscard(_ source: ConversationReference) -> Bool {
         let key = WriteKey.send(source)
-        guard case .readOnly = liveComposerMode(for: source), drafts[key] != nil else { return false }
+        guard isDisplaced(source), drafts[key] != nil else { return false }
         return maySubmit(key)
     }
 
     public func discard(_ source: ConversationReference) {
         guard canDiscard(source) else { return }
         setDraft("", for: .send(source))
-    }
-
-    public func canTakeOver(_ conversation: ConversationReference) -> Bool {
-        isLive(conversation.target) && composerMode(for: conversation) == .takeoverRequired
     }
 
     @discardableResult

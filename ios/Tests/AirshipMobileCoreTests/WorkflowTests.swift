@@ -113,7 +113,6 @@ struct WorkflowTests {
         try expectFalse(String(reflecting: store.alerts).contains("demo-only"))
 
         await store.selectUnit(lane, owner: owner)
-        store.takeOver(source)
         try await suspendDuringSend(store, source, transport, bridge.gate)
         await bridge.demo.setOffline(true)
         await store.refresh()
@@ -193,8 +192,6 @@ struct WorkflowTests {
             try expectEqual(store.outputs[lane]?.lines?.count, 100)
             try expectTrue(store.outputs[lane]?.lines?.contains("Update 599") == true)
         }
-        try expectFalse(store.canSend(lane))
-        store.takeOver(source)
         try expectTrue(await store.send(to: source, text: "Check colors"))
         await store.selectUnit(lane, owner: owner)
         if enabled { try expectEqual(store.timeline.events.last?.text, "Queued · Check colors") }
@@ -252,7 +249,6 @@ struct WorkflowTests {
         try await eventually { store.phase == .online && !store.isRefreshing && store.reads.loading.isEmpty }
         try await gate.release("send")
         try expectFalse(await pending.value)
-        store.takeOver(source)
         try expectTrue(store.writeStates[key]?.isUncertain == true)
         try expectEqual(store.draft(for: key), text)
         try expectFalse(await store.send(to: source, text: text))

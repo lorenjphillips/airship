@@ -168,6 +168,7 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     var title_source: String?
     public var title: String?
     public var parent: String?
+    var owner: String?
     public var host: String?
     var tags: [String: String]?
     public var role: String?

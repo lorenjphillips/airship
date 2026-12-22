@@ -180,8 +180,6 @@ final class QueueTests {
         await store.startDemo()
         let demo = try UnitReference(host: "workshop", unit: "build-search", unitID: unitID)
         let conversation = try require(store.conversation(for: demo))
-        try expectFalse(store.queue(for: demo)[0].canEdit)
-        store.takeOver(conversation)
         let old = try require(store.queue(for: demo).first)
         let text = "  New plan\nλ "
         store.setDraft(text, for: .send(conversation))

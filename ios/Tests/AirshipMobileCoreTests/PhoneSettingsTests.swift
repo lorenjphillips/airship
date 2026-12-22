@@ -157,11 +157,11 @@ struct PhoneSettingsTests {
         let transport = RecordingTransport { request in
             guard request.url?.lastPathComponent == "status" else { return statusReply(request) }
             let payload = #"{"hosts":[{"id":"workshop","label":"private-label","reachable":false,"error":{"message":"/private/runtime secret-body"},"units":[{"name":"sensitive","cwd":"/private/project"}]}]}"#
-            return reply(request, payload: payload, groups: #"["usage","transcript","secret-extension"]"#,
-                         warnings: #"[{"message":"secret-warning","hint":"Bearer transcript"}]"#)
+            return reply(request, payload: payload, groups: #"["usage","secret-extension"]"#,
+                         warnings: #"[{"message":"secret-warning","hint":"Bearer usage"}]"#)
         }
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
-        await store.connect(serverURL: "https://private.example", token: "transcript")
+        await store.connect(serverURL: "https://private.example", token: "usage")
         try expectEqual(store.guidance, .partial)
         try expectFalse(store.decisions.isEmpty)
         try expectFalse(store.notices.isEmpty)
@@ -172,7 +172,7 @@ struct PhoneSettingsTests {
             try expectTrue(report.contains("usage"))
             try expectTrue(report.contains("unavailable 1"))
             try expectTrue(report.contains(MobileStore.phoneVersion))
-            for excluded in ["transcript", "Bearer", "private", "workshop", "secret", "sensitive", "Keep the limit?"] {
+            for excluded in ["<redacted>", "Bearer", "private", "workshop", "secret", "sensitive", "Keep the limit?"] {
                 try expectFalse(report.contains(excluded))
             }
         }

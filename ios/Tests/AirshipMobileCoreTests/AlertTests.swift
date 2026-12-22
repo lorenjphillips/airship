@@ -17,7 +17,7 @@ private final class AlertFeed {
         }
         self.transport = transport
         store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false) { transport }
-        store.alertClock = { [clock] in clock.get() }
+        store.clock = { [clock] in clock.get() }
     }
 
     func connect() async {

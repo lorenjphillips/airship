@@ -141,7 +141,7 @@ extension MobileStore {
     func projectAlerts() {
         guard alerts.enabled else { return }
         var next = alerts
-        next.project(self, now: alertClock())
+        next.project(self, now: clock())
         alerts = next
     }
 
