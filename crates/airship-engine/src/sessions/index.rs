@@ -19,6 +19,7 @@ use std::{
 
 pub(super) const LIMIT: usize = 8 * 1024 * 1024;
 const RECORD: usize = 4 * 1024 * 1024;
+const CHANGED: &str = "transcript_changed_retry";
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(super) struct Reference {
@@ -160,6 +161,14 @@ pub(super) fn warn(warnings: &mut Vec<Value>, runtime: &str, session: &str, reas
         warnings.push(json!(format!("{runtime}/{session}: {reason}")));
     }
 }
+pub(super) fn forget_changed(warnings: &mut Vec<Value>) {
+    warnings.retain(|warning| {
+        !warning
+            .as_str()
+            .and_then(|text| text.strip_suffix(CHANGED))
+            .is_some_and(|text| text.ends_with(": "))
+    });
+}
 fn stamp(
     authority: &Connection,
     reference: &Reference,
@@ -293,13 +302,14 @@ pub(super) fn prepare(
     let revisions = receipt_revisions(authority)?;
     let mut prepared = start;
     for reference in &references[start..] {
+        if !seen.insert(reference.key()) {
+            prepared += 1;
+            continue;
+        }
         if Instant::now() >= deadline {
             return Ok(prepared);
         }
         prepared += 1;
-        if !seen.insert(reference.key()) {
-            continue;
-        }
         let Some(adapter) = ReadAdapter::retained(&reference.runtime) else {
             warn(
                 warnings,
@@ -467,12 +477,7 @@ pub(super) fn ingest(
             || current != file_stamp
                 && (identity(&current).0 != identity(file_stamp).0 || metadata.len() < target)
         {
-            warn(
-                warnings,
-                &reference.runtime,
-                &reference.session,
-                "transcript_changed_retry",
-            );
+            warn(warnings, &reference.runtime, &reference.session, CHANGED);
             prepare(
                 authority,
                 index,
@@ -535,12 +540,7 @@ pub(super) fn ingest(
             };
             if !same {
                 restart(index, &key, &path, &signature, target)?;
-                warn(
-                    warnings,
-                    &reference.runtime,
-                    &reference.session,
-                    "transcript_changed_retry",
-                );
+                warn(warnings, &reference.runtime, &reference.session, CHANGED);
                 return Ok(false);
             }
         }
@@ -659,12 +659,7 @@ pub(super) fn ingest(
         {
             transaction.rollback()?;
             restart(index, &key, &path, &signature, target)?;
-            warn(
-                warnings,
-                &reference.runtime,
-                &reference.session,
-                "transcript_changed_retry",
-            );
+            warn(warnings, &reference.runtime, &reference.session, CHANGED);
             return Ok(false);
         }
         transaction.execute(
