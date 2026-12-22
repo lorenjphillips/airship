@@ -38,21 +38,27 @@ pub(in crate::service) async fn dispatch(
             if invocation.command == CommandId::LaneLs {
                 alias.arguments.insert("role".into(), json!("lane"));
             }
-            return units::dispatch(service, caller, &alias, key).await;
+            return boxed(|| units::dispatch(service, caller, &alias, key)).await;
         }
         CommandId::Reap | CommandId::LaneReap => {
-            return reap(service, caller, invocation, key).await;
+            return boxed(|| reap(service, caller, invocation, key)).await;
         }
-        CommandId::Adopt => return admit_adoption(service, caller, invocation, key).await,
-        CommandId::HistoryResume => return resume(service, caller, invocation, key).await,
-        CommandId::Refresh => return refresh(service, caller, invocation, key).await,
-        CommandId::InternalRehydrate => return rehydrate(service, caller, invocation, key).await,
+        CommandId::Adopt => {
+            return boxed(|| admit_adoption(service, caller, invocation, key)).await;
+        }
+        CommandId::HistoryResume => {
+            return boxed(|| resume(service, caller, invocation, key)).await;
+        }
+        CommandId::Refresh => return boxed(|| refresh(service, caller, invocation, key)).await,
+        CommandId::InternalRehydrate => {
+            return boxed(|| rehydrate(service, caller, invocation, key)).await;
+        }
         CommandId::InternalClear => {
             let unit = unit(service, text(invocation, "unit")).await?;
             if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
                 return Ok((json!({"unit":unit.name,"result":"planned"}), None));
             }
-            refresh_pass(service, &unit).await?;
+            boxed(|| refresh_pass(service, &unit)).await?;
             return Ok((
                 json!({"unit":unit.name,"phase":state(service,&unit.id).await?.refresh.map(|cycle|cycle.phase)}),
                 None,
@@ -60,11 +66,13 @@ pub(in crate::service) async fn dispatch(
         }
         CommandId::Tick => {
             return Ok((
-                health(
-                    service,
-                    flag(invocation, "fast"),
-                    invocation.options.get("dry_run") == Some(&Value::Bool(true)),
-                )
+                boxed(|| {
+                    health(
+                        service,
+                        flag(invocation, "fast"),
+                        invocation.options.get("dry_run") == Some(&Value::Bool(true)),
+                    )
+                })
                 .await?,
                 None,
             ));

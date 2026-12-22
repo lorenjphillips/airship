@@ -18,7 +18,7 @@ pub(in crate::service) async fn dispatch_secret(
     input: Option<&str>,
     secret_input: Option<airship_protocol::ipc::SecretInput>,
 ) -> ReplyResult {
-    let result = dispatch_inner(service, caller, invocation, key, input, secret_input)
+    let result = boxed(|| dispatch_inner(service, caller, invocation, key, input, secret_input))
         .await
         .map_err(|failure| explain(caller, failure));
     let mut reply = DispatchReply::from_result(result)?;

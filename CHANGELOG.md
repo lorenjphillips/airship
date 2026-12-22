@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Approving a setting change no longer reports updated hosts as pending when a later host's push fails to record.
+  Fractional context limits save cleanly: `0.57` is stored as 57%.
+- `airship tick` no longer overflows the service's stack in debug builds.
 - Deliver long messages to idle sessions. Text that scrolls inside the input box is submitted,
   suggested prompts count as an empty box, and nothing is pasted onto leftover text. A queue held
   by text in the box says why, and what to do, in status and the apps.
