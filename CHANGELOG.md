@@ -6,6 +6,9 @@
   you pin a model, and the model list comes from the runtime itself. `airship runtimes update
   [--host all]` updates runtime CLIs that no unit is using and reports old and new versions. `airship doctor --mesh`
   reports each host's runtime versions and warns about hosts that are behind.
+- Name why a gate failed: a timeout, a toolchain older than `rust-toolchain.toml`, or the command
+  itself with its first error line. Gate output keeps stdout and stderr in order, and the limit is
+  now `gate.timeout_minutes` (default 60) instead of a fixed 15 minutes.
 - Rename a thread at any time. `airship title` and the app's Rename no longer fail while a launch
   or turn is in flight: the edit is fenced on the conversation instead of the unit revision, an
   integer `--conversation-revision` is accepted, and Rename stays enabled while the composer or

@@ -32,9 +32,17 @@ impl Fixture {
             tick,
             environment,
         };
-        fixture.spawn(&["service", "run"], Stdio::null())?;
+        let report = fixture.root.join("service.json");
+        let service = fixture.spawn(
+            &["service", "run", "--json"],
+            std::fs::File::create(&report)?.into(),
+        )?;
         let started = Instant::now();
         while fixture.gauges().is_none() {
+            if let Some(status) = fixture.children[service].try_wait()? {
+                let report = std::fs::read_to_string(&report)?;
+                return Err(format!("service exited with {status}: {report}").into());
+            }
             if started.elapsed() > Duration::from_secs(10) {
                 return Err("service did not become ready".into());
             }

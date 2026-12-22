@@ -75,6 +75,11 @@
       "default": 2,
       "description": "Gate after this many hours with merges"
     },
+    "gate.timeout_minutes": {
+      "type": "int",
+      "default": 60,
+      "description": "Stop a gate run after this many minutes"
+    },
     "gate.host_tags": {
       "type": "list",
       "default": [],
