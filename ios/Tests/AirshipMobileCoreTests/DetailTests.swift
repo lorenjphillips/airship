@@ -16,7 +16,7 @@ final class DetailTests {
         try expectEqual(detail.position, .latest)
         try expectNil(detail.lastReply)
         let initial = try require(detail.timeline)
-        let turns = initial.events.map(ChatTurn.init)
+        let turns = initial.events.map { ChatTurn($0) }
         try expectEqual(turns.map(\.heading), ["You", "Thinking", "Edit garden filter · Completed", "Assistant"])
         try expectEqual(turns.filter(\.collapsible).map(\.id), ["thought", "edit"])
         detail.toggle("thought")
@@ -80,6 +80,87 @@ final class DetailTests {
         try expectEqual(other.working, "Working · Checking the search changes")
         try expectEqual(other.timeline?.expanded, [])
         try expectNil(detail.timeline)
+    }
+
+    func testScroll() async throws {
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false)
+        await store.startDemo()
+        defer { store.disconnect() }
+        let detail = SessionDetailState(store: store, target: target)
+        detail.open()
+        try await eventually { !detail.loading }
+        detail.beginScroll()
+        detail.proximity(atBottom: false)
+        detail.visible("edit")
+        let anchor = try require(detail.timeline?.anchor)
+        detail.visible("thought")
+        try expectEqual(detail.timeline?.anchor, anchor)
+        try expectEqual(detail.position, .message("thought"))
+        detail.close()
+        detail.open()
+        try expectEqual(detail.position, .message("thought"))
+        try await eventually { !detail.loading }
+        let other = SessionDetailState(store: store, target: target)
+        detail.beginScroll()
+        detail.visible("edit")
+        other.open()
+        detail.close()
+        try expectEqual(other.position, .message("edit"))
+        try await eventually { !other.loading }
+        other.beginScroll()
+        other.proximity(atBottom: false)
+        await store.setDemoOffline(true)
+        other.visible("reply")
+        other.proximity(atBottom: true)
+        await other.endScroll()
+        other.close()
+        await store.setDemoOffline(false)
+        detail.open()
+        try expectEqual(detail.position, .message("reply"))
+        try await eventually { !detail.loading }
+        var event = TranscriptEvent(id: "reply", kind: "assistant", text: "partial")
+        try expectEqual(detail.turn(for: event), ChatTurn(event))
+        event.text = "partial and more"
+        try expectEqual(detail.turn(for: event).copyText, "partial and more")
+    }
+
+    func testWholeToolText() async throws {
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false)
+        await store.startDemo()
+        defer { store.disconnect() }
+        let detail = SessionDetailState(store: store, target: target)
+        detail.open()
+        try await eventually { !detail.loading }
+        let session = detail.timeline?.session
+        func load(_ events: [TranscriptEvent]) throws {
+            try store.transcripts.timeline.apply(.init(host: "workshop", unit: "planner", session_id: session,
+                                                       events: events, cursor: "2"), for: .after("1"))
+        }
+        func shortened(_ event: TranscriptEvent) throws -> [Bool?] {
+            let whole = try require(detail.timeline).whole.contains(event.id)
+            guard case .tool(let tool) = detail.turn(for: event, whole: whole).kind else { throw CheckFailure("Expected tool") }
+            return [tool.output?.isShortened, tool.diff?.isShortened]
+        }
+        let lines = String(repeating: "🌱 line\n", count: 300)
+        var event = TranscriptEvent(id: "full", kind: "tool", truncated: true, tool: TranscriptTool(result: .init(text: lines)))
+        let samples = [("output", "near\n" + lines + "far", "near"), ("diff", "near", "+near\n" + lines + "+far")].map {
+            TranscriptEvent(id: $0, kind: "tool", text: "note", tool: TranscriptTool(name: "run", result: .init(text: $1, diff: $2)))
+        }
+        try load(samples + [event])
+        for sample in samples {
+            var find = MessageFind()
+            find.update("near", events: [sample], lines: nil)
+            for match in find.matches { detail.revealMatch(match) }
+            try expectTrue(try shortened(sample).contains(true))
+            find.update("far", events: [sample], lines: nil)
+            detail.revealMatch(try require(find.current))
+            try expectEqual(try shortened(sample), [false, false])
+        }
+        try expectEqual(try shortened(event), [true, nil])
+        event.truncated = false
+        try store.transcripts.timeline.apply(.init(host: "workshop", unit: "planner", session_id: session,
+                                                   events: [event]), for: .full("full"))
+        try expectEqual(try shortened(event), [false, nil])
     }
 
     func testFull() async throws {

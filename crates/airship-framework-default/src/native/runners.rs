@@ -473,7 +473,7 @@ impl<H: Host> Runner<'_, H> {
         if branch.is_empty() {
             branch = self.git(&["branch", "--show-current"], true)?;
         }
-        let default = text(&self.spec["repo"], "default_branch", "main").to_owned();
+        let default = self.default_branch()?;
         if branch.is_empty() || branch.strip_prefix("refs/heads/").unwrap_or(&branch) == default {
             return Err("refusing to push the default branch or detached HEAD".into());
         }
@@ -651,11 +651,8 @@ impl<H: Host> Runner<'_, H> {
             }
             Ok(json!({"head":r.git(&["rev-parse","HEAD"],true)?}))
         })?;
-        self.step("deps", |r| {
-            let bin = r.host.airship_bin().display().to_string();
-            let dir = string(&r.spec["cwd"]);
-            Ok(json!({"output":r.execute(&[&bin,"_rehydrate",&dir,"--json"],true)?.stdout}))
-        })?;
+        gate_run::dependencies(self)?;
+        let script_changed = gate_run::script_changed(self)?;
         let command = self.gate_command()?;
         let result = match self.state["steps"].get("run") {
             Some(result) => gate_run::restore(result.clone())?,
@@ -697,6 +694,7 @@ impl<H: Host> Runner<'_, H> {
             &result,
             &bisect,
             &setup["head"],
+            &script_changed,
         ))
     }
 }

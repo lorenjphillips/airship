@@ -366,8 +366,6 @@ impl Host for ProcessHost {
     fn run(&mut self, argv: &[String], cwd: Option<&Path>) -> native::Result<Output> {
         let limit = if argv.first().is_some_and(|program| program == "gh") {
             Duration::from_secs(60)
-        } else if argv.get(1).is_some_and(|command| command == "_rehydrate") {
-            Duration::from_secs(900) + crate::client::RESTART_WAIT
         } else {
             Duration::from_secs(900)
         };
@@ -375,6 +373,14 @@ impl Host for ProcessHost {
     }
     fn turn(&mut self, argv: &[String], cwd: Option<&Path>) -> native::Result<Output> {
         self.command(argv, cwd, None)
+    }
+    fn rehydrate(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+        limit: Duration,
+    ) -> native::Result<Output> {
+        self.command(argv, cwd, Some(limit + crate::client::RESTART_WAIT))
     }
     fn gate(
         &mut self,

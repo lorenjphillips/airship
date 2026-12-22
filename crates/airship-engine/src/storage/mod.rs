@@ -504,6 +504,7 @@ pub struct Writer {
     pending_bytes: Arc<AtomicUsize>,
     completed_revision: Arc<Mutex<Option<u64>>>,
     changes: tokio::sync::watch::Sender<u64>,
+    launches: crate::framework::queue::Queue,
 }
 
 impl Drop for Writer {

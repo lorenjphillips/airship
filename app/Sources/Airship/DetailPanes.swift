@@ -272,8 +272,17 @@ struct HistoryPane: View {
     @Environment(AirshipStore.self) private var store
     @State private var selection: String?
     @State private var collapsed = Set<String>()
+    @State private var requested = Set<String>()
 
     var body: some View {
+        let answering = Set(store.hosts.filter(store.isAnswering))
+        content.task(id: answering) {
+            store.loadHistory(answering.subtracting(requested))
+            requested.formUnion(answering)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         let groups = HistoryGroup.groups(store.hosts.flatMap { host in (store.frames[host]?.history ?? []).map { (host, $0) } }, units: store.units)
             .compactMap { group in group.filtered { store.matchesFilter(any: $0) } }
         if groups.isEmpty {
@@ -285,11 +294,16 @@ struct HistoryPane: View {
             Table(of: HistoryRow.self, selection: $selection) {
                 TableColumn("Name") { r in
                     Label {
-                        Text(r.title).fontWeight(r.isGroup ? .medium : .regular).help(r.entry?.name ?? r.title).lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(r.title).fontWeight(r.isGroup ? .medium : .regular).help(r.entry?.name ?? r.title).lineLimit(1)
+                            ForEach(Array(r.questions.enumerated()), id: \.offset) { _, question in
+                                Text(question).textStyle(.caption).foregroundStyle(P.warnFg).lineLimit(2)
+                            }
+                        }
                     } icon: {
                         Image(systemName: r.symbol).foregroundStyle(r.entry?.failed == true ? P.badFg : P.text2)
                     }
-                    .help(r.entry?.last_line ?? "")
+                    .help(r.detail)
                 }
                 .width(min: 110, ideal: 170)
                 TableColumn("Host") { r in Text(r.host.map(store.label) ?? "").foregroundStyle(P.text2) }

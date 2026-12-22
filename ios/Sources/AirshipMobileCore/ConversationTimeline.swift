@@ -8,12 +8,21 @@ public struct ConversationTimeline: Sendable {
     public private(set) var session: String?
     public private(set) var anchor: String?
     public private(set) var reason: String?
+    public var unavailableText: String? {
+        switch reason {
+        case "runtime_unsupported": "Chat isn’t available for this runtime."
+        case "session_unknown": "This conversation hasn’t been identified yet."
+        case "transcript_missing": "This conversation’s transcript isn’t available yet."
+        case let code: code.map { "Chat unavailable · \($0)" }
+        }
+    }
     public private(set) var needsLatest = false
     public var pendingCount: Int { pending.count }
     public var canLoadEarlier: Bool { earlier != nil }
     public var browsing: Bool { anchor != nil }
     public private(set) var positionRevision = UUID()
     public private(set) var expanded: Set<String> = []
+    public private(set) var whole: Set<String> = []
     public internal(set) var failedFull: Set<String> = []
     private var pending: Set<String> = []
     private var browsingCursor: String?
@@ -22,12 +31,17 @@ public struct ConversationTimeline: Sendable {
     private(set) var eventBytes = 0
     var bytes: Int {
         let metadata = [session, anchor, reason, cursor, browsingCursor].reduce(1024) { $0 + ($1?.utf8.count ?? 0) }
-        return pending.reduce(metadata + eventBytes + (expanded.count + failedFull.count) * 64) { $0 + $1.utf8.count }
+        return pending.reduce(metadata + eventBytes + (expanded.count + whole.count + failedFull.count) * 64) { $0 + $1.utf8.count }
     }
 
     mutating func toggle(_ id: String) {
         guard events.contains(where: { $0.id == id && ($0.kind == "thinking" || $0.kind == "tool") }) else { return }
         if !expanded.insert(id).inserted { expanded.remove(id) }
+    }
+
+    mutating func showAll(_ id: String) {
+        guard events.contains(where: { $0.id == id && $0.kind == "tool" }) else { return }
+        whole.insert(id)
     }
 
     var refresh: TranscriptRead? {
@@ -52,14 +66,13 @@ public struct ConversationTimeline: Sendable {
     }
 
     mutating func recover(from read: TranscriptRead, issue: MobileError) -> TranscriptRead? {
-        if case .around = read {
-            earlier = nil
-            return nil
-        }
         guard issue.kind == .invalidInput || ["invalid_value", "cursor_expired", "resync_required"].contains(issue.code ?? "") else {
             return nil
         }
         switch read {
+        case .around:
+            earlier = nil
+            return nil
         case .before:
             return events.first.map { .around($0.id) }
         case .after where browsing:
@@ -67,7 +80,7 @@ public struct ConversationTimeline: Sendable {
             needsLatest = true
             return nil
         case .after: return .tail
-        case .tail, .around, .full: return nil
+        case .tail, .full: return nil
         }
     }
 
@@ -84,7 +97,7 @@ public struct ConversationTimeline: Sendable {
         guard page.events.allSatisfy({ $0.bytes <= Self.byteLimit }) else {
             throw MobileError(.invalidResponse, "Message exceeds the timeline limit.")
         }
-        let previous = session == page.session_id ? expanded : []
+        let previous: (expanded: Set<String>, whole: Set<String>) = session == page.session_id ? (expanded, whole) : ([], [])
         switch read {
         case .tail:
             replace(page)
@@ -121,9 +134,13 @@ public struct ConversationTimeline: Sendable {
             guard size <= Self.byteLimit else { throw MobileError(.invalidResponse, "Full message exceeds the timeline limit.") }
             events[index] = event
             eventBytes = size
+            showAll(id)
         }
-        if !previous.isEmpty {
-            expanded = previous.intersection(events.lazy.filter { $0.kind == "thinking" || $0.kind == "tool" }.map(\.id))
+        if !previous.expanded.isEmpty {
+            expanded = previous.expanded.intersection(events.lazy.filter { $0.kind == "thinking" || $0.kind == "tool" }.map(\.id))
+        }
+        if !previous.whole.isEmpty {
+            whole = previous.whole.union(whole).intersection(events.lazy.filter { $0.kind == "tool" }.map(\.id))
         }
         if !failedFull.isEmpty {
             failedFull.formIntersection(events.lazy.filter { $0.truncated == true }.map(\.id))

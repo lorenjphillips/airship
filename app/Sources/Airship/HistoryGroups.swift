@@ -15,6 +15,17 @@ struct HistoryRow: Equatable, Identifiable {
         self.id = "group:" + id; self.host = host; self.title = title; isGroup = true
     }
     var closed: Double { entry?.closed ?? 0 }
+    var questions: [String] {
+        (entry?.result?["blocked"]?.array ?? []).prefix(2).compactMap { item in
+            guard let question = item["question"]?.string ?? item.string, !question.isEmpty else { return nil }
+            guard let recommend = item["recommend"]?.string, !recommend.isEmpty else { return question }
+            return question + " — recommend: " + recommend
+        }
+    }
+    var detail: String {
+        let summary = entry?.result?["summary"]?.string ?? ""
+        return ([summary.isEmpty ? entry?.last_line ?? "" : summary] + questions).filter { !$0.isEmpty }.joined(separator: "\n")
+    }
     var symbol: String {
         guard let entry else { return id == HistoryGroup.yours ? "person" : "person.2" }
         return entry.failed ? "xmark.circle" : "checkmark.circle"

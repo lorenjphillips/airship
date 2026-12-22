@@ -33,19 +33,27 @@ if [ "${1:-}" = --digest ]; then
   exit 0
 fi
 
-service_pid() {
-  "$launchctl" print "$service" 2>/dev/null |
-    sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' | sed -n 1p
+observe_job() {
+  job=0
+  "$launchctl" print "$service" >"$stage/job" 2>/dev/null || job=$?
+  current=$(sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' "$stage/job" | sed -n 1p)
+  [ "$job" != 113 ] || replaced=1
+}
+
+boot_out() {
+  if "$launchctl" bootout "$service" 2>"$stage/bootout"; then replaced=1; fi
 }
 
 restart_launchd() {
-  previous=$(service_pid)
+  replaced=
+  observe_job
+  previous=$current
   "$launchctl" enable "$service"
   unloaded=1
-  "$launchctl" bootout "$service" 2>"$stage/bootout" || :
+  boot_out
   until "$launchctl" bootstrap "$domain" "$plist" 2>"$stage/launchctl"; do
-    current=$(service_pid)
-    if [ -n "$current" ] && [ "$current" != "$previous" ]; then
+    observe_job
+    if [ -n "$replaced" ] && [ -n "$current" ] && [ "$current" != "$previous" ]; then
       break
     fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -53,10 +61,26 @@ restart_launchd() {
       [ -z "$current" ] || fail "The previous service (pid $current) is still running after ${timeout}s."
       fail "Service could not be registered again within ${timeout}s."
     fi
-    [ -z "$current" ] || "$launchctl" bootout "$service" 2>"$stage/bootout" || :
+    previous=${current:-$previous}
+    [ "$job" != 0 ] || boot_out
     sleep 1
   done
   unloaded=
+  observe_job
+  while [ -z "$current" ]; do
+    [ "$(date +%s)" -lt "$deadline" ] ||
+      fail "Service was registered but has no running process after ${timeout}s."
+    sleep 1
+    observe_job
+  done
+}
+
+require_service() {
+  case "$system" in
+    Darwin) [ -f "$plist" ] || fail "Service is not registered: $plist is missing; installed binary left in place." ;;
+    Linux) ;;
+    *) fail 'Unsupported service manager; installed binary left in place.' ;;
+  esac
 }
 
 finish_install() {
@@ -81,10 +105,14 @@ if [ "${1:-}" = --install ]; then
   export AIRSHIP_HOME AIRSHIP_TEST_NO_SERVICES
   system=$(uname -s)
   launchctl=/bin/launchctl
+  systemctl=/usr/bin/systemctl
   if [ "$AIRSHIP_TEST_NO_SERVICES" = 1 ]; then
     if [ -n "${DEPLOY_TEST_LAUNCHCTL:-}" ]; then
       launchctl=$DEPLOY_TEST_LAUNCHCTL
       system=Darwin
+    elif [ -n "${DEPLOY_TEST_SYSTEMCTL:-}" ]; then
+      systemctl=$DEPLOY_TEST_SYSTEMCTL
+      system=Linux
     else
       skip_restart=1
     fi
@@ -100,6 +128,8 @@ if [ "${1:-}" = --install ]; then
   trap finish_install EXIT
   trap 'exit 1' HUP INT TERM
   binary=$AIRSHIP_HOME/bin/airship
+  pending=$binary.restart-pending
+  restart=
   result=unchanged
   deadline=$(($(date +%s) + timeout))
   if [ -f "$source" ] && ! cmp -s "$source" "$binary"; then
@@ -111,30 +141,37 @@ if [ "${1:-}" = --install ]; then
         fail 'Staged binary has no valid code signature; installed binary left in place.'
       }
     fi
+    result='installed (restart disabled)'
     if [ "$skip_restart" != 1 ]; then
-      case "$system" in
-        Darwin) [ -f "$plist" ] || fail "Service is not registered: $plist is missing; installed binary left in place." ;;
-        Linux) ;;
-        *) fail 'Unsupported service manager; installed binary left in place.' ;;
-      esac
+      require_service
+      restart=1
+      result=installed
     fi
     if [ -f "$binary" ]; then
       cp -p "$binary" "$stage/airship.prev"
       mv -f "$stage/airship.prev" "$binary.prev"
     fi
+    : >"$pending"
     mv -f "$stage/airship" "$binary"
-    result=installed
-    if [ "$skip_restart" = 1 ]; then
-      result='installed (restart disabled)'
-    elif [ "$system" = Darwin ]; then
+  elif [ "$skip_restart" = 1 ]; then
+    [ ! -f "$pending" ] || result='unchanged (restart still pending)'
+  elif [ -f "$pending" ]; then
+    require_service
+    restart=1
+    result='unchanged (service restarted)'
+  elif [ "$system" = Darwin ] && [ -f "$plist" ] &&
+    ! "$launchctl" print "$service" >/dev/null 2>&1; then
+    : >"$pending"
+    restart=1
+    result='unchanged (service registered again)'
+  fi
+  if [ -n "$restart" ]; then
+    if [ "$system" = Darwin ]; then
       restart_launchd
     else
-      /usr/bin/systemctl --user restart airship.service
+      "$systemctl" --user restart airship.service
     fi
-  elif [ "$skip_restart" != 1 ] && [ "$system" = Darwin ] && [ -f "$plist" ] &&
-    ! "$launchctl" print "$service" >/dev/null 2>&1; then
-    restart_launchd
-    result='unchanged (service registered again)'
+    rm -f "$pending"
   fi
   [ "$(sha256 "$binary")" = "$expected" ] || fail 'Installed SHA256 mismatch.'
   while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -170,7 +207,7 @@ binary=${CARGO_TARGET_DIR:-target}/fast/airship
 if [ "${DEPLOY_DRY_RUN:-0}" = 1 ]; then
   printf '%s build --locked --profile fast -p airship --bin airship\n' "${CARGO:-cargo}"
   for host in local ${DEPLOY_HOSTS:-}; do
-    printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, /usr/bin/codesign --verify --strict the staged copy (macOS arm64), save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): require ~/Library/LaunchAgents/party.airship.service.plist before the mv, then /bin/launchctl enable and /bin/launchctl bootout gui/<uid>/party.airship.service, bootstrap gui/<uid> with that plist, which also starts it (macOS; a job loaded meanwhile with a new pid counts as registered; a fresh registration drops the launch constraint pinned to the previous binary; an exit in between attempts bootstrap once more, and an unchanged binary whose job is not loaded is registered again) or /usr/bin/systemctl --user restart airship.service (Linux); verify SHA256 and service status --json ready within %ss\n' \
+    printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, /usr/bin/codesign --verify --strict the staged copy (macOS arm64), save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): require ~/Library/LaunchAgents/party.airship.service.plist before the mv, then /bin/launchctl enable and /bin/launchctl bootout gui/<uid>/party.airship.service, bootstrap gui/<uid> with that plist, which also starts it (macOS; a job loaded meanwhile with a new pid counts as registered once bootout succeeded or the job was seen absent; a fresh registration drops the launch constraint pinned to the previous binary; an exit in between attempts bootstrap once more, and an unchanged binary whose job is not loaded is registered again) or /usr/bin/systemctl --user restart airship.service (Linux); airship.restart-pending is kept beside the binary from before the mv, also when the restart is disabled, until the new process is registered, and while it exists an unchanged binary is restarted, even if the service was restarted by hand; verify SHA256 and service status --json ready within %ss\n' \
       "$host" "$binary" "${AIRSHIP_HOME:-~/.airship}" "$skip_restart" "$no_services" "$timeout"
   done
   exit 0

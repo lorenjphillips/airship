@@ -567,3 +567,31 @@ fn finished_jobs_are_pruned_so_new_hooks_keep_starting() -> Result<()> {
     assert_eq!(roots.len() as u64, RETAINED_JOBS);
     Ok(())
 }
+
+#[test]
+fn a_running_hook_admits_no_second_run_until_it_completes() -> Result<()> {
+    let mut connection = database()?;
+    let begin = |connection: &mut Connection, id: &str| {
+        apply(connection, Request::Begin(intent(id, "role.resolve")), 1000)
+    };
+    begin(&mut connection, "first")?;
+    assert!(matches!(
+        begin(&mut connection, "second"),
+        Err(Error::StoreBusy)
+    ));
+    apply(
+        &mut connection,
+        Request::Complete {
+            job: "first".into(),
+            response: Some(serde_json::json!({"result":{},"state":{"token":1}})),
+            failure: None,
+            logs: vec![],
+        },
+        1001,
+    )?;
+    let Reply::Cached { state, .. } = begin(&mut connection, "second")? else {
+        return Err(Error::Closed);
+    };
+    assert_eq!(state, serde_json::json!({"token":1}));
+    Ok(())
+}

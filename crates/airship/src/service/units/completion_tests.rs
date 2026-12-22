@@ -79,6 +79,7 @@ impl native::Host for Forge {
         let stdout = match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["git", "rev-parse", ..] => "fixture-head".into(),
             ["git", "rev-list", ..] => "1".into(),
+            ["git", "ls-remote", "--symref", ..] => "ref: refs/heads/main\tHEAD".into(),
             ["git", ..] | ["gh", "label", "create", ..] => String::new(),
             ["/fixture/airship", "exec", ..] => {
                 json!({"ok":true,"data":{"last_message":"SUMMARY: fixture"}}).to_string()
@@ -312,6 +313,64 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
                 tick(&request, fetched - 1)?["result"]["actions"][0]["unit"],
                 "planner"
             );
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn gate_due_keeps_a_renamed_owners_former_label() -> TestResult {
+    use airship_engine::units::session_ops::{self, Action, Mutation};
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        let framework = crate::framework_builtin::loader(&service.home, &json!({}), false)
+            .load("default", &Value::Null)?;
+        launch(&service, "planner", None, 71).await?;
+        let owner = snapshot(&service).await.map_err(failure)?.units[0].clone();
+        let caller = local(service.uid, &service.host, "fixture", "launch")?;
+        let mut spec = owner.spec.clone();
+        spec.launch.unit = "lead".into();
+        let rename = session_ops::Request::Mutate(Box::new(Mutation {
+            authorization: Authorization::for_caller(&caller, false, Some("fixture"))?,
+            generation: service.generation.clone(),
+            key: RequestKey::generate(now())?,
+            command: "rename".into(),
+            payload: json!({}),
+            unit: Some(owner.id.clone()),
+            revision: owner.revision,
+            action: Action::Rename {
+                name: "lead".into(),
+                spec: Box::new(spec),
+            },
+            dry_run: false,
+        }));
+        let session_ops::Reply::Intent(operation) =
+            session_ops::request(&service.writer, rename).await?
+        else {
+            return Err("missing rename intent".into());
+        };
+        let finish = session_ops::Request::Finish {
+            operation,
+            result: json!({}),
+        };
+        session_ops::request(&service.writer, finish).await?;
+        for (reused, expected) in [(false, json!(["planner"])), (true, json!([]))] {
+            if reused {
+                launch(&service, "planner", None, 72).await?;
+            }
+            let saved = snapshot(&service).await.map_err(failure)?;
+            let lead = saved
+                .units
+                .iter()
+                .find(|unit| unit.id == owner.id)
+                .ok_or("missing owner")?;
+            let input =
+                session_cmds::gate_input(&service, &saved.units, &[lead], &framework, &json!({}))
+                    .await
+                    .map_err(failure)?;
+            assert_eq!(input["units"][0]["name"], "lead");
+            assert_eq!(input["units"][0]["former_names"], expected);
         }
         Ok(())
     })
@@ -705,6 +764,72 @@ fn an_interrupted_lane_keeps_its_published_result_and_resumes_only_without_one()
             let completion = completion.map_err(failure)?;
             assert_eq!(completion.is_some(), lane.name == "reported");
         }
+        Ok(())
+    })
+}
+
+#[test]
+fn an_admitted_interrupt_is_refused_after_the_conversation_changes() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        launch(&service, "planner", None, 71).await?;
+        let bind = async |session: &str, evidence| -> TestResult {
+            let saved = snapshot(&service).await.map_err(failure)?;
+            let unit = saved.units.first().ok_or("missing unit")?;
+            let root = saved.launches.first().and_then(|row| row.root.clone());
+            let request = Request::BindSession {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                revision: unit.revision,
+                expected: unit.session_id.clone(),
+                session: session.into(),
+                runtime: unit.spec.runtime.clone(),
+                pane: unit.pane.clone().ok_or("missing pane")?,
+                root: root.ok_or("missing root")?,
+                evidence,
+            };
+            units::request(&service.writer, request).await?;
+            Ok(())
+        };
+        let started = units::SessionEvidence::StartingTranscript {
+            path: "/fixture/first.jsonl".into(),
+            device: 1,
+            inode: 2,
+        };
+        bind("first", started).await?;
+        let saved = snapshot(&service).await.map_err(failure)?;
+        let unit = saved.units.first().ok_or("missing unit")?;
+        let caller = local(service.uid, &service.host, "fixture", "launch")?;
+        let interrupt = outbox::Mutation {
+            authorization: Authorization::for_caller(&caller, false, None)?,
+            generation: service.generation.clone(),
+            key: RequestKey::generate(now())?,
+            action: outbox::Action::Control {
+                unit: unit.id.clone(),
+                conversation_revision: Some(unit.conversation_revision),
+                kind: "interrupt".into(),
+                choice: None,
+                fingerprint: Some("turn".into()),
+                launch: unit.launch_id.clone(),
+                session: unit.session_id.clone(),
+            },
+            dry_run: false,
+            answered_by: None,
+        };
+        let request = outbox::Request::Mutate(Box::new(interrupt));
+        let outbox::Reply::Accepted { operation, .. } =
+            outbox::request(&service.writer, request).await?
+        else {
+            return Err("interrupt was not admitted".into());
+        };
+        bind("second", units::SessionEvidence::ClearingHook).await?;
+        bind("first", units::SessionEvidence::ClearingHook).await?;
+        let refused = super::super::delivery::run_job(&service, &operation)
+            .await
+            .err()
+            .ok_or("stale interrupt ran")?;
+        assert_eq!(refused.message, live_conversation_changed().message);
         Ok(())
     })
 }

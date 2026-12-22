@@ -230,7 +230,8 @@ async fn transcript_relays_service_pages_partial_errors_and_unavailability() -> 
         "box-a",
         error("invalid_value", "stale cursor"),
     );
-    for reply in [page(), partial, invalid] {
+    let unrouted = Envelope::failure("transcript", "controller", error("bad_args", "fixture"));
+    for reply in [page(), partial, invalid, unrouted] {
         assert_eq!(
             respond(&routes, &invocation, reply.clone()).await?,
             (200, reply)
@@ -263,6 +264,9 @@ async fn transcript_withholds_misattributed_or_oversized_replies() -> TestResult
     let invocation = read(&routes, "&session=s-1&full=e%3A1").await?;
     let mut outer = page();
     outer.host = "box-b".into();
+    let foreign = Envelope::failure("transcript", "box-b", error("not_found", "fixture"));
+    let mut claimed = page();
+    claimed.host = "controller".into();
     let mut inner = page();
     inner.data["host"] = json!("box-b");
     let mut session = page();
@@ -280,7 +284,7 @@ async fn transcript_withholds_misattributed_or_oversized_replies() -> TestResult
         200
     );
     oversized.data["events"][0]["text"] = json!("x".repeat(limit + 1));
-    for reply in [outer, inner, session, command, oversized] {
+    for reply in [outer, foreign, claimed, inner, session, command, oversized] {
         assert_eq!(
             respond(&routes, &invocation, reply).await?,
             (

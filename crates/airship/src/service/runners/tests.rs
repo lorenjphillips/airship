@@ -40,6 +40,24 @@ fn dependency_detection_keeps_frozen_precedence_and_workspace_scope()
     result
 }
 #[test]
+fn only_the_builtin_gate_extends_the_dependency_bound() {
+    let limit = |mode: &str, minutes: u64| {
+        dependencies::dependency_limit(Some(&engine_units::Runner {
+            argv: ["airship", "--framework-builtin", mode]
+                .map(String::from)
+                .into(),
+            directory: String::new(),
+            login_shell: None,
+            specification: json!({"settings":{"gate.timeout_minutes":minutes}}),
+            failure: None,
+        }))
+    };
+    let shared = dependencies::dependency_limit(None);
+    assert_eq!(limit("default.gate", 90), Duration::from_secs(5400));
+    assert_eq!(limit("default.gate", 1), shared);
+    assert_eq!(limit("default.build", 90), shared);
+}
+#[test]
 fn shell_arguments_keep_reserved_characters_literal() {
     assert_eq!(shell_quote("plain"), "'plain'");
     assert_eq!(shell_quote("a'$(command)"), "'a'\"'\"'$(command)'");

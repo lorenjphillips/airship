@@ -460,6 +460,25 @@ fn external_intent_fences_unit_and_never_replays_automatically() -> Result<()> {
     assert_eq!(renamed.phase, "live");
     assert_eq!(renamed.name, "renamed");
     assert_eq!(state(&db, &unit.id)?.aliases, vec!["fixture"]);
+    apply(
+        &mut db,
+        Request::RetireAlias {
+            unit: unit.id.clone(),
+            alias: "fixture".into(),
+            launch: unit.launch_id.clone(),
+        },
+        1002,
+    )?;
+    let mut saved = state(&db, &unit.id)?;
+    assert!(saved.aliases.is_empty());
+    let week = 7 * 24 * 60 * 60;
+    let names = |saved: &State, at| saved.former_names(at).map(String::from).collect::<Vec<_>>();
+    assert_eq!(names(&saved, 1001 + week), ["fixture"]);
+    assert!(names(&saved, 1002 + week).is_empty());
+    for (index, name) in ["d", "c", "b", "a"].into_iter().enumerate() {
+        saved.remember_name(name, "renamed", 1002 + index as u64);
+    }
+    assert_eq!(names(&saved, 1005), ["a", "b", "c", "d"]);
     Ok(())
 }
 fn retitle(unit: &Unit, title: Option<&str>, fence: crate::titles::Fence) -> Result<Request> {
