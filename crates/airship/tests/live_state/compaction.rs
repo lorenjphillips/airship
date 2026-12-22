@@ -83,6 +83,12 @@ fn a_restarted_service_delivers_to_a_conversation_already_compacted() -> TestRes
     fixture.children[0].wait()?;
     append(&row, long_turn())?;
     append(&row, compaction())?;
+    let marked = rusqlite::Connection::open(fixture.root.join("home/state/control.sqlite3"))?
+        .execute(
+            "UPDATE runtime_observations SET data=json_set(data,'$.degraded',?1)",
+            ["transcript state bound reached; reconciliation required"],
+        )?;
+    assert_eq!(marked, 1);
     fixture.serve()?;
     delivered_once(&fixture)
 }
