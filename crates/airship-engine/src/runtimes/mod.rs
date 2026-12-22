@@ -9,6 +9,7 @@ pub mod adoption;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub(crate) mod composer;
 mod delivery;
 mod dialog_identity;
 mod images;

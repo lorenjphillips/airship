@@ -341,7 +341,9 @@ that controller remains in the inventory. A configured alias that fails is still
   Recent failures retain their reason and remedy after recovery. A failed move that kept the original source process uses `state:"rolled_back"` for attention even when its authoritative source record is `cancelled`; explicit user cancellation without an error remains `done`.
 
 **blocked** (schema `blocked`): `{kind, text, options[], fingerprint, since, source}`;
-`kind` ∈ `permission question bypass_confirm trust login`; `source` ∈ `hook session screen`.
+`kind` ∈ `permission question bypass_confirm trust login picker input_held`; `source` ∈
+`hook session screen queue`. `input_held` means pending messages wait because the input box holds
+text; `text` gives the cause and the action to take.
 Native sign-in-required and expired-authentication screens use `kind: "login"` with
 `activity: "needs_you"`, even if an input composer remains visible. These use the same blocked
 notifications and sign-in recovery UI as other login blocks; authentication words in ordinary
@@ -858,9 +860,16 @@ or the runtime's completed-user-message event, confirms delivery. Unknown record
 metadata are skipped; known injected instructions and environment context are excluded.
 Receipt reads are bounded and resume from their saved position.
 
-Expiry or an input failure publishes `delivery_unknown`, which never blocks later messages or
-model/effort changes. Airship continues checking for evidence, including after restart and after
-another send, and changes the entry to `delivered` when it arrives. Unknown input is never replayed.
+Expiry or an input failure publishes `delivery_unknown`, which by itself never blocks later
+messages or model/effort changes. Text left in the input box does: nothing is pasted onto it.
+When the box provably holds only one unconfirmed message that was never submitted, Airship presses
+Return once to complete it. The proof needs a readable transcript with no user message since the
+paste, so text left before a conversation's first turn, when there may be no transcript, is held.
+Airship never clears the box, and any other text (a person's draft, a collapsed paste, unaccounted
+hidden rows) stays put. Once the earlier input is no longer `delivering`, the hold reports
+`blocked.kind: "input_held"`; its text does not guess who wrote what is in the box.
+A runtime's suggested prompt counts as empty.
+Airship continues checking for evidence, including after restart and after another send, and changes the entry to `delivered` when it arrives. Unknown input is never replayed.
 The error describes the uncertainty in plain words and retains the underlying reason in details.
 Old parser failures marked closed can recover when their original transcript supplies evidence.
 

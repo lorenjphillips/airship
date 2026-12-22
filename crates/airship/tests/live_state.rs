@@ -2,6 +2,8 @@ mod support;
 
 #[path = "live_state/build_workspace.rs"]
 mod build_workspace;
+#[path = "live_state/composer.rs"]
+mod composer;
 #[path = "live_state/proposals.rs"]
 mod proposals;
 #[path = "live_state/refresh.rs"]

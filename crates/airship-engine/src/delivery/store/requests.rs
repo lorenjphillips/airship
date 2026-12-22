@@ -147,7 +147,7 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             if attempt.input_stage == Some(InputStage::Reserved)
                 || attempt.input_stage == Some(InputStage::NotAttempted)
                 || attempt.submit_intended
-                || attempt.receipt_closed
+                || attempt.receipt_closed && !attempt.pasted_only()
                 || !matches!(attempt.channel.as_str(), "terminal" | "tick")
             {
                 return Ok(Reply::Updated(false));
