@@ -81,7 +81,9 @@ final class ConversationTests {
             try expectFalse(original == current(store))
             try expectFalse(await store.send(to: original, text: "Stale"))
         }
-        for extra in [#","process_kind":"command""#, #","role":"lane""#, #","role":"lane","runtime":"stub""#,
+        for extra in [#","process_kind":"command""#, #","role":"lane""#,
+                      #","role":"lane","runtime":"stub","process_kind":"runner","caps":{"oneshot":true}"#,
+                      #","role":"lane","runtime":"stub","process_kind":"session","activity":"done""#, #","role":"lane","runtime":"stub""#,
                       #","caps":{"oneshot":true}"#, #","activity":"done""#,
                       #","activity":"stopped""#, #","activity":"failed""#,
                       #","result":{"exit_code":0,"summary":{"detail":"Complete"}}"#] {
@@ -127,21 +129,21 @@ final class ConversationTests {
     }
 
     func testManagedSessionsAndRecovery() async throws {
-        let runner = #","process_kind":"runner""#
-        status.set(snapshot(runner))
+        let session = #","process_kind":"session","parent":"other""#
+        status.set(snapshot(session))
         let (store, transport) = await connect()
         let old = try current(store)
         let text = "  Keep e\u{301}  \n"
         store.setDraft(text, for: .send(old))
         try expectTrue(store.canSubmit(old))
         for moving in [#","activity":"moving""#, #","activity":"stopped","move":{"state":"active"}"#] {
-            status.set(snapshot(runner + moving))
+            status.set(snapshot(session + moving))
             await store.refresh()
             guard case .paused = store.composerMode(for: old) else { try fail("Expected a paused composer") }
             try expectFalse(await store.send(to: old, text: text))
             try expectTrue(store.recoverableDrafts.isEmpty)
         }
-        status.set(snapshot(runner, revision: 1))
+        status.set(snapshot(session, revision: 1))
         await store.refresh()
         let revised = try current(store)
         try expectEqual(store.recoverableDrafts, [old])
@@ -151,7 +153,7 @@ final class ConversationTests {
         try expectTrue(store.recover(old, into: revised))
         try expectEqual(Data(store.draft(for: .send(revised)).utf8), Data(text.utf8))
         try expectTrue(store.recoverableDrafts.isEmpty)
-        status.set(snapshot(#","role":"lane","runtime":"stub","caps":{"oneshot":false}"#, id: nextID, launch: nextLaunch, revision: 1))
+        status.set(snapshot(#","role":"lane","runtime":"stub","process_kind":"session","caps":{"oneshot":true}"#, id: nextID, launch: nextLaunch, revision: 1))
         await store.refresh()
         let replacement = try current(store)
         try expectEqual(store.composerMode(for: replacement), .editable)
@@ -160,6 +162,38 @@ final class ConversationTests {
         try expectFalse(await transport.requests.contains { $0.httpMethod == "POST" })
         store.disconnect()
         try expectTrue(store.drafts.isEmpty)
+    }
+
+    func testDraftFollowsMove() async throws {
+        let row = { (host: String, id: String, extra: String, reachable: Bool) in
+            #"{"id":"\#(host)","reachable":\#(reachable),"units":[{"name":"planner","unit_id":"\#(id)","launch_id":"\#(host == "box-a" ? firstLaunch : nextLaunch)","conversation_revision":0,"process_kind":"session"\#(extra)}]}"#
+        }
+        let moving = #","activity":"moving""#
+        for source in [#"{"id":"box-a","reachable":true,"units":[]}"#, row("box-a", firstID, moving, true),
+                       row("box-a", firstID, "", false)] {
+            status.set(snapshot(moving))
+            let (store, transport) = await connect()
+            let old = try current(store)
+            store.setDraft("Keep", for: .send(old))
+            status.set(#"{"hosts":[\#(source),\#(row("box-b", firstID, moving, true))]}"#)
+            await store.refresh()
+            let target = try UnitReference(host: "box-b", unit: "planner", unitID: firstID)
+            try expectFalse(store.canRecover(old, into: require(store.conversation(for: target))))
+            status.set(#"{"hosts":[\#(source),\#(row("box-b", nextID, "", true))]}"#)
+            await store.refresh()
+            let stranger = try UnitReference(host: "box-b", unit: "planner", unitID: nextID)
+            try expectFalse(store.canRecover(old, into: require(store.conversation(for: stranger))))
+            status.set(#"{"hosts":[\#(source),\#(row("box-b", firstID, "", true))]}"#)
+            await store.refresh()
+            let arrived = try require(store.conversation(for: target))
+            try expectEqual(store.recoverableDrafts, [old])
+            try expectEqual(store.draft(for: .send(arrived)), "")
+            try expectTrue(store.recover(old, into: arrived))
+            try expectEqual(store.draft(for: .send(arrived)), "Keep")
+            try expectTrue(store.recoverableDrafts.isEmpty)
+            try expectTrue(store.canSubmit(arrived))
+            try expectFalse(await transport.requests.contains { $0.httpMethod == "POST" })
+        }
     }
 
     func testLockedLaneOpensOrchestrator() async throws {

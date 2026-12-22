@@ -198,13 +198,16 @@ the last status read and delivery. Older snapshots lacking a launch or revision 
 available start and session metadata to distinguish conversations locally.
 
 Sessions that accept messages open ready to type, including children of another
-session. Only lanes, commands and finished sessions are locked, the same rule the
-Mac app uses. A lane that reports `caps.oneshot: false` is interactive and stays
-open. A locked lane or command offers **Open orchestrator** when its owner chain
+session. Runner lanes, commands and finished sessions are locked. A lane whose
+`process_kind` is `session` reads its queue and stays open until it finishes.
+`caps.oneshot` is true for every lane, so it only decides when a controller omits
+`process_kind`. A locked lane or command offers **Open orchestrator** when its owner chain
 reaches one, on any host. A stopped session offers **Restart** when the controller
-allows it. **Inspect session** is always available. If conversation details are
-missing, the action is **Refresh**. During a move you can keep typing, and sending
-resumes when the move finishes.
+allows it. Otherwise the message says it cannot be restarted from the phone right
+now. **Inspect session** is always available. If conversation details are
+missing, the action is **Refresh**. During a move you can keep typing while sending
+waits. If the session arrives on another host, open it there and use **Recover
+drafts** to restore the text. If the move rolls back, the draft is still in place.
 
 ### Host, session and lane inspection
 
@@ -523,7 +526,8 @@ host and conversation or decision, across selection changes and foreground trans
 A rename preserves the draft. A replacement, relaunch or new revision starts with
 a separate composer and receipt. **Recover drafts** lists displaced drafts in Sessions
 and session detail. Review uncertain delivery first, then discard the draft or restore
-it into an empty composer on the same host. Recovery never sends a message. A confirmed
+it into an empty composer on the same host, or into the same unit ID on the host it
+moved to. Recovery never sends a message. A confirmed
 write clears a draft only if its UTF-8 bytes still match the submitted text. Failures and
 unconfirmed writes preserve it. Disconnect or connection replacement discards drafts and
 feedback. Drafts are never saved to disk.
@@ -672,7 +676,7 @@ and the feature sections above for current behavior.
 | Chat-first sessions, remembered Terminal toggle, transcript follow, pagination, recovery, working state, scroll position, jump to latest (`ChatSession`, `ChatTimeline`, `ChatPaging`, `Transcript`) | Structured chat, earlier pages, follow and pending counts | Use Recent output for unsupported controllers and recovery. |
 | Selectable turns, Markdown, tables, lists, quotes, links, fenced code, copy, diffs, tools, thinking, notices and truncated messages (`Markdown`, `MessageText`, `ChatView`) | Selectable chat blocks, copy and expandable details | Prepare blocks in Core and render visible turns on demand. Never infer turns from a terminal capture. |
 | Find, history search, context around a hit, retained sessions and return to live (`ConversationSearch`, `ChatHistory`) | Local find and bounded history search with read-only context | Verify focus, stepping and return to latest in Xcode. |
-| Multiline drafts, saved drafts, send sheet, send or queue, delivery inspection, slash commands, skills, interrupt and locked states (`ChatView`, `ConversationDrafts`, `UnitMessageDraft`, `ComposerCommands`) | In-memory drafts, queued text, single submission, uncertain feedback. No revision guard. | Bind to conversation and preserve unsent work in 04. Lock only lanes, commands and finished sessions. Add scoped commands and interrupt in 14. Keep sensitive drafts off disk. |
+| Multiline drafts, saved drafts, send sheet, send or queue, delivery inspection, slash commands, skills, interrupt and locked states (`ChatView`, `ConversationDrafts`, `UnitMessageDraft`, `ComposerCommands`) | In-memory drafts, queued text, single submission, uncertain feedback. No revision guard. | Bind to conversation and preserve unsent work in 04. Lock only runner lanes, commands and finished sessions. Add scoped commands and interrupt in 14. Keep sensitive drafts off disk. |
 | Queue progress, kept messages, edit, cancel, reorder and dismiss (`ChatQueue`, `QueueChange`) | Receipt only. The status snapshot carries queue data. | Show server state and use revision-checked actions in 13. Never use a client retry queue. |
 | File drops, staged attachments, ranges, chips and draft ownership (`FileDrops`, `ChatAttachments`) | Text only | Accept pasted text and explicit path insertion in 14. Defer binary transfer until a scoped upload, retention and revocation contract exists. A phone URL cannot name a controller file. |
 | New thread, recent sessions and folders, host search, project index, directory browsing, inherited defaults, worktree, idle or first prompt (`NewThreadPane`, `NewThreadSuggestions`, `LaunchTarget`, `ProjectFinder`, `SessionLaunch`) | Reviewed idle or prompted start, host and folder picker, runtime options, live thread links and in-memory drafts | Keep execution and shared-worktree overrides on Mac. |

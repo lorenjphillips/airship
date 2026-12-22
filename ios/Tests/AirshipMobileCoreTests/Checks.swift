@@ -66,6 +66,7 @@ struct MobileChecks {
         await run("stale launch, revision and read-only sessions", ConversationTests().testStaleAndReadOnly)
         await run("legacy session replacement", ConversationTests().testLegacyReplacement)
         await run("managed sessions, moves and explicit recovery", ConversationTests().testManagedSessionsAndRecovery)
+        await run("drafts follow a moved session", ConversationTests().testDraftFollowsMove)
         await run("locked lane opens its orchestrator", ConversationTests().testLockedLaneOpensOrchestrator)
         await run("selection and revision switch during send", ConversationTests().testSlowSend)
         await run("bound send limits and background uncertainty", ConversationTests().testBackgroundAndLimits)

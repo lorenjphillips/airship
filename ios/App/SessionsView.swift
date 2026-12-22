@@ -380,7 +380,7 @@ struct DraftRecovery: View {
                 .sheet(isPresented: $showing) {
                     NavigationStack {
                         List {
-                            Text("Drafts stay in memory until you disconnect. Open an empty composer on the same host to restore one. Review it before sending.")
+                            Text("Drafts stay in memory until you disconnect. Open an empty composer on the same host, or the same session on its new host, to restore one. Review it before sending.")
                             ForEach(drafts, id: \.self) { source in
                                 Section(source.label) {
                                     Text(store.draft(for: .send(source))).textSelection(.enabled)

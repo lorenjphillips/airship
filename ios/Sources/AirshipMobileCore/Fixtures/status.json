@@ -48,7 +48,7 @@
             "process_kind" : "session",
             "dir" : "/demo/Garden",
             "interrupt_supported" : true,
-            "caps" : {"oneshot":false},
+            "caps" : {"oneshot":true},
             "launch_id" : "0123456789abcdef0123456789abcdef",
             "conversation_revision" : 2,
             "queue" : {
