@@ -233,12 +233,12 @@ pub(super) fn append_report(
 ) -> Result<Vec<Check>, ErrorRecord> {
     let report: Report = serde_json::from_value(report)
         .map_err(|_| error("delegation_invalid", "invalid peer health report"))?;
-    for mut check in report
+    for check in report
         .checks
         .iter()
-        .cloned()
         .filter(|check| matches!(check.level, Level::Warn | Level::Wait | Level::Fail))
     {
+        let mut check = check.clone();
         check.id = format!("{route}.{}", check.id);
         check.title = format!("{route}: {}", check.title);
         check.area = "mesh".into();
