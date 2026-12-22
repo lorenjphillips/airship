@@ -251,7 +251,8 @@ pub fn placeholder(name: &str) -> bool {
     name.rsplit_once('-').is_some_and(|(stem, tag)| {
         !stem.is_empty()
             && !name.contains(char::is_whitespace)
-            && matches!(tag.len(), 6 | 8)
+            && matches!(tag.len(), 6 | 8 | 12 | 32)
+            && tag.contains(|digit: char| digit.is_ascii_digit())
             && tag
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))

@@ -1031,8 +1031,10 @@ one. Other runtimes support local names from the launch prompt or observed input
 or absent native metadata leaves
 the last known title in place; explicit native clears restore the next candidate.
 
-A unit name ending in `-` and six or eight lowercase hex digits is a generated identifier, never
-a title. Claude launches with its unit name only when that name was chosen, because a named
+A unit name ending in `-` and 6, 8, 12 or 32 lowercase hex digits, at least one of them numeric,
+is treated as a generated identifier, never an automatic title. A chosen name of that shape, such
+as one ending in a date, is treated the same way; set a manual title to show it.
+Claude launches with its unit name only when that name was chosen, because a named
 session stops generating its own title; a generated name reported as a title is ignored.
 
 Historical backfill uses an indexed, durable progress queue with bounded reads, five-second

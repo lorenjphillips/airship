@@ -55,7 +55,11 @@ fn stored_generated_names_fall_back_while_chosen_names_stay() -> Result<()> {
     assert_eq!(current(&db)?["title"], "release-lead");
     manual(&db, "unit", Some("sample-1a2b3c".into()))?;
     assert_eq!(current(&db)?["title_source"], "manual");
-    for name in ["thread-0f9c30", "lane-02218771"] {
+    for name in [
+        "thread-0f9c30",
+        "lane-02218771",
+        "thread-0123456789abcdef0123456789abcdef",
+    ] {
         assert!(placeholder(name), "{name}");
     }
     for name in [
@@ -64,6 +68,7 @@ fn stored_generated_names_fall_back_while_chosen_names_stay() -> Result<()> {
         "Fix issue-123456",
         "-1a2b3c",
         "facade",
+        "fix-facade",
     ] {
         assert!(!placeholder(name), "{name}");
     }
