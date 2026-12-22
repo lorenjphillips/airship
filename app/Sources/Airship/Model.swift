@@ -280,7 +280,7 @@ struct Blocked: Codable, Equatable {
         case "login": return "Login"
         case "bypass_confirm": return "Bypass confirmation"
         case "picker": return "Choose conversation"
-        default: return "Dialog"
+        default: return kind == "input_held" ? "Queue held" : "Dialog"
         }
     }
     func recoveryTitle(runtime: String, host: String) -> String {
@@ -290,7 +290,7 @@ struct Blocked: Codable, Equatable {
         case "bypass_confirm": return "\(runtime) needs permission confirmation"
         case "picker": return "Choose a conversation in \(runtime)"
         case "permission", "question": return text ?? "Choose an option to continue"
-        default: return "\(runtime) needs attention on \(host)"
+        default: return kind == "input_held" ? "Queued messages are held" : "\(runtime) needs attention on \(host)"
         }
     }
     var recoveryHint: String? {
@@ -300,10 +300,10 @@ struct Blocked: Codable, Equatable {
         case "bypass_confirm": return "Review the permission choices below, or continue in Terminal."
         case "picker": return "Open Terminal to select the conversation to resume."
         case "permission", "question": return nil
-        default: return "Open Terminal to review the problem and continue."
+        default: return kind == "input_held" ? text : "Open Terminal to review the problem and continue."
         }
     }
-    var terminalOnly: Bool { kind == "login" || kind == "picker" }
+    var terminalOnly: Bool { kind == "login" || kind == "picker" || kind == "input_held" }
 }
 
 struct MoveInfo: Codable, Equatable {

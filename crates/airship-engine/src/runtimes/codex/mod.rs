@@ -13,6 +13,7 @@ pub(crate) const ENDPOINT: super::providers::EndpointSpec = super::providers::En
     models_path: "/models",
 };
 
+pub(crate) mod composer;
 pub mod launch;
 pub mod screen;
 pub mod session;

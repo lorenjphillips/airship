@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Deliver long messages to idle sessions. Text that scrolls inside the input box is submitted,
+  suggested prompts count as an empty box, and nothing is pasted onto leftover text. A queue held
+  by text in the box says why, and what to do, in status and the apps.
 - Read a transcript while its runtime is still writing. `airship transcript` and chat no longer fail with
   "This changed before the update applied" when a record lands during the read.
 - Tie lanes to the orchestrator that launched them. `stop` and `close` need `--with-lanes` when lanes are

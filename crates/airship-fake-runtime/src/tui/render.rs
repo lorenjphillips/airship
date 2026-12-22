@@ -27,6 +27,21 @@ fn composer_rows(text: &str, columns: usize) -> Vec<String> {
     rows
 }
 
+fn word_rows(text: &str, columns: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let mut row = String::new();
+        for word in line.split_inclusive(' ') {
+            if !row.is_empty() && row.len() + word.trim_end().len() > columns - 3 {
+                rows.push(std::mem::take(&mut row));
+            }
+            row.push_str(word);
+        }
+        rows.push(row);
+    }
+    rows
+}
+
 pub(crate) fn folder_trust_frame(path: &str, selected: usize) -> String {
     let mut frame = "\x1b[1m  Folder access\x1b[0m\n".to_owned();
     for row in composer_rows(path, 78) {
@@ -195,14 +210,28 @@ impl Tui {
                     _ if self.emulation == Emulation::Codex => "Ask Codex to do anything",
                     _ => "Try a synthetic prompt",
                 };
+                let (cursor, rest) = placeholder.split_at(1);
+                let style = ["2m", "7m"][usize::from(self.emulation == Emulation::Claude)];
                 write!(
                     output,
-                    "{marker}{separator}\x1b[2;38;5;244m{placeholder}\x1b[0m\r\n"
+                    "{marker}{separator}\x1b[{style}{cursor}\x1b[0;2m{rest}\x1b[0m\r\n"
                 )?;
             } else {
-                for (index, row) in composer_rows(&draft, self.columns).iter().enumerate() {
-                    if index == 0 {
-                        write!(output, "{marker}{separator}{row}\r\n")?;
+                let rows = if self.composer_rows == usize::MAX {
+                    composer_rows(&draft, self.columns)
+                } else {
+                    word_rows(&draft, self.columns)
+                };
+                let hidden = rows.len().saturating_sub(self.composer_rows);
+                let marked = hidden == 0 || self.emulation == Emulation::Codex;
+                let arrow = if hidden > 0 { "\x1b[2m↑\x1b[0m" } else { "" };
+                if !marked {
+                    let label = format!("─── ↑ {hidden} more ");
+                    write!(output, "{label:─<width$}\r\n", width = self.columns)?;
+                }
+                for (index, row) in rows[hidden..].iter().enumerate() {
+                    if index == 0 && marked {
+                        write!(output, "{marker}{separator}{row}{arrow}\r\n")?;
                     } else {
                         write!(output, "  {row}\r\n")?;
                     }

@@ -36,6 +36,8 @@
       }
     },
     "blocked": {
+      "/$defs/blocked/properties/kind/enum": ["input_held"],
+      "/$defs/blocked/properties/source/enum": ["queue"],
       "/$defs/data_dialog/properties/unit_id": {"type":"string"},
       "/$defs/data_dialog/properties/fingerprint": {"type":"string"},
       "/$defs/data_dialog/properties/choices": {"type":"array","uniqueItems":true,"items":{"type":"integer","minimum":1,"maximum":32},"description":"One-based option indices available for a reviewed reply."}
@@ -486,6 +488,8 @@
       }
     },
     "status": {
+      "/$defs/blocked/properties/kind/enum": ["input_held"],
+      "/$defs/blocked/properties/source/enum": ["queue"],
       "/$defs/unit/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
       "/$defs/status_host/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
       "/$defs/unit/properties/queue_revision": {
@@ -615,6 +619,8 @@
       }
     },
     "unit": {
+      "/$defs/blocked/properties/kind/enum": ["input_held"],
+      "/$defs/blocked/properties/source/enum": ["queue"],
       "/$defs/unit/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
       "/$defs/data_ls/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
       "/$defs/data_lane_ls/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
