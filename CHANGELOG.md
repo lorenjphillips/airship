@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show friendly names for new Claude threads again. A generated unit name such as
+  `project-1a2b3c` is no longer passed to Claude as the session name, so Claude titles the thread
+  itself, and existing threads fall back to their first message. Names you choose still show.
 - Keep up with new models and runtime releases. Default tiers use Claude's moving aliases unless
   you pin a model, and the model list comes from the runtime itself. `airship runtimes update
   [--host all]` updates runtime CLIs that no unit is using and reports old and new versions.

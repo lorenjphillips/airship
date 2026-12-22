@@ -247,6 +247,17 @@ fn bounded(text: &str) -> String {
     output
 }
 
+pub fn placeholder(name: &str) -> bool {
+    name.rsplit_once('-').is_some_and(|(stem, tag)| {
+        !stem.is_empty()
+            && !name.contains(char::is_whitespace)
+            && matches!(tag.len(), 6 | 8)
+            && tag
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 pub fn candidate(text: &str) -> Option<String> {
     let clean = text
         .trim()
