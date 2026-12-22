@@ -59,17 +59,6 @@ enum HostReport: Equatable {
     }
 }
 
-struct OmittedThreads: Equatable {
-    let text: String
-    let command: String
-
-    static func of(_ host: String, _ status: HostStatus?) -> OmittedThreads? {
-        guard let count = status?.stopped_omitted, count > 0 else { return nil }
-        return OmittedThreads(text: "\(count) older stopped \(count == 1 ? "thread" : "threads") hidden",
-                              command: "airship " + Shell.join(["lane", "reap", "--host", host]))
-    }
-}
-
 struct HostTroubleButton: View {
     @Environment(AirshipStore.self) private var store
     let host: String
