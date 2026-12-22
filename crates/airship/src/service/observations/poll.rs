@@ -161,6 +161,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     }
     previous["started"] = json!(unit.started);
     previous["session_id"] = json!(unit.session_id);
+    let submitted = delivery::last_submitted(service, &unit).await?;
     let position = reader.read_position();
     let fault_home = service.home.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<_, ErrorRecord> {
@@ -550,13 +551,15 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             return Err(failure);
         }
     };
-    let (settling, terminal_checked) = {
+    let (settling, echoed, terminal_checked) = {
         let terminal = context
             .observers
             .terminal
             .lock()
             .map_err(|_| error("internal", "terminal evidence unavailable"))?;
-        let settling = terminal.screens.get(&unit.launch_id).is_some_and(|screen| {
+        let screen = terminal.screens.get(&unit.launch_id);
+        let echoed = submitted.as_ref().zip(screen);
+        let settling = screen.is_some_and(|screen| {
             screen
                 .pane
                 .activity_at
@@ -564,6 +567,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         });
         (
             settling,
+            echoed.is_some_and(|(message, screen)| adapter.echoes(&screen.frame, message)),
             terminal
                 .panes
                 .as_ref()
@@ -688,6 +692,13 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     }
     let observation = serde_json::to_value(&turn.observation)
         .map_err(|_| error("internal", "observation serialization failed"))?;
+    let echoed = echoed && turn.observation.turn_active != Some(true);
+    airship_engine::delivery::record_screen(
+        &mut projection.data,
+        submitted.as_ref(),
+        echoed,
+        now(),
+    );
     projection.data["pane_activity_at"] = json!(activity_at);
     projection.data["observation"] = observation;
     projection.data["complete"] = json!(turn.complete);

@@ -130,6 +130,20 @@ fn input_gate(
     }
 }
 
+const SUBMITTED_ECHO: u64 = 10;
+
+pub fn screen_follows(data: &Value, submitted: Option<&Message>) -> bool {
+    submitted.is_none_or(|message| data["screen_after"] == message.id)
+}
+
+pub fn record_screen(data: &mut Value, submitted: Option<&Message>, echoed: bool, now: u64) {
+    let Some(message) = submitted else { return };
+    let submitted_at = message.delivered_at.unwrap_or_default();
+    if !echoed || now >= submitted_at.saturating_add(SUBMITTED_ECHO) {
+        data["screen_after"] = json!(message.id);
+    }
+}
+
 pub fn mark_held(value: &mut Value, projection: &crate::observations::Projection) {
     let draft = projection.data["observation"]["draft"].as_str();
     let rows = value["queue"]["messages"].as_array();
@@ -141,6 +155,11 @@ pub fn mark_held(value: &mut Value, projection: &crate::observations::Projection
         return;
     };
     if draft.is_none_or(|draft| draft.trim().is_empty()) || !ready {
+        return;
+    }
+    let queue = serde_json::from_value::<Queue>(value["queue"].clone()).ok();
+    let submitted = queue.as_ref().and_then(Queue::last_submitted);
+    if !screen_follows(&projection.data, submitted) {
         return;
     }
     let text = json!(
@@ -185,6 +204,13 @@ pub struct Queue {
     pub messages: Vec<Message>,
 }
 impl Queue {
+    pub fn last_submitted(&self) -> Option<&Message> {
+        self.messages
+            .iter()
+            .filter(|message| message.status == "delivered" && !message.draft)
+            .max_by_key(|message| message.delivered_at)
+    }
+
     pub fn next_message(&self, revision: u64) -> Option<&Message> {
         self.messages.iter().find(|message| {
             matches!(message.status.as_str(), "pending" | "delivering")
@@ -588,3 +614,6 @@ pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply
         _ => Err(Error::InvalidRequest("delivery reply")),
     }
 }
+
+#[cfg(test)]
+mod held_tests;

@@ -79,14 +79,38 @@ fn startup_hook_cannot_publish_idle_before_complete_native_observation() {
 #[test]
 fn startup_hook_preserves_verified_first_input_without_inventing_transcript() {
     let mut data = json!({"state":"idle","complete":false,"reconciliation":true,"first_input_ready":true,"transcript":"/fixture/expected.jsonl","observation":{"activity":"idle","reason":"Ready for first message","session_id":"fixture","transcript":null,"turn_active":false,"blocked":null,"draft":"","last_message":""}});
-    assert_eq!(hook_observation(&data, "fixture", 1), data["observation"]);
+    assert_eq!(
+        hook_observation("SessionStart", &data, "fixture", 1),
+        data["observation"]
+    );
     data["first_input_ready"] = json!(false);
-    assert_eq!(hook_observation(&data, "fixture", 1)["activity"], "unknown");
+    assert_eq!(
+        hook_observation("SessionStart", &data, "fixture", 1)["activity"],
+        "unknown"
+    );
     data["first_input_ready"] = json!(true);
     for state in ["working", "waiting", "ended"] {
         data["state"] = json!(state);
-        assert_ne!(hook_observation(&data, "fixture", 1)["activity"], "idle");
+        assert_ne!(
+            hook_observation("SessionStart", &data, "fixture", 1)["activity"],
+            "idle"
+        );
     }
+}
+
+#[test]
+fn hook_keeps_the_last_read_draft_until_a_prompt_is_submitted() {
+    let mut data = json!({"state":"idle","complete":true,
+        "observation":{"activity":"idle","session_id":"fixture","draft":"typed by a person"}});
+    for event in ["Notification", "Stop", "StopFailure", "PreCompact"] {
+        let observed = hook_observation(event, &data, "fixture", 1);
+        assert_eq!(observed["draft"], "typed by a person", "{event}");
+    }
+    data["state"] = json!("working");
+    let submitted = hook_observation("UserPromptSubmit", &data, "fixture", 1);
+    assert_eq!(submitted["draft"], "");
+    data["observation"] = Value::Null;
+    assert_eq!(hook_observation("Stop", &data, "fixture", 1)["draft"], "");
 }
 
 #[test]

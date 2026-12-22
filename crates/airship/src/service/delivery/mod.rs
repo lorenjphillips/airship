@@ -253,6 +253,12 @@ async fn queue(service: &Service, unit: &str) -> Result<delivery::Queue, ErrorRe
         _ => Err(error("internal", "queue reply")),
     }
 }
+pub(super) async fn last_submitted(
+    service: &Service,
+    unit: &Unit,
+) -> Result<Option<delivery::Message>, ErrorRecord> {
+    Ok(queue(service, &unit.id).await?.last_submitted().cloned())
+}
 pub(super) async fn public_queue(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
     let mut value = serde_json::to_value(queue(service, &unit.id).await?)
         .map_err(|failure| error("internal", failure.to_string()))?;

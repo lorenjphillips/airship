@@ -279,7 +279,10 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
     if reason == "draft_in_input" {
         drop(_guard);
         let published = projection.data["observation"]["draft"].as_str();
-        if published.is_none_or(str::is_empty) {
+        let submitted = last_submitted(service, &unit).await?;
+        if published.is_none_or(str::is_empty)
+            || !delivery::screen_follows(&projection.data, submitted.as_ref())
+        {
             observations::request_input_observation(service, &unit)?;
         }
         return submit_leftover(service, &unit, &projection).await;

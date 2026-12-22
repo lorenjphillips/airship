@@ -15,7 +15,7 @@ pub(super) fn hook_activity(data: &Value) -> &'static str {
     }
 }
 
-pub(super) fn hook_observation(data: &Value, session: &str, at: u64) -> Value {
+pub(super) fn hook_observation(event: &str, data: &Value, session: &str, at: u64) -> Value {
     let activity = hook_activity(data);
     if activity == "unknown"
         && data["state"] == "idle"
@@ -28,7 +28,11 @@ pub(super) fn hook_observation(data: &Value, session: &str, at: u64) -> Value {
     {
         return data["observation"].clone();
     }
-    json!({"activity":activity,"reason":"","session_id":session,"since":at,"turn_active":activity=="working","transcript":data["transcript"],"ctx_tokens":data["ctx_tokens"],"last_message":data["last_message"].as_str().unwrap_or_default(),"blocked":null,"draft":""})
+    let draft = data["observation"]["draft"]
+        .as_str()
+        .filter(|_| event != "UserPromptSubmit")
+        .unwrap_or_default();
+    json!({"activity":activity,"reason":"","session_id":session,"since":at,"turn_active":activity=="working","transcript":data["transcript"],"ctx_tokens":data["ctx_tokens"],"last_message":data["last_message"].as_str().unwrap_or_default(),"blocked":null,"draft":draft})
 }
 
 pub async fn hook(
@@ -190,7 +194,7 @@ pub async fn hook(
         {
             projection.data["first_input_ready"] = json!(false);
         }
-        projection.data["observation"] = hook_observation(&projection.data, session, now());
+        projection.data["observation"] = hook_observation(event, &projection.data, session, now());
     }
     if event != "StatusLine" && projection.data["state"] != "ended" {
         let server = super::super::session_cmds::server(service, &unit).await?;
