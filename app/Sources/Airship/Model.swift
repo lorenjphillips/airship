@@ -510,7 +510,7 @@ struct HostEvent: Codable, Equatable {
     var seq: Int?
     var ts: Double?
     var host: String?
-    var type: String?
+    var type: String?; var attention: String?
     var level: String?
     var unit: String?
     var title: String?

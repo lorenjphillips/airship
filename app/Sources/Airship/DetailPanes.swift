@@ -291,6 +291,9 @@ struct HistoryPane: View {
             }
         } else {
             let entries = Dictionary(groups.flatMap { [$0.row] + $0.rows }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let focused = ShellState.shared.historyFocus.flatMap { focus in
+                entries.values.filter { $0.host == focus.host && [$0.entry?.name, $0.entry?.unit_id].contains(focus.unit) }.max { $0.closed < $1.closed }?.id
+            }
             Table(of: HistoryRow.self, selection: $selection) {
                 TableColumn("Name") { r in
                     Label {
@@ -342,6 +345,10 @@ struct HistoryPane: View {
                 if let id = ids.first, let r = entries[id] { resume(r) }
             }
             .modifier(ATableFinish())
+            .onChange(of: focused, initial: true) { _, id in
+                guard let id else { return }
+                selection = id; ShellState.shared.historyFocus = nil
+            }
         }
     }
 

@@ -179,7 +179,7 @@ enum ConnectionPhase: String {
     var paletteIndex = 0
     var toast: Toast?
     var movesEnabled: Bool
-    var evacuateOffer: String?
+    var evacuateOffer: String? { didSet { if evacuateOffer == nil { notifier.withdraw("evacuate") } } }
     var showNumbers = false
     var fileTransfers: [String: FileTransfer] = [:]
     @ObservationIgnored var fileUploads: [String: Int] = [:]
@@ -222,11 +222,11 @@ enum ConnectionPhase: String {
         cli = runner ?? (mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey))))
         answers = AnswerQueue(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("queued-answers.json"))
         launchCatalog = LaunchCatalog(cache: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("launch-options.json"))
-        notifier = Notifier(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("notified.json"), enabled: !mock && runner == nil)
+        notifier = Notifier(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("notified.json"), enabled: !mock && runner == nil, preferences: mock || runner != nil ? nil : preferences)
         snapshots = SnapshotCache(directory: mock ? nil : snapshotDirectory ?? (runner != nil ? nil : AirshipPaths.support.appendingPathComponent("Snapshots", isDirectory: true)))
         reconnects.reconnect = { [weak self] host in if let self, self.isAnswering(host) { self.reloadHistory(host) } }
         frameTable.onChange = { [weak self] _ in self?.refreshStale(); self?.rebuildRows() }
-        restoreSnapshot()
+        restoreSnapshot(); connectNotifications()
     }
 
     private func restoreSnapshot() {
@@ -543,7 +543,7 @@ enum ConnectionPhase: String {
                 chat.clearDialog()
             }
             if inventoryLive, !mock, inventoryWatch.stale(id, frame: status, inventory: inventory.first(where: { $0.id == id })) || inventoryWatch.due() { Task { await reloadInventory(report: false) } }
-            notifier.consume(host: id, label: label(id), frame: status, focus: { [weak self] unit in self?.focus(host: id, unit: unit) }, decisionFocus: { [weak self] in self?.revealDecision($0) })
+            notifier.consume(host: id, label: label(id), frame: visible)
             if let identity = status.framework?.identity, identity != frameworkIdentity[id] {
                 frameworkIdentity[id] = identity
                 Task { await reloadFramework() }
@@ -584,8 +584,7 @@ enum ConnectionPhase: String {
 
     func updateHealth(now: Date = Date()) {
         healthTime = now
-        let blockedOthers = hosts.reduce(0) { $0 + (frames[$1]?.other ?? []).filter { $0.runtime != nil && $0.blocked != nil }.count }
-        let n = decisions.filter { $0.1.status == "open" || $0.1.isDeliveryUnknown }.count + units.filter { $0.1.blocked != nil }.count + blockedOthers
+        let n = needsYouCount
         if !mock { let badge = n > 0 ? String(n) : hosts.contains(where: { isStale($0) }) ? "!" : nil; if NSApp.dockTile.badgeLabel != badge { NSApp.dockTile.badgeLabel = badge } }
         for host in hosts { notifier.unreachable(host, label: label(host), stale: isStale(host), seen: lastSeen[host], now: now) }
         announceFinishedOrchestrators(now: now)

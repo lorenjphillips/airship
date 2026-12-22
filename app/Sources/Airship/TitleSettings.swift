@@ -9,7 +9,7 @@ struct TitleSettings: View {
     private let choices = [("off", "Off"), ("local", "Local only")]
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x8) {
-            ASettingsRow("Conversation titles · " + store.label(store.localConnectionHost), info: "Local titles use conversation text on this host. They can contain private content. Notifications use identifiers. Generated requests are unavailable: no excerpts are sent to a model or provider. A saved Generated setting behaves as Local only.", alignment: .center) {
+            ASettingsRow("Conversation titles · " + store.label(store.localConnectionHost), info: "Local titles use conversation text on this host. They can contain private content. Notifications never include them. Generated requests are unavailable: no excerpts are sent to a model or provider. A saved Generated setting behaves as Local only.", alignment: .center) {
                 APopup(value: choices.first(where: { $0.0 == mode })?.1 ?? "Local only", items: choices.map { value, label in
                     AMenuItem(label, id: value) { Task { await set(value) } }
                 }, selected: mode, size: .sm).disabled(busy || !supported)

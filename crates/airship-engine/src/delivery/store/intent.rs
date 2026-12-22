@@ -54,7 +54,14 @@ pub(super) fn intent_with_move(
         && conversation.first_input()
         && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session IS ?3 AND revision=?4 AND json_extract(data,'$.first_input_ready')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1)", params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get::<_,bool>(0))?;
     let observation = first_input || fence.session.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4 AND json_extract(data,'$.complete')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1 AND coalesce(json_extract(data,'$.reconciliation'),0)<>1)",params![fence.unit,fence.launch,fence.session,integer(fence.revision)?],|row|row.get::<_,bool>(0))?;
-    if !observation {
+    let open = intent.turn == Some(Turn::Open) && intent.message.is_some();
+    if open {
+        let bound = intent.source.is_some() && fence.session.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4 AND coalesce(json_extract(data,'$.continuation'),0)<>1 AND coalesce(json_extract(data,'$.reconciliation'),0)<>1)",params![fence.unit,fence.launch,fence.session,integer(fence.revision)?],|row|row.get::<_,bool>(0))?;
+        let answering: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM delivery_receipt_owners o JOIN delivery_attempts a ON a.id=o.attempt WHERE o.unit=?1 AND a.confirmed=0 AND json_array_length(a.payload,'$.decisions')>0 AND json_extract(a.payload,'$.created_at')+10>?2)", params![fence.unit,integer(now)?], |row| row.get(0))?;
+        if !bound || answering {
+            return Ok(Reply::Attempt(None));
+        }
+    } else if !observation {
         let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4)", params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get(0))?;
         if !current || !matches!(intent.channel.as_str(), "Stop" | "SessionStart") {
             return Ok(Reply::Attempt(None));
@@ -74,13 +81,15 @@ pub(super) fn intent_with_move(
     let (text, decisions) = if move_step.is_some() {
         (intent.native_text.clone().ok_or(Error::Refused)?, vec![])
     } else if let Some(id) = &intent.message {
-        if !selected.is_empty() {
+        if !selected.is_empty() && !open {
             return Ok(Reply::Attempt(None));
         }
-        let Some(head_id) = queue
-            .next_message(current_conversation)
-            .map(|message| message.id.clone())
-        else {
+        let next = if open {
+            queue.next_during_turn(current_conversation)
+        } else {
+            queue.next_message(current_conversation)
+        };
+        let Some(head_id) = next.map(|message| message.id.clone()) else {
             return Ok(Reply::Attempt(None));
         };
         let head = queue
@@ -214,6 +223,7 @@ pub(super) fn intent_with_move(
         control: intent.control,
         control_session: None,
         control_receipt: None,
+        turn: intent.turn.filter(|_| intent.message.is_some()),
     };
     if !reserved && attempt.channel != "draft" {
         crate::units::conversation::record_input(&tx, &attempt.fence.launch)?;

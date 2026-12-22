@@ -333,6 +333,7 @@ fn a_blocked_question_is_held_until_its_owner_has_it() -> TestResult {
             answered_by: None,
         };
         let told = airship_engine::delivery::FrameworkMessage {
+            check: "orch-done".into(),
             min_gap: 0,
             completions: vec![(saved[0].id.clone(), saved[0].launch_id.clone())],
             nudge: None,

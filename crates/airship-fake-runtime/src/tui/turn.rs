@@ -203,10 +203,12 @@ impl Tui {
             self.state["tokens"] = json!(0);
         }
         let mut lost_end = false;
+        let mut unread = Vec::new();
         for line in prompt.lines() {
             let (directive, arg) = line.split_once(' ').unwrap_or((line, ""));
             match directive {
                 "@lose-end" => lost_end = true,
+                "@work" => unread = self.work(arg, input, output)?,
                 "@await-end" => {
                     if arg.is_empty()
                         || !arg
@@ -433,6 +435,9 @@ impl Tui {
                 .filter(|reason| !reason.is_empty())
         {
             self.turn_once(reason, input, output, true)?;
+        }
+        for text in unread {
+            self.turn_once(&text, input, output, false)?;
         }
         Ok(())
     }

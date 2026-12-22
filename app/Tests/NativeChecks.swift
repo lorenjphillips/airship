@@ -197,7 +197,7 @@ final class NativeChecks {
 
     func notifications() throws {
         let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
-        let sources = ["Model", "ConversationBinding", "Notifier"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
+        let sources = ["Model", "ConversationBinding", "ProgrammaticSessions", "NotificationPolicy", "Notifier"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
         try compile("notifications", sources: sources + [labels, app.appendingPathComponent("Tests/NotificationPersistenceHarness.swift").path], arguments: [work.appendingPathComponent("ledger.json").path])
     }
 

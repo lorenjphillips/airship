@@ -395,8 +395,7 @@ pub(crate) fn record(
     crate::notifications::emit(
         transaction,
         &crate::notifications::Event {
-            kind: "permission_changed".into(),
-            level: "normal".into(),
+            kind: crate::notifications::Kind::PermissionChanged,
             unit: None,
             title: format!("{} permissions changed", change.host),
             body: message.clone(),

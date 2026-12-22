@@ -41,41 +41,6 @@ fn database() -> Result<(Connection, Unit)> {
     Ok((connection, unit))
 }
 #[test]
-fn only_a_lane_with_an_orchestrator_exits_quietly() -> Result<()> {
-    for (role, parent, level) in [
-        ("lane", Some("owner"), "quiet"),
-        ("lane", None, "normal"),
-        ("orchestrator", None, "normal"),
-    ] {
-        let (mut connection, unit) = database()?;
-        connection.execute(
-            "UPDATE units SET spec=json_set(spec,'$.role',?1,'$.parent',?2)",
-            params![role, parent],
-        )?;
-        let state = State {
-            exited_seen: Some(1001),
-            ..State::default()
-        };
-        apply(
-            &mut connection,
-            Request::Health {
-                unit: unit.id,
-                launch: unit.launch_id,
-                revision: unit.revision,
-                state: Box::new(state),
-            },
-            1001,
-        )?;
-        let saved: String = connection.query_row(
-            "SELECT json_extract(payload,'$.level') FROM notification_projection",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(saved, level);
-    }
-    Ok(())
-}
-#[test]
 fn adoption_binds_runtime_identity_and_release_removes_authority() -> Result<()> {
     use crate::{
         host::{

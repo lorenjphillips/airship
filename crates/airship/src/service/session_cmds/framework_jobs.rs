@@ -177,6 +177,9 @@ pub(in crate::service) async fn notification_channels(
     service: &Service,
 ) -> Result<(), ErrorRecord> {
     use airship_engine::notifications::{self, Reply, Request};
+    notifications::request(&service.writer, Request::Escalate)
+        .await
+        .map_err(storage_error)?;
     let raw = units::raw_config(&service.home)?;
     for _ in 0..16 {
         let Reply::Claimed(Some((event, seen))) =
@@ -466,8 +469,7 @@ pub(super) async fn framework_pass(
                 &service.writer,
                 airship_engine::notifications::Request::Emit(
                     airship_engine::notifications::Event {
-                        kind: "framework_error".into(),
-                        level: "normal".into(),
+                        kind: airship_engine::notifications::Kind::FrameworkError,
                         unit: None,
                         title: format!("Framework check {id} failed"),
                         body: result["error"].as_str().unwrap_or_default().into(),
@@ -502,10 +504,9 @@ pub(super) async fn framework_pass(
                     &service.writer,
                     airship_engine::notifications::Request::Emit(
                         airship_engine::notifications::Event {
-                            kind: "framework".into(),
-                            level: "normal".into(),
+                            kind: airship_engine::notifications::Kind::Framework,
                             unit: Some(unit.name.clone()),
-                            title: format!("{}: {id}", unit.name),
+                            title: format!("{{unit}}: {id}"),
                             body: text.into(),
                             key: format!(
                                 "fw:{id}:{}:{}",
@@ -566,6 +567,7 @@ pub(super) async fn framework_pass(
                 }
             });
             let send = airship_engine::delivery::FrameworkMessage {
+                check: id.into(),
                 min_gap,
                 completions,
                 nudge,

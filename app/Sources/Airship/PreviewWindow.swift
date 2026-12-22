@@ -6,7 +6,6 @@ import AppKit
     static var ownsScopedKeys = false
     private static var pageContentSize: CGSize?
     static var reliabilityStages: [[String: Any]] = []
-
     enum Kind { case window, sheet(ASheetWidth), settings, page }
     enum Size: String { case small, standard = "default", large }
 
@@ -574,6 +573,7 @@ import AppKit
             Screen(name: "providers-configured", kind: .settings, note: "Configured endpoint with host-local key") { s in AnyView(ProvidersSettings(fixture: "providers-configured").environment(s)) },
             Screen(name: "providers-test-failed", kind: .settings, note: "Connection failure and copyable remedy") { s in AnyView(ProvidersSettings(fixture: "providers-test-failed").environment(s)) },
             Screen(name: "providers-models-loaded", kind: .settings, note: "Fetched provider models") { s in AnyView(ProvidersSettings(fixture: "providers-models-loaded").environment(s)) },
+            Screen(name: "settings-notifications", kind: .settings, note: "Settings · Notifications", prepare: { $0.settingsTab = "Notifications" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-about", kind: .settings, note: "Settings · About", prepare: { $0.settingsTab = "About" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "theme-live", kind: .window, note: "theme changes on the existing Ghostty surface", settle: 4, prepare: { s in
                 ThemeState.shared.choose("airship-dark"); openUnit(s, "planner")

@@ -1106,6 +1106,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                     unit
                 ],
             )?;
+            crate::notifications::ended(&transaction, &saved, &phase, now)?;
             event(&transaction, &unit, &phase, now)?;
         }
         Request::Complete {
@@ -1129,10 +1130,9 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 crate::notifications::emit(
                     &transaction,
                     &crate::notifications::Event {
-                        kind: "restarted".into(),
-                        level: "quiet".into(),
+                        kind: crate::notifications::Kind::Restarted,
                         unit: Some(saved.name.clone()),
-                        title: format!("{} restarted", saved.name),
+                        title: "{unit} restarted".into(),
                         body: String::new(),
                         key: format!("restarted:{}:{}", saved.name, saved.launch_id),
                         data: serde_json::json!({"launch":saved.launch_id}),
