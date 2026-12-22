@@ -70,9 +70,15 @@ pub(super) fn draft(frame: &str) -> Option<String> {
     let composer = composer_input(frame)?;
     let boxed = |row: &str| row.is_empty() || row.starts_with([' ', '│']) || row.starts_with("───");
     let rows = composer.text.lines().enumerate();
-    let rows: Vec<_> = rows
+    let mut rows: Vec<_> = rows
         .take_while(|(index, row)| *index == 0 || boxed(row))
         .map(|(_, row)| row.trim().trim_matches('│').trim())
         .collect();
+    while rows
+        .last()
+        .is_some_and(|row| row.chars().all(|character| character == '─'))
+    {
+        rows.pop();
+    }
     Some(rows.join("\n").trim().into())
 }
