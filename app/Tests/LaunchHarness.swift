@@ -192,7 +192,7 @@ import Foundation
         let kept = LaunchResolver.repair(moved, previous: start, snapshot: both, local: "studio", now: now)
         check(kept.runtime == "claude" && kept.account == "claude:default", "Changing machine keeps a runtime that is usable there")
         var missing = start; missing.host = "gone"
-        check(repair(missing, from: start).host == "studio", "An unknown machine falls back to the local one")
+        check(repair(missing, from: start).host == "studio" && repair(missing, from: start).cwd == "/home/you/Projects/example-app", "An unknown machine falls back to the local one and its folder")
         var switched = start; switched.runtime = "codex"
         let codex = repair(switched, from: start)
         check(codex.account == "codex:default" && codex.model == "alpha-small" && codex.effort == "low", "Changing runtime picks its account and keeps a model both runtimes offer")
@@ -355,11 +355,6 @@ import Foundation
         let prompt = AccountCommands.removalPrompt(name: "work", runtime: "Codex", machine: "Studio")
         check(prompt.contains("Remove work?") && prompt.contains("Codex sign-in") && prompt.contains("on Studio") && prompt.contains("cannot be undone"), "Removing an account names the account, what is deleted and where")
         check(AccountCommands.removalHint(code: "busy")?.contains("Nothing was removed") == true && AccountCommands.removalHint(code: "not_found") == nil, "A refusal because threads use the account says what to do")
-        let attempt = ["start", "--role", "worker", "--host", "studio", "--prompt", "Fix the build"]
-        let first = LaunchRequest.id("request-1", attempted: nil, next: attempt)
-        check(first == "request-1" && LaunchRequest.id(first, attempted: attempt, next: attempt) == "request-1", "A pure retry repeats the request id")
-        let edited = LaunchRequest.id(first, attempted: attempt, next: Array(attempt.dropLast()) + ["Fix the tests"])
-        check(edited != "request-1" && !edited.isEmpty && LaunchRequest.id(first, attempted: attempt, next: attempt + ["--worktree"]) != "request-1", "An edited prompt or option after an attempt gets a fresh request id")
         check(StagedFiles.kept(2, on: "planner").contains("2 files") && StagedFiles.kept(1, on: "planner").contains("1 file kept") && StagedFiles.hint(terminal: true).contains("Nothing was typed"), "Files that could not be placed stay on the thread's draft with a notice")
         let folders = LaunchRunner(), completion = FolderCompletion()
         func settled(_ query: String) async { while completion.entries(host: "studio", query: query).loading { await Task.yield() } }

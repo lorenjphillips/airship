@@ -83,6 +83,7 @@ enum NotificationState: String {
                 focus[id] = { decisionFocus(String(key.dropFirst("decision:".count))) }
             } else { focus[id] = { handler(event.unit) } }
             guard ledger.take(host: host, seq: seq) else { continue }
+            if event.level == "quiet" { focus[id] = nil; continue }
             if event.type == "exited", let unit = event.unit, lanes.contains(unit) { chime = id; focus[id] = nil; continue }
             post(id: id, title: event.unit.map { "\($0) · \(name)" } ?? event.title ?? name, body: event.body ?? event.title ?? event.type ?? "Needs you", alert: event.level == "urgent" ? .urgent : event.level == "quiet" ? .quiet : .normal)
         }

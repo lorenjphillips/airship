@@ -10,7 +10,8 @@ struct LaneChoice: Equatable {
     var target: LaunchTarget
     var text = ""
     var requestID = UUID().uuidString
-    var attempted: [String]?
+    var attempt: LaunchAttempt?
+    var requested: (terminal: Bool, prompt: String?) = (false, nil)
     var attachments: [URL] = []
     var busy = false
     var pendingText = ""
@@ -26,9 +27,11 @@ struct LaneChoice: Equatable {
 
     var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var editable: Bool { opened == nil && !busy }
+    var keepsSentTarget: Bool { attempt?.target == target }
+    var unconfirmed: Bool { ["timeout", "operation_outcome_unknown", "start_response"].contains(failure?.code ?? "") }
     var pendingLabel: String {
-        guard let failure else { return message }
-        return ["timeout", "operation_outcome_unknown", "start_response"].contains(failure.code ?? "") ? "Start unconfirmed" : "Not sent"
+        guard failure != nil else { return message }
+        return unconfirmed ? "Start unconfirmed" : "Not sent"
     }
 
     func attach(_ urls: [URL]) {
@@ -41,7 +44,8 @@ struct SavedThreadDraft: Codable, Equatable {
     var text: String
     var files: [String]?
     var requestID: String?
-    var attempted: [String]?
+    var attempt: LaunchAttempt?
+    var awaitsFolder: Bool?
 }
 
 @MainActor extension AirshipStore {
@@ -57,15 +61,21 @@ struct SavedThreadDraft: Codable, Equatable {
         launchCatalog.refresh(runner: cli, inventory: hosts, force: force)
         Task {
             await launchCatalog.settle()
-            guard active, launchCatalog.snapshot != before, let draft = pendingSession, draft.opened == nil, !draft.busy else { return }
+            guard active, launchCatalog.snapshot != before, let draft = pendingSession, draft.opened == nil, !draft.busy, !draft.keepsSentTarget else { return }
             let local = inventory.first(where: \.isLocal)?.id
-            if draft.pristine, before.hosts.isEmpty {
-                draft.target = LaunchResolver.initial(snapshot: launchCatalog.snapshot, local: local, inherit: draft.inherited)
+            let snapshot = launchCatalog.snapshot, current = draft.target
+            let arrived = !before.hosts.isEmpty && before.host(current.host) == nil && snapshot.host(current.host) != nil
+            if draft.pristine, before.hosts.isEmpty || arrived {
+                draft.target = LaunchResolver.initial(snapshot: snapshot, local: local, inherit: draft.inherited, known: hosts)
             } else {
-                draft.target = LaunchResolver.repair(draft.target, previous: draft.target, snapshot: launchCatalog.snapshot, local: local)
+                var next = current
+                if arrived, let inherited = draft.inherited, inherited.host == current.host, inherited.cwd.isEmpty, current.cwd == "~" { next.cwd = "" }
+                draft.target = LaunchResolver.repair(next, previous: arrived ? nil : current, snapshot: snapshot, local: local, known: keeping(current.host))
             }
         }
     }
+
+    private func keeping(_ host: String) -> [String] { host == "local" ? hosts : hosts + [host] }
 
     func beginNew(host: String? = nil, folder: String? = nil, lane: Bool = false) {
         sheet = nil; paletteOpen = false
@@ -84,6 +94,7 @@ struct SavedThreadDraft: Codable, Equatable {
                     }
                     if let folder { target.cwd = folder; target.worktree = false }
                 }
+                if let host, folder == nil, launchCatalog.snapshot.host(host) == nil, draft.target.cwd == "~" { draft.inherited = (host, ""); saveNewDraft(draft) }
             }
             if lane, draft.lane == nil { draft.lane = LaneChoice(role: framework.laneRoles.first?.name ?? "") }
             showDraft()
@@ -96,14 +107,23 @@ struct SavedThreadDraft: Codable, Equatable {
         } else if saved == nil, let (unitHost, unit) = ShellActions.currentUnit(self), let dir = unit.dir, folderAllowed(dir, host: unitHost) {
             inherit = (unitHost, dir)
         }
-        let draft = ThreadDraft(LaunchResolver.initial(snapshot: launchCatalog.snapshot, local: local, inherit: inherit, saved: saved?.target))
+        var restored = saved?.target, awaiting: (host: String, cwd: String)?
+        if inherit == nil, saved?.awaitsFolder == true, let host = restored?.host {
+            if launchCatalog.snapshot.host(host) == nil { awaiting = (host, "") } else { restored?.cwd = "" }
+        }
+        let draft: ThreadDraft
+        if let saved, saved.attempt?.target == saved.target, inherit.map({ $0.host == saved.target.host && ($0.cwd.isEmpty || $0.cwd == saved.target.cwd) }) ?? true {
+            draft = ThreadDraft(saved.target)
+        } else {
+            draft = ThreadDraft(LaunchResolver.initial(snapshot: launchCatalog.snapshot, local: local, inherit: inherit, saved: restored, known: restored.map { keeping($0.host) } ?? hosts))
+        }
         draft.text = saved?.text ?? ""
         draft.attach((saved?.files ?? []).map { URL(fileURLWithPath: $0) })
-        if let saved, let requestID = saved.requestID, saved.attempted != nil {
-            draft.requestID = requestID; draft.attempted = saved.attempted
+        if let saved, let requestID = saved.requestID, saved.attempt != nil {
+            draft.requestID = requestID; draft.attempt = saved.attempt
         }
         draft.pristine = saved == nil
-        draft.inherited = inherit
+        draft.inherited = inherit ?? awaiting
         if lane { draft.lane = LaneChoice(role: framework.laneRoles.first?.name ?? "") }
         pendingSession = draft
         showDraft()
@@ -129,8 +149,10 @@ struct SavedThreadDraft: Codable, Equatable {
         let previous = draft.target
         var next = previous
         mutate(&next)
+        if next == previous, draft.keepsSentTarget { return }
         draft.pristine = false
-        draft.target = LaunchResolver.repair(next, previous: previous, snapshot: launchCatalog.snapshot, local: inventory.first(where: \.isLocal)?.id)
+        if next.host != previous.host || next.cwd != previous.cwd { draft.inherited = nil }
+        draft.target = LaunchResolver.repair(next, previous: previous, snapshot: launchCatalog.snapshot, local: inventory.first(where: \.isLocal)?.id, known: keeping(next.host))
         if draft.target != previous { draft.failure = nil; draft.pendingText = "" }
         saveNewDraft(draft)
     }
@@ -142,34 +164,65 @@ struct SavedThreadDraft: Codable, Equatable {
 
     func saveNewDraft(_ draft: ThreadDraft?) {
         guard !mock, let draft, draft.opened == nil else { return }
+        let awaitsFolder = draft.target.cwd == "~" && launchCatalog.snapshot.host(draft.target.host) == nil && draft.inherited.map { $0.host == draft.target.host && $0.cwd.isEmpty } == true
         if let data = try? JSONEncoder().encode(SavedThreadDraft(target: draft.target, text: draft.text, files: draft.attachments.isEmpty ? nil : draft.attachments.map(\.path),
-                                                                  requestID: draft.attempted == nil ? nil : draft.requestID, attempted: draft.attempted)) {
+                                                                  requestID: draft.attempt == nil ? nil : draft.requestID, attempt: draft.attempt, awaitsFolder: awaitsFolder ? true : nil)) {
             sessionPreferences.set(data, forKey: Self.draftKey)
         }
     }
 
     var launchBusy: Bool { pendingSession?.busy == true }
 
-    func launchRole(_ host: String) -> String {
-        LaunchResolver.role(accepts: launchCatalog.snapshot.host(host)?.accepts ?? inventory.first(where: { $0.id == host })?.accepts ?? frames[host]?.capacity?.accepts)
+    private func launchAccepts(_ host: String) -> [String]? {
+        launchCatalog.snapshot.host(host)?.accepts ?? inventory.first(where: { $0.id == host })?.accepts ?? frames[host]?.capacity?.accepts
+    }
+
+    func launchRole(_ host: String) -> String { LaunchResolver.role(accepts: launchAccepts(host)) }
+
+    func machineRemoved(_ host: String) -> Bool { !inventory.isEmpty && host != "local" && !hosts.contains(host) }
+
+    func threadBlock(_ host: String) -> String? {
+        if machineRemoved(host) { return "This machine was removed" }
+        return LaunchResolver.accepts(launchAccepts(host)) ? nil : "This machine does not accept threads"
     }
 
     func launchDraft(_ draft: ThreadDraft, terminal: Bool = false, prompt override: String? = nil) async {
         await beginLaunch(draft, terminal: terminal, prompt: override)?.value
     }
 
+    func canRetry(_ draft: ThreadDraft) -> Bool {
+        !draft.busy && (draft.hasText || draft.requested.terminal || draft.requested.prompt != nil) && canMutate(draft.target.host) && threadBlock(draft.target.host) == nil
+    }
+
+    @discardableResult func retryLaunch(_ draft: ThreadDraft) -> Task<Void, Never>? {
+        guard canRetry(draft) else { return nil }
+        return beginLaunch(draft, terminal: draft.requested.terminal, prompt: draft.requested.prompt)
+    }
+
     @discardableResult func beginLaunch(_ draft: ThreadDraft, terminal: Bool = false, prompt override: String? = nil) -> Task<Void, Never>? {
         let text = draft.text
-        guard draft.opened == nil, !draft.busy, terminal || override != nil || draft.hasText, canMutate(draft.target.host) else { return nil }
-        let staged = draft.attachments
+        guard draft.opened == nil, !draft.busy, terminal || override != nil || draft.hasText else { return nil }
+        if let blocked = threadBlock(draft.target.host) {
+            guard !draft.unconfirmed else { return nil }
+            draft.requested = (terminal, override)
+            draft.command = ["host", "ls"]
+            draft.failure = machineRemoved(draft.target.host) ? .local("host_removed", blocked, hint: "Choose another machine. The draft is kept.")
+                : .local("not_accepting", blocked, hint: "Choose another machine, or let this one accept orchestrators or agents.")
+            return nil
+        }
+        guard canMutate(draft.target.host) else { return nil }
+        let staged = draft.attachments, files = staged.map(\.path)
+        let unedited = draft.attempt.flatMap { $0.target == draft.target && $0.text == text && $0.files == files ? $0 : nil }
+        let terminal = terminal || (override == nil && unedited?.terminal == true)
+        draft.requested = (terminal, override)
+        let sent = unedited.flatMap { $0.terminal == terminal && $0.prompt == override ? $0 : nil }
         let prompt = override ?? (terminal || !staged.isEmpty || text.hasPrefix("/") ? "" : text)
-        let multiple = LaunchResolver.multipleAccounts(launchCatalog.snapshot, host: draft.target.host, runtime: draft.target.runtime)
-        let role = launchRole(draft.target.host)
+        let multiple = sent?.multipleAccounts ?? LaunchResolver.multipleAccounts(launchCatalog.snapshot, host: draft.target.host, runtime: draft.target.runtime)
+        let role = sent?.role ?? launchRole(draft.target.host)
         draft.busy = true; draft.failure = nil; draft.pendingText = prompt
         draft.message = "Starting " + RuntimeName.label(draft.target.runtime) + " on " + label(draft.target.host) + "…"
-        let payload = draft.target.argv(role: role, requestID: nil, prompt: prompt, multipleAccounts: multiple)
-        let intent = LaunchRequest.intent(payload, text: text, files: staged.map(\.path), terminal: terminal)
-        draft.requestID = LaunchRequest.id(draft.requestID, attempted: draft.attempted, next: intent); draft.attempted = intent
+        if draft.attempt != nil, sent == nil { draft.requestID = UUID().uuidString }
+        draft.attempt = sent ?? LaunchAttempt(target: draft.target, text: text, files: files, terminal: terminal, prompt: override, role: role, multipleAccounts: multiple)
         saveNewDraft(draft)
         return Task {
             await finishLaunch(draft, role: role, text: text, prompt: prompt, staged: staged, multiple: multiple, terminal: terminal)
@@ -211,7 +264,7 @@ struct SavedThreadDraft: Codable, Equatable {
         let prompt = draft.pendingText
         draft.opened = target; draft.pendingText = ""
         if let open = pendingSession, open !== draft, !open.busy, open.requestID == draft.requestID {
-            open.requestID = UUID().uuidString; open.attempted = nil
+            open.requestID = UUID().uuidString; open.attempt = nil
         }
         launchCatalog.remember(draft.target, persist: !mock)
         if !mock { sessionPreferences.removeObject(forKey: Self.draftKey) }

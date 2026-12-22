@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -196,8 +196,9 @@ pub fn context_window(model: Option<&str>, roster_window: Option<u64>) -> u64 {
 #[derive(Clone, Debug, Default)]
 pub struct TokenUsage {
     messages: BTreeMap<(String, String), u64>,
+    order: VecDeque<(String, String)>,
+    settled: u64,
     pub observed_at: Option<f64>,
-    pub reconciliation_required: bool,
     retained_bytes: usize,
 }
 
@@ -230,18 +231,17 @@ impl TokenUsage {
             return;
         }
         let key = (string(&record["requestId"]).into(), id.into());
-        if self.reconciliation_required {
-            return;
-        }
         if !self.messages.contains_key(&key) {
-            let bytes = key.0.len().saturating_add(key.1.len());
-            if self.messages.len() >= 1024
-                || self.retained_bytes.saturating_add(bytes) > 1024 * 1024
-            {
-                self.reconciliation_required = true;
-                return;
+            self.retained_bytes += key.0.len() + key.1.len();
+            self.order.push_back(key.clone());
+            while self.order.len() > 1024 || self.retained_bytes > 1024 * 1024 {
+                let Some(oldest) = self.order.pop_front() else {
+                    break;
+                };
+                self.retained_bytes -= oldest.0.len() + oldest.1.len();
+                let tokens = self.messages.remove(&oldest).unwrap_or_default();
+                self.settled = self.settled.saturating_add(tokens);
             }
-            self.retained_bytes += bytes;
         }
         let current = self.messages.entry(key).or_default();
         *current = (*current).max(total);
@@ -255,7 +255,7 @@ impl TokenUsage {
         } else {
             self.messages
                 .values()
-                .try_fold(0u64, |a, b| a.checked_add(*b))
+                .try_fold(self.settled, |a, b| a.checked_add(*b))
         }
     }
 }

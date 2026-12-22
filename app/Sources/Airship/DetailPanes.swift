@@ -346,7 +346,7 @@ struct HistoryPane: View {
     }
 
     private func expansion(_ id: String) -> Binding<Bool> {
-        Binding(get: { store.filterActive || !collapsed.contains(id) }, set: { if $0 { collapsed.remove(id) } else { collapsed.insert(id) } })
+        Binding(get: { store.filterActive || !collapsed.contains(id) }, set: { guard !store.filterActive else { return }; if $0 { collapsed.remove(id) } else { collapsed.insert(id) } })
     }
     private func resume(_ r: HistoryRow) {
         guard let entry = r.entry, let host = r.host, entry.isResumable, let id = entry.id else { return }

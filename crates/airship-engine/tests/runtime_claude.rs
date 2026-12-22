@@ -472,64 +472,35 @@ fn claude_oversized_record_progress() -> Result {
 }
 
 #[test]
-fn claude_state_bounds_require_reconciliation() -> Result {
+fn claude_long_history_keeps_a_bounded_recent_window() -> Result {
     let mut parser = transcript::Parser::new("session");
-    for i in 0..2048 {
-        parser.feed(&json!({"type":"assistant", "uuid":format!("event-{i}"), "requestId":"request", "message":{"id":format!("message-{i}"), "usage":{"input_tokens":1}, "content":[{"type":"tool_use", "id":format!("call-{i}"), "name":"Read", "input":{}}]}}), i);
-        parser.feed(&json!({"type":"user", "message":{"content":[{"type":"tool_result", "tool_use_id":format!("call-{i}"), "content":"done"}]}}), i);
-        if parser.reconciliation_required {
-            break;
-        }
+    let call = |i: usize, input: Value| json!({"type":"assistant", "uuid":format!("event-{i}"), "requestId":"request", "message":{"id":format!("message-{i}"), "usage":{"input_tokens":1}, "content":[{"type":"tool_use", "id":format!("call-{i}"), "name":"Read", "input":input}]}});
+    let result = |i: usize| json!({"type":"user", "message":{"content":[{"type":"tool_result", "tool_use_id":format!("call-{i}"), "content":"done"}]}});
+    let recent = |parser: &transcript::Parser, i: usize| {
+        assert!(!parser.reconciliation_required);
+        assert!(!parser.events.is_empty() && parser.events.len() <= 1024);
+        assert!(serde_json::to_vec(&parser.events).is_ok_and(|v| v.len() <= 4 * 1024 * 1024 + 2));
+        let last = parser.events.last().and_then(|event| event.tool.as_ref());
+        assert!(last.is_some_and(|tool| tool["call_id"] == format!("call-{i}")));
+        assert!(
+            parser
+                .events
+                .iter()
+                .all(|e| e.tool.as_ref().is_some_and(|t| t["status"] == "ok"))
+        );
+    };
+    for i in 0..3000 {
+        parser.feed(&call(i, json!({})), 0);
+        parser.feed(&result(i), 0);
+        recent(&parser, i);
     }
-    assert!(parser.reconciliation_required);
-    assert!(parser.events.len() <= 1024);
-    assert!(
-        parser
-            .events
-            .iter()
-            .all(|e| e.tool.as_ref().is_some_and(|t| t["status"] == "ok"))
-    );
-    let before = parser.events.clone();
-    assert!(
-        parser
-            .feed(&json!({"type":"user", "message":{"content":"later"}}), 0)
-            .is_empty()
-    );
-    assert_eq!(parser.events, before);
-    let mut tokens = usage::TokenUsage::default();
-    for i in 0..1025 {
-        tokens.consume(&json!({"type":"assistant", "message":{"id":format!("id-{i}"), "usage":{"input_tokens":1}}}));
+    assert_eq!(parser.usage.tokens(), Some(3000));
+    for i in 3000..3020 {
+        parser.feed(&call(i, json!({"text":"x".repeat(900_000)})), 0);
+        parser.feed(&result(i), 0);
+        recent(&parser, i);
     }
-    assert!(tokens.reconciliation_required);
-    assert_eq!(tokens.tokens(), Some(1024));
-    let scratch = Scratch::new()?;
-    let path = scratch.0.join("session.jsonl");
-    fs::write(
-        &path,
-        (0..1030)
-            .map(|i| {
-                format!(
-                    "{{\"type\":\"user\",\"uuid\":\"{i}\",\"message\":{{\"content\":\"text\"}}}}\n"
-                )
-            })
-            .collect::<String>(),
-    )?;
-    let mut reader = transcript::Reader::new("session");
-    for _ in 0..128 {
-        let batch = reader.read(&path);
-        if batch.reconciliation_required {
-            assert!(
-                batch
-                    .reason
-                    .as_deref()
-                    .is_some_and(|s| s.contains("state bound"))
-            );
-            assert!(!batch.continuation);
-            return Ok(());
-        }
-        assert!(batch.continuation);
-    }
-    Err("state bound was not reported".into())
+    Ok(())
 }
 
 #[test]

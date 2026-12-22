@@ -18,8 +18,6 @@ public final class MobileStore {
     public internal(set) var alerts = ForegroundAlerts()
     private(set) var clockOffset: TimeInterval = 0
     @ObservationIgnored var clock: () -> TimeInterval = { Date().timeIntervalSince1970 }
-    public var hosts: [HostStatus] { directory.hosts }
-    public var needsCount: Int { decisions.count + directory.blocked.count }
     public private(set) var decisions: [Decision] = []
     public private(set) var lastUpdated: Date?
     public private(set) var isRefreshing = false
@@ -41,7 +39,6 @@ public final class MobileStore {
         }
         return errors
     }
-    public var loadingOutputs: Set<UnitReference> { reads.loadingOutputs }
     public internal(set) var startReview: StartReview?
     public internal(set) var startedThread: UnitReference?
     var startAttempt: StartReview?
@@ -86,7 +83,6 @@ public final class MobileStore {
     public internal(set) var settings: LiveSettings?
     public private(set) var reports: [String: UsageReport] = [:]
     @ObservationIgnored private var recentReports: [String] = []
-    typealias Reads = MobileReads
     let reads = Reads()
     @ObservationIgnored private var recentOutputs: [UnitReference] = []
     @ObservationIgnored private var acknowledgedAnswers: Set<DecisionReference> = []
@@ -271,11 +267,9 @@ public final class MobileStore {
         if staleOutputs.contains(target) || outputErrors[target] != nil { return .stale }
         return outputs[target] == nil ? .idle : .available
     }
-
     public func selectUnit(_ target: UnitReference, owner: UUID, timeline: Bool = true) async {
         if let ticket = beginSelection(target, owner: owner, timeline: timeline) { await reads.wait(for: ticket) }
     }
-
     func beginSelection(_ target: UnitReference, owner: UUID, timeline: Bool,
                         leaving: (@MainActor () -> Void)? = nil) -> Reads.Ticket? {
         guard isEstablished, isForeground, !Task.isCancelled else { return nil }

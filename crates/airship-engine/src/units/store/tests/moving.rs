@@ -102,6 +102,7 @@ fn move_captures_writer_owned_conversation_facts() -> Result<()> {
 #[test]
 fn move_import_preserves_revision_and_consumption_without_local_binding() -> Result<()> {
     let (mut source_db, unit) = established()?;
+    crate::titles::rename(&source_db, &unit.id, Some("Named late".into()), 1002)?;
     let mut source = create_source(&mut source_db, &unit)?;
     source.spec["conversation"] = json!({"revision":1,"session_id":"current-session","input_seen":true,"history_seen":true,"transcript_bound":true});
     let mut destination = source.clone();
@@ -114,6 +115,9 @@ fn move_import_preserves_revision_and_consumption_without_local_binding() -> Res
     tx.commit()?;
     let imported = snapshot(&db)?.units.remove(0);
     assert_eq!(imported.conversation_revision, 1);
+    let key = crate::titles::key(&db, &imported.id)?;
+    let title = crate::titles::read(&db, &imported.id, &key)?;
+    assert_eq!(title["title"], "Named late", "the lease carries the title");
     let state = conversation::read(&db, &imported.id, &imported.launch_id)?;
     assert!(state.input_seen && state.history_seen);
     assert!(!state.transcript_bound && !state.first_input());

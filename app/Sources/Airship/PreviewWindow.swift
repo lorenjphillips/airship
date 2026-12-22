@@ -75,6 +75,9 @@ import AppKit
             s.pendingSession = ThreadDraft(LaunchResolver.initial(snapshot: s.launchCatalog.snapshot, local: firstHost(s), inherit: (firstHost(s), "/workspace/project")))
             ShellState.shared.selection = nil; ShellState.shared.terminalAutofocus = true
         }
+        func usage(_ state: String, _ note: String, _ popover: @escaping @MainActor (AirshipStore) -> UsagePopover) -> Screen {
+            Screen(name: "usage-" + state, kind: .sheet(.wide), note: note, prepare: { s in await loadCatalog(s) }) { s in AnyView(popover(s)) }
+        }
         let folderScreens: [Screen] = [("recent", ""), ("query", "exa"), ("machine", "box-b app"), ("path", "~/Pro"), ("empty", "qzx")].map { state, query in
             Screen(name: "project-finder-" + state, kind: .window, note: "Project finder: " + state, prepare: { s in
                 await newDraft(s)
@@ -576,27 +579,20 @@ import AppKit
                 ThemeState.shared.choose("airship-dark"); openUnit(s, "planner")
                 Task { @MainActor in try? await Task.sleep(for: .seconds(1.5)); ThemeState.shared.choose("cyber-wave") }
             }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "usage-healthy", kind: .sheet(.wide), note: "Healthy plan usage") { s in AnyView(UsagePopover(hosts: s.frames.values.compactMap(\.usage))) },
-            Screen(name: "usage-near-limit", kind: .sheet(.wide), note: "Plan usage: near-limit", prepare: { s in
-                let envelope = await s.cli.run(["usage-near-limit"], host: nil, timeout: nil)
-                if let host = envelope.data(as: UsageData.self)?.hosts?.first { s.frames["studio"]?.usage = host }
-            }) { s in AnyView(UsagePopover(hosts: s.frames.values.compactMap(\.usage))) },
-            Screen(name: "usage-exhausted", kind: .sheet(.wide), note: "Plan usage: exhausted", prepare: { s in
-                let envelope = await s.cli.run(["usage-exhausted"], host: nil, timeout: nil)
-                if let host = envelope.data(as: UsageData.self)?.hosts?.first { s.frames["studio"]?.usage = host }
-            }) { s in AnyView(UsagePopover(hosts: s.frames.values.compactMap(\.usage))) },
-            Screen(name: "usage-unknown", kind: .sheet(.wide), note: "Plan usage: unknown", prepare: { s in
-                let envelope = await s.cli.run(["usage-unknown"], host: nil, timeout: nil)
-                if let host = envelope.data(as: UsageData.self)?.hosts?.first { s.frames["studio"]?.usage = host }
-            }) { s in AnyView(UsagePopover(hosts: s.frames.values.compactMap(\.usage))) },
-            Screen(name: "usage-reset-passed", kind: .sheet(.wide), note: "Plan usage: reset-passed", prepare: { s in
-                let envelope = await s.cli.run(["usage-reset-passed"], host: nil, timeout: nil)
-                if let host = envelope.data(as: UsageData.self)?.hosts?.first { s.frames["studio"]?.usage = host }
-            }) { s in AnyView(UsagePopover(hosts: s.frames.values.compactMap(\.usage))) },
-            Screen(name: "usage-stale", kind: .sheet(.wide), note: "Plan usage: stale", prepare: { s in
-                let envelope = await s.cli.run(["usage-stale"], host: nil, timeout: nil)
-                if let host = envelope.data(as: UsageData.self)?.hosts?.first { s.frames["studio"]?.usage = host }
-            }) { s in AnyView(UsagePopover(hosts: s.frames.values.compactMap(\.usage))) },
+            usage("accounts", "Account cards: signed out, limit reached, old and current readings") { UsagePopover(accounts: $0.planAccounts, refresh: {}, manage: {}) },
+            usage("unreachable", "Account cards for a machine that is not answering") { s in
+                UsagePopover(accounts: UsageSummary.accounts(s.launchCatalog.snapshot, hosts: s.hosts, unreachable: Set(s.hosts)), refresh: {}, manage: {})
+            },
+            usage("failed", "A failed account read under the cached cards") { s in
+                UsagePopover(accounts: Array(s.planAccounts.prefix(1)), failures: [UsageFailure(host: "studio", message: "The machine sent no usage data", hint: "Check that the Airship service is running there, then refresh.", command: "airship accounts ls --host studio")], refresh: {}, manage: {})
+            },
+            usage("loading", "The first account read") { _ in UsagePopover(accounts: [], reading: true, refresh: {}, manage: {}) },
+            usage("empty", "No signed-in accounts") { _ in UsagePopover(accounts: [], refresh: {}, manage: {}) },
+            usage("machines", "Token spend by machine: counted, reading and not read") { s in
+                UsagePopover(accounts: Array(s.planAccounts.prefix(1)), machineHosts: ["studio", "box-a", "box-b"],
+                             machines: ["studio": HostUsage(id: "studio", units: [UsageUnit(unit: "planner", runtime: "codex", tokens: 48_200)], tokens: 48_200, tokens_complete: true)],
+                             machineReading: ["box-a"], machinesOpen: true, refresh: {}, manage: {})
+            },
             Screen(name: "controls-states", kind: .page, note: "custom controls: rest, hover, pressed, disabled and keyboard focus") { _ in AnyView(ControlStatesPreview()) },
             Screen(name: "main-collapsed", kind: .window, note: "all hosts collapsed; nondefault permission modes remain visible", prepare: { s in ShellState.shared.collapsedHosts = Set(s.hosts) }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "sidebar-long-labels", kind: .window, note: "long host labels yield to the complete permission mode", prepare: { s in
