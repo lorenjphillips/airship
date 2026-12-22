@@ -139,3 +139,22 @@ fn codex_rate_limit_record_blocks_the_unit_and_marks_its_account_exhausted()
     }
     limited(&fixture, "codex")
 }
+
+#[test]
+fn ticks_leave_stack_headroom_in_the_service() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::start_with("tick-stack", "60000", |_| {
+        Ok(vec![("RUST_MIN_STACK".into(), "1572864".into())])
+    })?;
+    for (arguments, fast) in [
+        (&["tick", "--dry-run"][..], false),
+        (&["tick", "--fast"], true),
+        (&["tick"], false),
+    ] {
+        let ticked = fixture.run(arguments).ok_or("tick produced no reply")?;
+        assert_eq!(ticked["ok"], true, "{arguments:?}: {ticked}");
+        assert_eq!(ticked["data"]["fast"], fast, "{ticked}");
+        assert!(ticked["data"]["skipped"].is_null(), "{ticked}");
+    }
+    assert!(fixture.gauges().is_some(), "service stopped after ticking");
+    Ok(())
+}

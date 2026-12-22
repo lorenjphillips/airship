@@ -97,7 +97,7 @@ async fn dispatch_inner(
                 &scope(&service.host, service.uid, &[]),
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
-        return Box::pin(moves::host_operation(service, caller, invocation, input)).await;
+        return boxed(|| moves::host_operation(service, caller, invocation, input)).await;
     }
     let delegated = matches!(
         caller.verification_evidence(),
@@ -294,10 +294,10 @@ async fn dispatch_inner(
             | CommandId::CheckpointRestore
             | CommandId::InternalCheckpointExport
     ) {
-        return checkpoints::dispatch(service, caller, invocation).await;
+        return boxed(|| checkpoints::dispatch(service, caller, invocation)).await;
     }
     if invocation.command == CommandId::InternalHostApply {
-        return config::apply_host(service, caller, invocation, key, input).await;
+        return boxed(|| config::apply_host(service, caller, invocation, key, input)).await;
     }
     if matches!(
         invocation.command,
@@ -308,33 +308,33 @@ async fn dispatch_inner(
             | CommandId::Tour
             | CommandId::MobileServe
     ) {
-        return server_cmds::dispatch(service, caller, invocation).await;
+        return boxed(|| server_cmds::dispatch(service, caller, invocation)).await;
     }
     if invocation.command == CommandId::Uninstall {
-        return install::uninstall(service, caller, invocation).await;
+        return boxed(|| install::uninstall(service, caller, invocation)).await;
     }
     if matches!(
         invocation.command,
         CommandId::RepoLs | CommandId::RepoTrust | CommandId::RepoUntrust
     ) {
-        return repo_cmds::dispatch(service, caller, invocation).await;
+        return boxed(|| repo_cmds::dispatch(service, caller, invocation)).await;
     }
     if invocation.command == CommandId::Folders {
-        return repo_cmds::folders(service, invocation).await;
+        return boxed(|| repo_cmds::folders(service, invocation)).await;
     }
     if invocation.command == CommandId::Projects {
-        return launch::projects(service, invocation).await;
+        return boxed(|| launch::projects(service, invocation)).await;
     }
     if invocation.command == CommandId::LaunchOptions {
-        return launch::options(service).await;
+        return boxed(|| launch::options(service)).await;
     }
     if invocation.command == CommandId::Init {
-        return install::dispatch(service, caller, invocation).await;
+        return boxed(|| install::dispatch(service, caller, invocation)).await;
     }
     if invocation.command == CommandId::InternalRehydrate
         && matches!(caller.principal(), Principal::Unit { .. })
     {
-        return runners::dispatch(service, caller, invocation).await;
+        return boxed(|| runners::dispatch(service, caller, invocation)).await;
     }
     if matches!(
         invocation.command,
@@ -354,10 +354,10 @@ async fn dispatch_inner(
             | CommandId::LaneStop
             | CommandId::LaneReap
     ) {
-        return session_cmds::dispatch(service, caller, invocation, key).await;
+        return boxed(|| session_cmds::dispatch(service, caller, invocation, key)).await;
     }
     if invocation.command == CommandId::LaneRun {
-        return lane_run::dispatch(service, caller, invocation, key).await;
+        return boxed(|| lane_run::dispatch(service, caller, invocation, key)).await;
     }
     if matches!(
         invocation.command,
@@ -370,7 +370,7 @@ async fn dispatch_inner(
             | CommandId::Show
             | CommandId::HistoryLs
     ) {
-        return units::dispatch(service, caller, invocation, key).await;
+        return boxed(|| units::dispatch(service, caller, invocation, key)).await;
     }
     if matches!(
         invocation.command,
@@ -379,7 +379,7 @@ async fn dispatch_inner(
             | CommandId::InternalRehydrate
             | CommandId::InternalProviderExec
     ) {
-        return runners::dispatch(service, caller, invocation).await;
+        return boxed(|| runners::dispatch(service, caller, invocation)).await;
     }
     if matches!(
         invocation.command,
@@ -390,25 +390,26 @@ async fn dispatch_inner(
             | CommandId::ProvidersRm
             | CommandId::ProvidersTest
     ) {
-        return runtime_cmds::providers(service, caller, invocation, key, secret_input).await;
+        return boxed(|| runtime_cmds::providers(service, caller, invocation, key, secret_input))
+            .await;
     }
     if matches!(
         invocation.command,
         CommandId::Peek | CommandId::Wait | CommandId::Attach
     ) {
-        return terminal::dispatch(service, invocation).await;
+        return boxed(|| terminal::dispatch(service, invocation)).await;
     }
     if matches!(
         invocation.command,
         CommandId::ModelsUse | CommandId::ModelsCtx
     ) {
-        return runtime_cmds::model_write(service, caller, invocation, key).await;
+        return boxed(|| runtime_cmds::model_write(service, caller, invocation, key)).await;
     }
     if matches!(
         invocation.command,
         CommandId::RuntimesSignInStatus | CommandId::RuntimesSignIn | CommandId::InternalSignIn
     ) {
-        return runtime_cmds::sign_in(service, caller, invocation, key).await;
+        return boxed(|| runtime_cmds::sign_in(service, caller, invocation, key)).await;
     }
     if matches!(
         invocation.command,
@@ -418,21 +419,21 @@ async fn dispatch_inner(
             | CommandId::AccountsRm
             | CommandId::AccountsSignIn
     ) {
-        return runtime_cmds::accounts(service, caller, invocation, key).await;
+        return boxed(|| runtime_cmds::accounts(service, caller, invocation, key)).await;
     }
     if matches!(
         invocation.command,
         CommandId::RuntimesLs | CommandId::ModelsLs
     ) {
-        return runtime_cmds::runtime_reads(service, invocation).await;
+        return boxed(|| runtime_cmds::runtime_reads(service, invocation)).await;
     }
     match invocation.command {
         CommandId::RuntimesUpdate => {
-            return runtime_cmds::update(service, caller, invocation).await;
+            return boxed(|| runtime_cmds::update(service, caller, invocation)).await;
         }
         CommandId::UnitCommands => return runtime_cmds::unit_commands(service, invocation).await,
-        CommandId::ModelsDefaults => return runtime_cmds::dispatch(service).await,
-        CommandId::HostShow => return config::show(service, invocation).await,
+        CommandId::ModelsDefaults => return boxed(|| runtime_cmds::dispatch(service)).await,
+        CommandId::HostShow => return boxed(|| config::show(service, invocation)).await,
         _ => {}
     }
     let retained = invocation.command == CommandId::Transcript
@@ -443,13 +444,14 @@ async fn dispatch_inner(
     if retained
         && !text(invocation, "full").is_empty()
         && text(invocation, "around").is_empty()
-        && let Ok(found) = delivery::dispatch(service, caller, invocation, key.clone()).await
+        && let Ok(found) =
+            boxed(|| delivery::dispatch(service, caller, invocation, key.clone())).await
         && found.0.get("reason").is_none()
     {
         return Ok(found);
     }
     if matches!(invocation.command, CommandId::Search | CommandId::Usage) || retained {
-        return sessions::dispatch(service, invocation).await;
+        return boxed(|| sessions::dispatch(service, invocation)).await;
     }
     if matches!(
         invocation.command,
@@ -466,10 +468,10 @@ async fn dispatch_inner(
             | CommandId::Dialog
             | CommandId::Interrupt
     ) {
-        return delivery::dispatch(service, caller, invocation, key).await;
+        return boxed(|| delivery::dispatch(service, caller, invocation, key)).await;
     }
     if invocation.command == CommandId::Set {
-        return observations::policy::queue(service, caller, invocation, key).await;
+        return boxed(|| observations::policy::queue(service, caller, invocation, key)).await;
     }
     if invocation.command == CommandId::Hook {
         return observations::hook(service, caller, invocation)
@@ -490,7 +492,7 @@ async fn dispatch_inner(
             | CommandId::HostSet
             | CommandId::HostRm
     ) {
-        return config::dispatch(service, caller, invocation, key).await;
+        return boxed(|| config::dispatch(service, caller, invocation, key)).await;
     }
     if framework_cmds::is_read(invocation.command)
         || matches!(
@@ -498,7 +500,7 @@ async fn dispatch_inner(
             CommandId::FrameworkUse | CommandId::FrameworkNew | CommandId::FrameworkEject
         )
     {
-        return framework_cmds::dispatch(service, caller, invocation, key).await;
+        return boxed(|| framework_cmds::dispatch(service, caller, invocation, key)).await;
     }
     if matches!(
         invocation.command,
@@ -515,10 +517,10 @@ async fn dispatch_inner(
             | CommandId::InternalMoveUnits
             | CommandId::InternalMoveCheckSource
     ) {
-        return Box::pin(moves::dispatch(service, caller, invocation, key, input)).await;
+        return boxed(|| moves::dispatch(service, caller, invocation, key, input)).await;
     }
     if invocation.command == CommandId::Doctor {
-        return doctor::dispatch(service, caller, invocation).await;
+        return boxed(|| doctor::dispatch(service, caller, invocation)).await;
     }
     if matches!(
         invocation.command,
@@ -529,7 +531,7 @@ async fn dispatch_inner(
             | CommandId::HostApprove
             | CommandId::HostDeploy
     ) {
-        return host_cmds::dispatch(service, caller, invocation, key).await;
+        return boxed(|| host_cmds::dispatch(service, caller, invocation, key)).await;
     }
     let result = match invocation.command {
         CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {
@@ -557,7 +559,7 @@ async fn dispatch_inner(
             .map_err(|failure| error("internal", failure.to_string()))??
         }
         CommandId::Status => {
-            session_cmds::watched_notifications(service).await?;
+            boxed(|| session_cmds::watched_notifications(service)).await?;
             if invocation.options.get("client").and_then(Value::as_str) == Some("app")
                 && status_memo::app_seen_due(&service.home)
             {
@@ -568,7 +570,7 @@ async fn dispatch_inner(
                 .await
                 .map_err(storage_error)?;
             }
-            let mut host = status_memo::host(service, flag(invocation, "brief")).await?;
+            let mut host = boxed(|| status_memo::host(service, flag(invocation, "brief"))).await?;
             public::shape_status(&mut host, invocation);
             json!({"hosts": [host]})
         }

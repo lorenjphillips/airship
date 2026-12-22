@@ -476,7 +476,12 @@ fn percent_context_limits_save_and_resolve() -> TestResult {
         let config = json!({"self":"destination","framework":"none","hosts":{"destination":{}}});
         fs::write(&path, config.to_string())?;
         let mut operator = settings::service_caller(&service).await.map_err(failure)?;
-        for (limit, saved) in [("70%", json!(70)), ("62.5%", json!(62.5))] {
+        for (limit, saved) in [
+            ("70%", json!(70)),
+            ("62.5%", json!(62.5)),
+            ("0.57", json!(57)),
+            ("0.575", json!(57.5)),
+        ] {
             let edit = request(
                 CommandId::ModelsCtx,
                 json!({"runtime":"claude","limit":limit}),
@@ -538,6 +543,22 @@ impl Host {
         Ok(serde_json::from_slice(&fs::read(
             self.service.home.join(name),
         )?)?)
+    }
+
+    async fn publish(&self) -> TestResult {
+        let service = &self.service;
+        let own = settings::service_caller(service).await.map_err(failure)?;
+        let reply = service.writer.submit(DbRequest::ConfigWrite(Request {
+            authorization: Authorization::for_caller(&own, false, None)?,
+            generation: service.generation.clone(),
+            key: RequestKey::generate(SystemClock.now())?,
+            action: Action::Push { host: None },
+            dry_run: false,
+        }));
+        let DbReply::ConfigWritten(_) = reply.await? else {
+            return Err("publication missing".into());
+        };
+        Ok(())
     }
 
     async fn pending(&self, request: control::Request) -> TestResult<Vec<String>> {
@@ -669,17 +690,7 @@ fn an_approval_push_stops_at_its_limit_without_delaying_untried_hosts() -> TestR
         peer_hosts(&service.home, &["box-b", "box-c"])?;
         let (mut remote, _origin, _destination) =
             delegated(root, false, Default::default()).await?;
-        let own = settings::service_caller(service).await.map_err(failure)?;
-        let reply = service.writer.submit(DbRequest::ConfigWrite(Request {
-            authorization: Authorization::for_caller(&own, false, None)?,
-            generation: service.generation.clone(),
-            key: RequestKey::generate(SystemClock.now())?,
-            action: Action::Push { host: None },
-            dry_run: false,
-        }));
-        let DbReply::ConfigWritten(_) = reply.await? else {
-            return Err("publication missing".into());
-        };
+        controller.publish().await?;
         let started = std::time::Instant::now();
         let pushed = config::push_approved(service, &mut remote, Duration::from_millis(300))
             .await
@@ -696,6 +707,52 @@ fn an_approval_push_stops_at_its_limit_without_delaying_untried_hosts() -> TestR
         assert_eq!(
             controller.pending(control::Request::RetryPush).await?,
             ["box-c"]
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn an_approval_push_keeps_confirmed_hosts_when_a_later_write_fails() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let root = &fixture.0;
+        let lock = root.join("box-a/service/run/owner.lock");
+        let ssh = format!(
+            "case \"$*\" in *box-b*) exec nc -U '{}';; esac\nmv '{}' '{}'\nexit 255",
+            root.join("b").display(),
+            lock.display(),
+            root.join("moved.lock").display()
+        );
+        let controller = Host::new(root, "box-a", &ssh).await?;
+        peer_hosts(&controller.service.home, &["box-b", "box-c", "box-d"])?;
+        let published = Document::load(&controller.service.home)
+            .and_then(|document| document.host_document("box-b", 1, "", &controller.service.home))
+            .map_err(failure)?;
+        for name in ["box-b", "box-c", "box-d"] {
+            let peer = Host::new(root, name, "exit 255").await?;
+            controller.trust(&peer).await?;
+            peer.trust(&controller).await?;
+            if name == "box-b" {
+                peer.listen(&root.join("b"))?;
+                fs::remove_file(peer.service.home.join("config.json"))?;
+                fs::write(peer.service.home.join("host.json"), published.to_string())?;
+            }
+        }
+        let service = &controller.service;
+        assert!(lock.exists());
+        controller.publish().await?;
+        let mut own = settings::service_caller(service).await.map_err(failure)?;
+        let pushed = config::push_approved(service, &mut own, Duration::from_secs(5))
+            .await
+            .map_err(failure)?;
+        assert_eq!(pushed, ["box-b"]);
+        assert!(!lock.exists());
+        assert!(
+            controller
+                .pending(control::Request::PendingPush)
+                .await
+                .is_err()
         );
         Ok(())
     })
