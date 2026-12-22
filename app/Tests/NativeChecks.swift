@@ -297,10 +297,10 @@ final class NativeChecks {
                 source.insert(contentsOf: ".background(ShellLayoutHarness.Probe(label: \"\(label)\"))", at: match.upperBound)
                 try source.write(to: url, atomically: true, encoding: .utf8)
             }
-            for name in ["ViewerIntegrationHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness", "AppDataHarness", "RenderStateHarness", "ShellLayoutHarness"] {
+            for name in ["ViewerIntegrationHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "ComposerStateHarness", "TranscriptRecoveryHarness", "AppDataHarness", "RenderStateHarness", "ShellLayoutHarness"] {
                 try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
             }
-            try "@main struct RegressionHarness { @MainActor static func main() async throws { try await ViewerIntegrationHarness.main(); try await RenderStateHarness.main(); try await AppDataHarness.main(); try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main(); try await ShellLayoutHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
+            try "@main struct RegressionHarness { @MainActor static func main() async throws { try await ViewerIntegrationHarness.main(); try await RenderStateHarness.main(); try await AppDataHarness.main(); try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main(); try await ComposerStateHarness.main(); try await ShellLayoutHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
         }
         let package = try text("Package.swift")
         guard let end = package.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }

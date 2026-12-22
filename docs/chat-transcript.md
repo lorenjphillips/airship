@@ -103,3 +103,16 @@ The retained index shares each runtime and session across units. It checks match
 A completed script awaiting its first command detail keeps the script start in the cursor's bounded replay window. Retained indexing checkpoints both the active script and the completed script awaiting detail, so a pause on either side of the output preserves the original row ID. That first detail replaces the script row. Further commands keep their own IDs. A nonempty aggregate supplies command output when available. Otherwise Chat labels separate stdout and stderr sections when both have content and preserves a lone stream verbatim.
 
 For a legacy prompt starting with a context marker, current and retained Chat use the same confirmed submission checks as Claude reminder examples. The full text must match the delivery attempt. Explicit runtime context stays hidden. Confirmation refreshes cursors and retained history even without an append. When a confirmed `event_msg.user_message` arrives first, Chat displays it under the receipt ID. Matching response and completed-item records share that row. If the confirmed event lacks a turn ID, the first matching copy with a turn ID supplies it. Explicitly different turns remain separate.
+
+## Typing in Mac Chat (issue 234)
+
+A session is typeable unless it is a lane, a command or finished. `caps.oneshot` decides whether a unit is a lane; without it, the `lane` role does. A parent, `caps.inbox` and current activity do not affect typing, and the service reports any refusal. There is no local override to press, so a new session ID or an app relaunch changes nothing. `ComposerState` holds the rule, the copy and the actions; `ComposerNotice` renders them in the composer, the footer and the command detail.
+
+Decisions beyond the issue text:
+
+- `process_kind: command` marks a command, because the service sends `process_kind` rather than `kind`.
+- A move overrides a stopped activity, since the source stops partway through. It lasts until its state is `done` or `rolled_back`. The destination is `move.to`, falling back to `peer`.
+- An unreachable host takes precedence over a move. Lanes, commands and stopped sessions keep their own copy while offline; Restart is then disabled and Open Terminal stays enabled.
+- Message Orchestrator opens the nearest typeable ancestor, so a command started by a lane reaches the orchestrator above that lane. Parent references resolve by unit ID or name, including on another host.
+- A session missing from its host's list offers Retry and Open Terminal.
+- The Send Message sheet applies the same rule and keeps its text when it refuses.

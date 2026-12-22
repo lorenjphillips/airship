@@ -16,11 +16,7 @@ struct LaneDetail: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text(unit.isCommand ? "Command lane" : "Lane result").textStyle(.title)
-                        Spacer()
-                        AButton("Open Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
-                    }
+                    Text(unit.isCommand ? "Command lane" : "Lane result").textStyle(.title)
                     if unit.isCommand { commandInfo }
                     if unit.isFinished { resultCard }
                     if let failure {
@@ -36,7 +32,9 @@ struct LaneDetail: View {
                 }.padding(Space.x20).frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: unit.isCommand ? .infinity : 260)
-            if !unit.isCommand { Divider(); ChatPane(term: term, chat: store.chat) }
+            Divider()
+            if unit.isCommand { ComposerNotice(term: term).padding(.horizontal, Space.x24).padding(.vertical, Space.x12) }
+            else { ChatPane(term: term, chat: store.chat) }
         }
         .background(P.canvas)
         .task(id: "\(reader.identity(term, unit: unit))|\(unit.activity ?? "")|\(unit.isFinished)|\(unit.isCommand)|\(store.sessionSurfaceVisible)|\(store.canMutate(term.host))|\(store.frames[term.host]?.reachable != false)|\(store.frames[term.host]?.error == nil)|\(retry)") {

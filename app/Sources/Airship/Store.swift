@@ -138,7 +138,6 @@ enum ConnectionPhase: String {
         }
         sessionPreferences.set(saved, forKey: Self.terminalModesKey)
     }
-    var takenOver: Set<String> = []
     private var selectedUnit: (String, Unit)?
     func activityForDisplay(_ host: String, _ name: String) -> ActivityPresentation? { _ = unitKeys; return unitRows[host + "|" + name]?.activity }
     private var retainedUnits: [String: Unit] = [:]
@@ -148,16 +147,9 @@ enum ConnectionPhase: String {
         if let saved = cached?.unit_id, let currentID = current?.unit_id, saved != currentID { return cached }
         return current ?? cached
     }
-    func takeoverKey(_ target: TermTarget) -> String {
-        let unit = unitForDisplay(target)
-        return target.id + "|" + (unit?.takeoverIdentity ?? "unknown")
-    }
-    func canCompose(_ target: TermTarget) -> Bool {
-        guard let unit = unitForDisplay(target) else { return false }
-        return unit.allowsComposition(takenOver: takenOver.contains(takeoverKey(target)))
-    }
+    func canCompose(_ target: TermTarget) -> Bool { unitForDisplay(target)?.isTypeable == true }
     func canSend(_ target: TermTarget) -> Bool {
-        guard canMutate(target.host), let current = unit(target.host, target.target) else { return false }
+        guard canMutate(target.host), let current = unit(target.host, target.target), !current.isMoving else { return false }
         return current.unit_id == unitForDisplay(target)?.unit_id
     }
     var chatVisible = true { didSet { if oldValue != chatVisible { laneDetails.invalidate() } } }
