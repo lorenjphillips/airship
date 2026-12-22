@@ -540,7 +540,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 .saturating_add(1);
             record.report["transport"] = serde_json::json!({"since":since,"tries":tries,"next":now.saturating_add((1u64<<tries.min(5)).min(60)),"window":window});
             record.wait_reason = Some("waiting for the authenticated destination service".into());
-            if now.saturating_sub(since) >= window {
+            if crate::awake::elapsed(since, now) >= window {
                 record.failed_phase = Some(record.phase);
                 record.error = Some(message.chars().take(4096).collect());
                 record.hint = Some(format!("airship move resume {}", record.binding.id));
@@ -763,7 +763,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 return Err(Error::Refused);
             }
             if !same_driver(&record.driver, &driver) {
-                if !take_over || now.saturating_sub(record.driver.beat) < 120 {
+                if !take_over || crate::awake::elapsed(record.driver.beat, now) < 120 {
                     return Err(Error::InvalidRequest("move_lease_held"));
                 }
                 if driver.epoch != record.driver.epoch.saturating_add(1) {

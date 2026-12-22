@@ -9,6 +9,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 AIRSHIP_TEST_NO_SERVICES=1 make check </dev/null
 ```
 
+Run it from a local session or a gate lane. Unit tests pass over plain SSH, but the integration
+tests that start a real service fail there: Airship never treats an SSH login as the operator.
+
 Keep tests fast, synthetic and independent of live services, installed apps and real runtime homes.
 Keep `docs/cli.md` generated with `cargo xtask docs --write`. For Mac app changes follow
 [app/AGENTS.md](app/AGENTS.md); `make check-app` runs the contained non-GUI harnesses.

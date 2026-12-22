@@ -222,6 +222,7 @@ async fn dispatch_inner(
             | CommandId::ModelsCtx
             | CommandId::InternalProviderExec
             | CommandId::RuntimesSignIn
+            | CommandId::RuntimesUpdate
             | CommandId::InternalSignIn
             | CommandId::AccountsAdd
             | CommandId::AccountsDefault
@@ -423,11 +424,14 @@ async fn dispatch_inner(
     ) {
         return runtime_cmds::runtime_reads(service, invocation).await;
     }
-    if invocation.command == CommandId::UnitCommands {
-        return runtime_cmds::unit_commands(service, invocation).await;
-    }
-    if invocation.command == CommandId::ModelsDefaults {
-        return runtime_cmds::dispatch(service).await;
+    match invocation.command {
+        CommandId::RuntimesUpdate => {
+            return runtime_cmds::update(service, caller, invocation).await;
+        }
+        CommandId::UnitCommands => return runtime_cmds::unit_commands(service, invocation).await,
+        CommandId::ModelsDefaults => return runtime_cmds::dispatch(service).await,
+        CommandId::HostShow => return config::show(service, invocation).await,
+        _ => {}
     }
     let retained = invocation.command == CommandId::Transcript
         && (!text(invocation, "around").is_empty()
@@ -525,9 +529,6 @@ async fn dispatch_inner(
     ) {
         return host_cmds::dispatch(service, caller, invocation, key).await;
     }
-    if invocation.command == CommandId::HostShow {
-        return config::show(service, invocation).await;
-    }
     let result = match invocation.command {
         CommandId::ConfigGet | CommandId::ConfigValidate | CommandId::HostLs => {
             let home = service.home.clone();
@@ -566,11 +567,7 @@ async fn dispatch_inner(
                 .map_err(storage_error)?;
             }
             let mut host = status_memo::host(service, flag(invocation, "brief")).await?;
-            if flag(invocation, "no_history")
-                && let Some(rows) = host.as_object_mut().and_then(|host| host.remove("history"))
-            {
-                host["history_count"] = json!(rows.as_array().map_or(0, Vec::len));
-            }
+            public::shape_status(&mut host, invocation);
             json!({"hosts": [host]})
         }
         CommandId::Whoami => {

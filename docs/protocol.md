@@ -134,7 +134,9 @@ line with `ok` is final and always last.
 - `status --watch` never ends on its own. Per host it sends `host` (a full `status.hosts[]`
   object, only when something changed), `host_beat` (nothing changed) or `host_error`
   (`{code, message, hint}`). Writing a line `refresh` to its stdin forces a full frame from
-  every host; EOF on stdin is ignored.
+  every host; EOF on stdin is ignored. A watcher that reads too slowly or stops reading is
+  disconnected from the service; the CLI reconnects and prints a full `host` frame, never the frames
+  it missed. A connection lost before its first frame ends the watch with `service_unavailable`.
 
 Schema: `airship schema event`.
 
@@ -243,7 +245,7 @@ that controller remains in the inventory. A configured alias that fails is still
  "effort":"high","tier":"balanced","weight":null,
  "ctx_tokens":182000,"ctx_window":1000000,"window_source":"observed","ctx_limit":700000,"ctx_limit_source":"derived:70%",
  "permissions":{"mode":"ask","read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},
- "pending":null,"auto":true,"parent":null,"dir":"/home/you/.airship/worktrees/app/planner","started":1791990000,
+ "pending":null,"auto":true,"parent":null,"owner":"operator","dir":"/home/you/.airship/worktrees/app/planner","started":1791990000,
  "tags":{},"framework":{"chips":[{"text":"3 merged/2h","tone":"ok"}],"data":{}},"result":null,
  "caps_reason":null,"refresh":{"phase":"","cooldown_until":null},
  "move":null,"moved_from":null,"moved_at":null,"move_notes":[]}
@@ -293,6 +295,31 @@ that controller remains in the inventory. A configured alias that fails is still
   latest verified cutoff, repository identity and nudge time for up to 256
   recently active owner IDs, including updates on ticks that send no message.
   It reuses a cutoff only while the repository identity still matches.
+- Every lane records its owner at launch: `owner` is the launching unit's ID, prefixed with its host when
+  that differs, or `operator`. Lanes may nest `lanes.max_depth` levels below an orchestrator (default 1);
+  a deeper start is `role_refused`.
+- `stop` and `close` also stop the unit's running lanes, nested and remote ones included. Without
+  `--with-lanes` they refuse with `confirmation_required`; that error's `details` and the `--dry-run` result carry
+  `running_lanes` (the count), `lanes` and `unreachable_hosts`. The unit stops admitting lanes first. Other hosts
+  are then asked at once under one 3-second deadline, and their lanes get 20 seconds in total to stop. Then every
+  local lane is marked stopping in one transaction before any is killed, so none sends a late report, and that
+  repeats until no local lane runs. The result lists `stopped_lanes`, and `unreachable_hosts` whose lanes were not
+  checked and do not block the stop.
+- A stop accepted without `--with-lanes` never stops a lane on any host. A lane found later, for example on a host
+  that was silent when the stop was checked, keeps running. `left_lanes` lists it as `{unit, reason}`, as it does a
+  lane on another host whose stop failed.
+- Lanes are matched on the owner's unit ID whatever host prefix they recorded, so a moved orchestrator still owns
+  the lanes it left behind.
+- Closing an orchestrator also closes its finished local lanes (`reaped_lanes`). About ten minutes after an
+  owner closes, a sweep on the ordinary full tick closes any finished lanes it left, up to 64 per pass. An
+  owner on another host counts as gone only when that host answers that it closed there and did not move. An
+  unreachable host, or an owner with no record, keeps its lanes.
+- Close, reap and the sweep keep a lane whose workspace has uncommitted or unpushed work. The reason is
+  in `kept_lanes` or `skipped` and in the lane's diagnostic. A direct `close` still closes the lane but leaves the
+  workspace on disk.
+- `tick.check` requests carry `sleeps`, a list of `[from, to]` Unix-second intervals the host spent
+  asleep since the service started (at most 256). Subtract them before comparing an age with an
+  idle or stall limit, as the default `idle` and `stall` checks do.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
@@ -348,8 +375,8 @@ the schema in `output_schema`.
 
 | Command | Schema | `data` |
 |---|---|---|
-| `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. Frames carry absolute timestamps only (`framework.updated_at`, never an age), so an unchanged host repeats exactly and a watch emits `host_beat`. `--no-history` replaces `history[]` with `history_count`; read the rows with `history ls`. A host frame is at most 256 KiB: stopped units are left out oldest first and counted in `stopped_omitted` (`ls` lists them all, `lane reap` clears finished lanes), then the largest `queue` and `last_message` fields of live units are dropped; a frame that still does not fit is an answered `store_busy` error. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
-| `ls`, `lane ls` | `unit` | `{units:[unit], other:[other]}` |
+| `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. Frames carry absolute timestamps only (`framework.updated_at`, never an age), so an unchanged host repeats exactly and a watch emits `host_beat`. `--no-history` replaces `history[]` with `history_count`; read the rows with `history ls`. A host frame is at most 256 KiB: stopped units are left out and counted in `stopped_omitted`, finished lanes that `lane reap` can clear first, then other roles and restartable units, oldest first within each. The count is rounded up to a multiple of 16 so small changes keep the same units (`ls --all` lists them all). By default stopped units are not listed at all: `stopped[]` counts them as `{host, owner, role, count}`, and `--all` returns them. Then live units lose their largest `last_message` fields and after those their largest `queue` fields, named in the unit's `fields_omitted`; an omitted queue is unknown, not empty, so read it with `queue ls`. The unit keeps the queue's revision in `queue_revision`, so a queue change still changes the frame: read again when it passes the revision you hold; a frame that still does not fit is an answered `store_busy` error. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
+| `ls`, `lane ls` | `unit` | `{units:[unit], stopped:[{host, owner, role, count}], other:[other]}`; stopped units are only counted unless `--all` or `--dead` is given |
 | `show` | `unit` | `{unit, spec, decisions[], exec, result, paths, history[], exit?, finished?}` |
 | `transcript` | `transcript` | `{unit, host, runtime, session_id, events[], before, cursor}` (§8.1) |
 | `peek` | `unit` | `{unit, host, target, activity, lines[], captured_at}` |
@@ -366,6 +393,7 @@ the schema in `output_schema`.
 | `server status` | `host` | the host `tmux` object |
 | `config get` / `validate`, `repo ls`, `framework settings` | `config` | see the schema |
 | `runtimes ls`, `models ls` | `models` | see the schema |
+| `runtimes update` | none | `{updates:[{host, runtime, previous, version, state, units, error, warning}]}`; see [Runtime updates](#runtime-updates) |
 | `models defaults` | `models-defaults` | `{host, role_runtimes, runtimes:{<rt>:{<role>:{model, effort, ctx_window, ctx_limit, sources}}}}` |
 | `tiers ls` | `tiers` | `{default, order[], role_tiers, tiers:[{name, use, effort, model, options[], source}]}` |
 | `role ls` | `roles` | `{roles:[role]}` |
@@ -425,6 +453,36 @@ The launch records the effective choice for both sessions and runners. A move pr
 the selected model, effort and provider (including the runtime's own provider) unless
 explicitly overridden. Fields resolved from an option have source `tier-option:NAME`.
 The destination checks provider compatibility and its own key before accepting the move.
+
+A framework tier may name a model per runtime. The default framework names only Claude's
+moving aliases, so Claude Code resolves the newest model at each launch; other runtimes keep
+their own default. A framework tier model is the last fallback: `--model`, tier options,
+`tiers.NAME.RUNTIME.model` and `models.RUNTIME.*.model` pins all win over it, and it is not
+sent to custom providers. It does take the place of the model in the runtime's own settings.
+A move keeps the alias unless the destination has a pin. A model pinned in `tiers` or `hosts`
+settings has source `tier-pin:NAME` and does not follow the unit to another host.
+
+`models ls` and `launch-options` list what the runtime offers now. For Claude this comes from
+its startup handshake: aliases first, then the models they resolve to. Models seen only in old
+transcripts are marked `hidden`. If the handshake fails, the aliases in `--help` and observed
+models are listed instead.
+
+### Runtime updates
+
+`runtimes update [RUNTIME] [--host ID|all]` runs each installed runtime's own updater and is
+operator-only. `state` is `updated`, `current`, `failed`, `in_use`, `not_installed`, `unknown` (no
+version could be read) or `would_update` (`--dry-run`). A runtime that a live, starting or
+restarting unit or a headless turn uses is never updated: its row is `in_use` and `units` names
+them, also in a dry run. Stop those units and run the update again. While an updater runs, new
+launches, restarts and resumes of that runtime on that host return `busy`; moves retry and
+headless turns wait. A `failed` or `in_use` runtime returns `partial` and keeps every row.
+`warning` reports a model list that could not be refreshed after the update. A host runs one
+update at a time (`busy`), and an interrupted update is never retried automatically.
+
+`doctor --mesh` adds one `mesh.runtime.RUNTIME.HOST` row per reported version. It warns when a
+host is behind, or differs from, the newest version installed on any reachable host. Hosts are
+checked at the same time; one that does not answer in time becomes a failed row and the others
+are still reported and compared.
 
 ## 8.1 Structured transcripts
 
@@ -962,6 +1020,23 @@ no partial full-host frame or infinite retry. Hook interpreter failure is record
 hook_interpreter_missing and follows each caller's framework isolation policy; it is not an
 unconditional exit-6 refusal of the outer command.
 
+Reliability rules:
+
+- A runtime process is its boot, process id, start time and owner together. Airship signals a
+  process only after confirming all four, and ignores a runtime session record written before the
+  process that now holds its id started.
+- Time asleep does not count towards idle and stall nudges, the restart delay, the silent-turn
+  limit, or move transport, handoff and self-heal limits.
+- Reconnects to another host depend on why the last attempt failed. An unreachable network is
+  retried after 1, 2, 4, 8 and then every 15 seconds, slowing to once a minute after 40 failures.
+  An attempt that times out before the other host sends anything counts as an unreachable network. A
+  host that starts to answer and then stalls is retried 3 times, then left alone for 5 minutes. A
+  host that refuses this host's certificate is retried every 5 minutes. A certificate or SSH host key
+  this host refuses is not retried until the host is enrolled again. `airship host check ID` ends
+  the last three waits; waking from sleep ends every wait except the last.
+- Each status watcher has its own bounded queue. On overflow the service drops the queue, sends
+  `resync_required` and closes the subscription without slowing other watchers.
+
 Queue messages may include `control_receipt` with `kind="clear"`, authenticated next `session_id` and next `conversation_revision`. Such a delivered row acknowledges its original accepted conversation-control operation while retaining its original `session_id` and `conversation_revision`; it has no `native_event_id`. Clients acknowledge that local control input without creating a transcript user event or applying it to another conversation's draft. Ordinary message receipts continue to identify native user events.
 
 History rows may expose `delivery_unsettled` for their retained immutable `unit_id`. Clients offer queue/operation inspection for that unit and preserve the original delivery states. The flag is not permission to resume, edit, cancel or replay closed work; history resume reports `busy` while delivery remains unsettled.
@@ -999,6 +1074,12 @@ Codex thread name; Airship reads them from the transcript it already follows and
 one. Other runtimes support local names from the launch prompt or observed input. Unsupported
 or absent native metadata leaves
 the last known title in place; explicit native clears restore the next candidate.
+
+A unit name ending in `-` and 6, 8, 12 or 32 lowercase hex digits, at least one of them numeric,
+is treated as a generated identifier, never an automatic title. A chosen name of that shape, such
+as one ending in a date, is treated the same way; set a manual title to show it.
+Claude launches with its unit name only when that name was chosen, because a named
+session stops generating its own title; a generated name reported as a title is ignored.
 
 Historical backfill uses an indexed, durable progress queue with bounded reads, five-second
 spacing, and hourly retries for unavailable files. Transcript updates requeue work immediately;

@@ -62,7 +62,7 @@ pub(super) async fn native_environment(
         .into_iter()
         .map(String::from)
         .collect(),
-        input: None,
+        ..Default::default()
     };
     let output = airship_engine::host::probe::run(
         launcher.server.clone(),
@@ -161,7 +161,7 @@ pub(super) async fn runtime_tools(
     .await?;
     Ok(value)
 }
-async fn runtime_roster(
+pub(super) async fn runtime_roster(
     service: &Service,
     runtime: &str,
     adapter: ReadAdapter,
@@ -186,18 +186,34 @@ async fn runtime_roster(
             return Ok((tools, roster));
         }
     }
+    load_roster(service, runtime, adapter, tools).await
+}
+pub(super) async fn load_roster(
+    service: &Service,
+    runtime: &str,
+    adapter: ReadAdapter,
+    mut tools: Value,
+) -> Result<(Value, Roster), ErrorRecord> {
+    let version = tools["version"].as_str().unwrap_or_default().to_owned();
+    let key = format!("models:{runtime}");
     if tools["installed"] == false {
         return Ok((tools, Roster::default()));
     }
     let environment = native_environment(service).await?;
-    let native = if roster::has_native_roster(adapter) {
-        native_probe(service, adapter, "roster", None)
+    let argv = service
+        .units
+        .as_ref()
+        .and_then(|context| context.runtimes.get(runtime))
+        .map(|runtime| runtime.probe_argv("roster"))
+        .unwrap_or_default();
+    let native = if argv.is_empty() {
+        None
+    } else {
+        probe_argv(service, argv, adapter, "roster", None)
             .await
             .ok()
             .filter(|output| output.exit == Some(0))
-            .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
-    } else {
-        None
+            .and_then(|output| roster::native_roster(adapter, &output.stdout))
     };
     let help = tools["discovery"].clone();
     let roster = tokio::task::spawn_blocking(move || {

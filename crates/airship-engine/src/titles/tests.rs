@@ -43,6 +43,39 @@ fn precedence_clear_and_new_conversation() -> Result<()> {
 }
 
 #[test]
+fn stored_generated_names_fall_back_while_chosen_names_stay() -> Result<()> {
+    let db = database()?;
+    input(&db, "unit", "fix search results")?;
+    observe(&db, "unit", &[], Some("sample-1a2b3c"), 100)?;
+    assert_eq!(
+        current(&db)?,
+        json!({"title":"Fix search results","title_source":"local"})
+    );
+    observe(&db, "unit", &[], Some("release-lead"), 101)?;
+    assert_eq!(current(&db)?["title"], "release-lead");
+    manual(&db, "unit", Some("sample-1a2b3c".into()))?;
+    assert_eq!(current(&db)?["title_source"], "manual");
+    for name in [
+        "thread-0f9c30",
+        "lane-02218771",
+        "thread-0123456789abcdef0123456789abcdef",
+    ] {
+        assert!(placeholder(name), "{name}");
+    }
+    for name in [
+        "orch-core",
+        "review-37",
+        "Fix issue-123456",
+        "-1a2b3c",
+        "facade",
+        "fix-facade",
+    ] {
+        assert!(!placeholder(name), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
 fn provisional_name_binds_once_and_survives_reopen() -> Result<()> {
     let db = database()?;
     db.execute("UPDATE units SET session_id=NULL", [])?;

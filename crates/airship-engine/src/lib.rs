@@ -1,3 +1,4 @@
+pub mod awake;
 pub mod checkpoints;
 pub mod config;
 pub mod decisions;

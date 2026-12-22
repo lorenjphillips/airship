@@ -95,8 +95,7 @@ impl SignInJob {
                 .clamp(1, 600000),
             byte_limit: 65536,
             terminal: true,
-            read_environment: Vec::new(),
-            input: None,
+            ..Default::default()
         };
         let outcome = async {
             helper
@@ -168,8 +167,7 @@ impl SignInJob {
                 timeout_ms: 8000,
                 byte_limit: 65536,
                 terminal: false,
-                read_environment: Vec::new(),
-                input: None,
+                ..Default::default()
             };
             let signed_in = airship_engine::host::probe::run(
                 self.server.clone(),
@@ -383,7 +381,7 @@ pub async fn sign_in(
     if tools["installed"] != true {
         return Err(error("runtime_not_installed", "runtime is not installed"));
     }
-    let device_auth = if roster::has_native_roster(adapter) {
+    let device_auth = if roster::has_login_help(adapter) {
         let output = native_probe(service, adapter, "login-help", None).await?;
         output.exit == Some(0) && signin::device_auth_supported(&output.stdout)
     } else {

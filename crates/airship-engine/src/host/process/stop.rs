@@ -513,4 +513,30 @@ mod boot_tests {
         assert!(stop_tree(&root, Duration::from_millis(500)).is_err());
         Ok(())
     }
+
+    #[test]
+    fn a_reused_process_id_is_never_signalled() -> io::Result<()> {
+        use crate::host::process::NativeStartIdentity;
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()?;
+        let result = (|| {
+            let mut original = NativeProcessInspector
+                .inspect_metadata(child.id())?
+                .identity;
+            match &mut original.start {
+                NativeStartIdentity::LinuxTicks(ticks) => *ticks -= 1,
+                NativeStartIdentity::MacOs { seconds, .. } => *seconds -= 1,
+            }
+            assert!(stop_tree(&original, Duration::ZERO).is_err());
+            std::thread::sleep(Duration::from_millis(50));
+            child.try_wait()
+        })();
+        child.kill()?;
+        child.wait()?;
+        assert!(result?.is_none());
+        Ok(())
+    }
 }

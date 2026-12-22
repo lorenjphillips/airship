@@ -122,7 +122,14 @@ final class SessionActionTests {
              "phase":"\(state == "stopped" ? "stopped" : "live")","activity":"\(activity)","permissions":{"read_only":\(state == "readonly")},
              "process_kind":"\(state == "command" ? "command" : "session")"}
             """
-            return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true,"units":[\#(row)]}]}"#,
+            let lane = { (name: String, parent: String, phase: String) in
+                #"{"name":"\#(name)","unit_id":"u-\#(name)","role":"lane","parent":"\#(parent)","phase":"\#(phase)"}"#
+            }
+            var lanes = state.hasPrefix("lanes") ? [lane("one", "workshop:" + id, "live"), lane("two", "u-one", "live"),
+                lane("done", id, "stopped"), lane("other", "u-other", "live")] : []
+            if state == "lanes-more" { lanes.append(lane("three", id, "live")) }
+            let elsewhere = lanes.joined(separator: ",")
+            return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true,"units":[\#(row)]},{"id":"box-b","reachable":true,"units":[\#(elsewhere)]}]}"#,
                          groups: state == "legacy" ? nil : #"["session-title","session-stop","session-restart","session-close"]"#)
         }
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
@@ -169,6 +176,26 @@ final class SessionActionTests {
         let stopped = try require(store.reviewSession(.close, for: source))
         try expectEqual(stopped.fields("")?["expected_phase"], "stopped")
         try expectFalse(stopped.impact.contains("interrupts"))
+    }
+
+    func testRunningLanes() async throws {
+        let (store, source, transport) = try await connected()
+        try expectNil(require(store.reviewSession(.stop, for: source)).fields("")?["with_lanes"])
+        mode.set("lanes")
+        await store.refresh()
+        try expectNil(require(store.reviewSession(.restart, for: source)).fields("")?["with_lanes"])
+        for next in ["lanes-more", "lanes"] {
+            let review = try require(store.reviewSession(.close, for: source))
+            try expectEqual(review.lanes, next == "lanes" ? 3 : 2)
+            try expectTrue(review.impact.contains("also stops \(review.lanes) running lanes"))
+            mode.set(next)
+            await store.refresh()
+            try expectEqual(store.canConfirm(review), next == "lanes")
+        }
+        let stop = try require(store.reviewSession(.stop, for: source))
+        try expectTrue(await store.confirmSession(stop))
+        let post = await transport.requests.first { $0.httpMethod == "POST" }
+        try expectEqual(try JSONDecoder().decode([String:String].self, from: require(post?.httpBody))["with_lanes"], "yes")
     }
 
     func testRestrictions() async throws {

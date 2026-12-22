@@ -2,11 +2,16 @@ use super::*;
 
 pub fn native_argv(adapter: super::super::ReadAdapter, kind: &str) -> Vec<String> {
     if matches!(adapter, super::super::ReadAdapter::Antigravity) {
-        return if matches!(kind, "version" | "status" | "help") {
-            vec!["agy".into(), "--help".into()]
-        } else {
-            Vec::new()
+        return match kind {
+            "version" | "status" | "help" => vec!["agy".into(), "--help".into()],
+            "update" => vec!["agy".into(), "update".into()],
+            _ => Vec::new(),
         };
+    }
+    if kind == "roster" && matches!(adapter, super::super::ReadAdapter::Claude) {
+        let (mut argv, _) = discovery_request(adapter, std::path::Path::new("/"));
+        argv.push("--strict-mcp-config".into());
+        return argv;
     }
     let name = match adapter {
         super::super::ReadAdapter::Antigravity => "agy",
@@ -18,7 +23,8 @@ pub fn native_argv(adapter: super::super::ReadAdapter, kind: &str) -> Vec<String
         "help" => &["--help"],
         "login-help" => &["login", "--help"],
         "roster" => &["debug", "models"],
-        "status" => super::super::signin::status_args(adapter),
+        "update" => &["update"],
+        "status" => status_args(adapter),
         _ => return Vec::new(),
     };
     std::iter::once(name)
@@ -26,11 +32,42 @@ pub fn native_argv(adapter: super::super::ReadAdapter, kind: &str) -> Vec<String
         .map(String::from)
         .collect()
 }
+pub fn roster_input(adapter: super::super::ReadAdapter) -> Option<String> {
+    matches!(adapter, super::super::ReadAdapter::Claude)
+        .then(|| discovery_request(adapter, std::path::Path::new("/")).1)
+}
+pub fn native_roster(adapter: super::super::ReadAdapter, output: &[u8]) -> Option<Value> {
+    match adapter {
+        super::super::ReadAdapter::Antigravity => None,
+        super::super::ReadAdapter::Claude => super::super::claude::roster::parse(output),
+        super::super::ReadAdapter::Codex => serde_json::from_slice(output).ok(),
+    }
+}
+pub fn status_args(adapter: super::super::ReadAdapter) -> &'static [&'static str] {
+    match adapter {
+        super::super::ReadAdapter::Antigravity => &["--help"],
+        super::super::ReadAdapter::Claude => &["auth", "status", "--json"],
+        super::super::ReadAdapter::Codex => &["login", "status"],
+    }
+}
+
+fn help_output(output: &str) -> bool {
+    output.lines().map(str::trim_start).any(|line| {
+        line.starts_with("--")
+            || line
+                .get(..5)
+                .is_some_and(|word| word.eq_ignore_ascii_case("usage"))
+    })
+}
+
 pub fn native_version(stdout: &[u8], stderr: &[u8]) -> Option<String> {
     if stdout.len() + stderr.len() > 65536 {
         return None;
     }
     let output = std::str::from_utf8(if stdout.is_empty() { stderr } else { stdout }).ok()?;
+    if help_output(output) {
+        return None;
+    }
     output
         .split_whitespace()
         .find(|word| {
@@ -72,7 +109,14 @@ pub fn parse_help_models(help: &[u8]) -> Vec<String> {
         return Vec::new();
     }
     let mut models = Vec::new();
-    for line in help.lines().filter(|line| line.contains("--model")) {
+    let mut described = false;
+    for line in help.lines() {
+        if line.trim_start().starts_with('-') {
+            described = line.contains("--model");
+        }
+        if !described && !line.contains("--model") {
+            continue;
+        }
         let mut quoted = false;
         let mut word = String::new();
         for ch in line.chars() {
@@ -210,49 +254,27 @@ pub fn load_native(
             }
         }
         super::super::ReadAdapter::Claude => {
-            let mut roster = Roster::default();
+            use super::super::claude::roster as claude;
+            let mut roster = Roster {
+                models: claude::offered(native),
+                default_model: None,
+            };
+            let offered = !roster.models.is_empty();
+            let efforts: Vec<String> = help["efforts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect();
             let mut add = |id: &str, source: &str| {
-                if id.is_empty()
-                    || id.len() > 1024
-                    || id.starts_with('<')
-                    || id.chars().any(char::is_control)
-                {
-                    return;
-                }
                 if let Some(model) = roster.models.iter_mut().find(|model| model.id == id) {
                     if !model.sources.iter().any(|saved| saved == source) {
                         model.sources.push(source.into());
                     }
-                } else {
-                    let window = super::super::claude::usage::context_window(Some(id), None);
-                    roster.models.push(Model {
-                        provider: None,
-                        provider_name: None,
-                        id: id.into(),
-                        label: id.into(),
-                        window: Some(window),
-                        max_window: Some(window),
-                        window_source: Some(
-                            if id.ends_with("[1m]") {
-                                "id"
-                            } else {
-                                "assumed"
-                            }
-                            .into(),
-                        ),
-                        compact_pct: None,
-                        efforts: help["efforts"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .map(String::from)
-                            .collect(),
-                        default_effort: None,
-                        hidden: false,
-                        priority: i64::MAX,
-                        sources: vec![source.into()],
-                    });
+                } else if let Some(mut model) = claude::model(id, source, efforts.clone()) {
+                    model.hidden = offered && source == "observed";
+                    roster.models.push(model);
                 }
             };
             for id in help["models"]
@@ -260,6 +282,7 @@ pub fn load_native(
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
+                .filter(|_| !offered)
             {
                 add(id, "alias");
             }
@@ -336,7 +359,9 @@ pub fn load_native(
                 .get("ANTHROPIC_MODEL")
                 .cloned()
                 .or_else(|| settings["model"].as_str().map(String::from));
-            roster.models.sort_by(|left, right| left.id.cmp(&right.id));
+            roster
+                .models
+                .sort_by(|left, right| (left.priority, &left.id).cmp(&(right.priority, &right.id)));
             Ok(roster)
         }
     }
@@ -358,33 +383,6 @@ fn read_native_tail(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn has_native_roster(adapter: super::super::ReadAdapter) -> bool {
+pub fn has_login_help(adapter: super::super::ReadAdapter) -> bool {
     matches!(adapter, super::super::ReadAdapter::Codex)
-}
-
-pub fn permission_flags() -> Value {
-    let adapter = super::super::claude::Claude {
-        capabilities: Default::default(),
-        efforts: Vec::new(),
-        effort_source: super::super::claude::EffortSource::Explicit,
-        hook_command: Vec::new(),
-        statusline_settings: Value::Null,
-    };
-    let other = super::super::codex::Codex::default();
-    let mut flags = json!({});
-    for mode in ["ask", "auto", "unattended"] {
-        flags["antigravity"][mode] = super::super::antigravity::Antigravity
-            .permission_argv(mode)
-            .map(|v| json!(v))
-            .unwrap_or(Value::Null);
-        flags["claude"][mode] = adapter
-            .permission_argv(mode, false)
-            .map(|v| json!(v))
-            .unwrap_or(Value::Null);
-        flags["codex"][mode] = other
-            .permission_argv(mode, "tui")
-            .map(|v| json!(v))
-            .unwrap_or(Value::Null);
-    }
-    flags
 }

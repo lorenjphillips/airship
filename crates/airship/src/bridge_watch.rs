@@ -1,5 +1,35 @@
 use super::*;
 
+const QUEUE_FRAMES: usize = 32;
+
+type Frame = (String, &'static str, Value);
+
+#[derive(Clone)]
+struct Queue {
+    frames: tokio::sync::mpsc::Sender<Frame>,
+    overflow: Arc<tokio::sync::Notify>,
+}
+
+impl Queue {
+    fn new(hosts: usize) -> (Self, tokio::sync::mpsc::Receiver<Frame>) {
+        let (frames, events) = tokio::sync::mpsc::channel(QUEUE_FRAMES + hosts);
+        let overflow = Arc::default();
+        (Self { frames, overflow }, events)
+    }
+
+    fn push(&self, frame: Frame) -> bool {
+        use tokio::sync::mpsc::error::TrySendError;
+        match self.frames.try_send(frame) {
+            Ok(()) | Err(TrySendError::Full((_, "host_beat", _))) => true,
+            Err(TrySendError::Full(_)) => {
+                self.overflow.notify_one();
+                false
+            }
+            Err(TrySendError::Closed(_)) => false,
+        }
+    }
+}
+
 pub(in crate::service) async fn watch(
     stream: UnixStream,
     service: Arc<Service>,
@@ -33,12 +63,13 @@ pub(in crate::service) async fn watch(
     let peer = caller.evidence().map_err(io::Error::other)?.peer;
     let principal = caller.principal().clone();
     let (refresh_tx, refresh) = tokio::sync::watch::channel(0u64);
-    let (tx, mut events) = tokio::sync::mpsc::channel(8);
+    let (queue, mut events) = Queue::new(hosts.len());
+    let overflow = queue.overflow.clone();
     let mut tasks = JoinSet::new();
     for host in hosts {
         let service = service.clone();
         let principal = principal.clone();
-        let tx = tx.clone();
+        let queue = queue.clone();
         let mut refresh = refresh.clone();
         let mut invocation = invocation.clone();
         invocation.arguments.remove("watch");
@@ -115,7 +146,7 @@ pub(in crate::service) async fn watch(
                 .await;
                 let connected = result.as_ref().is_ok_and(|envelope| envelope.ok);
                 let (kind, data) = watch_frame(result, &host, force, true, &mut last);
-                if tx.send((host.clone(), kind, data)).await.is_err() {
+                if !queue.push((host.clone(), kind, data)) {
                     return;
                 }
                 if host != service.host && connected && remote_cursor.is_object() {
@@ -137,7 +168,7 @@ pub(in crate::service) async fn watch(
             }
         });
     }
-    drop(tx);
+    drop(queue);
     let mut stop = service.stop.subscribe();
     let (mut reader, mut stream) = stream.into_split();
     let (input_tx, mut input) = tokio::sync::mpsc::channel(1);
@@ -152,8 +183,20 @@ pub(in crate::service) async fn watch(
         }
     });
     loop {
-        match race(stop.changed(), race(events.recv(), input.recv())).await {
-            Left(_) => return Ok(()),
+        let ended = race(stop.changed(), overflow.notified());
+        match race(ended, race(events.recv(), input.recv())).await {
+            Left(Left(_)) => return Ok(()),
+            Left(Right(())) => {
+                let resync = Message::ResyncRequired {
+                    id,
+                    reason: "subscriber fell behind".into(),
+                    earliest_cursor: Cursor {
+                        generation: service.generation.clone(),
+                        seq: 0,
+                    },
+                };
+                return wire::send(&mut stream, resync).await;
+            }
             Right(Left(Some((host, kind, data)))) => {
                 wire::send(
                     &mut stream,
@@ -289,6 +332,20 @@ fn watch_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn slow_subscriber_overflows_its_own_queue_without_blocking_the_host() {
+        let (slow, _unread) = Queue::new(1);
+        let (other, mut read) = Queue::new(1);
+        for revision in 0..QUEUE_FRAMES + 1 {
+            assert!(slow.push(("box-a".into(), "host", json!(revision))));
+        }
+        assert!(slow.push(("box-a".into(), "host_beat", Value::Null)));
+        assert!(!slow.push(("box-a".into(), "host", json!("late"))));
+        slow.overflow.notified().await;
+        assert!(other.push(("box-a".into(), "host", Value::Null)));
+        assert_eq!(read.recv().await.map(|frame| frame.1), Some("host"));
+    }
 
     #[test]
     fn stalled_status_forward_marks_the_host_unreachable() -> Result<(), Box<dyn std::error::Error>>

@@ -81,6 +81,7 @@ struct MobileChecks {
         await run("bound title edit and automatic reset", SessionActionTests().testTitle)
         await run("server title receipts across turns", SessionActionTests().testTitleReceipts)
         await run("lifecycle reviews follow process phase", SessionActionTests().testPhase)
+        await run("stop and close reviews confirm running lanes", SessionActionTests().testRunningLanes)
         await run("stale reviews, lane refusal and matching undo", SessionActionTests().testRestrictions)
         await run("session refusal and uncertain receipts", SessionActionTests().testFailure)
         await run("stale demo, moves and command results", InspectionTests().testDemo)

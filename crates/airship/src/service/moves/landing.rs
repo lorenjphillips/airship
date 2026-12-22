@@ -504,7 +504,8 @@ pub(super) async fn preflight_destination(
     let names = if selected == service.host {
         Ok(json!({"units":units::snapshot(service).await?.units}))
     } else {
-        destination_facts(service, caller, &selected, CommandId::Ls, json!({})).await
+        let all = json!({"all":true});
+        destination_facts(service, caller, &selected, CommandId::Ls, all).await
     };
     let name = if text(invocation, "rename").is_empty() {
         saved.name.as_str()

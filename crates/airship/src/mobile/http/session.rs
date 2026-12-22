@@ -47,6 +47,14 @@ pub(super) fn arguments(command: CommandId, body: &[u8]) -> Result<Value, Failur
             return Err(invalid());
         }
         args["expected_phase"] = json!(phase);
+        if command != CommandId::Restart
+            && let Some(lanes) = fields.remove("with_lanes")
+        {
+            if lanes != "yes" {
+                return Err(invalid());
+            }
+            args["with_lanes"] = json!(true);
+        }
     }
     if !fields.is_empty() {
         return Err(invalid());
@@ -107,6 +115,7 @@ mod tests {
                 ("confirm", "all"),
                 ("text", "a\nb"),
                 ("expected_phase", "unknown"),
+                ("with_lanes", "no"),
             ] {
                 let mut bad = body.clone();
                 bad[key] = json!(value);
@@ -118,6 +127,9 @@ mod tests {
                 body["clear"] = json!("yes");
                 check(&body)?;
             } else {
+                body["with_lanes"] = json!("yes");
+                assert_eq!(check(&body).is_ok(), name != "restart");
+                body.as_object_mut().ok_or("body")?.remove("with_lanes");
                 body["expected_phase"] = json!("stopped");
                 assert_eq!(check(&body).is_ok(), name != "stop");
             }

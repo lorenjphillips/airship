@@ -372,6 +372,7 @@ pub(super) async fn stage(
     step: &Step,
     plan: LaunchPlan,
 ) -> Result<Step, ErrorRecord> {
+    runtime_cmds::released(service, &step.runtime).await?;
     let launcher = service
         .units
         .as_ref()

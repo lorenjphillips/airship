@@ -294,6 +294,14 @@ fn status(request: &Value, host: &mut impl Host) -> Result<Value> {
     }
     Ok(json!({"units":output,"host":{"chips":[],"data":{}}}))
 }
+fn awake_since(request: &Value, since: f64, now: f64) -> f64 {
+    let asleep: f64 = rows(&request["sleeps"])
+        .iter()
+        .filter_map(|interval| Some((interval[0].as_f64()?, interval[1].as_f64()?)))
+        .map(|(from, to)| (to.min(now) - from.max(since)).max(0.0))
+        .sum();
+    now - since - asleep
+}
 fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
     let data = &request["input"];
     let settings = &request["settings"];
@@ -408,7 +416,8 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                     number("tick.idle_minutes", 45.0)
                 };
                 unit["activity"] == "idle"
-                    && now - unit["since"].as_f64().unwrap_or(now) >= minutes * 60.0
+                    && awake_since(request, unit["since"].as_f64().unwrap_or(now), now)
+                        >= minutes * 60.0
             } else {
                 let spec = json!({"cwd":unit["dir"].as_str().or_else(||unit["cwd"].as_str()),"repo":unit.get("repo").cloned().unwrap_or(json!({}))});
                 let prefix = text(settings, "labels.owner_prefix", "airship:");
@@ -449,7 +458,9 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                         .map(|p| time::timestamp(&p["mergedAt"]))
                         .reduce(f64::max)
                         .unwrap_or(unit["started"].as_f64().unwrap_or(now));
-                    truth(&opened) && now - last >= number("tick.stall_hours", 2.0) * 3600.0
+                    truth(&opened)
+                        && awake_since(request, last, now)
+                            >= number("tick.stall_hours", 2.0) * 3600.0
                 } else {
                     false
                 }

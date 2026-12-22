@@ -26,14 +26,47 @@ struct HostTrouble: Equatable {
     }
 }
 
-struct OmittedLanes: Equatable {
+enum HostReport: Equatable {
+    case reporting, stale, silent, trouble(HostTrouble)
+
+    @MainActor static func of(_ host: String, _ store: AirshipStore) -> HostReport {
+        if let trouble = HostTrouble.of(host, store) { return .trouble(trouble) }
+        guard store.frames[host] != nil else { return .silent }
+        return store.isStale(host) ? .stale : .reporting
+    }
+
+    var label: String {
+        switch self {
+        case .reporting: "reporting"
+        case .stale: "stale"
+        case .silent: "not reporting"
+        case .trouble(let trouble): trouble.title.lowercased()
+        }
+    }
+
+    var detail: String? {
+        if case .trouble(let trouble) = self { return trouble.sentence }
+        return nil
+    }
+
+    var color: Color {
+        switch self {
+        case .reporting: P.okFg
+        case .stale: P.warnFg
+        case .silent: P.text3
+        case .trouble(let trouble): trouble.title == "Offline" ? P.badFg : P.warnFg
+        }
+    }
+}
+
+struct OmittedThreads: Equatable {
     let text: String
     let command: String
 
-    static func of(_ host: String, _ status: HostStatus?) -> OmittedLanes? {
+    static func of(_ host: String, _ status: HostStatus?) -> OmittedThreads? {
         guard let count = status?.stopped_omitted, count > 0 else { return nil }
-        return OmittedLanes(text: "\(count) older stopped \(count == 1 ? "lane" : "lanes") hidden",
-                            command: "airship " + Shell.join(["lane", "reap", "--host", host]))
+        return OmittedThreads(text: "\(count) older stopped \(count == 1 ? "thread" : "threads") hidden",
+                              command: "airship " + Shell.join(["lane", "reap", "--host", host]))
     }
 }
 

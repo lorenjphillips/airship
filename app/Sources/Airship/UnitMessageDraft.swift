@@ -39,12 +39,24 @@ import Observation
             failure = .local("unreachable", "Host is not ready for messages", hint: "Reconnect the host and inspect its current state before sending. Your draft is preserved.")
             return
         }
-        guard let input = store.chat.beginMessage(target, text: submitted, unit: unit, store: store) else {
+        let latest = store.unit(host, unit.displayName) ?? unit
+        guard latest.isTypeable, !latest.isMoving else {
+            failure = .local("not_ready", "Message was not sent", hint: store.composerMessage(target, state: ComposerState(latest, reachable: true)))
+            return
+        }
+        busy = true; sendingText = submitted
+        defer { busy = false; sendingText = nil }
+        let queue: MessageQueue?
+        switch await store.chat.readQueueBeforeMessage(target, unit: unit, store: store) {
+        case .success(let read): queue = read
+        case .failure(let unread): failure = unread.envelope; return
+        }
+        guard let input = store.chat.beginMessage(target, text: submitted, unit: unit, store: store, queue: queue) else {
             failure = .local("not_ready", "Message was not sent", hint: "The conversation changed or another message needs inspection. Reopen this conversation before sending.")
             return
         }
-        receipt = input; text = ""; busy = true; sendingText = submitted
-        defer { busy = false; sendingText = nil }
+        receipt = input
+        if text == submitted { text = "" }
         let completed = await store.chat.completeMessage(input, target: target, store: store)
         receipt = completed; failure = completed.failure
         if completed.phase == .notAttempted && text.isEmpty && store.chat.messageDraft(target, unit: unit, store: store).isEmpty { text = submitted }
