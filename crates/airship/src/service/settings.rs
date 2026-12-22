@@ -270,6 +270,12 @@ pub(super) async fn approve(
     invocation: &Invocation,
 ) -> DispatchResult {
     external(caller)?;
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot approve setting changes",
+        ));
+    }
     if !Document::load(&service.home)?.controller {
         return Err(error(
             "not_controller",

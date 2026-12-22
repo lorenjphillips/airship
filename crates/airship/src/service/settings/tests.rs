@@ -262,6 +262,17 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
                 Some("operator_only".into())
             );
         }
+        let mut reader = settings::service_caller(&service).await.map_err(failure)?;
+        reader.narrow(&identity::CallerHints {
+            restrictions: identity::Restrictions {
+                read_only: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let refused =
+            delivery::dispatch(&service, &mut reader, &accept, Some(request_key()?)).await;
+        assert_eq!(refused.err().map(|e| e.code), Some("operator_only".into()));
         assert!(heavy()?.is_null());
         let once = request_key()?;
         let (approved, _) =

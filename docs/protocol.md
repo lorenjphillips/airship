@@ -665,7 +665,7 @@ pending, and returns `{pushed,pending}`; retrying with the same request key retu
 result. Any other answer changes nothing, and a change that fails validation leaves the
 decision open. Permission modes and provider settings cannot be proposed.
 The approval pushes with the controller service's own identity, including when the operator's
-answer was delegated. It waits up to five seconds, and a host that did not confirm in that time
+answer was delegated. Read-only callers cannot approve. It waits up to five seconds, and a host that did not confirm in that time
 stays pending. Any other delegated configuration change saves on the controller without pushing: it
 returns `partial` with those hosts in `stale`, and the controller's retry delivers them.
 
