@@ -358,6 +358,9 @@
           "codex": "low",
           "antigravity": "low"
         },
+        "model": {
+          "claude": "sonnet"
+        },
         "use": "mechanical edits, one-file fixes"
       },
       "balanced": {
@@ -365,6 +368,9 @@
           "claude": "medium",
           "codex": "medium",
           "antigravity": "medium"
+        },
+        "model": {
+          "claude": "opus"
         },
         "use": "routine features with a clear spec"
       },
@@ -374,6 +380,9 @@
           "codex": "high",
           "antigravity": "high"
         },
+        "model": {
+          "claude": "opus"
+        },
         "use": "reviews; security-sensitive work"
       },
       "max": {
@@ -381,6 +390,9 @@
           "claude": "max",
           "codex": "xhigh",
           "antigravity": "max"
+        },
+        "model": {
+          "claude": "fable"
         },
         "use": "architecture; a slice that failed at best"
       }
