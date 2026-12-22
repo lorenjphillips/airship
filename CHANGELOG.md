@@ -6,6 +6,11 @@
   left by an earlier process with the same id are ignored, time asleep no longer counts towards
   idle, stall, restart and move limits, host reconnects follow the cause of the failure, and a slow
   `status --watch` is disconnected and resynced from a snapshot instead of holding up the service.
+- Keep up with new models and runtime releases. Default tiers use Claude's moving aliases unless
+  you pin a model, and the model list comes from the runtime itself. `airship runtimes update
+  [--host all]` updates runtime CLIs that no unit is using and reports old and new versions.
+  `airship doctor --mesh` reports each host's runtime versions, warns about hosts that are behind
+  and still answers when one host stalls.
 - Name why a gate failed: a timeout, a toolchain older than `rust-toolchain.toml`, or the command
   itself with its first error line. Gate output keeps stdout and stderr in order, and the limit is
   now `gate.timeout_minutes` (default 60) instead of a fixed 15 minutes.

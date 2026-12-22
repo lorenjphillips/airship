@@ -188,6 +188,7 @@ Each runtime chooses its model by default. List model IDs for installed runtimes
 ```sh
 airship models ls
 airship models defaults
+airship runtimes update --host all
 airship models use claude '<model>' --role orchestrator
 airship models use codex '<model>' --role lane
 airship models ctx claude 70%

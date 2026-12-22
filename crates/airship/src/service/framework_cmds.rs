@@ -850,8 +850,7 @@ async fn validate_runtime(
                     timeout_ms: 5000,
                     byte_limit: 65536,
                     terminal: false,
-                    read_environment: Vec::new(),
-                    input: None,
+                    ..Default::default()
                 };
                 let result = airship_engine::host::probe::run(
                     context.launcher.server.clone(),
@@ -1055,7 +1054,7 @@ mod tests {
         let framework = loader(&fixture.0, &config, false)
             .load("default", &Value::Null)
             .map_err(|failure| std::io::Error::other(failure.message))?;
-        let rosters = json!({"hosts":[{"runtimes":{"claude":{"default_model":"synthetic-model","models":[{"id":"synthetic-model","efforts":["synthetic-effort"]}]}}}]});
+        let rosters = json!({"hosts":[{"runtimes":{"claude":{"models":[{"id":"opus","efforts":["synthetic-effort"]}]}}}]});
         let checks = effort_checks(&framework, &config, &rosters);
         assert!(checks.iter().any(|row| row["level"] == "fail"));
         assert!(checks.iter().any(|row| row["level"] == "warn"));
