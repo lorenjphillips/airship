@@ -92,14 +92,19 @@ pub(super) async fn push_pending_detailed(
             stale.push(host.into());
             continue;
         }
-        control(
+        let attempt = control(
             service,
             airship_engine::config::control::Request::PushAttempt {
                 host: host.into(),
                 digest: digest.into(),
             },
         )
-        .await?;
+        .await;
+        if let Err(failure) = attempt {
+            reasons.insert(host.into(), failure);
+            stale.push(host.into());
+            continue;
+        }
         let invocation = Invocation {
             command: CommandId::InternalHostApply,
             arguments: Default::default(),
@@ -113,29 +118,29 @@ pub(super) async fn push_pending_detailed(
                 .unwrap_or_else(|_| Err(error("timeout", "host did not confirm in time"))),
             None => sent.await,
         };
-        let result = result.and_then(|data| {
-            if data["digest"] == digest {
-                Ok(data)
-            } else {
-                Err(error(
-                    "delegation_invalid",
-                    "host publication digest was not acknowledged",
-                ))
+        let result = match result {
+            Ok(data) if data["digest"] == digest => {
+                control(
+                    service,
+                    airship_engine::config::control::Request::PushAcknowledged {
+                        host: host.into(),
+                        digest: digest.into(),
+                    },
+                )
+                .await
             }
-        });
-        if result.is_ok() {
-            control(
-                service,
-                airship_engine::config::control::Request::PushAcknowledged {
-                    host: host.into(),
-                    digest: digest.into(),
-                },
-            )
-            .await?;
-            pushed.push(host.into());
-        } else if let Err(failure) = result {
-            reasons.insert(host.into(), failure);
-            stale.push(host.into());
+            Ok(_) => Err(error(
+                "delegation_invalid",
+                "host publication digest was not acknowledged",
+            )),
+            Err(failure) => Err(failure),
+        };
+        match result {
+            Ok(_) => pushed.push(host.into()),
+            Err(failure) => {
+                reasons.insert(host.into(), failure);
+                stale.push(host.into());
+            }
         }
     }
     Ok((pushed, stale, reasons))

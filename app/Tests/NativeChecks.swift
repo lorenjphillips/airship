@@ -96,7 +96,7 @@ final class NativeChecks {
 
     func harnesses() throws {
         try concurrently([{ _ = try self.buildApp() }, notifications, permissions, compilerOverlay])
-        try shared(Self.shared + ["ComposerStateHarness"])
+        try shared(Self.shared + ["ComposerStateHarness", "ShellLayoutHarness"])
     }
 
     func shared(_ names: [String]) throws {
@@ -260,15 +260,14 @@ final class NativeChecks {
             }
             let cases = names.map { "case \"\($0)\": try await \($0).main()" }.joined(separator: "\n")
             let runner = """
-            import Foundation
+            import AppKit
             @main struct RegressionHarness {
                 @MainActor static func main() async throws {
-                    let requested = ProcessInfo.processInfo.environment["AIRSHIP_HARNESS"]
-                    for name in requested.map({ [$0] }) ?? \(Self.regressions) {
-                        switch name {
-                        \(cases)
-                        default: fatalError("Unknown harness " + name)
-                        }
+                    let name = ProcessInfo.processInfo.environment["AIRSHIP_HARNESS"] ?? ""
+                    if \(Self.regressions).contains(name) { NSApplication.shared.setActivationPolicy(.prohibited) }
+                    switch name {
+                    \(cases)
+                    default: fatalError("Unknown harness " + name)
                     }
                 }
             }
@@ -311,8 +310,16 @@ final class NativeChecks {
         }
         let fixture = work.appendingPathComponent("conversation-fixture-" + work.pathExtension)
         try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/ConversationTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
-        let result = try run([executable.path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
-        print(result.out)
+        try concurrently(Self.regressions.map { name in {
+            let home = self.work.appendingPathComponent(name), state = home.appendingPathComponent("airship")
+            try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+            let environment = ["AIRSHIP_HARNESS": name, "AIRSHIP_PREVIEW": "1", "HOME": home.path, "CFFIXED_USER_HOME": home.path, "AIRSHIP_HOME": state.path,
+                               "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": self.work.appendingPathComponent("conversations").path]
+            let started = Date()
+            let result = try self.run([executable.path, self.work.appendingPathComponent("timings.json").path], environment: environment, timeout: 60)
+            print(name + String(format: " (%.1f s): ", Date().timeIntervalSince(started)) + result.out.trimmingCharacters(in: .whitespacesAndNewlines))
+        } })
+        print("Full harnesses passed: \(Self.regressions.count)")
     }
 }
 
@@ -336,6 +343,7 @@ struct NativeChecksMain {
         case "drafts": try checks.shared(["DraftHarness"])
         case "transcript": try checks.shared(["TranscriptHarness"])
         case "overlay": try checks.compilerOverlay()
+        case "shell-layout": try checks.shared(["ShellLayoutHarness"])
         case "moves": try checks.shared(["MoveHarness"])
         case "full": try checks.fullHarness()
         case "rendering": try checks.fullHarness(rendering: true)

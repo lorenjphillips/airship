@@ -25,6 +25,8 @@ use public::public_operation;
 use public::public_whoami;
 
 mod audit;
+mod boxed;
+use boxed::boxed;
 mod jobs;
 mod tiers;
 mod titles;

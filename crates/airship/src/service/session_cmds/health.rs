@@ -9,10 +9,10 @@ pub(in crate::service) async fn health(
         return Ok(json!({"host":service.host,"fast":fast,"skipped":true,"actions":[]}));
     };
     if !dry_run {
-        super::super::observations::poll(service).await?;
-        units::reconcile(service).await?;
-        delivery::reconcile_all(service).await?;
-        delivery::poll(service).await?;
+        boxed(|| super::super::observations::poll(service)).await?;
+        boxed(|| units::reconcile(service)).await?;
+        boxed(|| delivery::reconcile_all(service)).await?;
+        boxed(|| delivery::poll(service)).await?;
     }
     let context = service
         .units
@@ -75,7 +75,7 @@ pub(in crate::service) async fn health(
             continue;
         }
         if original.refresh.is_some() {
-            if let Err(failure) = refresh_pass(service, &unit).await {
+            if let Err(failure) = boxed(|| refresh_pass(service, &unit)).await {
                 actions.push(
                     json!({"unit":target,"step":"refresh","result":"failed","error":failure}),
                 );
@@ -139,20 +139,14 @@ pub(in crate::service) async fn health(
                         .ok_or_else(|| error("internal", "refresh arguments unavailable"))?,
                     options: Default::default(),
                 };
-                match refresh(
-                    service,
-                    &mut caller,
-                    &invocation,
-                    Some(airship_protocol::ipc::RequestKey {
-                        random: key.random,
-                        issued_at: key.issued_at,
-                    }),
-                )
-                .await
-                {
+                let key = airship_protocol::ipc::RequestKey {
+                    random: key.random,
+                    issued_at: key.issued_at,
+                };
+                match boxed(|| refresh(service, &mut caller, &invocation, Some(key))).await {
                     Ok((_, receipt)) => {
                         if let Some(operation) = receipt.and_then(|receipt| receipt.delivery) {
-                            delivery::run_job(service, &operation).await?;
+                            boxed(|| delivery::run_job(service, &operation)).await?;
                         }
                     }
                     Err(failure) => actions.push(
@@ -162,18 +156,18 @@ pub(in crate::service) async fn health(
             }
         }
         if action == airship_engine::tick::Action::Restart
-            && let Err(error) = Box::pin(restart(service, &target)).await
+            && let Err(error) = boxed(|| restart(service, &target)).await
         {
             actions.push(json!({"unit":target,"step":"restart","result":"failed","error":error}));
         }
     }
     if !fast {
-        framework_pass(service, dry_run, &mut actions, &mut cursor).await?;
+        boxed(|| framework_pass(service, dry_run, &mut actions, &mut cursor)).await?;
     }
     if !dry_run && !fast {
         retire_aliases(service).await?;
         upload_retention(service).await?;
-        super::super::moves::poll(service).await?;
+        boxed(|| super::super::moves::poll(service)).await?;
         airship_engine::notifications::request(
             &service.writer,
             airship_engine::notifications::Request::Maintain {
@@ -184,8 +178,8 @@ pub(in crate::service) async fn health(
         .map_err(storage_error)?;
     }
     if !dry_run {
-        watched_notifications(service).await?;
-        notification_channels(service).await?;
+        boxed(|| watched_notifications(service)).await?;
+        boxed(|| notification_channels(service)).await?;
     }
     Ok(json!({"host":service.host,"fast":fast,"actions":actions}))
 }
@@ -205,7 +199,7 @@ async fn restart(service: &Service, target: &str) -> Result<(), ErrorRecord> {
     .await?;
     if let Some(operation) = receipt.and_then(|receipt| receipt.job) {
         arm_unit_job(service, &operation).await?;
-        units::run_job(service, &operation).await?;
+        boxed(|| units::run_job(service, &operation)).await?;
     }
     Ok(())
 }

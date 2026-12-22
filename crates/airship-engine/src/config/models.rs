@@ -18,7 +18,7 @@ impl Limit {
             return Self::parse(value);
         }
         if let Some(value) = value.as_f64().filter(|value| *value > 0.0 && *value < 1.0) {
-            return Self::percent(value * 100.0);
+            return Self::fraction(value);
         }
         Err(error("invalid_ctx_limit", "invalid context limit"))
     }
@@ -34,7 +34,7 @@ impl Limit {
             && fraction > 0.0
             && fraction < 1.0
         {
-            return Self::percent(fraction * 100.0);
+            return Self::fraction(fraction);
         }
         let (number, multiplier) = value
             .strip_suffix('k')
@@ -55,6 +55,10 @@ impl Limit {
             ));
         }
         Ok(Self::Tokens(tokens))
+    }
+
+    fn fraction(fraction: f64) -> Result<Self, ErrorRecord> {
+        Self::percent((fraction * 1e8).round() / 1e6)
     }
 
     fn percent(percent: f64) -> Result<Self, ErrorRecord> {
