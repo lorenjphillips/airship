@@ -441,7 +441,7 @@ import Observation
               !inFlight.contains(target.id), !(drafts.get(scope).inputs ?? []).contains(where: { $0.blocksInput(to: unit.conversationBinding) }),
               queue != nil || !(latest ?? unit).queueOmitted,
               !((queue ?? latest?.queue ?? unit.queue)?.messages ?? []).contains(where: unit.conversationBinding.blocksInput),
-              unit.allowsComposition(takenOver: store.takenOver.contains(target.id + "|" + unit.takeoverIdentity)) else { return nil }
+              (latest ?? unit).isTypeable, !(latest ?? unit).isMoving else { return nil }
         let args = ["send", unit.unit_id ?? target.target, "--text", text, "--queue"] + unit.conversationBinding.sendArguments
         return beginInput(target, text: text, attachments: [], command: args, store: store, unit: unit, consumesDraft: false, sourceScope: messageDraftScope(target, unit: unit))
     }
