@@ -680,3 +680,54 @@ fn orchestrator_close_reports_its_lanes_then_stops_and_reaps_them() -> TestResul
         Ok(())
     })
 }
+
+#[test]
+fn an_interrupted_lane_keeps_its_published_result_and_resumes_only_without_one() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = quiet(&fixture.0).await?;
+        let owner = launch(&service, "planner", None, 71).await?;
+        let lanes = [("reported", 72), ("unreported", 73), ("cancelled", 74)];
+        let mut saved = Vec::new();
+        for (name, pid) in lanes {
+            let lane = launch(&service, name, Some(&owner.id), pid).await?;
+            let dir = service.home.join("units").join(name);
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join(INTERRUPTED), &lane.launch_id)?;
+            let author = if name == "reported" {
+                lane.launch_id.as_str()
+            } else {
+                "previous"
+            };
+            let result = json!({"launch_id":author,"status":"failed","summary":"turn failed"});
+            std::fs::write(dir.join("result.json"), result.to_string())?;
+            transition(&service, &lane, "stopped").await?;
+            saved.push(lane);
+        }
+        super::super::runners::forget_interruption(&service, &saved[2]).map_err(failure)?;
+        super::super::runners::forget_interruption(&service, &saved[2]).map_err(failure)?;
+        let mut resumed = Vec::new();
+        for _ in 0..2 {
+            let health = session_cmds::health(&service, true, false).await;
+            let health = health.map_err(failure)?;
+            let steps = health["actions"].as_array().ok_or("missing actions")?;
+            resumed.extend(
+                steps
+                    .iter()
+                    .filter(|row| row["step"] == "resume")
+                    .map(|row| json!([row["unit"], row["result"]])),
+            );
+        }
+        assert_eq!(resumed, [json!(["destination:unreported", "restart"])]);
+        let current = snapshot(&service).await.map_err(failure)?;
+        for lane in &saved {
+            let unit = current.units.iter().find(|unit| unit.id == lane.id);
+            let unit = unit.ok_or("missing lane")?;
+            assert_eq!(unit.launch_id != lane.launch_id, lane.name == "unreported");
+            let completion = super::super::runners::completion(&service, unit).await;
+            let completion = completion.map_err(failure)?;
+            assert_eq!(completion.is_some(), lane.name == "reported");
+        }
+        Ok(())
+    })
+}

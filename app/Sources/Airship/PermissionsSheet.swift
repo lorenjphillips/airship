@@ -48,11 +48,12 @@ struct PermissionChange: Equatable {
 struct PermissionBadge: View {
     let host: String
     let permissions: HostPermissions?
+    let note: String?
     var action: (() -> Void)?
     var body: some View {
         let mode = PermissionMode(rawValue: permissions?.mode ?? "")
         APill(help: tooltip, key: action == nil ? nil : Shortcuts.key(.permissions), action: { action?() }) {
-            if let mode { PermissionMark(mode.rawValue, stale: staleReason) }
+            if let mode { PermissionMark(mode.rawValue, stale: note) }
             else {
                 HStack(spacing: Space.x4) {
                     Circle().stroke(P.text4, style: StrokeStyle(lineWidth: 1.25, dash: [2, 2])).frame(width: 7, height: 7).frame(width: 10, height: 10)
@@ -63,13 +64,8 @@ struct PermissionBadge: View {
         .disabled(action == nil)
         .accessibilityLabel("\(host): \(mode?.label ?? "permissions unknown")")
     }
-    private var staleReason: String? {
-        if permissions?.policy_stale == true { return "\(host) hasn't received the change yet (unreachable)" }
-        if let degraded = permissions?.degraded, !degraded.isEmpty { return degraded.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n") }
-        return nil
-    }
     private var tooltip: String {
-        if let staleReason { return staleReason }
+        if let note { return note }
         let mode = PermissionMode(rawValue: permissions?.mode ?? "")
         let text = mode.map { "\($0.label) · \($0.explanation)" } ?? "Waiting for host policy"
         return action == nil ? text : "\(text) · Permissions…"
@@ -194,7 +190,7 @@ struct PermissionsSheet: View {
         let result = e.data(as: PermissionPlan.self)
         guard e.succeeded || (e.code == "partial" && result?.policy_stale == true) else { error = e; return }
         let pending = result?.policy_stale == true
-        store.frames[host]?.permissions?.mode = requested.mode.rawValue
+        if !pending { store.frames[host]?.permissions?.mode = requested.mode.rawValue }
         store.frames[host]?.permissions?.policy_stale = pending
         if let index = store.inventory.firstIndex(where: { $0.id == host }) {
             store.inventory[index].permissions?.mode = requested.mode.rawValue
@@ -213,5 +209,23 @@ struct PermissionsSheet: View {
         }
         store.setToast(Toast(message: summary, hint: hints.isEmpty ? nil : hints.joined(separator: " · "), error: false, undo: undo), duration: 30)
         dismiss()
+    }
+}
+
+extension AirshipStore {
+    func permissions(_ host: String) -> HostPermissions? {
+        let chosen = inventory.first { $0.id == host }?.permissions
+        guard var applied = frames[host]?.permissions else { return chosen }
+        if let mode = applied.mode, let wanted = chosen?.mode { applied.policy_stale = mode != wanted }
+        return applied
+    }
+    func permissionNote(_ host: String) -> String? {
+        let shown = permissions(host)
+        if shown?.policy_stale == true {
+            let chosen = PermissionMode(rawValue: inventory.first { $0.id == host }?.permissions?.mode ?? "")
+            return "\(chosen?.label ?? "A permission change") is chosen but \(label(host)) hasn't applied it yet"
+        }
+        guard let degraded = shown?.degraded, !degraded.isEmpty else { return nil }
+        return degraded.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n")
     }
 }

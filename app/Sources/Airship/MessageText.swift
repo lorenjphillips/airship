@@ -34,7 +34,7 @@ import AppKit
             else {
                 let renderer = MarkdownRenderer(color: P.nsColor(tone))
                 renderer.render([block], indent: 0, containers: [], tight: false)
-                rendered = renderer.finish(trim: false)
+                rendered = renderer.finish()
                 blocks[key] = rendered; blockOrder.append(key); blockCost += rendered.length
                 while blockOrder.count > 800 || blockCost > 1_048_576 {
                     if let old = blocks.removeValue(forKey: blockOrder.removeFirst()) { blockCost -= old.length }
@@ -42,8 +42,22 @@ import AppKit
             }
             output.append(rendered)
         }
-        while output.string.hasSuffix("\n") { output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1)) }
+        trim(output)
         return output
+    }
+
+    private static func trim(_ output: NSMutableAttributedString) {
+        let text = output.string as NSString
+        var end = text.length
+        while end > 0, text.character(at: end - 1) == 10 { end -= 1 }
+        let tail = NSRange(location: end, length: text.length - end), whole = NSRange(location: 0, length: text.length)
+        output.enumerateAttribute(.airshipCode, in: tail) { value, range, _ in
+            guard value != nil else { return }
+            var block = NSRange()
+            _ = output.attribute(.airshipCode, at: range.location, longestEffectiveRange: &block, in: whole)
+            if block.location >= tail.location { end = min(block.location + 2, text.length) }
+        }
+        output.deleteCharacters(in: NSRange(location: end, length: text.length - end))
     }
 
     static func plain(_ text: String, size: CGFloat = 14, mono: Bool = false, tone: String = "text") -> NSAttributedString {
@@ -81,10 +95,7 @@ import AppKit
         output = NSMutableAttributedString()
     }
 
-    func finish(trim: Bool = true) -> NSAttributedString {
-        while trim && output.string.hasSuffix("\n") { output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1)) }
-        return output
-    }
+    func finish() -> NSAttributedString { output }
 
     private func style(indent: CGFloat, first: CGFloat? = nil, spacing: CGFloat, containers: [NSTextBlock], alignment: NSTextAlignment = .natural) -> NSMutableParagraphStyle {
         let style = NSMutableParagraphStyle()
@@ -286,8 +297,8 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
     private var shown: NSAttributedString?
     private var measured: (width: CGFloat, height: CGFloat)?
     private(set) var naturalWidth: CGFloat = 0
-    private var marked: (query: String, active: Int?) = ("", nil)
-    private var codeViews: [CodeBlockView] = []
+    private var marked: (query: String, active: Int?)?
+    private(set) var codeViews: [CodeBlockView] = []
     private var codeRanges: [NSRange] = []
 
     static func make() -> MessageTextView {
@@ -316,7 +327,7 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
         guard shown !== text else { return }
         shown = text
         measured = nil
-        marked = ("", nil)
+        marked = nil
         textStorage?.setAttributedString(text)
         var found: [(range: NSRange, info: CodeBlockInfo)] = []
         text.enumerateAttribute(.airshipCode, in: NSRange(location: 0, length: text.length)) { value, range, _ in
@@ -331,10 +342,8 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
             addSubview(view)
             codeViews.append(view)
         }
-        for (view, entry) in zip(codeViews, found) {
-            view.configure(entry.info)
-            view.highlight([])
-        }
+        for (view, entry) in zip(codeViews, found) { view.configure(entry.info) }
+        mirrorSelection()
         placeCode()
     }
 
@@ -350,6 +359,20 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
             let frame = NSRect(x: first.minX + indent + origin.x, y: first.minY + origin.y, width: max(0, first.width - indent), height: last.maxY - first.minY)
             if view.frame != frame { view.frame = frame }
         }
+    }
+
+    private func mirrorSelection() {
+        let selected = selectedRange()
+        for (view, block) in zip(codeViews, codeRanges) { view.mirrorSelection(selected, block: block) }
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        mirrorSelection()
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        (super.accessibilityChildren() ?? []) + NSAccessibility.unignoredChildren(from: codeViews.map(\.copy))
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -369,29 +392,41 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
         if textContainer.size.width != inner { textContainer.size = NSSize(width: inner, height: .greatestFiniteMagnitude) }
         layoutManager.ensureLayout(for: textContainer)
         let used = layoutManager.usedRect(for: textContainer)
-        let height = ceil(used.height)
+        let endsInBlankCode = textStorage.map { $0.length > 0 && $0.string.hasSuffix("\n") && $0.attribute(.airshipCode, at: $0.length - 1, effectiveRange: nil) != nil } ?? false
+        let height = ceil(endsInBlankCode ? layoutManager.extraLineFragmentRect.minY : used.height)
         naturalWidth = ceil(used.maxX) + 2 * textContainerInset.width + 1
         measured = (width, height)
         return height
     }
 
     func highlight(_ query: String, active: Int?) {
-        guard marked.query != query || marked.active != active, let layoutManager, let textStorage else { return }
+        guard marked?.query != query || marked?.active != active, let layoutManager, let textStorage else { return }
         marked = (query, active)
         let whole = NSRange(location: 0, length: textStorage.length)
         layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: whole)
         layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: whole)
-        let hits = FindText.ranges(textStorage.string, query)
-        for (ordinal, range) in hits.enumerated() {
-            layoutManager.addTemporaryAttribute(.backgroundColor, value: P.nsColor("accentSoft"), forCharacterRange: range)
-            layoutManager.addTemporaryAttribute(.underlineStyle, value: (ordinal == active ? NSUnderlineStyle.double : .single).rawValue, forCharacterRange: range)
+        var hits = FindText.ranges(textStorage.string, query)[...], ordinal = 0
+        func take(before end: Int) -> [FindMark] {
+            var marks: [FindMark] = []
+            while let range = hits.first, range.location < end {
+                let mark = FindMark(range: range, active: ordinal == active)
+                layoutManager.addTemporaryAttributes(mark.attributes, forCharacterRange: range)
+                marks.append(mark)
+                hits.removeFirst()
+                ordinal += 1
+            }
+            return marks
         }
         for (view, block) in zip(codeViews, codeRanges) {
-            view.highlight(hits.enumerated().compactMap { ordinal, range in
-                range.location > block.location && NSMaxRange(range) <= NSMaxRange(block)
-                    ? (NSRange(location: range.location - block.location - 1, length: range.length), ordinal == active) : nil
-            })
+            _ = take(before: block.location)
+            let language = FindText.ranges(view.info?.language ?? "", query).map { range in
+                defer { ordinal += 1 }
+                return FindMark(range: range, active: ordinal == active)
+            }
+            let code = take(before: NSMaxRange(block)).map { FindMark(range: NSRange(location: $0.range.location - block.location - 1, length: $0.range.length), active: $0.active) }
+            view.highlight(code, language: language)
         }
+        _ = take(before: whole.length)
     }
 
     override func resignFirstResponder() -> Bool {

@@ -8,6 +8,8 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
     private var running = 0
     private var peak = 0
     var serviceDown = false
+    var chosenMode = "ask"
+    var partialHostSet = false
     var delay: UInt64 = 0
     var history: [String] = []
     var queueReply = Envelope.success()
@@ -39,7 +41,8 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
             return .success(.object(["ready": .bool(true)]))
         case "host ls":
             if down { return .local("service_unavailable", "host service transport failed (disconnected)") }
-            return .success(.object(["hosts": .array([.object(["id": .string("box-a"), "local": .bool(true)]), .object(["id": .string("box-b")])])]))
+            return .success(.object(["hosts": .array([.object(["id": .string("box-a"), "local": .bool(true)]), .object(["id": .string("box-b"), "permissions": .object(["mode": .string(chosenMode)])])])]))
+        case "host set": return partialHostSet ? .local("partial", "Synthetic") : .success()
         case "history ls":
             return .success(.object(["records": .array(history.map { .object(["id": .string($0), "name": .string($0)]) })]))
         case "queue ls": return lock.withLock { queueReply }
@@ -205,11 +208,9 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         store.apply(.hostError(id: "box-a", error: BriefError(code: "unreachable", message: "No route", reachable: false), ts: 6))
         check(HostTrouble.of("box-a", store) == HostTrouble(title: "Offline", message: "No route"))
         check(HostReport.of("box-a", store).label == "offline")
-        let status = try JSONDecoder().decode(HostStatus.self, from: Data(#"{"id":"box-a","reachable":true,"units":[],"stopped_omitted":12}"#.utf8))
+        let status = try JSONDecoder().decode(HostStatus.self, from: Data(#"{"id":"box-a","reachable":true,"units":[],"stopped_omitted":12,"stopped":[{"owner":"u-planner","role":"lane","count":12}]}"#.utf8))
         store.apply(.host(id: "box-a", status: status, ts: 7))
         check(HostTrouble.of("box-a", store) == nil, "A trimmed frame is a healthy report")
-        check(OmittedThreads.of("box-a", store.frames["box-a"]) == OmittedThreads(text: "12 older stopped threads hidden", command: "airship lane reap --host box-a"))
-        check(OmittedThreads.of("box-a", HostStatus(id: "box-a")) == nil)
     }
 
     @MainActor static func testOmittedQueueIsReadInsteadOfTreatedAsEmpty() async throws {
@@ -318,6 +319,69 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(reads() == settled + 1 && store.chat.canSubmit(target, store: store), "Delivery alone releases the composer")
     }
 
+    @MainActor static func testHostShowsAppliedModeUntilTheChosenOneArrives() {
+        let store = AirshipStore(env: [:], runner: DataRunner(), feedsEnabled: true)
+        defer { store.shutdown() }
+        store.inventory = [InventoryHost(id: "box-b", permissions: HostPermissions(mode: "unattended"))]
+        check(store.permissions("box-b")?.mode == "unattended", "The chosen mode shows before the first report")
+        store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, permissions: HostPermissions(mode: "ask"), units: []), ts: 1))
+        check(store.permissions("box-b")?.mode == "ask" && store.permissions("box-b")?.policy_stale == true, "A host that has not applied the change shows what it runs with")
+        store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, permissions: HostPermissions(mode: "unattended"), units: []), ts: 2))
+        check(store.permissions("box-b")?.mode == "unattended" && store.permissions("box-b")?.policy_stale == false, "The pending mark clears once the host applies it")
+    }
+
+    @MainActor static func testChosenModeIsReadAgainWhileFramesStayTheSame() async {
+        let runner = DataRunner()
+        let store = AirshipStore(env: [:], runner: runner, feedsEnabled: true)
+        defer { store.shutdown() }
+        func reads() -> Int { runner.heads().filter { $0 == "host ls" }.count }
+        func settle(_ mode: String) async {
+            for _ in 0..<200 where store.inventory.last?.permissions?.mode != mode { try? await Task.sleep(nanoseconds: 5_000_000) }
+        }
+        func report(_ ts: Double) { store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, permissions: HostPermissions(mode: "ask"), units: []), ts: ts)) }
+        await store.reloadInventory()
+        report(1)
+        check(store.permissionNote("box-b") == nil && reads() == 1, "A matching mode needs no read inside the interval")
+        runner.chosenMode = "unattended"
+        store.inventoryWatch.readAt = .distantPast
+        store.apply(.beat(id: "box-b", ts: 2))
+        await settle("unattended")
+        check(store.permissions("box-b")?.mode == "ask" && store.permissionNote("box-b") == "Full Access is chosen but box-b hasn't applied it yet", "A mode chosen elsewhere is marked pending and named")
+        report(3)
+        for _ in 0..<200 where reads() < 3 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        runner.chosenMode = "ask"
+        runner.timeOut("host ls")
+        store.inventoryWatch.readAt = .distantPast
+        report(4)
+        for _ in 0..<200 where reads() < 4 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        report(5)
+        check(reads() == 4 && store.permissions("box-b")?.policy_stale == true, "A failed read waits for the interval and keeps the mark")
+        store.inventoryWatch.readAt = .distantPast
+        report(6)
+        await settle("ask")
+        check(store.permissions("box-b")?.policy_stale == false && store.permissionNote("box-b") == nil, "Reverting the choice clears the mark without a new report")
+    }
+
+    @MainActor static func testPartialHostChangeReadsTheInventory() async {
+        let runner = DataRunner()
+        let store = AirshipStore(env: [:], runner: runner, feedsEnabled: true)
+        defer { store.shutdown() }
+        runner.partialHostSet = true
+        await store.action(["host", "set", "box-b", "--permissions", "ask"])
+        check(runner.heads().contains("host ls"), "A partly applied host change reads the saved choice")
+    }
+
+    @MainActor static func testOnlyRetryableServiceFailuresRepeatReads() {
+        func failure(_ details: JSONValue?) -> Envelope {
+            var result = Envelope.local("service_unavailable", "Synthetic")
+            result.error?.details = details
+            return result
+        }
+        check(CLIArgs.transientFailure(failure(nil)) && CLIArgs.transientFailure(failure(.object(["retryable": .bool(true)]))), "A read repeats while the service comes back")
+        check(!CLIArgs.transientFailure(failure(.object(["retryable": .bool(false)]))), "A refused identity is not retried")
+        check(!CLIArgs.transientFailure(.local("invalid_value", "Synthetic")))
+    }
+
     @MainActor static func testUnreachableHostKeepsLastRowsAndRecovers() {
         let store = AirshipStore(env: [:], runner: DataRunner(), feedsEnabled: true)
         defer { store.shutdown() }
@@ -368,6 +432,8 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [Unit(name: "a", activity: "working"), Unit(name: "c")]), ts: 5))
         check(otherUnit == 1 && sameUnit == 2 && store.unit("box-a", "a")?.activity == "working", "One unit changing leaves other units' observers alone")
         check(store.historyCount == 0)
+        store.frames["box-b"]?.history = [HistoryEntry(id: "h-1", role: "orchestrator"), HistoryEntry(id: "h-2", role: "lane")]
+        check(store.historyCount == 1, "The sidebar never counts finished lanes")
         check(store.units.map(\.1.name) == ["a", "c", "b"])
         store.frames["box-b"]?.units = []
         check(store.units.map(\.1.name) == ["a", "c"], "Direct frame edits keep the unit list consistent")
@@ -585,6 +651,10 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         await testLaunchReadsRunInParallelWithoutPrechecks()
         await testUnavailableServiceIsEnsuredOnceThenReadsRepeat()
         testUnreachableHostKeepsLastRowsAndRecovers()
+        testHostShowsAppliedModeUntilTheChosenOneArrives()
+        await testChosenModeIsReadAgainWhileFramesStayTheSame()
+        await testPartialHostChangeReadsTheInventory()
+        testOnlyRetryableServiceFailuresRepeatReads()
         try testAnsweredStatusErrorIsNotReportingRatherThanOffline()
         try await testOmittedQueueIsReadInsteadOfTreatedAsEmpty()
         try await testOmittedQueueFollowsItsRevisionAndRetries()

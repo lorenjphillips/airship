@@ -270,6 +270,12 @@ pub(super) async fn approve(
     invocation: &Invocation,
 ) -> DispatchResult {
     external(caller)?;
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot approve setting changes",
+        ));
+    }
     if !Document::load(&service.home)?.controller {
         return Err(error(
             "not_controller",
@@ -344,11 +350,9 @@ async fn apply(
             .map_err(|_| error("internal", "invalid settings approval failure"))?);
     }
     super::titles::refresh_path(service).await?;
-    let push = super::config::push_pending(service, caller, false);
-    let reached = match tokio::time::timeout(Duration::from_secs(5), push).await {
-        Ok(Ok((pushed, _))) => pushed,
-        _ => Vec::new(),
-    };
+    let reached = super::config::push_approved(service, caller, Duration::from_secs(5))
+        .await
+        .unwrap_or_default();
     let (pushed, pending) = applied["result"]["stale"]
         .as_array()
         .into_iter()
@@ -370,3 +374,6 @@ async fn apply(
         pending,
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -261,10 +261,12 @@ async fn dispatch_inner(
             .maintenance
             .load(std::sync::atomic::Ordering::Acquire)
     {
-        return Err(error(
+        let mut failure = error(
             "busy",
             "installation maintenance has stopped mutation admission",
-        ));
+        );
+        failure.details = json!({"retryable":true});
+        return Err(failure);
     }
     if mutation {
         if delegated {

@@ -1,11 +1,12 @@
 mod requests;
+pub(crate) use requests::RESTART_WAIT;
 use requests::ensure;
 pub use requests::request;
 pub(crate) use requests::request_envelope;
 use requests::request_envelope_key;
-#[cfg(test)]
-use requests::safe_read;
 pub use requests::status;
+#[cfg(test)]
+use requests::{Runner, outlast_restart, safe_read};
 mod watch;
 pub use watch::watch;
 #[cfg(test)]
@@ -44,7 +45,7 @@ use airship_protocol::{
 use serde_json::{Value, json};
 use std::{
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::net::UnixStream;
@@ -80,6 +81,8 @@ fn connection_io(stage: &str, failure: io::Error) -> ErrorRecord {
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => ("timeout", true),
         io::ErrorKind::UnexpectedEof
         | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::NotConnected
         | io::ErrorKind::BrokenPipe => ("disconnected", true),
         _ => ("invalid_transport", false),
     };

@@ -536,7 +536,9 @@ pub(super) async fn exec(
         .await?
     };
     admit(caller, unit, &step, RunnerRoute::Exec { key })?;
+    let ended = step_exec::ended(&step);
     if step.phase == "running"
+        && !ended
         && step
             .execution
             .as_ref()
@@ -545,6 +547,7 @@ pub(super) async fn exec(
         step = transition(service, caller, &step, "unfinished", None).await?;
     }
     let resume_effect = resumed
+        && !ended
         && step
             .execution
             .as_ref()
@@ -580,10 +583,11 @@ pub(super) async fn exec(
             input.resume_id = Some(step.session_id.clone());
         }
     }
-    if step
-        .execution
-        .as_ref()
-        .is_none_or(|execution| execution.stopped)
+    if !ended
+        && step
+            .execution
+            .as_ref()
+            .is_none_or(|execution| execution.stopped || execution.pending())
     {
         let configured = units::ConfiguredRuntime {
             runtime: runtime.clone(),
@@ -623,7 +627,7 @@ pub(super) async fn exec(
             .execution
             .as_ref()
             .ok_or_else(|| error("busy", "step spawn is pending reconciliation"))?;
-        if execution.stopped {
+        if execution.stopped && !step_exec::ended(&step) {
             return Err(error(
                 "not_running",
                 "runner step was stopped; restart the runner to resume its session",

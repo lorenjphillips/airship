@@ -63,6 +63,9 @@ extension LaunchTarget {
 }
 
 enum LaunchRequest {
+    static func intent(_ arguments: [String], text: String, files: [String], terminal: Bool) -> [String] {
+        arguments + [terminal ? "terminal" : "chat", text] + files
+    }
     static func id(_ current: String, attempted: [String]?, next: [String]) -> String {
         attempted == nil || attempted == next ? current : UUID().uuidString
     }

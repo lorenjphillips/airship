@@ -52,7 +52,6 @@
     "crates/airship-protocol/src/catalog_data.rs": 2331,
     "crates/airship/src/bridge_service/mod.rs": 976,
     "crates/airship/src/cli.rs": 1056,
-    "crates/airship/src/service/config.rs": 863,
     "crates/airship/src/service/dispatch.rs": 801,
     "crates/airship/src/service/doctor/mod.rs": 894,
     "crates/airship/src/service/framework_cmds.rs": 1183,

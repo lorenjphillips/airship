@@ -354,6 +354,9 @@ impl<H: Host> Runner<'_, H> {
             argv.push("--again".into());
         }
         let output = self.host.turn(&argv, cwd(&self.spec))?;
+        if service_lost(&output) {
+            return Err(SERVICE_LOST.into());
+        }
         let env: Value = serde_json::from_str(&output.stdout)
             .map_err(|_| "airship exec did not return JSON".to_owned())?;
         if output.code != 0 || !truth(&env["ok"]) {
@@ -413,7 +416,7 @@ impl<H: Host> Runner<'_, H> {
         let agent = match self.step("agent", |r| {
             r.agent(if role == "review" { "read" } else { "write" })
         }) {
-            Err(failure) if role != "review" => {
+            Err(failure) if role != "review" && failure != SERVICE_LOST => {
                 return Err(self.keep_work(&title, &reference, role, failure));
             }
             agent => agent?,
@@ -790,5 +793,11 @@ pub(super) fn run(role: &str, mut spec: Value, dir: &Path, host: &mut impl Host)
             runner.agent_runner(role)
         }
     })();
+    if outcome
+        .as_ref()
+        .is_err_and(|failure| failure == SERVICE_LOST)
+    {
+        return outcome;
+    }
     checkpoint::publish(dir, &launch, outcome)
 }

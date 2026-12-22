@@ -23,7 +23,7 @@ fn shorthand_edits_keep_settings_in_one_publication() -> Result<(), ErrorRecord>
         .unwrap_or_default();
     let edits = model_edits(&invocation)?;
     assert!(edits[0].value.is_none());
-    assert_eq!(edits[1].value, Some(json!(70.0)));
+    assert_eq!(edits[1].value, Some(json!(70)));
     invocation.arguments.insert("limit".into(), json!("auto"));
     assert!(
         model_edits(&invocation)?

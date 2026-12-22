@@ -367,6 +367,113 @@ fn runner_step_replies_outlive_the_ordinary_response_deadline()
     Ok(())
 }
 
+async fn restarted_service(
+    home: &Path,
+    replies: Vec<Option<airship_protocol::public::Envelope>>,
+) -> io::Result<Vec<bool>> {
+    let socket = home.join("run/service.sock");
+    let mut again = Vec::new();
+    for reply in replies {
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        let (mut stream, _) = listener.accept().await?;
+        let _ = wire::receive(&mut stream).await?;
+        wire::send(
+            &mut stream,
+            Message::Hello {
+                supported_minor: vec![0],
+                host_id: "host-fixture".into(),
+                generation: "generation-fixture".into(),
+                capabilities: vec![],
+                limits: json!({}),
+            },
+        )
+        .await?;
+        let Message::Request { id, invocation, .. } = wire::receive(&mut stream).await? else {
+            return Err(io::Error::other("expected runner request"));
+        };
+        again.push(invocation.arguments.contains_key("again"));
+        if let Some(envelope) = reply {
+            let reply = Message::Reply {
+                id,
+                exit: envelope.exit_code(),
+                envelope,
+                operation_id: None,
+            };
+            wire::send(&mut stream, reply).await?;
+        }
+        drop((stream, listener));
+        std::fs::remove_file(&socket)?;
+        tokio::time::sleep(Duration::from_secs(90)).await;
+    }
+    Ok(again)
+}
+
+#[test]
+fn a_runner_waits_for_the_service_and_never_repeats_a_delivered_turn()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = std::env::temp_dir().join(format!(
+        "as-lost-{}",
+        airship_engine::operations::random_hex(8)?
+    ));
+    std::fs::create_dir_all(home.join("run"))?;
+    let invocation = Invocation {
+        command: CommandId::Exec,
+        arguments: serde_json::from_value(json!({"key":"agent","again":true}))?,
+        options: Default::default(),
+    };
+    let runner = Runner {
+        directory: home.clone(),
+        launch: "launch-fixture".into(),
+    };
+    let mut busy = error("busy", "maintenance");
+    busy.details = json!({"retryable":true});
+    let envelope = |failure| airship_protocol::public::Envelope::failure("exec", "h", failure);
+    let done = airship_protocol::public::Envelope::success("exec", "h", json!({"exit":0}));
+    let replies = vec![Some(envelope(busy)), None, Some(done)];
+    let outcome = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()?
+        .block_on(async {
+            let service = tokio::spawn({
+                let home = home.clone();
+                async move { restarted_service(&home, replies).await }
+            });
+            let result = outlast_restart(&home, invocation.clone(), &runner).await;
+            let again = service.await.map_err(io::Error::other)??;
+            let marked = home.join(service::INTERRUPTED).exists();
+            let started = tokio::time::Instant::now();
+            let lost = outlast_restart(&home, invocation, &runner).await;
+            Ok::<_, io::Error>((result, again, marked, lost, started.elapsed()))
+        });
+    let marker = std::fs::read_to_string(home.join(service::INTERRUPTED));
+    std::fs::remove_dir_all(home)?;
+    let (result, again, marked, lost, waited) = outcome?;
+    assert!(result.is_ok_and(|envelope| envelope.ok));
+    assert_eq!(again, [true, true, false]);
+    assert!(!marked);
+    assert!(
+        lost.is_err_and(|failure| failure.code == "service_unavailable"
+            && failure.details["reason"] == service::INTERRUPTED)
+    );
+    assert!(waited >= RESTART_WAIT && waited < RESTART_WAIT + Duration::from_secs(5));
+    assert_eq!(marker?, "launch-fixture");
+    Ok(())
+}
+
+#[test]
+fn a_connection_closed_by_a_stopping_service_is_retryable() {
+    for kind in [
+        io::ErrorKind::NotConnected,
+        io::ErrorKind::ConnectionAborted,
+        io::ErrorKind::ConnectionReset,
+    ] {
+        let failure = connection_io("peer", kind.into());
+        assert_eq!(failure.details["reason"], "disconnected");
+        assert_eq!(failure.details["retryable"], true);
+    }
+}
+
 #[test]
 fn resync_stops_after_three_consecutive_attempts_and_resets_after_snapshot() {
     let mut budget = ResyncBudget::default();

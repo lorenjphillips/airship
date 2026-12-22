@@ -29,6 +29,13 @@ impl Backoff {
         }
     }
 
+    fn read() -> Self {
+        Self {
+            revisions: true,
+            ..Self::writer()
+        }
+    }
+
     fn admits(&mut self, failure: &storage::Error) -> bool {
         let transient = match failure {
             storage::Error::StoreBusy => true,
@@ -49,6 +56,22 @@ impl Backoff {
         tokio::time::sleep(self.wait).await;
         self.wait = (self.wait * 2).min(LONGEST_WAIT);
         true
+    }
+}
+
+pub(super) async fn settled<T, F: Future<Output = storage::Result<T>>>(
+    mut read: impl FnMut() -> F,
+) -> storage::Result<T> {
+    let mut backoff = Backoff::read();
+    loop {
+        match read().await {
+            Err(failure @ storage::Error::RevisionChanged) => {
+                if !backoff.again(&failure).await {
+                    return Err(failure);
+                }
+            }
+            result => return result,
+        }
     }
 }
 
@@ -82,6 +105,34 @@ pub(super) fn conflict(failure: storage::Error) -> ErrorRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_repeat_only_for_a_changed_revision_and_stop_at_the_writer_bound() {
+        let attempts = std::cell::Cell::new(0);
+        let read = |conflicts: u32, last: fn() -> storage::Result<u32>| {
+            attempts.set(0);
+            let attempts = &attempts;
+            settled(move || {
+                attempts.set(attempts.get() + 1);
+                let settled = attempts.get() > conflicts;
+                async move {
+                    if settled {
+                        last()
+                    } else {
+                        Err(storage::Error::RevisionChanged)
+                    }
+                }
+            })
+        };
+        assert!(matches!(read(3, || Ok(7)).await, Ok(7)));
+        assert_eq!(attempts.get(), 4);
+        let busy = read(0, || Err(storage::Error::StoreBusy)).await;
+        assert!(matches!(busy, Err(storage::Error::StoreBusy)));
+        assert_eq!(attempts.get(), 1);
+        let endless = read(u32::MAX, || Ok(7)).await;
+        assert!(matches!(endless, Err(storage::Error::RevisionChanged)));
+        assert_eq!(attempts.get(), 8);
+    }
 
     #[test]
     fn only_transient_store_conflicts_are_retried_and_only_a_bounded_number_of_times() {

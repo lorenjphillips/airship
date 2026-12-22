@@ -261,6 +261,17 @@ that controller remains in the inventory. A configured alias that fails is still
   even after a rename. This records a separate launch receipt and leaves interrupted
   steps recoverable. Gate tails retain at most 40 lines and 16 KiB. Serialized results
   over 512 KiB fall back to a summary marked `truncated`, leaving room for the receipt.
+- A service restart does not end a lane. A runner's `exec`, `_rehydrate`, `_finish` and `repo ls`
+  calls wait up to 10 minutes for the service to return, then rejoin the same step. The turn keeps
+  running in its own terminal window meanwhile. After a request that may have been delivered, the
+  retry drops `--again`, so a turn is never started twice. If the service stays away longer, the
+  runner records its launch in `interrupted` in the unit directory and exits. After the service
+  starts, its first tick (`tick.fast_seconds`) restarts that lane from its checkpoint and native
+  session. These restarts count toward `tick.max_restarts`, and stopping the lane cancels them. A
+  turn that had already ended is read from its saved output, not run again. If the runner had
+  already written its own `result.json`, the tick records that completion and does not restart the
+  lane. One exception fails the gate: a framework's own `move.rehydrate` hook that was running when
+  the service stopped is never replayed, because its outcome is unknown.
 - The default `lane-done` check on an ordinary tick reports current-launch completions
   for open local lanes to their owning orchestrator. Each pass checks up to 128
   lanes, continuing on the next pass, with up to 12 results per owner in one message.
@@ -430,9 +441,12 @@ containing a JSON object. A missing definition, a non-string argument or invalid
 leaves the stored tier unchanged. The fields `use`, `effort` and `options` are optional.
 Include existing per-runtime records from `models use --tier NAME` to keep them.
 Both replacement and removal discard omitted records.
-Writes allow 32 effective tiers per host and 16 ordered options per tier. If a framework
-change exceeds the tier limit, `tiers ls` still lists all tiers and includes a
-`tier_limit_exceeded` entry in `data.warnings`. Each option requires
+Each host allows 32 effective tiers and 16 ordered options per tier. A write is refused only
+when it raises the tier count past the limit, so existing tiers stay editable after a framework
+change exceeds it. `tiers ls` then still lists all tiers and includes a `tier_limit_exceeded`
+entry (`code`, `message`, `hint`) in `data.warnings`. A write is also refused when it leaves a role
+that is limited to one runtime, or that has no runtime, with a default tier whose options it
+cannot use. This includes defaults inherited from the framework. Each option requires
 `runtime` and `model` strings and accepts optional `provider` (ID only) and `effort`.
 `tiers role ROLE [TIER]` sets or clears `role_tiers.ROLE`. Reset or reassign references
 before removing a custom tier. `tiers rm NAME` deletes the record, restoring any framework
@@ -501,6 +515,10 @@ airship transcript <unit> [--host H] [--tail N] [--before CURSOR] [--follow] [--
   the session. The observer releases larger buffers after each record or source reset.
   Invalid or oversized records still prevent the observer from certifying complete history.
 - Default: the last `--tail` events (default 200). `--before CURSOR` pages earlier history.
+- A runtime appending to the file never fails a read. The page covers the bytes that were read, which are
+  compared with the file again before its cursor is issued, and later records arrive on the next read. A file
+  rewritten in place during the read is read again within the store writer's retry bound, then reported as `busy`
+  (`timeout` with `--session`).
 - `--follow`: emit the tail, then stream new events as the file grows, until stdin closes or the unit's
   session changes. Never busy-poll: block on file growth (kqueue/inotify where available, else a sleep of
   at least 250 ms between stat checks), and exit cleanly on EOF of stdin or a broken pipe without a traceback.
@@ -661,7 +679,10 @@ pushes `host.json` and answers `Applied: <command>`, or names the hosts whose pu
 pending, and returns `{pushed,pending}`; retrying with the same request key returns the same
 result. Any other answer changes nothing, and a change that fails validation leaves the
 decision open. Permission modes and provider settings cannot be proposed.
-Configuration pushes requested through a delegated call are sent by the controller service itself.
+The approval pushes with the controller service's own identity, including when the operator's
+answer was delegated. Read-only callers cannot approve. It waits up to five seconds, and a host that did not confirm in that time
+stays pending. Any other delegated configuration change saves on the controller without pushing: it
+returns `partial` with those hosts in `stale`, and the controller's retry delivers them.
 
 
 ### Usage (`usage`, optional `status.hosts[].usage`)

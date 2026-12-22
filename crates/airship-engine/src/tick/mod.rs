@@ -68,10 +68,7 @@ pub fn plan(
     if fast || state.disabled || state.in_place || !unit.spec.capabilities.contains("restart") {
         return (Action::Stopped, next);
     }
-    next.restart_times
-        .retain(|time| time.saturating_add(policy.restart_window) > now);
-    if next.restart_times.len() >= policy.max_restarts {
-        next.restart_giveup = true;
+    if exhausted(&mut next, now, policy) {
         return (Action::Giveup, next);
     }
     if (policy.elapsed)(seen, now) < policy.restart_after {
@@ -80,6 +77,25 @@ pub fn plan(
     if !matches!(unit.phase.as_str(), "live" | "stopped") {
         return (Action::Waiting, next);
     }
+    restarted(unit, next, now)
+}
+
+pub fn resume(unit: &Unit, mut next: State, now: u64, policy: Policy) -> (Action, State) {
+    if exhausted(&mut next, now, policy) {
+        return (Action::Giveup, next);
+    }
+    restarted(unit, next, now)
+}
+
+fn exhausted(next: &mut State, now: u64, policy: Policy) -> bool {
+    next.restart_times
+        .retain(|time| time.saturating_add(policy.restart_window) > now);
+    let exhausted = next.restart_times.len() >= policy.max_restarts;
+    next.restart_giveup |= exhausted;
+    exhausted
+}
+
+fn restarted(unit: &Unit, mut next: State, now: u64) -> (Action, State) {
     next.restart_times.push(now);
     next.restart_launch = Some(unit.launch_id.clone());
     next.exited_seen = None;
@@ -139,6 +155,12 @@ mod tests {
             plan(&unit, &State::default(), true, false, 100, true, policy).0,
             Action::Stopped
         );
+        let (action, state) = resume(&unit, State::default(), 100, policy);
+        assert_eq!(action, Action::Restart);
+        let (action, state) = resume(&unit, state, 101, policy);
+        assert_eq!(action, Action::Giveup);
+        assert!(state.restart_giveup);
+        assert_eq!(resume(&unit, state, 300, policy).0, Action::Restart);
         Ok(())
     }
 

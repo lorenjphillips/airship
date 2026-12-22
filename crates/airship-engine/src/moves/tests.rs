@@ -2398,11 +2398,13 @@ fn destination_failure_reason_survives_abort_and_source_restoration() -> TestRes
             process_identity: "verified-stopped-process".into(),
         },
     )?;
+    let reason = Some("resumed session is blocked by trust");
     assert_eq!(destination.failed_phase, Some(Phase::Verify));
-    assert_eq!(
-        destination.error.as_deref(),
-        Some("resumed session is blocked by trust")
-    );
+    assert_eq!(destination.error.as_deref(), reason);
+    assert!(matches!(
+        crate::units::move_hooks::require_available(&connection, "u-sample"),
+        Err(Error::InvalidRequest("unit_moving"))
+    ));
     advance(
         &mut connection,
         Role::Source,
@@ -2426,11 +2428,9 @@ fn destination_failure_reason_survives_abort_and_source_restoration() -> TestRes
             receipt: "verified-native-receipt".into(),
         },
     )?;
+    crate::units::move_hooks::require_available(&connection, "u-sample")?;
     assert_eq!(source.failed_phase, Some(Phase::Verify));
-    assert_eq!(
-        source.error.as_deref(),
-        Some("resumed session is blocked by trust")
-    );
+    assert_eq!(source.error.as_deref(), reason);
     Ok(())
 }
 
