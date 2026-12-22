@@ -276,6 +276,7 @@ fn answer(db: &mut Connection, id: &str) -> Result<()> {
 }
 fn intent_request(message: Option<String>, channel: &str) -> Intent {
     Intent {
+        turn: None,
         control: None,
         receipt_rule: ReceiptRule::Exact,
         fence: crate::observations::Fence {

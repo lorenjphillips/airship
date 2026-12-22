@@ -3,6 +3,7 @@ pub(crate) use render::folder_trust_frame;
 mod prepare;
 mod render;
 mod session;
+mod steer;
 mod turn;
 
 use serde_json::{Value, json};

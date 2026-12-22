@@ -507,7 +507,7 @@ struct MoveRecord: Codable, Equatable, Identifiable {
 }
 
 struct HostEvent: Codable, Equatable {
-    var attention: String?; var seq: Int?
+    var seq: Int?
     var ts: Double?
     var host: String?
     var type: String?; var attention: String?

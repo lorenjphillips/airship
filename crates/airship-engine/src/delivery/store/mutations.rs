@@ -169,8 +169,20 @@ pub(super) fn mutation(
             {
                 return Err(code("outbox_full"));
             }
+            let tick = framework.as_ref().map(FrameworkMessage::tick);
+            let replaced: Vec<_> = queue
+                .messages
+                .iter()
+                .filter(|message| message.status == "pending" && message.tick.is_some())
+                .filter(|message| message.tick == tick && tick.as_deref() != Some(COMPLETION))
+                .cloned()
+                .collect();
+            for message in &replaced {
+                remove(&tx, &mut queue, message, now)?;
+            }
             let id = format!("m-{}", random_hex(12)?);
             queue.messages.push(Message {
+                tick,
                 id: id.clone(),
                 text: text.clone(),
                 attachments: attachments.clone(),

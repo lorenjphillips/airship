@@ -519,6 +519,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
                     answered_by: None,
                 }),
                 outbox::FrameworkMessage {
+                    check: "orch-done".into(),
                     min_gap: 0,
                     completions: serde_json::from_value(action["completions"].clone())?,
                     nudge: None,

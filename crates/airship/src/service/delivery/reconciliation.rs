@@ -1,5 +1,7 @@
 use super::*;
 
+const HOLD_GRACE: u64 = 10;
+
 pub async fn hook(
     service: &Service,
     unit: &Unit,
@@ -36,11 +38,13 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
     let projection = observations::projection(service, unit).await?;
     let adapter = adapter(service, unit)?;
     for attempt in attempts(service, &unit.id).await? {
-        if !attempt.can_reconcile()
-            || attempt.fence.launch != unit.launch_id
-            || attempt.fence.session != unit.session_id
-            || !attempt.belongs_to(unit.conversation_revision)
-        {
+        let current = attempt.fence.launch == unit.launch_id
+            && attempt.fence.session == unit.session_id
+            && attempt.belongs_to(unit.conversation_revision);
+        if !attempt.can_reconcile() || !current {
+            if !current || unit.phase == "stopped" {
+                end_hold(service, &attempt, "The conversation ended first").await?;
+            }
             continue;
         }
         let Some(source) = attempt.source.clone() else {
@@ -145,6 +149,28 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
     }
     Ok(())
 }
+async fn end_hold(service: &Service, attempt: &Attempt, reason: &str) -> Result<(), ErrorRecord> {
+    if attempt.turn == Some(delivery::Turn::Held) {
+        let (attempt, reason) = (attempt.id.clone(), reason.into());
+        request(service, Request::HoldEnded { attempt, reason }).await?;
+    }
+    Ok(())
+}
+
+async fn end_idle_holds(service: &Service, unit: &Unit, gate: &Gate) -> Result<(), ErrorRecord> {
+    if !matches!(gate.reason.as_str(), "" | "draft_in_input") {
+        return Ok(());
+    }
+    let idle = gate.projection.data["observation"]["since"].as_u64();
+    for attempt in attempts(service, &unit.id).await? {
+        if now() >= idle.unwrap_or(0).max(attempt.created_at) + HOLD_GRACE {
+            let reason = "The turn ended and the runtime did not record this message";
+            end_hold(service, &attempt, reason).await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn reconcile_all(service: &Service) -> Result<(), ErrorRecord> {
     if service.units.is_none() {
         return Ok(());
@@ -245,6 +271,33 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         })
     {
         flush_channel(service, unit, "tick").await?;
+        report_stall(service, unit).await?;
+    }
+    Ok(())
+}
+
+async fn report_stall(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    let queue = queue(service, &unit.id).await?;
+    let stalled = |message: &&delivery::Message| {
+        let error = message.error.as_ref();
+        message.status == "pending"
+            && now() >= message.created_at + delivery::STALLED
+            && error.is_none_or(|error| error["code"] != delivery::STALLED_CODE)
+    };
+    let next = queue.next_message(unit.conversation_revision);
+    let Some(message) = next.filter(stalled) else {
+        return Ok(());
+    };
+    let shown = observations::public_unit(service, unit).await?;
+    let waiting = &shown["queue"]["waiting"];
+    if waiting["fault"] == true {
+        let report = Request::MessageError {
+            unit: unit.id.clone(),
+            id: message.id.clone(),
+            code: delivery::STALLED_CODE.into(),
+            message: waiting["text"].as_str().unwrap_or_default().into(),
+        };
+        request(service, report).await?;
     }
     Ok(())
 }
@@ -272,11 +325,14 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
     let _guard = context.gate.lock().await;
     let unit = find_unit(service, &unit.id).await?;
     reconcile(service, &unit).await?;
-    let (reason, projection) = match gate(service, &unit).await {
-        Ok(result) => result,
-        Err(_) => return Ok(()),
+    let Ok(gate) = live_gate(service, &unit).await else {
+        return Ok(());
     };
-    if reason == "draft_in_input" {
+    end_idle_holds(service, &unit, &gate).await?;
+    let during_turn = gate.reason == "busy";
+    let open = gate.open_during_turn();
+    let projection = gate.projection;
+    if gate.reason == "draft_in_input" || during_turn && gate.turn == "draft_in_input" {
         drop(_guard);
         let published = projection.data["observation"]["draft"].as_str();
         let submitted = last_submitted(service, &unit).await?;
@@ -285,22 +341,30 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         {
             observations::request_input_observation(service, &unit)?;
         }
-        return submit_leftover(service, &unit, &projection).await;
+        return submit_leftover(service, &unit, &projection, during_turn).await;
     }
-    if !reason.is_empty() {
+    if !gate.reason.is_empty() && !open {
         return Ok(());
     }
 
-    let attempt = if let Some(attempt) =
-        make_intent(service, &unit, &projection, channel, None, None, vec![]).await?
+    let attempt = if !open
+        && let Some(attempt) =
+            make_intent(service, &unit, &projection, channel, None, None, vec![]).await?
     {
         attempt
     } else {
         let queue = queue(service, &unit.id).await?;
-        let Some(message) = queue.next_message(unit.conversation_revision) else {
+        let next = if open {
+            queue.next_during_turn(unit.conversation_revision)
+        } else {
+            queue.next_message(unit.conversation_revision)
+        };
+        let Some(message) = next.filter(|message| message.status == "pending") else {
             return Ok(());
         };
-        if message.status != "pending" {
+        let takes_turn =
+            message.takes_turn() && adapter(service, &unit)?.takes_during_turn(&message.text);
+        if open && !takes_turn {
             return Ok(());
         }
         if let Some(nudge) = &message.nudge {
@@ -382,7 +446,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             }
         };
         let native = adapter(service, &unit)?.attachment_text(&message.text, &snapshots);
-        let Some(attempt) = make_intent(
+        let mut intent = prepare_intent(
             service,
             &unit,
             &projection,
@@ -391,11 +455,18 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             Some(native),
             snapshots,
         )
-        .await?
+        .await?;
+        intent.turn = match (takes_turn, open) {
+            (true, true) => Some(delivery::Turn::Open),
+            (true, false) => Some(delivery::Turn::Allowed),
+            _ => None,
+        };
+        let Reply::Attempt(Some(attempt)) =
+            request(service, Request::Intent(Box::new(intent))).await?
         else {
             return Ok(());
         };
-        attempt
+        *attempt
     };
     drop(_guard);
     input(service, &unit, &projection, &attempt).await

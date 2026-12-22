@@ -6,6 +6,8 @@ mod build_workspace;
 mod compaction;
 #[path = "live_state/composer.rs"]
 mod composer;
+#[path = "live_state/mid_turn.rs"]
+mod mid_turn;
 #[path = "live_state/proposals.rs"]
 mod proposals;
 #[path = "live_state/refresh.rs"]

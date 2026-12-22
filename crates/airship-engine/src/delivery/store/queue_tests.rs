@@ -480,43 +480,117 @@ fn a_finding_is_remembered_only_when_its_message_is_queued() -> Result<()> {
             db.query_row("SELECT state FROM framework_state", [], |row| row.get(0))?;
         Ok(serde_json::from_str(&state)?)
     };
-    let send = |db: &mut Connection, random: &str| {
-        let send = Mutation {
-            authorization: authorization(),
-            generation: "generation".into(),
-            key: RequestKey {
-                random: random.into(),
-                issued_at: 1000,
-            },
-            action: Action::Send {
-                unit: "unit".into(),
-                launch: Some("launch".into()),
-                conversation_revision: Some(0),
-                text: "CI failed on PR #7".into(),
-                draft: false,
-                attachments: vec![],
-            },
-            dry_run: false,
-            answered_by: None,
+    let send = |db: &mut Connection| {
+        let finding = crate::framework::jobs::Finding {
+            framework: "default".into(),
+            check: "pr-feedback".into(),
+            key: "pr/7".into(),
+            seen: json!({"ci":"abc"}),
         };
-        let message = FrameworkMessage {
-            min_gap: 0,
-            completions: vec![],
-            nudge: None,
-            finding: Some(crate::framework::jobs::Finding {
-                framework: "default".into(),
-                check: "pr-feedback".into(),
-                key: "pr/7".into(),
-                seen: json!({"ci":"abc"}),
-            }),
-        };
-        apply(db, Request::FrameworkSend(Box::new(send), message), 1001)
+        tick(db, "pr-feedback", "CI failed on PR #7", Some(finding))
     };
     db.execute("UPDATE units SET phase='stop_intent'", [])?;
-    assert!(send(&mut db, &"a".repeat(32)).is_err());
+    assert!(send(&mut db).is_err());
     assert_eq!(remembered(&db)?, json!({"pr/7":{"ci":null}}));
     db.execute("UPDATE units SET phase='live'", [])?;
-    send(&mut db, &"b".repeat(32))?;
+    send(&mut db)?;
     assert_eq!(remembered(&db)?, json!({"pr/7":{"ci":"abc"}}));
+    Ok(())
+}
+
+fn tick(
+    db: &mut Connection,
+    check: &str,
+    text: &str,
+    finding: Option<crate::framework::jobs::Finding>,
+) -> Result<()> {
+    let send = Mutation {
+        authorization: authorization(),
+        generation: "generation".into(),
+        key: RequestKey {
+            random: random_hex(16)?,
+            issued_at: 1000,
+        },
+        action: Action::Send {
+            unit: "unit".into(),
+            launch: Some("launch".into()),
+            conversation_revision: Some(0),
+            text: text.into(),
+            draft: false,
+            attachments: vec![],
+        },
+        dry_run: false,
+        answered_by: None,
+    };
+    let message = FrameworkMessage {
+        check: check.into(),
+        min_gap: 0,
+        completions: vec![],
+        nudge: None,
+        finding,
+    };
+    apply(db, Request::FrameworkSend(Box::new(send), message), 1000).map(drop)
+}
+
+#[test]
+fn ticks_wait_for_idle_and_only_the_newest_of_each_check_is_kept() -> Result<()> {
+    let mut db = database()?;
+    db.execute_batch(crate::framework::jobs::SCHEMA)?;
+    tick(&mut db, "idle", "first idle", None)?;
+    tick(&mut db, "gate-due", "gate due", None)?;
+    tick(&mut db, "idle", "second idle", None)?;
+    let saved = queue(&db, "unit")?;
+    let texts: Vec<_> = saved.messages.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(texts, ["gate due", "second idle"]);
+    assert!(saved.next_during_turn(0).is_none());
+    let message = enqueue(&mut db, "from a person")?;
+    let saved = queue(&db, "unit")?;
+    assert_eq!(saved.next_during_turn(0).map(|row| &row.id), Some(&message));
+    let idle = saved.next_message(0).map(|row| row.text.as_str());
+    assert_eq!(idle, Some("gate due"));
+    Ok(())
+}
+
+fn held(db: &mut Connection, text: &str) -> Result<Attempt> {
+    own_input(db)?;
+    let message = enqueue(db, text)?;
+    let mut intent = intent_request(Some(message), "terminal");
+    intent.turn = Some(Turn::Open);
+    let Reply::Attempt(Some(attempt)) = apply(db, Request::Intent(Box::new(intent)), 1000)? else {
+        return Err(Error::NotFound);
+    };
+    paste(db, &attempt)?;
+    let submit = Request::HoldIntent(attempt.id.clone());
+    assert!(matches!(apply(db, submit, 1000)?, Reply::Updated(true)));
+    Ok(*attempt)
+}
+
+#[test]
+fn a_message_the_runtime_holds_stays_delivering_until_evidence_or_its_turn_ends() -> Result<()> {
+    for ended in [false, true] {
+        let mut db = database()?;
+        let attempt = held(&mut db, "water the garden")?;
+        let next = enqueue(&mut db, "then the roses")?;
+        expire_receipt(&mut db, &attempt)?;
+        reservation::recover(&mut db, 5000)?;
+        let saved = queue(&db, "unit")?;
+        assert_eq!(saved.messages[0].status, "delivering");
+        assert!(saved.next_during_turn(0).is_none());
+        assert!(begin(&mut db, Some(next.clone()), "terminal")?.is_none());
+        let again = apply(&mut db, Request::HoldIntent(attempt.id.clone()), 5000)?;
+        assert!(matches!(again, Reply::Updated(false)));
+        if ended {
+            let end = Request::HoldEnded {
+                attempt: attempt.id.clone(),
+                reason: "turn ended".into(),
+            };
+            apply(&mut db, end, 5001)?;
+            let saved = queue(&db, "unit")?;
+            assert_eq!(saved.messages[0].status, "delivery_unknown");
+            assert_eq!(saved.next_message(0).map(|row| &row.id), Some(&next));
+        }
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
+    }
     Ok(())
 }

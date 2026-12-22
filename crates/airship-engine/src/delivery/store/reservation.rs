@@ -165,6 +165,29 @@ pub(super) fn uncertain(db: &mut Connection, id: &str, reason: &str, now: u64) -
     Ok(Reply::Updated(changed))
 }
 
+pub(super) fn end_hold(db: &mut Connection, id: &str, reason: &str, now: u64) -> Result<Reply> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let payload: Option<String> = tx
+        .query_row(
+            "SELECT payload FROM delivery_attempts WHERE id=?1 AND confirmed=0 AND json_extract(payload,'$.turn')='held'",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(payload) = payload else {
+        return Ok(Reply::Updated(false));
+    };
+    let mut attempt: Attempt = serde_json::from_str(&payload)?;
+    attempt.turn = None;
+    tx.execute(
+        "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+        params![serde_json::to_string(&attempt)?, id],
+    )?;
+    publish_unknown(&tx, &attempt, reason, now)?;
+    tx.commit()?;
+    Ok(Reply::Updated(true))
+}
+
 pub(super) fn publish_unknown(
     tx: &Transaction<'_>,
     attempt: &Attempt,
@@ -174,7 +197,8 @@ pub(super) fn publish_unknown(
     if matches!(
         attempt.input_stage,
         Some(InputStage::Reserved | InputStage::NotAttempted)
-    ) {
+    ) || attempt.turn == Some(Turn::Held)
+    {
         return Ok(false);
     }
     let Some(id) = &attempt.message else {

@@ -13,6 +13,7 @@ pub(super) async fn submit_leftover(
     service: &Service,
     unit: &Unit,
     projection: &Projection,
+    during_turn: bool,
 ) -> Result<(), ErrorRecord> {
     let queue = queue(service, &unit.id).await?;
     let Some(attempt) = attempts(service, &unit.id)
@@ -20,6 +21,7 @@ pub(super) async fn submit_leftover(
         .into_iter()
         .rfind(|attempt| {
             attempt.pasted_only()
+                && (!during_turn || attempt.turn.is_some())
                 && queue.messages.iter().any(|message| {
                     Some(&message.id) == attempt.message.as_ref()
                         && message.status == "delivery_unknown"
@@ -71,13 +73,14 @@ async fn input_from(
     let effect_gate = context.gate.clone();
     let inspection_retry = context.observers.retrying.clone();
     let fault_home = service.home.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
+    let result = tokio::task::spawn_blocking(move || -> Result<bool, ErrorRecord> {
         use airship_engine::host::tmux::Error::GateClosed;
         use airship_engine::observations::{Reply as ObservationReply, Request as ObservationRequest};
         let refused = |reason: &str| error("not_submitted", reason);
         let process = proof.process.managed().map_err(storage_error)?.process;
         let owned = server.own(&proof.pane, &saved.name, &proof.fence.launch, process.clone())
             .map_err(|_| refused("Input pane or process ownership changed"))?;
+        let during_turn = std::cell::Cell::new(false);
         let check = |pasted: bool| -> Result<RenderProbe, ErrorRecord> {
             server.verify(&owned).map_err(|_| refused("Input pane or process ownership changed"))?;
             let storage::DbReply::Delivery(Reply::Attempt(Some(active))) = writer.submit_blocking(
@@ -94,7 +97,7 @@ async fn input_from(
                 && !std::fs::metadata(&source.path).is_ok_and(|metadata| metadata.is_file() && metadata.dev() == source.device && metadata.ino() == source.inode && metadata.len() >= source.offset) {
                 return Err(refused("Native input source changed or became unavailable"));
             }
-            if proof.message.is_some() {
+            if proof.message.is_some() && proof.turn != Some(delivery::Turn::Open) {
                 let storage::DbReply::Delivery(Reply::Decisions(decisions)) = writer.submit_blocking(
                     storage::DbRequest::Delivery(Request::Decisions)).map_err(|_| refused("Input decision ownership could not be revalidated"))? else {
                         return Err(refused("Input decision ownership unavailable"));
@@ -173,8 +176,9 @@ async fn input_from(
             if let Some(reason) = source_pending {
                 return Ok(RenderProbe::Pending(reason.into()));
             }
-            let reason = input_gate(adapter, &current, &latest, &observed, &frame, true);
-            if !reason.is_empty() {
+            let (reason, turn) = input_gate(adapter, &current, &latest, &observed, &frame, true);
+            during_turn.set(reason == "busy" && turn.is_empty() && proof.turn.is_some());
+            if !reason.is_empty() && !during_turn.get() {
                 if pasted && matches!(reason.as_str(), "busy" | "starting") {
                     Ok(RenderProbe::Pending(format!("native input gate: {reason}")))
                 } else {
@@ -240,19 +244,25 @@ async fn input_from(
                 return Err(refused("Input render deadline expired while waiting for final ownership check"));
             }
             if !matches!(check(true)?, RenderProbe::Ready) { continue; }
+            let held = during_turn.get();
             if !draft {
-                server.send_key_attempt(&owned, "Enter", || remember(
+                let key = adapter.turn_input().filter(|_| held).map_or("Enter", |input| input.key);
+                let submit = if held { Request::HoldIntent } else { Request::SubmitIntent };
+                server.send_key_attempt(&owned, key, || remember(
                     if std::time::Instant::now() < until { Ok(()) }
                     else { Err(refused("Input render deadline expired before Enter")) }
-                ), || remember(match writer.submit_blocking(storage::DbRequest::Delivery(Request::SubmitIntent(proof.id.clone()))) {
+                ), || remember(match writer.submit_blocking(storage::DbRequest::Delivery(submit(proof.id.clone()))) {
                     Ok(storage::DbReply::Delivery(Reply::Updated(true))) => Ok(()),
                     _ => Err(refused("Submit intent refused changed input ownership")),
                 })).map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native Enter outcome is unknown")))?;
             }
-            return Ok(());
+            return Ok(held);
         }
     }).await;
-    let failed = !matches!(result, Ok(Ok(())));
+    let failed = !matches!(result, Ok(Ok(_)));
+    if matches!(result, Ok(Ok(true))) {
+        return Ok(());
+    }
     if failed && resume {
         return Ok(());
     }
@@ -293,7 +303,7 @@ async fn input_from(
         .await?;
     }
     if draft
-        && matches!(result, Ok(Ok(())))
+        && matches!(result, Ok(Ok(_)))
         && let Reply::Attempt(Some(active)) =
             request(service, Request::InputAttempt(attempt.id.clone())).await?
     {

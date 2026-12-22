@@ -4,6 +4,7 @@
   "title": "queue",
   "type": "object",
   "properties": {
+    "waiting": { "$ref": "#/$defs/waiting" },
     "unit": {
       "type": "string"
     },
@@ -18,6 +19,7 @@
     }
   },
   "$defs": {
+    "waiting": {"type":"object","description":"Why undelivered messages wait. fault is true when an idle session has not taken one for a minute.","required":["code","text","fault"],"properties":{"code":{"type":"string"},"text":{"type":"string"},"fault":{"type":"boolean"}}},
     "message": {
       "type": "object",
       "required": [
@@ -44,6 +46,7 @@
         "created": {
           "type": "number"
         },
+        "tick": {"type":"string","description":"The scheduler check that sent this message. It waits for idle."},
        "native_event_id": {
          "type": "string"
        },
@@ -116,6 +119,7 @@
     "data_queue_ls": {
       "type": "object",
       "properties": {
+        "waiting": { "$ref": "#/$defs/waiting" },
         "unit": {
           "type": "string"
         },

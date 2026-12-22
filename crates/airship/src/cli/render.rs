@@ -96,6 +96,7 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
                     let activity = unit["activity"].as_str().unwrap_or("unknown");
                     let reason = moving["error"]
                         .as_str()
+                        .or_else(|| unit["queue"]["waiting"]["text"].as_str())
                         .or_else(|| unit["reason"].as_str())
                         .filter(|reason| !reason.is_empty())
                         .map(|reason| format!(" ({reason})"))
