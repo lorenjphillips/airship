@@ -4,7 +4,9 @@ mod feedback;
 pub use feedback::feedback_check;
 mod forge;
 mod gates;
-pub use gates::{gate_check, gate_since, main_gate_runner};
+pub use gates::{
+    REHYDRATE_LIMIT, gate_check, gate_runner, gate_since, main_gate_runner, rehydrate_limit,
+};
 mod hooks;
 mod runners;
 mod time;
@@ -28,6 +30,14 @@ pub struct Output {
 pub trait Host {
     fn run(&mut self, argv: &[String], cwd: Option<&Path>) -> Result<Output>;
     fn turn(&mut self, argv: &[String], cwd: Option<&Path>) -> Result<Output> {
+        self.run(argv, cwd)
+    }
+    fn rehydrate(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+        _limit: Duration,
+    ) -> Result<Output> {
         self.run(argv, cwd)
     }
     fn gate(
@@ -118,6 +128,9 @@ fn cwd(spec: &Value) -> Option<&Path> {
 fn execute(host: &mut impl Host, spec: &Value, argv: &[&str], check: bool) -> Result<Output> {
     let argv = argv.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     let result = host.run(&argv, cwd(spec))?;
+    checked(&argv, result, check)
+}
+fn checked(argv: &[String], result: Output, check: bool) -> Result<Output> {
     if service_lost(&result) {
         return Err(SERVICE_LOST.into());
     }

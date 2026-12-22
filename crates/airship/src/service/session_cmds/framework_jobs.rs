@@ -49,8 +49,17 @@ pub(in crate::service) async fn gate_input(
         if let Some(identity) = identity {
             owners.insert(owner.id.as_str(), (owner.started, identity));
         }
+        let state = state(service, &owner.id).await?;
+        let former_names = state
+            .former_names(at)
+            .filter(|name| {
+                !units
+                    .iter()
+                    .any(|unit| unit.closed.is_none() && unit.id != owner.id && unit.name == *name)
+            })
+            .collect::<Vec<_>>();
         recipients.push(json!({
-            "unit_id":owner.id,"name":owner.name,"role":owner.spec.role,
+            "former_names":former_names,"unit_id":owner.id,"name":owner.name,"role":owner.spec.role,
             "dir":cwd,"started":owner.started,"common_identity":identity
         }));
     }

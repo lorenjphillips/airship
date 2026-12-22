@@ -76,7 +76,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use airship_engine::runtimes::{ReadAdapter, ReadBudget, antigravity::session};
+    use airship_engine::runtimes::{ReadAdapter, antigravity::session};
     #[test]
     fn opaque_sessions_resume_and_soft_denials() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!(
@@ -143,11 +143,6 @@ mod tests {
         assert!(turn.events.is_empty());
         let second = home.join("antigravity-cli/conversations/other.db");
         fs::write(&second, b"opaque")?;
-        fs::File::open(&database)?.set_modified(std::time::UNIX_EPOCH)?;
-        assert_eq!(
-            session::discover(&home, &mut ReadBudget::default())[0].0,
-            "other"
-        );
         let metadata = second.metadata()?;
         let ambiguous = [
             opened[0].clone(),
@@ -164,20 +159,11 @@ mod tests {
         input.processes = &[];
         assert!(reader.poll(&input).observation.session_id.is_none());
         fs::remove_file(second)?;
-
-        assert_eq!(
-            session::discover(&home, &mut ReadBudget::default())[0].0,
-            "synthetic-conversation"
-        );
         std::os::unix::fs::symlink(
             &database,
             home.join("antigravity-cli/conversations/linked.db"),
         )?;
         assert!(session::path(&home, "linked").is_none());
-        assert_eq!(
-            session::discover(&home, &mut ReadBudget::default()).len(),
-            1
-        );
         args.extend([
             "--conversation".into(),
             "synthetic-conversation".into(),

@@ -285,11 +285,13 @@ that controller remains in the inventory. A configured alias that fails is still
   each lane atomically with the message. Unconfirmed input stays with the original
   delivery operation and cannot trigger a second wake for that launch. The pass
   continues with other owners and maintenance even if delivery is unconfirmed.
-- The default `gate-due` check queries the last 24 hours of merges under both
-  ownership labels. The build runner appends the name its orchestrator had at
+- The default `gate-due` check queries the last 24 hours of merges under each
+  ownership label. The build runner appends the name its orchestrator had at
   launch to `labels.owner_prefix`. Older builds used the stable unit ID with
-  the same prefix. Merges labelled before a rename are not counted. Each distinct label gets one query for up to 300 PRs.
-  A PR number counts once even when it carries both labels.
+  the same prefix. After `airship rename`, labels with the former name still count
+  for 7 days, for the 4 newest former names, unless another open unit now has that
+  name. Each distinct label gets one query for up to 300 PRs. A PR number counts
+  once even when it carries several labels.
 - A successful main gate covers only merges **strictly before** the second
   when Git began fetching the default branch. The worktree intent saves that
   timestamp with the pin. Merges in the same second, between pinning and lane

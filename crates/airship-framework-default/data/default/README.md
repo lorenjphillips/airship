@@ -22,6 +22,16 @@ use `gate.host_tags` to keep gates off a host. Timeout and toolchain failures se
 `data.infrastructure`, skip the PR bisect and run again on resume. When a bisect run times out,
 `data.bisect` is `timed out` and `data.first_bad_pr` is null.
 
+A gate on a ref runs `.airship/gate` from that ref, while `--prs` runs the default branch's copy.
+When the ref adds, edits or removes the script relative to where it left the default branch,
+`data.gate_script_changed` is true, the summary says so and the lane shows a `gate script changed`
+chip. The gate still runs, and its status is unaffected. The value is null without a ref, with
+`gate.command` set, or when the default branch cannot be compared.
+
+Before a gate runs, each step that rebuilds its dependencies may take `gate.timeout_minutes`, but
+never less than 15 minutes. Other lanes keep the 15 minute bound. A framework's own
+`move.rehydrate` hook keeps its `timeout_s`.
+
 Finished lanes go to history by themselves. Use `airship lane reap <name>` to archive one at
 once, or omit the name to archive all eligible lanes on the selected host. Reap selects by name and closes by immutable ID.
 
