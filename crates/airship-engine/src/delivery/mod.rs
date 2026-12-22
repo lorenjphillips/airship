@@ -2,7 +2,9 @@ pub mod attachments;
 pub mod controls;
 pub(crate) mod store;
 pub mod transcript;
+mod waiting;
 pub use store::decision_public;
+pub use waiting::{STALLED, STALLED_CODE, mark_waiting};
 
 use crate::{
     decisions::Decision,
@@ -145,6 +147,7 @@ pub fn record_screen(data: &mut Value, submitted: Option<&Message>, echoed: bool
 }
 
 pub fn mark_held(value: &mut Value, projection: &crate::observations::Projection) {
+    waiting::note_input(value, &projection.data);
     let draft = projection.data["observation"]["draft"].as_str();
     let rows = value["queue"]["messages"].as_array();
     let rows = rows.map_or(&[][..], Vec::as_slice);
@@ -194,8 +197,20 @@ pub struct Message {
     pub control_receipt: Option<ControlReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudge: Option<Nudge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tick: Option<String>,
     pub operation: String,
     pub draft: bool,
+}
+impl Message {
+    pub fn takes_turn(&self) -> bool {
+        !self.draft && self.tick.is_none() && self.nudge.is_none()
+    }
+
+    fn belongs_to(&self, revision: u64) -> bool {
+        self.conversation_revision
+            .is_none_or(|owner| owner == revision)
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Queue {
@@ -212,12 +227,24 @@ impl Queue {
     }
 
     pub fn next_message(&self, revision: u64) -> Option<&Message> {
-        self.messages.iter().find(|message| {
-            matches!(message.status.as_str(), "pending" | "delivering")
-                && message
-                    .conversation_revision
-                    .is_none_or(|owner| owner == revision)
+        ["delivering", "pending"].into_iter().find_map(|status| {
+            self.messages
+                .iter()
+                .find(|message| message.status == status && message.belongs_to(revision))
         })
+    }
+
+    pub fn next_during_turn(&self, revision: u64) -> Option<&Message> {
+        let mut waiting = self.messages.iter().filter(|message| {
+            matches!(message.status.as_str(), "pending" | "delivering")
+                && message.belongs_to(revision)
+        });
+        if waiting.clone().any(|message| message.status != "pending") {
+            return None;
+        }
+        waiting
+            .find(|message| message.draft || message.takes_turn())
+            .filter(|message| message.takes_turn())
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -353,6 +380,15 @@ pub struct Attempt {
     pub control_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_receipt: Option<ControlReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    Allowed,
+    Open,
+    Held,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -436,6 +472,7 @@ pub struct Intent {
     pub native_text: Option<String>,
     pub attachments: Vec<attachments::Attachment>,
     pub receipt_rule: ReceiptRule,
+    pub turn: Option<Turn>,
 }
 #[derive(Clone, Debug)]
 pub struct Evidence {
@@ -467,10 +504,23 @@ pub struct NativeReceipt {
 
 #[derive(Debug, Serialize)]
 pub struct FrameworkMessage {
+    pub check: String,
     pub min_gap: u64,
     pub completions: Vec<(String, String)>,
     pub nudge: Option<Nudge>,
     pub finding: Option<crate::framework::jobs::Finding>,
+}
+
+pub(crate) const COMPLETION: &str = "completion";
+
+impl FrameworkMessage {
+    pub(crate) fn tick(&self) -> String {
+        match &self.nudge {
+            _ if !self.completions.is_empty() => COMPLETION.into(),
+            Some(nudge) => format!("{} {} {}", self.check, nudge.kind, nudge.url),
+            None => self.check.clone(),
+        }
+    }
 }
 
 pub enum Request {
@@ -497,6 +547,11 @@ pub enum Request {
         reason: String,
     },
     SubmitIntent(String),
+    HoldIntent(String),
+    HoldEnded {
+        attempt: String,
+        reason: String,
+    },
     InputUncertain {
         attempt: String,
         reason: String,

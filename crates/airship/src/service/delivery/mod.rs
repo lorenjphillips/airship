@@ -379,6 +379,30 @@ pub(super) async fn gate(
     service: &Service,
     unit: &Unit,
 ) -> Result<(String, Projection), ErrorRecord> {
+    live_gate(service, unit)
+        .await
+        .map(|gate| (gate.reason, gate.projection))
+}
+
+struct Gate {
+    reason: String,
+    turn: &'static str,
+    projection: Projection,
+}
+impl Gate {
+    fn closed(reason: &str, projection: Projection) -> Self {
+        Self {
+            reason: reason.into(),
+            turn: "busy",
+            projection,
+        }
+    }
+    fn open_during_turn(&self) -> bool {
+        self.reason == "busy" && self.turn.is_empty()
+    }
+}
+
+async fn live_gate(service: &Service, unit: &Unit) -> Result<Gate, ErrorRecord> {
     let context = service
         .units
         .as_ref()
@@ -388,7 +412,7 @@ pub(super) async fn gate(
         .await
         .map_err(storage_error)?
     {
-        return Ok(("unit_moving".into(), projection));
+        return Ok(Gate::closed("unit_moving", projection));
     }
     if context
         .observers
@@ -397,7 +421,7 @@ pub(super) async fn gate(
         .map_err(|_| error("internal", "inspection retry state unavailable"))?
         .contains(&unit.launch_id)
     {
-        return Ok(("runtime_observation_unavailable".into(), projection));
+        return Ok(Gate::closed("runtime_observation_unavailable", projection));
     }
     ready_projection(service, unit, projection).await
 }
@@ -406,9 +430,9 @@ async fn ready_projection(
     service: &Service,
     unit: &Unit,
     projection: Projection,
-) -> Result<(String, Projection), ErrorRecord> {
+) -> Result<Gate, ErrorRecord> {
     if unit.diagnostic.is_some() {
-        return Ok(("busy".into(), projection));
+        return Ok(Gate::closed("busy", projection));
     }
     let mut observation: Observation =
         serde_json::from_value(projection.data["observation"].clone()).unwrap_or(Observation {
@@ -458,7 +482,7 @@ async fn ready_projection(
     .await
     .map_err(|_| error("internal", "ready gate failed"))??;
     adapter.delivery_screen(&frame, &mut observation, now() as i64);
-    let mut reason = input_gate(adapter, unit, &projection, &observation, &frame, running);
+    let (mut reason, turn) = input_gate(adapter, unit, &projection, &observation, &frame, running);
     if reason.is_empty() && projection.data["first_input_ready"] == true {
         let conversation =
             airship_engine::units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
@@ -471,7 +495,11 @@ async fn ready_projection(
             reason = "busy".into();
         }
     }
-    Ok((reason, projection))
+    Ok(Gate {
+        reason,
+        turn,
+        projection,
+    })
 }
 
 fn input_gate(
@@ -481,7 +509,7 @@ fn input_gate(
     observation: &Observation,
     frame: &str,
     running: bool,
-) -> String {
+) -> (String, &'static str) {
     let first_input = unit.session_id == projection.fence.session
         && projection.data["first_input_ready"] == true
         && projection.data["continuation"] != true
@@ -500,7 +528,19 @@ fn input_gate(
     if reason.is_empty() && !adapter.ready(observation, &projection.data) {
         reason = "busy".into();
     }
-    reason
+    let bound = unit.session_id.is_some()
+        && observation.session_id == unit.session_id
+        && projection.fence.session == unit.session_id
+        && ["continuation", "reconciliation"]
+            .iter()
+            .all(|key| projection.data[*key] != true)
+        && source(projection).is_some();
+    let turn = if reason == "busy" && bound {
+        adapter.turn_gate(frame, observation, &projection.data)
+    } else {
+        "busy"
+    };
+    (reason, turn)
 }
 async fn revalidate(service: &Service, caller: &mut VerifiedCaller) -> Result<(), ErrorRecord> {
     caller

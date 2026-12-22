@@ -48,3 +48,36 @@ fn a_hold_needs_a_screen_read_after_the_last_submitted_message() -> TestResult {
     assert!(held(&[typed, waiting], &data));
     Ok(())
 }
+
+#[test]
+fn every_undelivered_queue_says_why_and_an_idle_one_becomes_a_fault() {
+    let why = |activity: &str, blocked: &str, data: &Value, status: &str, now: u64| {
+        let blocked = (!blocked.is_empty()).then(|| json!({"kind":blocked}));
+        let row = row("fixture", status, None, false);
+        let mut value = json!({"activity":activity,"reason":"","since":100,"blocked":blocked,
+            "queue":{"unit":"fixture","revision":1,"messages":[row]}});
+        waiting::note_input(&mut value, data);
+        mark_waiting(&mut value, now);
+        let waiting = &value["queue"]["waiting"];
+        assert_eq!(waiting["fault"] == true, value["wait_reason"].is_string());
+        waiting["code"].as_str().unwrap_or_default().to_owned()
+    };
+    let none = json!({});
+    let draft = json!({"observation":{"draft":"typed by a person"}});
+    let compacting = json!({"state":"compacting"});
+    for (activity, blocked, data, status, now, expected) in [
+        ("working", "", &none, "pending", 9000, "busy"),
+        ("working", "", &draft, "pending", 9000, "draft_in_input"),
+        ("working", "", &compacting, "pending", 9000, "compacting"),
+        ("needs_you", "trust", &draft, "pending", 9000, "dialog_open"),
+        ("starting", "", &none, "pending", 9000, "starting"),
+        ("unknown", "", &none, "pending", 9000, "not_ready"),
+        ("stopped", "", &none, "pending", 9000, "not_running"),
+        ("idle", "", &none, "pending", 159, "ready"),
+        ("idle", "", &none, "pending", 160, "stalled"),
+        ("working", "", &none, "delivering", 9000, "delivering"),
+        ("idle", "", &none, "delivered", 9000, ""),
+    ] {
+        assert_eq!(why(activity, blocked, data, status, now), expected);
+    }
+}

@@ -256,6 +256,8 @@ impl Parser {
         }
     }
     pub fn feed(&mut self, record: &Value, offset: u64) -> Vec<TranscriptEvent> {
+        let during_turn = crate::runtimes::ReadAdapter::Claude.turn_record(record);
+        let record = during_turn.as_ref().unwrap_or(record);
         if self.reconciliation_required {
             return Vec::new();
         }

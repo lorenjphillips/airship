@@ -270,7 +270,9 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
         result["bytes"] = json!(text.len());
         if let Ok(unit) = find_unit(service, &unit).await {
             result["unit"] = json!(unit.name);
-            if result["result"] == "queued" {
+            if result["result"] == "queued" && result["status"] != "pending" {
+                result["reason"] = json!("delivering");
+            } else if result["result"] == "queued" {
                 result["reason"] = json!(
                     gate(service, &unit)
                         .await
@@ -358,6 +360,7 @@ pub(super) async fn prepare_intent(
         message,
         native_text,
         attachments,
+        turn: None,
     };
     Ok(intent)
 }

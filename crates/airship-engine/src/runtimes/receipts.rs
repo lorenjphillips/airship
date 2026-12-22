@@ -154,6 +154,8 @@ impl ReadAdapter {
     }
 
     fn receipt_record(self, record: &Value, session: &str) -> Result<Option<Value>, ReceiptIssue> {
+        let during_turn = self.turn_record(record);
+        let record = during_turn.as_ref().unwrap_or(record);
         let kind = record["type"].as_str().unwrap_or_default();
         match self {
             Self::Antigravity => Err(ReceiptIssue::InvalidRecord),
@@ -231,7 +233,10 @@ impl ReadAdapter {
         let payload = &record["payload"];
         match self {
             Self::Antigravity => true,
-            Self::Claude => record["type"] == "user" && record["isSidechain"] != true,
+            Self::Claude => {
+                (record["type"] == "user" || self.turn_record(record).is_some())
+                    && record["isSidechain"] != true
+            }
             Self::Codex => {
                 payload["role"] == "user"
                     || payload["type"] == "user_message"

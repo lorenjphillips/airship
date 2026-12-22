@@ -125,6 +125,7 @@ mod tests {
                 native_event_id: None,
                 control_receipt: None,
                 nudge: None,
+                tick: None,
                 operation: format!("message-{id}"),
                 draft: false,
             })

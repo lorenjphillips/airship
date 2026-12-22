@@ -566,6 +566,7 @@ pub(super) async fn framework_pass(
                 }
             });
             let send = airship_engine::delivery::FrameworkMessage {
+                check: id.into(),
                 min_gap,
                 completions,
                 nudge,

@@ -139,13 +139,16 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             tx.commit()?;
             Ok(Reply::Updated(true))
         }
-        Request::SubmitIntent(id) => {
+        Request::HoldEnded { attempt, reason } => reservation::end_hold(db, &attempt, &reason, now),
+        Request::SubmitIntent(ref id) | Request::HoldIntent(ref id) => {
+            let held = matches!(request, Request::HoldIntent(_));
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let Reply::Attempt(Some(mut attempt)) = input_attempt(&tx, &id)? else {
+            let Reply::Attempt(Some(mut attempt)) = input_attempt(&tx, id)? else {
                 return Ok(Reply::Updated(false));
             };
             if attempt.input_stage == Some(InputStage::Reserved)
                 || attempt.input_stage == Some(InputStage::NotAttempted)
+                || held && attempt.turn.is_none()
                 || attempt.submit_intended
                 || attempt.receipt_closed && !attempt.pasted_only()
                 || !matches!(attempt.channel.as_str(), "terminal" | "tick")
@@ -153,11 +156,14 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
                 return Ok(Reply::Updated(false));
             }
             attempt.submit_intended = true;
+            if held {
+                attempt.turn = Some(Turn::Held);
+            }
             tx.execute(
                 "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
                 params![serde_json::to_string(&attempt)?, id],
             )?;
-            event(&tx, "delivery.submit_intended", &id, 1, now)?;
+            event(&tx, "delivery.submit_intended", id, 1, now)?;
             tx.commit()?;
             Ok(Reply::Updated(true))
         }

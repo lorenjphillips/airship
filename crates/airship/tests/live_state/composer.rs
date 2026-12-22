@@ -2,7 +2,7 @@ use super::{refresh::conversation_with_prompt, *};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn received(fixture: &Fixture) -> Vec<String> {
+pub(super) fn received(fixture: &Fixture) -> Vec<String> {
     std::fs::read_to_string(fixture.root.join("home/units/probe/stub-received.jsonl"))
         .unwrap_or_default()
         .lines()
@@ -11,12 +11,12 @@ fn received(fixture: &Fixture) -> Vec<String> {
         .collect()
 }
 
-fn send(fixture: &Fixture, text: &str) -> TestResult {
+pub(super) fn send(fixture: &Fixture, text: &str) -> TestResult {
     let args = ["send", "probe", "--text", text, "--queue"];
     fixture.run(&args).map(|_| ()).ok_or("send".into())
 }
 
-fn until(fixture: &Fixture, met: impl Fn(&Value) -> bool) -> TestResult<Value> {
+pub(super) fn until(fixture: &Fixture, met: impl Fn(&Value) -> bool) -> TestResult<Value> {
     let start = Instant::now();
     loop {
         let row = unit(fixture);
@@ -31,7 +31,7 @@ fn until(fixture: &Fixture, met: impl Fn(&Value) -> bool) -> TestResult<Value> {
     }
 }
 
-fn reached(row: &Value, text: &str, status: &str) -> bool {
+pub(super) fn reached(row: &Value, text: &str, status: &str) -> bool {
     let messages = row["queue"]["messages"].as_array();
     messages
         .into_iter()

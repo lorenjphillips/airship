@@ -875,6 +875,7 @@
         "queue": {
           "type": "object",
           "properties": {
+            "waiting": {"type":"object","description":"Why undelivered messages wait. fault is true when an idle session has not taken one for a minute.","required":["code","text","fault"],"properties":{"code":{"type":"string"},"text":{"type":"string"},"fault":{"type":"boolean"}}},
             "unit": {
               "type": "string"
             },
@@ -908,6 +909,7 @@
                   "created": {
                     "type": "number"
                   },
+                  "tick": {"type":"string","description":"The scheduler check that sent this message. It waits for idle."},
                  "native_event_id": {
                    "type": "string"
                  },

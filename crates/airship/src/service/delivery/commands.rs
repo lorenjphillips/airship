@@ -266,14 +266,15 @@ pub async fn dispatch(
         None
     };
     if invocation.command == CommandId::QueueLs {
-        return Ok((
-            public_queue(
-                service,
-                &unit.ok_or_else(|| error("internal", "queue target"))?,
-            )
-            .await?,
-            None,
-        ));
+        let unit = unit.ok_or_else(|| error("internal", "queue target"))?;
+        let mut queue = public_queue(service, &unit).await?;
+        if unit.closed.is_none() {
+            let shown = observations::public_unit(service, &unit).await?;
+            if shown["queue"]["waiting"].is_object() {
+                queue["waiting"] = shown["queue"]["waiting"].clone();
+            }
+        }
+        return Ok((queue, None));
     }
     revalidate(service, caller).await?;
     if invocation.command == CommandId::Send
@@ -408,8 +409,11 @@ pub async fn dispatch(
             .await
             .map_err(|_| error("internal", "attachment inspection failed"))??;
             if !flag(invocation, "queue") {
-                let reason = match gate(service, unit).await {
-                    Ok((reason, _)) => reason,
+                let during_turn =
+                    !flag(invocation, "draft") && adapter(service, unit)?.takes_during_turn(&text);
+                let reason = match live_gate(service, unit).await {
+                    Ok(gate) if during_turn && gate.open_during_turn() => String::new(),
+                    Ok(gate) => gate.reason,
                     Err(failure)
                         if matches!(failure.code.as_str(), "not_running" | "busy" | "starting") =>
                     {
