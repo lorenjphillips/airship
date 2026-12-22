@@ -97,6 +97,8 @@ use tokio::{
 };
 
 pub(crate) const INTERRUPTED: &str = "interrupted";
+const OWNERSHIP_DEADLINE: Duration = Duration::from_secs(2);
+const OWNERSHIP_PAUSE: Duration = Duration::from_millis(20);
 
 pub fn error(code: &str, message: impl Into<String>) -> ErrorRecord {
     let message = message.into();
@@ -249,38 +251,16 @@ impl Service {
         Fut: std::future::Future<Output = Result<(), ErrorRecord>>,
     {
         if let Some(context) = &self.units {
-            let mut authority = context.authority.lock().await;
-            for _ in 0..3 {
-                let DbReply::UnitsRevision(revision) = self
-                    .writer
-                    .submit(DbRequest::UnitsRevision)
-                    .await
-                    .map_err(storage_error)?
-                else {
-                    return Err(error("internal", "unexpected authority revision"));
-                };
-                if let Some((_, roots)) = authority.as_ref().filter(|(saved, _)| *saved == revision)
-                {
-                    return Ok(roots.clone());
-                }
-                let launcher = context.launcher.clone();
-                let roots = tokio::task::spawn_blocking(move || launcher.verification_roots())
-                    .await
-                    .map_err(|failure| error("internal", failure.to_string()))?
-                    .map_err(storage_error)?;
-                after_read().await?;
-                let DbReply::UnitsRevision(after) = self
-                    .writer
-                    .submit(DbRequest::UnitsRevision)
-                    .await
-                    .map_err(storage_error)?
-                else {
-                    return Err(error("internal", "unexpected authority revision"));
-                };
-                if revision == after {
-                    *authority = Some((revision, roots.clone()));
+            let deadline = tokio::time::Instant::now() + OWNERSHIP_DEADLINE;
+            loop {
+                if let Some(roots) = self.stable_roots(context, &mut after_read).await? {
                     return Ok(roots);
                 }
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                tokio::time::sleep_until(deadline.min(now + OWNERSHIP_PAUSE)).await;
             }
             let mut failure = error(
                 "service_unavailable",
@@ -294,6 +274,39 @@ impl Service {
                 .read()
                 .map(|roots| roots.clone())
                 .map_err(|_| error("internal", "launch roots unavailable"))
+        }
+    }
+    async fn stable_roots<F, Fut>(
+        &self,
+        context: &units::Context,
+        after_read: &mut F,
+    ) -> Result<Option<Vec<ManagedRoot>>, ErrorRecord>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<(), ErrorRecord>>,
+    {
+        let mut authority = context.authority.lock().await;
+        let revision = self.units_revision().await?;
+        if let Some((_, roots)) = authority.as_ref().filter(|(saved, _)| *saved == revision) {
+            return Ok(Some(roots.clone()));
+        }
+        let launcher = context.launcher.clone();
+        let roots = tokio::task::spawn_blocking(move || launcher.verification_roots())
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))?
+            .map_err(storage_error)?;
+        after_read().await?;
+        if self.units_revision().await? != revision {
+            return Ok(None);
+        }
+        *authority = Some((revision, roots.clone()));
+        Ok(Some(roots))
+    }
+    async fn units_revision(&self) -> Result<u64, ErrorRecord> {
+        match self.writer.submit(DbRequest::UnitsRevision).await {
+            Ok(DbReply::UnitsRevision(revision)) => Ok(revision),
+            Ok(_) => Err(error("internal", "unexpected authority revision")),
+            Err(failure) => Err(storage_error(failure)),
         }
     }
     async fn status(&self) -> Result<Status, ErrorRecord> {

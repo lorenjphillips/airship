@@ -1126,6 +1126,10 @@ Reliability rules:
   host that refuses this host's certificate is retried every 5 minutes. A certificate or SSH host key
   this host refuses is not retried until the host is enrolled again. `airship host check ID` ends
   the last three waits; waking from sleep ends every wait except the last.
+- Caller verification only uses launch roots read at one units revision. While units keep changing,
+  the service reads again every 20 ms for up to two seconds, inside the client's five-second hello
+  limit, then refuses with a retryable `service_unavailable` whose `details.reason` is
+  `launch_ownership_changing`.
 - A retryable failure may carry `error.details.retry_after_s`, whole seconds. A waiting runner step
   retries no sooner than that, capped at 15 minutes. The wait counts towards the 10 minutes a runner
   waits for the service, so after a longer one it tries once more before it gives up. The limit on
