@@ -517,10 +517,15 @@ airship transcript <unit> [--host H] [--tail N] [--before CURSOR] [--follow] [--
   the session. The observer releases larger buffers after each record or source reset.
   Invalid or oversized records still prevent the observer from certifying complete history.
 - Default: the last `--tail` events (default 200). `--before CURSOR` pages earlier history.
-- A runtime appending to the file never fails a read. The page covers the bytes that were read, which are
+- A runtime appending to the file does not fail a read, except a long `--session` read (below). The page covers the bytes that were read, which are
   compared with the file again before its cursor is issued, and later records arrive on the next read. A file
-  rewritten in place during the read is read again within the store writer's retry bound, then reported as `busy`
-  (`timeout` with `--session`).
+  rewritten in place during the read is read again within the store writer's retry bound, then reported as `busy`.
+- `--session` reads come from the session index, which takes in about 8 MB per pass and repeats passes for up to
+  2 seconds, so one read never holds the store for longer than that plus the pass in progress. A longer transcript
+  can return `timeout` while it is first indexed, and so can a file that keeps being rewritten. Retry the same read:
+  indexing continues where it stopped, including when the file has grown, once the bytes already indexed are
+  compared with the file again. If they changed, the file was replaced, or a new delivery was recorded for the
+  session, indexing starts over. A transcript that fits in one pass is indexed whole after each change.
 - `--follow`: emit the tail, then stream new events as the file grows, until stdin closes or the unit's
   session changes. Never busy-poll: block on file growth (kqueue/inotify where available, else a sleep of
   at least 250 ms between stat checks), and exit cleanly on EOF of stdin or a broken pipe without a traceback.

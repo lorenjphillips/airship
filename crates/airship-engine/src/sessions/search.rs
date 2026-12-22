@@ -269,6 +269,24 @@ fn snippet(text: &str, query: &str) -> (String, Vec<[usize; 2]>) {
     (text.chars().take(336).collect(), Vec::new())
 }
 
+pub(super) fn passes(
+    deadline: Instant,
+    mut pass: impl FnMut(&mut Vec<Value>) -> Result<bool>,
+) -> Result<Vec<Value>> {
+    loop {
+        let mut warnings = Vec::new();
+        let unfinished = match pass(&mut warnings) {
+            Ok(true) => return Ok(warnings),
+            Ok(false) => Error::DeliveryCode("timeout"),
+            Err(Error::RevisionChanged) => Error::RevisionChanged,
+            Err(failure) => return Err(failure),
+        };
+        if Instant::now() >= deadline {
+            return Err(unfinished);
+        }
+    }
+}
+
 pub(super) fn transcript(
     connection: &Connection,
     paths: &Paths,
@@ -306,24 +324,14 @@ pub(super) fn transcript(
         {
             return Err(invalid());
         }
-        let mut warnings = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(2);
-        let mut ready = index::prepare(
-            connection,
-            &mut index,
-            &references,
-            &mut warnings,
-            deadline,
-            0,
-        )? == references.len()
-            && index::ingest(connection, &mut index, &references, &mut warnings, deadline)?;
-        if !ready && Instant::now() < deadline {
-            warnings.clear();
-            ready = index::ingest(connection, &mut index, &references, &mut warnings, deadline)?;
-        }
-        if !ready {
-            return Err(Error::DeliveryCode("timeout"));
-        }
+        let warnings = passes(deadline, |warnings| {
+            Ok(
+                index::prepare(connection, &mut index, &references, warnings, deadline, 0)?
+                    == references.len()
+                    && index::ingest(connection, &mut index, &references, warnings, deadline)?,
+            )
+        })?;
         let root = random_hex(24)?;
         let version =
             index.query_row("SELECT version FROM index_meta", [], |row| unsigned(row, 0))?;

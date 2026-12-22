@@ -31,7 +31,7 @@ fn idle_revision(metadata: &Metadata, size: u64, started: SystemTime) -> String 
     }
 }
 
-fn extend(mut file: &File, history: &mut Sha256, start: u64, end: u64) -> Result<()> {
+pub(crate) fn extend(mut file: &File, history: &mut Sha256, start: u64, end: u64) -> Result<()> {
     file.seek(SeekFrom::Start(start))?;
     let mut reader = file.take(end - start);
     let mut buffer = [0; 64 * 1024];
@@ -45,13 +45,16 @@ fn extend(mut file: &File, history: &mut Sha256, start: u64, end: u64) -> Result
     Ok(())
 }
 
-pub(crate) fn unchanged(file: &File, start: u64, end: u64, seen: Sha256) -> Result<bool> {
+pub(crate) fn unchanged(file: &File, start: u64, end: u64, digest: &str) -> Result<bool> {
     let mut current = Sha256::new();
-    extend(file, &mut current, start, end)?;
-    Ok(fingerprint(current) == fingerprint(seen))
+    match extend(file, &mut current, start, end) {
+        Ok(()) => Ok(fingerprint(current) == digest),
+        Err(Error::RevisionChanged) => Ok(false),
+        Err(failure) => Err(failure),
+    }
 }
 
-fn fingerprint(history: Sha256) -> String {
+pub(crate) fn fingerprint(history: Sha256) -> String {
     history
         .finalize()
         .iter()

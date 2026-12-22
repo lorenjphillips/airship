@@ -81,7 +81,7 @@ struct Scan {
     partial: bool,
     reconcile: bool,
     replay: Option<u64>,
-    seen: Sha256,
+    seen: Option<Sha256>,
 }
 
 struct Range<'a> {
@@ -91,6 +91,7 @@ struct Range<'a> {
     stop: u64,
     only: Option<&'a str>,
     batch: Option<usize>,
+    verify: bool,
 }
 
 fn scan(
@@ -114,6 +115,7 @@ fn scan(
         start: offset,
         end: offset,
         torn: last[0] != b'\n',
+        seen: range.verify.then(Sha256::new),
         ..Scan::default()
     };
     let mut line = Vec::new();
@@ -125,14 +127,18 @@ fn scan(
         }
         let oversized = line.last() != Some(&b'\n') && count == LINE;
         let mut seen = result.seen.clone();
-        seen.update(&line);
+        if let Some(seen) = &mut seen {
+            seen.update(&line);
+        }
         while line.last() != Some(&b'\n') && oversized {
             line.clear();
             let skipped = (&mut reader).take(LINE).read_until(b'\n', &mut line)? as u64;
             if skipped == 0 {
                 break;
             }
-            seen.update(&line);
+            if let Some(seen) = &mut seen {
+                seen.update(&line);
+            }
             count += skipped;
         }
         if line.last() != Some(&b'\n') {
@@ -213,6 +219,7 @@ fn backwards(
     end: u64,
     (limit, stop): (u64, u64),
     count: usize,
+    verify: bool,
     feed: &mut dyn FnMut() -> Feed,
 ) -> Result<(Scan, Option<u64>)> {
     let started = Instant::now();
@@ -229,6 +236,7 @@ fn backwards(
                 stop,
                 only: None,
                 batch: None,
+                verify,
             },
             feed(),
         )?;
@@ -330,6 +338,7 @@ fn read_once(
                 stop: u64::MAX,
                 only: Some(id),
                 batch: None,
+                verify: false,
             };
             let mut result = scan(&file, session, only(length.saturating_sub(PENDING)), feed())?;
             if result.events.is_empty() && result.start > 0 {
@@ -354,6 +363,7 @@ fn read_once(
                 end,
                 (end, end.saturating_add(SLACK)),
                 count,
+                false,
                 feed,
             )?;
             (result, before, false)
@@ -367,6 +377,7 @@ fn read_once(
                     start: cursor.end,
                     end: cursor.end,
                     replay: Some(cursor.resume),
+                    seen: growing.then(Sha256::new),
                     ..Scan::default()
                 }),
                 Some(cursor) => Some(scan(
@@ -379,6 +390,7 @@ fn read_once(
                         stop: length,
                         only: None,
                         batch,
+                        verify: growing,
                     },
                     feed(),
                 )?),
@@ -400,6 +412,7 @@ fn read_once(
                         length,
                         (u64::MAX, u64::MAX),
                         count.max(1),
+                        growing,
                         feed,
                     )?;
                     (result, before, false)
@@ -410,8 +423,15 @@ fn read_once(
             if count == 0 {
                 return Err(Error::DeliveryCode("invalid_value"));
             }
-            let (result, before) =
-                backwards(&file, session, length, (u64::MAX, u64::MAX), count, feed)?;
+            let (result, before) = backwards(
+                &file,
+                session,
+                length,
+                (u64::MAX, u64::MAX),
+                count,
+                growing,
+                feed,
+            )?;
             (result, before, false)
         }
     };
@@ -428,11 +448,17 @@ fn read_once(
     }
     if let Some(token) = &cursor
         && cursor::stamp(&metadata) != cursor::stamp(&after)
-        && !(growing
-            && cursor::unchanged(&file, result.start, result.end, result.seen)?
-            && cursor::validate(&file, &after, &scope, token)?.is_some())
     {
-        return Err(Error::RevisionChanged);
+        let parsed = match result.seen {
+            Some(seen) => {
+                let digest = cursor::fingerprint(seen);
+                cursor::unchanged(&file, result.start, result.end, &digest)?
+            }
+            None => false,
+        };
+        if !parsed || cursor::validate(&file, &after, &scope, token)?.is_none() {
+            return Err(Error::RevisionChanged);
+        }
     }
     Ok(Snapshot {
         cursor,
