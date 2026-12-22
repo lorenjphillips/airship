@@ -155,6 +155,7 @@
             "decision_not_unknown",
             "operator_only",
             "lane_cannot_ask",
+            "lane_cannot_receive",
             "ask_cap",
             "ask_cap_host",
             "answer_forgery",

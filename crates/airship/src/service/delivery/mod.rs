@@ -31,7 +31,7 @@ use airship_engine::{
     },
     observations::Projection,
     runtimes::{Observation, ReadAdapter},
-    units::Unit,
+    units::{Unit, lineage},
 };
 
 #[cfg(debug_assertions)]
@@ -132,6 +132,45 @@ pub(super) fn require_staged_remote_attachments(
         return Err(failure);
     }
     Ok(())
+}
+
+fn nearest_reader(units: &[Unit], lane: &Unit) -> Option<String> {
+    let mut lane = lane;
+    for _ in 0..64 {
+        if let lineage::Owner::Elsewhere { host, unit } = lineage::owner(units, lane) {
+            return Some(format!("{host}:{unit}"));
+        }
+        let id = lineage::unit_id(lane.spec.parent.as_deref()?);
+        lane = units
+            .iter()
+            .find(|unit| unit.id == id && unit.closed.is_none())?;
+        if lane.reads_messages() {
+            return Some(format!("{}:{}", lane.host, lane.name));
+        }
+    }
+    None
+}
+
+async fn require_reader(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    if unit.reads_messages() {
+        return Ok(());
+    }
+    let owner = nearest_reader(&units::snapshot(service).await?.units, unit);
+    let mut failure = error(
+        "lane_cannot_receive",
+        format!(
+            "{} works from its brief and never reads messages",
+            unit.name
+        ),
+    );
+    failure.hint = Some(match &owner {
+        Some(owner) => format!("Message its owner: airship send {owner} --queue --text TEXT"),
+        None => {
+            "It has no open owner to message. Start a new lane with the change in its brief.".into()
+        }
+    });
+    failure.details = json!({"unit":format!("{}:{}", unit.host, unit.name),"owner":owner});
+    Err(failure)
 }
 
 enum RenderProbe {
