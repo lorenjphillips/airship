@@ -20,6 +20,10 @@ struct ConversationBinding: Codable, Equatable {
     }
 }
 
+extension Unit {
+    var queueOmitted: Bool { queue == nil && fields_omitted?.contains("queue") == true }
+}
+
 struct MessageQueue: Codable, Equatable {
     var unit: String?
     var revision: Int? = 0

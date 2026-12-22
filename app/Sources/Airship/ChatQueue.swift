@@ -158,3 +158,17 @@ private extension QueuedMessage.QueueState {
         }
     }
 }
+
+struct ChatQueueFailure: View {
+    let failure: Envelope
+    let target: TermTarget
+    let chat: ChatSession
+    let store: AirshipStore
+
+    var body: some View {
+        ErrorBlock(message: failure.sentence("Could not change the queue"), hint: failure.error?.hint ?? "Reload the queue and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.queueCommand, host: target.host)))
+        AButton("Reload queue", kind: .quiet, size: .sm, loading: chat.queueBusy, help: "Read this session’s queue again without sending anything") {
+            Task { await ChatQueue.refresh(target, chat: chat, store: store) }
+        }.disabled(chat.queueBusy)
+    }
+}

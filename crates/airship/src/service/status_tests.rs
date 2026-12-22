@@ -317,10 +317,10 @@ fn stopped_units_are_omitted_oldest_first_until_the_frame_fits()
     bound_status(&mut host).map_err(|failure| failure.message)?;
 
     let size = serde_json::to_vec(&host)?.len();
-    assert!(size <= 256 * 1024 && size > 250 * 1024, "{size}");
+    assert!(size <= 256 * 1024 && size > 220 * 1024, "{size}");
     let kept = unit_names(&host);
     let omitted = 311 - kept.len() as u64;
-    assert!(omitted > 0);
+    assert!(omitted > 0 && omitted.is_multiple_of(16), "{omitted}");
     assert_eq!(host["stopped_omitted"], omitted);
     let expected: Vec<&str> = unit_names(&before)
         .into_iter()
@@ -361,6 +361,8 @@ fn oversized_live_units_lose_only_their_largest_optional_fields()
     assert_eq!(unit_names(&host), ["chatty", "queued"]);
     assert_eq!(host["stopped_omitted"], 1);
     assert!(host["units"][0].get("last_message").is_none());
+    assert_eq!(host["units"][0]["fields_omitted"], json!(["last_message"]));
+    assert!(host["units"][1].get("fields_omitted").is_none());
     assert!(host["units"][1]["queue"].is_object());
 
     let mut small = empty_host("fixture-host", vec![], false);
@@ -368,5 +370,131 @@ fn oversized_live_units_lose_only_their_largest_optional_fields()
     let before = small.clone();
     bound_status(&mut small).map_err(|failure| failure.message)?;
     assert_eq!(small, before);
+    Ok(())
+}
+
+#[test]
+fn a_growing_live_message_keeps_the_same_stopped_units() -> Result<(), Box<dyn std::error::Error>> {
+    let mut kept = Vec::new();
+    for growth in 0..16 {
+        let mut host = empty_host("fixture-host", vec![], false);
+        let mut live = sized_unit("live", "live", "working", None);
+        live["last_message"] = json!("m".repeat(1000 + growth * 500));
+        let mut units = vec![live];
+        for finished in 1000..1300 {
+            let name = format!("stopped-{finished}");
+            units.push(sized_unit(&name, "stopped", "stopped", Some(finished)));
+        }
+        host["units"] = json!(units);
+        bound_status(&mut host).map_err(|failure| failure.message)?;
+        kept.push(unit_names(&host).join(","));
+    }
+    kept.dedup();
+    assert!(kept.len() <= 2, "{} different kept sets", kept.len());
+    Ok(())
+}
+
+#[test]
+fn finished_lanes_are_omitted_before_older_threads_of_other_roles()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut host = empty_host("fixture-host", vec![], false);
+    let mut units = Vec::new();
+    for index in 0..150_u64 {
+        let mut agent = sized_unit(&format!("agent-{index}"), "stopped", "stopped", Some(index));
+        agent["role"] = json!("agent");
+        let mut lane = sized_unit(
+            &format!("lane-{index}"),
+            "stopped",
+            "done",
+            Some(1000 + index),
+        );
+        lane["role"] = json!("lane");
+        lane["caps"] = json!({"restart": index == 0});
+        units.extend([agent, lane]);
+    }
+    host["units"] = json!(units);
+    let mut crowded = host.clone();
+    bound_status(&mut host).map_err(|failure| failure.message)?;
+    let agents_left = host["stopped_omitted"]
+        .as_u64()
+        .and_then(|omitted| (150 + 149_u64).checked_sub(omitted))
+        .and_then(|left| usize::try_from(left).ok())
+        .ok_or("missing count")?;
+    assert!(agents_left < 150);
+    let kept = unit_names(&host);
+    assert_eq!(
+        kept.iter()
+            .filter(|name| name.starts_with("agent-"))
+            .count(),
+        agents_left
+    );
+    assert!(kept.contains(&"lane-0"));
+    assert!(
+        kept.iter()
+            .all(|name| name.starts_with("agent-") || *name == "lane-0")
+    );
+
+    for unit in crowded["units"].as_array_mut().into_iter().flatten() {
+        if unit["role"] == "agent" {
+            unit["last_message"] = json!("");
+        }
+    }
+    bound_status(&mut crowded).map_err(|failure| failure.message)?;
+    let kept = unit_names(&crowded);
+    assert_eq!(
+        kept.iter()
+            .filter(|name| name.starts_with("agent-"))
+            .count(),
+        150
+    );
+    assert!(kept.contains(&"lane-149") && !kept.contains(&"lane-1"));
+    Ok(())
+}
+
+#[test]
+fn live_units_lose_every_message_before_any_queue_and_name_what_is_missing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut host = empty_host("fixture-host", vec![], false);
+    let units: Vec<Value> = (0..3)
+        .map(|index| {
+            let mut unit = sized_unit(&format!("live-{index}"), "live", "working", None);
+            let size = (100 + index * 10) * 1024;
+            unit["queue"] = json!({"revision":index,"messages":[{"id":"a","text":"q".repeat(size),"status":"pending"}]});
+            unit
+        })
+        .collect();
+    host["units"] = json!(units);
+    bound_status(&mut host).map_err(|failure| failure.message)?;
+    assert!(serde_json::to_vec(&host)?.len() <= 256 * 1024);
+    let omitted: Vec<&Value> = (0..3)
+        .map(|index| &host["units"][index]["fields_omitted"])
+        .collect();
+    assert_eq!(omitted[0], &json!(["last_message"]));
+    assert_eq!(omitted[1], &json!(["last_message"]));
+    assert_eq!(omitted[2], &json!(["last_message", "queue"]));
+    assert!(host["units"][1]["queue"].is_object() && host["units"][2].get("queue").is_none());
+    assert_eq!(host["units"][2]["queue_revision"], 2);
+    assert!(host["units"][1].get("queue_revision").is_none());
+    Ok(())
+}
+
+#[test]
+fn an_omitted_queue_still_changes_the_frame_when_its_revision_moves()
+-> Result<(), Box<dyn std::error::Error>> {
+    let frame = |revision: u64, status: &str| -> Result<Value, String> {
+        let mut host = empty_host("fixture-host", vec![], false);
+        let mut unit = sized_unit("live", "live", "working", None);
+        unit["queue"] = json!({"revision":revision,"messages":[{"id":"a","text":"q".repeat(300 * 1024),"status":status}]});
+        host["units"] = json!([unit]);
+        bound_status(&mut host).map_err(|failure| failure.message)?;
+        Ok(host)
+    };
+    let delivering = frame(4, "delivering")?;
+    assert!(delivering["units"][0].get("queue").is_none());
+    assert_eq!(delivering, frame(4, "delivering")?);
+    assert_ne!(delivering, frame(5, "delivered")?);
+    let mut again = delivering.clone();
+    bound_status(&mut again).map_err(|failure| failure.message)?;
+    assert_eq!(again, delivering);
     Ok(())
 }
