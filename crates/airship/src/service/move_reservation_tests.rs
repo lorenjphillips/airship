@@ -298,32 +298,59 @@ async fn launch_root_recovery_never_publishes_a_stale_authority_snapshot() -> Te
         .authority
         .lock()
         .await = None;
-    let mut changes = 0;
-    let failure = service
+    tokio::time::pause();
+    let context = service.units.as_ref().ok_or("context missing")?;
+    let change = |revision: u32| {
+        let writer = service.writer.clone();
+        let unit = unit.clone();
+        async move {
+            managed::request(
+                &writer,
+                managed::Request::Transition {
+                    unit: unit.id,
+                    operation: unit.operation_id,
+                    phase: "live".into(),
+                    diagnostic: Some(format!("synthetic reconciliation {revision}")),
+                },
+            )
+            .await
+            .map_err(storage_error)?;
+            Ok(())
+        }
+    };
+    let mut reads = 0;
+    let settled = service
         .current_roots_checked(|| {
-            changes += 1;
-            let revision = changes;
-            let writer = service.writer.clone();
-            let unit = unit.clone();
+            reads += 1;
+            let changed = (reads <= 8).then(|| change(reads));
             async move {
-                managed::request(
-                    &writer,
-                    managed::Request::Transition {
-                        unit: unit.id,
-                        operation: unit.operation_id,
-                        phase: "live".into(),
-                        diagnostic: Some(format!("synthetic reconciliation {revision}")),
-                    },
-                )
-                .await
-                .map_err(storage_error)?;
-                Ok(())
+                match changed {
+                    Some(changed) => changed.await,
+                    None => Ok(()),
+                }
             }
         })
         .await
-        .err()
-        .ok_or("unstable ownership was published")?;
-    assert_eq!(changes, 3);
+        .map_err(|failure| failure.message)?;
+    assert_eq!(reads, 9);
+    assert!(settled.iter().any(|root| root.unit_id == unit.id));
+    *context.authority.lock().await = None;
+    let started = tokio::time::Instant::now();
+    let (unstable, lock_wait) = tokio::join!(
+        service.current_roots_checked(|| {
+            reads += 1;
+            change(reads)
+        }),
+        async {
+            drop(context.authority.lock().await);
+            started.elapsed()
+        }
+    );
+    let failure = unstable.err().ok_or("unstable ownership was published")?;
+    let waited = started.elapsed();
+    assert!(waited >= OWNERSHIP_DEADLINE);
+    assert!(waited < OWNERSHIP_DEADLINE + Duration::from_millis(10));
+    assert!(lock_wait < OWNERSHIP_DEADLINE);
     assert_eq!(failure.code, "service_unavailable");
     assert_eq!(failure.details["retryable"], true);
     assert_eq!(failure.details["stage"], "reconciliation");
