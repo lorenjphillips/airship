@@ -51,11 +51,12 @@ enum Shell {
         var posts: [(String, Notifier.Alert)] = []
         notifier.onPost = { posts.append(($0, $1)) }
         func lane(_ name: String, _ activity: String) -> Unit { Unit(name: name, role: "lane", activity: activity, started: 1) }
-        notifier.consume(host: "box-c", frame: HostStatus(units: [lane("old", "done")]), focus: { _ in })
-        precondition(posts.isEmpty, "Lanes that finished before the first report stay silent")
-        let ended = HostStatus(units: [lane("old", "done"), lane("a", "done"), lane("b", "failed")], events: [HostEvent(seq: 1, type: "exited", level: "normal", unit: "a")])
+        let ended = HostStatus(units: [lane("a", "done"), lane("b", "failed")], events: [
+            HostEvent(attention: "activity", seq: 1, type: "exited", level: "quiet", unit: "a", title: "A lane of planner exited"),
+            HostEvent(attention: "activity", seq: 2, type: "exited", level: "quiet", unit: "closed", title: "A lane of planner exited"),
+            HostEvent(attention: "needs_you", seq: 3, type: "blocked", level: "urgent", unit: "lane-5a92b1e5", title: "A lane of planner needs you", body: "Continue?")])
         for _ in 0..<2 { notifier.consume(host: "box-c", frame: ended, focus: { _ in }) }
-        precondition(posts.count == 1 && posts[0].1 == .sound && posts[0].0.isEmpty, "Finished lanes play one sound without a banner")
+        precondition(posts.count == 1 && posts[0].0 == "A lane of planner needs you · box-c" && posts[0].1 == .urgent, "Activity stays silent and a waiting lane is named by its title")
         posts = []
         func report(_ activity: String, running: Int, after seconds: TimeInterval) {
             notifier.orchestrators([(host: "box-c", label: "Box C", unit: Unit(name: "planner", role: "orchestrator", activity: activity), running: running)], now: start.addingTimeInterval(seconds), focus: { _, _ in })

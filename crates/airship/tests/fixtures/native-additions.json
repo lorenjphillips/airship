@@ -488,6 +488,7 @@
       }
     },
     "status": {
+      "/$defs/notify_event/properties/attention": {"enum": ["needs_you", "finished", "machine", "activity"], "description": "Who the event is for: needs_you waits for a person, finished is work the operator started, machine is a host to look at, activity is history only and never a notification. Absent on events saved by an older service."},
       "/$defs/history/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
       "/$defs/history/properties/owner_title": {"type": ["string", "null"], "description": "Owner title, or its name; kept after the owner closes. Null for operator or an owner recorded only on another host."},
       "/$defs/history/properties/reason": {"type": "string", "description": "Why the workspace of a closed lane was kept on disk, or empty."},

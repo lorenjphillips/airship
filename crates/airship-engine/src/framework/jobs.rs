@@ -369,8 +369,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     crate::notifications::emit(
                         &tx,
                         &crate::notifications::Event {
-                            kind: "framework_error".into(),
-                            level: "normal".into(),
+                            kind: crate::notifications::Kind::FrameworkError,
                             unit: None,
                             title: format!("Framework check {check} failed"),
                             body: code,

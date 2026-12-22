@@ -11,7 +11,6 @@ struct NotificationLedger: Codable {
         sequences[host] = seq; return true
     }
     mutating func take(key: String) -> Bool { keys.insert(key).inserted }
-    static func laneKey(host: String, unit: String, started: Double?) -> String { "lane:\(host):\(unit):\(started ?? 0)" }
 }
 
 enum NotificationState: String {
@@ -46,7 +45,7 @@ enum NotificationState: String {
     static let settling: TimeInterval = 60
     @ObservationIgnored private var waiting: [String: Date] = [:]
     @ObservationIgnored var onPost: ((_ title: String, _ alert: Alert) -> Void)?
-    enum Alert { case sound, quiet, normal, urgent }
+    enum Alert { case quiet, normal, urgent }
     init(url: URL?, enabled: Bool) {
         self.url = url; self.enabled = enabled
         if let url, let data = try? Data(contentsOf: url) { ledger = (try? JSONDecoder().decode(NotificationLedger.self, from: data)) ?? NotificationLedger() }
@@ -72,27 +71,20 @@ enum NotificationState: String {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=" + AppIdentity.bundleID) { NSWorkspace.shared.open(url) }
     }
     func consume(host: String, label: String? = nil, frame: HostStatus, focus handler: @escaping (String?) -> Void, decisionFocus: @escaping (String) -> Void = { _ in }) {
-        let first = live.insert(host).inserted
-        let lanes = Set((frame.units ?? []).filter { $0.roleName == "lane" }.map(\.displayName))
-        var chime: String?
+        live.insert(host)
         let name = label ?? host
         for event in (frame.events ?? []).sorted(by: { ($0.seq ?? 0) < ($1.seq ?? 0) }) {
             guard let seq = event.seq else { continue }
+            guard event.attention != "activity" else { _ = ledger.take(host: host, seq: seq); continue }
             let id = "\(host):\(seq)"
             if event.type == "decision", let key = event.key, key.hasPrefix("decision:") {
                 focus[id] = { decisionFocus(String(key.dropFirst("decision:".count))) }
             } else { focus[id] = { handler(event.unit) } }
             guard ledger.take(host: host, seq: seq) else { continue }
-            if event.type == "exited", let unit = event.unit, lanes.contains(unit) { chime = id; focus[id] = nil; continue }
-            post(id: id, title: event.unit.map { "\($0) · \(name)" } ?? event.title ?? name, body: event.body ?? event.title ?? event.type ?? "Needs you", alert: event.level == "urgent" ? .urgent : event.level == "quiet" ? .quiet : .normal)
+            post(id: id, title: event.unit == nil ? event.title ?? name : "\(event.title ?? "Needs you") · \(name)", body: event.body ?? "", alert: event.level == "urgent" ? .urgent : event.level == "quiet" ? .quiet : .normal)
         }
         if let pct = frame.metrics?.memoryFreePercent, pct < 15 { appEvent(key: "memory:\(host)", title: "Memory low · \(name)", body: "\(String(format: "%.0f", pct))% free") }
         else { ledger.keys.remove("memory:\(host)") }
-        for unit in frame.units ?? [] where unit.role == "lane" && ["done", "failed"].contains(unit.activity ?? "") {
-            let key = NotificationLedger.laneKey(host: host, unit: unit.displayName, started: unit.started)
-            if ledger.take(key: key) { chime = key }
-        }
-        if let chime, !first { post(id: chime, title: "", body: "", alert: .sound) }
         save()
     }
     func orchestrators(_ rows: [(host: String, label: String, unit: Unit, running: Int)], now: Date = Date(), focus handler: @escaping (String, String) -> Void) {

@@ -733,6 +733,15 @@
         "type": {
           "type": "string"
         },
+        "attention": {
+          "enum": [
+            "needs_you",
+            "finished",
+            "machine",
+            "activity"
+          ],
+          "description": "Who the event is for: needs_you waits for a person, finished is work the operator started, machine is a host to look at, activity is history only and never a notification. Absent on events saved by an older service."
+        },
         "level": {
           "enum": [
             "urgent",

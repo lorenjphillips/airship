@@ -101,25 +101,24 @@ fn event(
     now: u64,
 ) -> Result<()> {
     let notification = match record.state {
-        State::RolledBack => Some(("rolled_back", "normal")),
-        State::Released if record.error.is_some() => Some(("release_pending", "normal")),
-        State::Committed => Some(("moved", "quiet")),
+        State::RolledBack => Some("rolled_back"),
+        State::Released if record.error.is_some() => Some("release_pending"),
+        State::Committed => Some("moved"),
         State::Frozen | State::Snapshotted | State::Committing if record.error.is_some() => {
-            Some(("frozen", "urgent"))
+            Some("frozen")
         }
         _ => None,
     };
-    if let Some((state, level)) = notification {
+    if let Some(state) = notification {
         crate::notifications::emit(
             transaction,
             &crate::notifications::Event {
-                kind: "move".into(),
-                level: level.into(),
+                kind: crate::notifications::Kind::Move,
                 unit: Some(record.name.clone()),
-                title: format!("{}: move {state}", record.name),
+                title: format!("{{unit}}: move {state}"),
                 body: record.error.clone().unwrap_or_default(),
                 key: format!("move:{}:{state}", record.binding.id),
-                data: serde_json::json!({"move_id":record.binding.id,"state":state}),
+                data: serde_json::json!({"move_id":record.binding.id,"state":state,"failed":record.error.is_some()}),
             },
             now,
         )?;

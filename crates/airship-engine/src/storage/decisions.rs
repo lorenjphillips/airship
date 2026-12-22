@@ -148,8 +148,7 @@ impl Database {
         crate::notifications::emit(
             &transaction,
             &crate::notifications::Event {
-                kind: "decision".into(),
-                level: "normal".into(),
+                kind: crate::notifications::Kind::Decision,
                 unit: match &decision.input.asker {
                     Asker::Unit { unit } => Some(unit.clone()),
                     _ => None,

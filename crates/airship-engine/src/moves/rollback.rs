@@ -96,8 +96,7 @@ pub(super) fn observe(
             crate::notifications::emit(
                 transaction,
                 &crate::notifications::Event {
-                    kind: "decision".into(),
-                    level: "urgent".into(),
+                    kind: crate::notifications::Kind::Decision,
                     unit: Some(local.name.clone()),
                     title: "Move reconciliation required".into(),
                     body: question,

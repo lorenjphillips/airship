@@ -96,6 +96,5 @@ final class ActionTests: XCTestCase {
         XCTAssertTrue(ledger.take(key: "frozen")); XCTAssertFalse(ledger.take(key: "frozen"))
         var loaded = try JSONDecoder().decode(NotificationLedger.self, from: JSONEncoder().encode(ledger))
         XCTAssertFalse(loaded.take(host: "box-a", seq: 2)); XCTAssertFalse(loaded.take(key: "frozen"))
-        XCTAssertNotEqual(NotificationLedger.laneKey(host: "box-a", unit: "x", started: 1), NotificationLedger.laneKey(host: "box-a", unit: "x", started: 2))
     }
 }
