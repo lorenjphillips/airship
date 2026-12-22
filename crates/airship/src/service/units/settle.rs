@@ -46,7 +46,10 @@ pub(in crate::service) async fn question(
         .filter(|result| result["status"] == "blocked")
         .map(|result| {
             let asked = result["blocked"][0]["question"].as_str();
-            Held::question(asked.filter(|asked| !asked.is_empty()).unwrap_or(QUESTION))
+            Held {
+                result: Some(result.clone()),
+                ..Held::question(asked.filter(|asked| !asked.is_empty()).unwrap_or(QUESTION))
+            }
         }))
 }
 

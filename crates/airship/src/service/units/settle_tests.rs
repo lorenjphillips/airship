@@ -84,6 +84,9 @@ fn finished_lanes_reach_history_alone_unless_work_or_a_question_is_left() -> Tes
                 let lane = units.find(|unit| unit["name"] == name).ok_or("not held")?;
                 assert_eq!(lane["lane"]["status"], "needs_input");
                 assert_eq!(lane["lane"]["held"]["reason"], reason);
+                assert_eq!(lane["lane"]["held"]["message"], lane["reason"]);
+                let question = &lane["result"]["blocked"][0]["question"];
+                assert_eq!(question == "Which port?", reason == "question");
             }
         }
         let mut exited = lanes::targeting(CommandId::Wait, "failed");

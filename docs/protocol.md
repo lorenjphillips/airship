@@ -317,7 +317,8 @@ that controller remains in the inventory. A configured alias that fails is still
   exited` also accepts a closed lane.
 - `status` and `ls` never list or count finished lanes, even with `--all`. The exception is a held lane, whose
   `lane.held` is `{reason, message}`: `unsaved_work` for uncommitted or unpushed work, `question` for an open
-  decision or, on a lane with no owner to tell, a `blocked` result. Its `lane.status` is `needs_input`. Unsaved
+  decision or, on a lane with no owner to tell, a `blocked` result. Its `lane.status` is `needs_input` and its
+  `reason` is the same message. Unsaved
   work is checked again every five minutes. `close` releases a held lane and leaves its workspace on disk.
 - Stopping or closing an orchestrator closes all its finished local lanes (`reaped_lanes`); lanes on other hosts
   follow through their own host's pass. Unsaved work is never deleted: `kept_lanes` lists each closed lane whose

@@ -237,6 +237,22 @@ fn resolve_input(
     })
 }
 
+pub(super) fn decorate_history(
+    service: &Service,
+    units: &[engine_units::Unit],
+    record: &mut Value,
+) {
+    let mut saved = units.iter().filter(|unit| plain::is_plain(&unit.spec));
+    if record["runtime"] == "none"
+        && let Some(unit) = saved.find(|unit| record["launch_id"] == unit.launch_id)
+        && let Some(context) = &service.units
+        && let Ok(Some(done)) = plain::result(&context.launcher.paths, unit)
+    {
+        record["exit"] = done["exit"].clone();
+        record["result"] = plain::outcome(&done);
+    }
+}
+
 pub(super) fn decorate(
     service: &Service,
     unit: &engine_units::Unit,

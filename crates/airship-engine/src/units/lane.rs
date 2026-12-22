@@ -7,6 +7,7 @@ const CHECKS_DUE: u64 = 15 * 60;
 pub struct Held {
     pub reason: &'static str,
     pub message: String,
+    pub result: Option<Value>,
 }
 
 impl Held {
@@ -14,6 +15,7 @@ impl Held {
         Self {
             reason: "question",
             message: message.into(),
+            result: None,
         }
     }
 
@@ -21,6 +23,7 @@ impl Held {
         Self {
             reason: "unsaved_work",
             message,
+            result: None,
         }
     }
 }
@@ -100,6 +103,12 @@ pub fn decorate(unit: &mut Value, facts: &Facts) {
         return;
     }
     let held = facts.held.as_ref();
+    if let Some(held) = held {
+        unit["reason"] = json!(held.message);
+        if let Some(result) = held.result.as_ref().filter(|_| unit["result"].is_null()) {
+            unit["result"] = result.clone();
+        }
+    }
     unit["lane"] = json!({
         "status":status(unit, facts),"no_checks":no_checks(pr(unit), facts.now),
         "held":held.map(|held| json!({"reason":held.reason,"message":held.message}))

@@ -124,15 +124,7 @@ pub async fn dispatch(
                 let mut records = Vec::new();
                 for row in shown.take(limit) {
                     let mut record = row.record.clone();
-                    let mut saved = snapshot.units.iter();
-                    if let Some(unit) = saved.find(|unit| {
-                        unit.launch_id == row.launch_id && units::plain::is_plain(&unit.spec)
-                    }) && let Ok(Some(done)) =
-                        units::plain::result(&context.launcher.paths, unit)
-                    {
-                        record["exit"] = done["exit"].clone();
-                        record["result"] = units::plain::outcome(&done);
-                    }
+                    super::super::lane_run::decorate_history(service, &snapshot.units, &mut record);
                     records.push(record);
                 }
                 json!({"records":records})
