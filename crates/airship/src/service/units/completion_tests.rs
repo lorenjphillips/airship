@@ -5,6 +5,7 @@ use airship_engine::{
     units::{Unit, steps},
 };
 use airship_framework_default::native;
+use std::os::unix::fs::DirBuilderExt;
 
 pub(super) async fn launch(
     service: &Service,
@@ -692,7 +693,8 @@ fn an_interrupted_lane_keeps_its_published_result_and_resumes_only_without_one()
         for (name, pid) in lanes {
             let lane = launch(&service, name, Some(&owner.id), pid).await?;
             let dir = service.home.join("units").join(name);
-            std::fs::create_dir_all(&dir)?;
+            let mut private = std::fs::DirBuilder::new();
+            private.recursive(true).mode(0o700).create(&dir)?;
             std::fs::write(dir.join(INTERRUPTED), &lane.launch_id)?;
             let author = if name == "reported" {
                 lane.launch_id.as_str()
