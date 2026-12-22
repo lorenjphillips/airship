@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::string;
+use crate::host::process::ProcessIdentity;
 
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id != "." && id != ".." && !id.contains(['/', '\\', '\0'])
@@ -28,6 +29,29 @@ pub fn pid_session(config: &Path, pid: u32, pane: &str) -> Option<Value> {
         pane,
         &mut crate::runtimes::ReadBudget::default(),
     )
+}
+pub fn process_session(config: &Path, process: &ProcessIdentity, pane: &str) -> Option<Value> {
+    process_session_with_budget(
+        config,
+        process,
+        pane,
+        &mut crate::runtimes::ReadBudget::default(),
+    )
+}
+pub fn process_session_with_budget(
+    config: &Path,
+    process: &ProcessIdentity,
+    pane: &str,
+    budget: &mut crate::runtimes::ReadBudget,
+) -> Option<Value> {
+    let record = config
+        .join("sessions")
+        .join(format!("{}.json", process.pid));
+    let modified = record.metadata().ok()?.modified().ok()?;
+    if !process.could_have_written(modified) {
+        return None;
+    }
+    pid_session_with_budget(config, process.pid, pane, budget)
 }
 pub fn pid_session_with_budget(
     config: &Path,

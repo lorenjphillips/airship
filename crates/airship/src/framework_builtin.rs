@@ -341,7 +341,7 @@ impl ProcessHost {
             {
                 break Ok(code);
             }
-            if matches!(child.try_wait(), Ok(Some(_))) {
+            if matches!(hooks::running(group), Ok(false)) {
                 break fs::read_to_string(&status_file)
                     .ok()
                     .and_then(|code| code.parse().ok())

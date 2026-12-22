@@ -50,7 +50,7 @@ impl ReadAdapter {
                 let records: Vec<_> = processes
                     .iter()
                     .filter_map(|process| {
-                        claude::session::pid_session_with_budget(config, process.pid, pane, budget)
+                        claude::session::process_session_with_budget(config, process, pane, budget)
                     })
                     .collect();
                 budget.available()
@@ -332,9 +332,9 @@ impl Reader {
                     .processes
                     .iter()
                     .filter_map(|process| {
-                        claude::session::pid_session_with_budget(
+                        claude::session::process_session_with_budget(
                             input.config,
-                            process.pid,
+                            process,
                             input.pane,
                             budget,
                         )
