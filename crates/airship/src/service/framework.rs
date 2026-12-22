@@ -168,43 +168,72 @@ fn redact(line: &str, context: &hooks::Context) -> String {
 fn redacted_lines(values: impl Iterator<Item = String>, context: &hooks::Context) -> Vec<String> {
     values.take(40).map(|line| redact(&line, context)).collect()
 }
-fn admit(
+async fn begin(
+    writer: &Writer,
+    intent: &mut Intent,
+    timeout: Duration,
+) -> Result<(Value, Value, u64), ErrorRecord> {
+    intent.policy_revision = match jobs::request(writer, jobs::Request::Policy)
+        .await
+        .map_err(storage_error)?
+    {
+        jobs::Reply::Policy(policy) => policy,
+        _ => return Err(error("internal", "policy unavailable")),
+    };
+    intent.deadline = SystemClock.now().saturating_add(timeout.as_secs().max(1));
+    match jobs::request(writer, jobs::Request::Begin(intent.clone()))
+        .await
+        .map_err(storage_error)?
+    {
+        jobs::Reply::Cached {
+            state,
+            result,
+            updated_at,
+            ..
+        } => Ok((state, result, updated_at)),
+        _ => Err(error("internal", "hook state unavailable")),
+    }
+}
+
+async fn admit(
     writer: &Writer,
     intent: &mut Intent,
     timeout: &mut Duration,
     patience: Duration,
     cancelled: &watch::Receiver<bool>,
 ) -> Result<(Value, Value, u64), ErrorRecord> {
-    let started = Instant::now();
-    let mut pause = Duration::from_millis(25);
-    loop {
-        intent.policy_revision = match submit(writer, jobs::Request::Policy)? {
-            jobs::Reply::Policy(policy) => policy,
-            _ => return Err(error("internal", "policy unavailable")),
-        };
-        intent.deadline = SystemClock.now().saturating_add(timeout.as_secs().max(1));
-        match submit(writer, jobs::Request::Begin(intent.clone())) {
-            Ok(jobs::Reply::Cached {
-                state,
-                result,
-                updated_at,
-                ..
-            }) => return Ok((state, result, updated_at)),
-            Ok(_) => return Err(error("internal", "hook state unavailable")),
-            Err(failure) if failure.code == "store_busy" && !patience.is_zero() => {}
-            Err(failure) => return Err(failure),
-        }
-        let left = patience.saturating_sub(started.elapsed());
-        if left.is_zero() || *cancelled.borrow() {
-            return Err(error(
-                "busy",
-                "other launches are still resolving their roles; nothing was launched",
-            ));
-        }
-        std::thread::sleep(pause.min(left));
-        pause = (pause * 2).min(Duration::from_millis(200));
-        *timeout = (*timeout).min(QUEUED_LAUNCH.saturating_sub(started.elapsed()));
+    if patience.is_zero() {
+        return begin(writer, intent, *timeout).await;
     }
+    let started = Instant::now();
+    let place = writer.launches().join(&intent.framework, &intent.hook_id);
+    let mut queued = !place.is_next();
+    let mut cancelled = cancelled.clone();
+    loop {
+        let left = patience.saturating_sub(started.elapsed());
+        let turn = tokio::select! {
+            biased;
+            Ok(_) = cancelled.wait_for(|cancelled| *cancelled) => None,
+            turn = tokio::time::timeout(left, place.turn()) => turn.ok(),
+        };
+        let Some(turn) = turn else { break };
+        let turn = turn.map_err(storage_error)?;
+        if queued {
+            *timeout = (*timeout).min(QUEUED_LAUNCH.saturating_sub(started.elapsed()));
+        }
+        match begin(writer, intent, *timeout).await {
+            Err(failure) if failure.code == "store_busy" => place.refused(turn),
+            admitted => return admitted,
+        }
+        queued = true;
+        if started.elapsed() >= patience {
+            break;
+        }
+    }
+    Err(error(
+        "busy",
+        "other launches are still resolving their roles; nothing was launched",
+    ))
 }
 
 pub(super) fn dispatch(
@@ -227,13 +256,15 @@ pub(super) fn dispatch(
         hooks::Isolation::RefuseRole => RESOLVER_WAIT,
         _ => Duration::ZERO,
     };
-    let (state, cache, updated_at) = admit(
+    let runtime = tokio::runtime::Handle::try_current()
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    let (state, cache, updated_at) = runtime.block_on(admit(
         writer,
         &mut intent,
         &mut hook.timeout,
         patience,
         &hook.cancelled,
-    )?;
+    ))?;
     hook.request["state"] = state;
     let mut admission = Admission {
         writer,
@@ -275,7 +306,9 @@ pub(super) fn dispatch(
             failure,
             logs,
         },
-    )?;
+    );
+    writer.launches().completed();
+    let completion = completion?;
     let notify = matches!(completion, jobs::Reply::Completed { notify: true, .. });
     let policy_changed = !matches!(
         completion,
@@ -382,6 +415,44 @@ mod tests {
     use super::*;
     use crate::service::units::start_tests::{Fixture, TestResult, failure, run, service};
 
+    async fn start(
+        writer: &Writer,
+        id: &str,
+        role: &str,
+        patience: u64,
+        cancelled: &watch::Receiver<bool>,
+    ) -> Result<Duration, ErrorRecord> {
+        let mut timeout = Duration::from_secs(60);
+        let mut intent = Intent {
+            id: id.into(),
+            framework: "sample@1".into(),
+            hook: "role.resolve".into(),
+            hook_id: role.into(),
+            scope: CallbackScope {
+                framework_label: "sample".into(),
+                served: None,
+            },
+            policy_revision: 0,
+            deadline: 0,
+        };
+        let patience = Duration::from_millis(patience);
+        admit(writer, &mut intent, &mut timeout, patience, cancelled)
+            .await
+            .map(|_| timeout)
+    }
+
+    async fn finish(writer: &Writer, job: &str) -> TestResult {
+        let done = jobs::Request::Complete {
+            job: job.into(),
+            response: None,
+            failure: Some("synthetic".into()),
+            logs: vec![],
+        };
+        jobs::request(writer, done).await?;
+        writer.launches().completed();
+        Ok(())
+    }
+
     #[test]
     fn a_queued_launch_answers_inside_the_reply_deadline() -> TestResult {
         assert!(RESOLVER_WAIT < QUEUED_LAUNCH);
@@ -389,52 +460,84 @@ mod tests {
         run(async {
             let fixture = Fixture::new()?;
             let service = service(&fixture.0).await?;
-            let writer = service.writer.clone();
+            let writer = &service.writer;
+            let (stop, cancelled) = watch::channel(false);
+            for role in ["a", "b", "c", "d"] {
+                let timeout = start(writer, role, role, 100, &cancelled).await;
+                assert_eq!(timeout.map_err(failure)?, Duration::from_secs(60));
+            }
+            for role in ["a", "e"] {
+                for (patience, code) in [(100, "busy"), (0, "store_busy")] {
+                    let refused = start(writer, "late", role, patience, &cancelled).await;
+                    assert_eq!(refused.err().ok_or("admitted")?.code, code);
+                }
+            }
+            let ahead = writer.launches().join("sample@1", "e");
+            let (queued, finished) =
+                tokio::join!(start(writer, "late", "e", 5000, &cancelled), async {
+                    let finished = finish(writer, "a").await;
+                    drop(ahead);
+                    finished
+                });
+            finished?;
+            assert!(queued.map_err(failure)? <= QUEUED_LAUNCH);
+            let (stopped, _) =
+                tokio::join!(start(writer, "last", "e", 60_000, &cancelled), async {
+                    stop.send(true)
+                });
+            assert_eq!(stopped.err().ok_or("admitted")?.code, "busy");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn queued_launches_are_served_in_order() -> TestResult {
+        run(async {
+            let fixture = Fixture::new()?;
+            let service = service(&fixture.0).await?;
+            let writer = &service.writer;
             let (_stop, cancelled) = watch::channel(false);
-            tokio::task::spawn_blocking(move || -> TestResult {
-                let start = |id: &str, role: &str, patience: u64| {
-                    let mut timeout = Duration::from_secs(60);
-                    let mut intent = Intent {
-                        id: id.into(),
-                        framework: "sample@1".into(),
-                        hook: "role.resolve".into(),
-                        hook_id: role.into(),
-                        scope: CallbackScope {
-                            framework_label: "sample".into(),
-                            served: None,
-                        },
-                        policy_revision: 0,
-                        deadline: 0,
-                    };
-                    let patience = Duration::from_millis(patience);
-                    admit(&writer, &mut intent, &mut timeout, patience, &cancelled).map(|_| timeout)
-                };
-                for role in ["a", "b", "c", "d"] {
-                    let timeout = start(role, role, 100).map_err(failure)?;
-                    assert_eq!(timeout, Duration::from_secs(60));
+            let order = std::sync::Mutex::new(Vec::new());
+            let launch = async |id: &'static str, role: &str| -> TestResult {
+                start(writer, id, role, 10_000, &cancelled)
+                    .await
+                    .map_err(failure)?;
+                order.lock().map_err(|_| "poisoned")?.push(id);
+                finish(writer, id).await
+            };
+            start(writer, "held", "a", 100, &cancelled)
+                .await
+                .map_err(failure)?;
+            let (first, second, third, other) = tokio::join!(
+                launch("first", "a"),
+                launch("second", "a"),
+                launch("third", "a"),
+                async {
+                    launch("other", "b").await?;
+                    finish(writer, "held").await
                 }
-                for role in ["a", "e"] {
-                    let refused = start("late", role, 100).err().ok_or("admitted")?;
-                    assert_eq!(refused.code, "busy");
-                    let refused = start("late", role, 0).err().ok_or("admitted")?;
-                    assert_eq!(refused.code, "store_busy");
-                }
-                std::thread::scope(|scope| -> TestResult {
-                    let queued = scope.spawn(|| start("late", "e", 5000));
-                    std::thread::sleep(Duration::from_millis(100));
-                    let done = jobs::Request::Complete {
-                        job: "a".into(),
-                        response: None,
-                        failure: Some("synthetic".into()),
-                        logs: vec![],
-                    };
-                    submit(&writer, done).map_err(failure)?;
-                    let timeout = queued.join().map_err(|_| "queued launch panicked")?;
-                    assert!(timeout.map_err(failure)? <= QUEUED_LAUNCH);
-                    Ok(())
-                })
-            })
-            .await?
+            );
+            for launched in [first, second, third, other] {
+                launched?;
+            }
+            for role in ["a", "b", "c", "d"] {
+                start(writer, role, role, 100, &cancelled)
+                    .await
+                    .map_err(failure)?;
+            }
+            let (fifth, sixth, freed) = tokio::join!(
+                launch("fifth", "e"),
+                launch("sixth", "f"),
+                finish(writer, "d")
+            );
+            for launched in [fifth, sixth, freed] {
+                launched?;
+            }
+            assert_eq!(
+                *order.lock().map_err(|_| "poisoned")?,
+                ["other", "first", "second", "third", "fifth", "sixth"]
+            );
+            Ok(())
         })
     }
 }

@@ -247,10 +247,12 @@ fn install_replaces_binary_and_keeps_previous() -> Outcome {
         fs::read(&first)?
     );
 
+    assert!(installed.with_extension("restart-pending").exists());
+
     let output = install(&second, &second_digest, home)?;
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        format!("unchanged; sha256={second_digest}; ready\n")
+        format!("unchanged (restart still pending); sha256={second_digest}; ready\n")
     );
     assert_eq!(
         fs::read(installed.with_extension("prev"))?,
@@ -459,6 +461,25 @@ fn a_previous_service_that_never_stops_is_reported() -> Outcome {
         launchd.deploy("", &first_digest)?,
         format!("unchanged; sha256={first_digest}; ready\n")
     );
+    fs::remove_dir_all(&launchd.root)?;
+    Ok(())
+}
+
+#[test]
+fn a_skipped_restart_is_done_by_the_next_deploy() -> Outcome {
+    let launchd = Launchd::new("skipped", true)?;
+    let (first, first_digest) = candidate(&launchd.root, "first", true)?;
+    let output = install(&first, &first_digest, &launchd.home)?;
+    assert!(output.status.success());
+    assert_eq!(fs::read_to_string(launchd.state.join("loaded"))?, "100");
+    assert!(launchd.pending());
+
+    assert_eq!(
+        launchd.deploy(&first, &first_digest)?,
+        format!("unchanged (service restarted); sha256={first_digest}; ready\n")
+    );
+    assert_eq!(fs::read_to_string(launchd.state.join("loaded"))?, "200");
+    assert!(!launchd.pending());
     fs::remove_dir_all(&launchd.root)?;
     Ok(())
 }

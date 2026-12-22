@@ -79,6 +79,7 @@ impl native::Host for Forge {
         let stdout = match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["git", "rev-parse", ..] => "fixture-head".into(),
             ["git", "rev-list", ..] => "1".into(),
+            ["git", "symbolic-ref", ..] => "refs/remotes/origin/main".into(),
             ["git", ..] | ["gh", "label", "create", ..] => String::new(),
             ["/fixture/airship", "exec", ..] => {
                 json!({"ok":true,"data":{"last_message":"SUMMARY: fixture"}}).to_string()
