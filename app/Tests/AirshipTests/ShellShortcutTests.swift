@@ -178,7 +178,7 @@ final class ShellShortcutTests: XCTestCase {
         XCTAssertEqual(Shortcuts.key(.moveAnotherHost), Shortcuts.key(.move), "another host for a rolled-back move is a move")
         XCTAssertEqual(Shortcuts.find(.settingsPane).chord?.digitRange, 1...SettingsView.panes.count)
         XCTAssertEqual(Shortcuts.find(.sheetSegment).chord?.digitRange, 1...ASegmentedLimit.max)
-        XCTAssertEqual(SettingsView.panes.count, 8)
+        XCTAssertEqual(SettingsView.panes.count, 9)
         XCTAssertEqual(SettingsView.panes[6], "Models & tiers")
     }
 

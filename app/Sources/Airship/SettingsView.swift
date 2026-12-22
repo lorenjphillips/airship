@@ -16,7 +16,7 @@ struct SettingsView: View {
         Binding(get: { Double(ZoomState.shared.level) }, set: { ZoomState.shared.set(Int($0)) })
     }
     @AppStorage(QuitHold.defaultsKey) private var holdToQuit = true
-    static let panes = ["General", "Appearance", "Defaults", "Hosts", "Accounts", "Providers", "Models & tiers", "About"]
+    static let panes = ["General", "Appearance", "Defaults", "Hosts", "Accounts", "Providers", "Models & tiers", "Notifications", "About"]
 
     var body: some View {
         HStack(spacing: 0) {
@@ -68,6 +68,7 @@ struct SettingsView: View {
         case "Providers": ProvidersSettings()
         case "Models & tiers": TiersSettings()
         case "Defaults": DefaultsSettings()
+        case "Notifications": NotificationSettings()
         default: about
         }
     }
@@ -75,7 +76,6 @@ struct SettingsView: View {
     private var general: some View {
         let local = store.inventory.first(where: \.isLocal)?.id
         let server = local.flatMap { store.frames[$0]?.tmux?.server }
-        let notifications = store.notifier.state
         return VStack(alignment: .leading, spacing: Space.x16) {
             ASettingsRow("CLI", info: "Airship bundles its own copy of the CLI and installs it to ~/.airship/bin.") {
                 CLIRow(cliPath: $cliPath)
@@ -97,19 +97,6 @@ struct SettingsView: View {
                 ASwitch(holdToQuit ? "On" : "Off", isOn: $holdToQuit)
             }
             TitleSettings()
-            ASettingsRow("Notifications", alignment: .center) {
-                HStack(spacing: Space.x8) {
-                    ADot(color: P.tone(notifications.tone).dot, size: 6)
-                    Text(notifications.rawValue).textStyle(.small).foregroundStyle(P.text)
-                    if notifications == .notAsked {
-                        AButton("Enable", kind: .secondary, size: .sm, help: "Ask macOS to allow notifications") { store.notifier.requestAuthorization() }
-                    } else if let action = notifications.action {
-                        AButton(action, kind: .secondary, size: .sm, help: "Notification settings for Airship") {
-                            if let u = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(u) }
-                        }
-                    }
-                }
-            }
             Hairline()
             SelfTestView()
             if !store.writtenFiles.isEmpty {

@@ -683,7 +683,7 @@ and the feature sections above for current behavior.
 | Ghostty attach, surface reuse, shell, other terminals, pane details, adoption and reparenting (`TerminalSurfaces`, `TerminalGate`, `Sidebar`) | No terminal | Keep these on Mac. They require interactive TTY ownership and unstructured keystrokes beyond the managed-session API. |
 | Local explorer, watches, preview/pinned tabs, text, Markdown, images, PDF, find, external open and Finder (`Explorer`, `ViewerStore`, `FileViewerPane`) | No file browser | Copy host paths in 25. Folder suggestions do not grant file access. Even the [Mac viewer](file-viewer.md) lacks remote content transport. |
 | General, appearance, themes, icon, zoom, title policy, defaults, framework settings/validation, About (`SettingsView`, `FrameworkSettings`, `TitleSettings`) | Phone settings, appearance, alerts, version, help, diagnostics and privacy cover | Dynamic Type and Reduce Motion follow system settings. Dock icon, login, tmux hosting, CLI install and host policy remain desktop concerns. |
-| Notification authorization, event deduplication, lane completion, low memory, outage and click-to-focus (`Notifier`) | In-app Needs you badge only | Use opt-in foreground notices and typed destinations in 27. Background push needs separate infrastructure and device enrollment. |
+| [Notification](notifications.md) classes, pause, withdrawal, low memory, outage and click-to-focus (`Notifier`, `NotificationPolicy`) | In-app Needs you badge only | Use opt-in foreground notices and typed destinations in 27. Background push needs separate infrastructure and device enrollment. |
 
 ### Connection and module ownership
 

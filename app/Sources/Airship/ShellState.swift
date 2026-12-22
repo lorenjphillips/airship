@@ -9,6 +9,8 @@ enum SidebarPage: String, CaseIterable, Identifiable {
     }
 }
 
+struct HistoryFocus: Equatable { let host: String; let unit: String }
+
 enum RowID: Hashable {
     case unit(host: String, name: String)
     case pane(host: String, ref: String)
@@ -62,6 +64,7 @@ enum RowID: Hashable {
     var terminalFocused = false
     var mainWindowIsKey = true
     var lastTerminal: TermTarget?
+    var historyFocus: HistoryFocus?
     var armed: (id: ShortcutID, key: String, at: Date)?
     var filterText = ""
     var detailsRequest: RowID?

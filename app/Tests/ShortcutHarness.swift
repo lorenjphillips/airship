@@ -63,7 +63,7 @@ import AppKit
         check(!Shortcuts.find(.undoAction).bindsInMenu, "one focus-aware Undo menu item")
         check(Shortcuts.digitKey(.hostN, 8) == nil, "Zoom")
         check(SettingsView.panes.firstIndex(of: "Models & tiers") == 6 && Shortcuts.digitKey(.settingsPane, 7) == "⌘7", "Models & tiers shortcut")
-        check(SettingsView.panes.last == "About" && Shortcuts.digitKey(.settingsPane, SettingsView.panes.count) == "⌘8", "Last settings pane remains reachable")
+        check(SettingsView.panes.last == "About" && Shortcuts.digitKey(.settingsPane, SettingsView.panes.count) == "⌘9", "Last settings pane remains reachable")
         for (id, raw, keyCode): (ShortcutID, String, UInt16) in [(.sessionNext, "}", 30), (.sessionPrevious, "{", 33), (.explorerHidden, ">", 47)] {
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0, windowNumber: 0, context: nil, characters: raw, charactersIgnoringModifiers: raw, isARepeat: false, keyCode: keyCode)!
             check(Shortcuts.find(id).chord!.match(event) != nil, "shift punctuation: \(id)")

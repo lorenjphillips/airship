@@ -1160,7 +1160,8 @@ from that prompt in its launch transaction; otherwise a local phrase appears on 
 confirmed or observed input. A greeting can refine when a useful topic arrives. Native titles
 override local titles,
 and manual titles override every automatic candidate. Local text is a heuristic, not redaction:
-private topics can remain visible in the app. Notifications use unit identifiers.
+private topics can remain visible in the app. [Mac notifications](notifications.md) never include
+them.
 
 `off` hides automatic candidates and stops automatic work, preserving manual titles.
 Generated requests are disabled for every runtime because no verified hook-free invocation
