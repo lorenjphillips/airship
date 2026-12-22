@@ -75,6 +75,11 @@
       "default": 2,
       "description": "Gate after this many hours with merges"
     },
+    "gate.timeout_minutes": {
+      "type": "int",
+      "default": 60,
+      "description": "Stop a gate run after this many minutes"
+    },
     "gate.host_tags": {
       "type": "list",
       "default": [],
@@ -353,6 +358,9 @@
           "codex": "low",
           "antigravity": "low"
         },
+        "model": {
+          "claude": "sonnet"
+        },
         "use": "mechanical edits, one-file fixes"
       },
       "balanced": {
@@ -360,6 +368,9 @@
           "claude": "medium",
           "codex": "medium",
           "antigravity": "medium"
+        },
+        "model": {
+          "claude": "opus"
         },
         "use": "routine features with a clear spec"
       },
@@ -369,6 +380,9 @@
           "codex": "high",
           "antigravity": "high"
         },
+        "model": {
+          "claude": "opus"
+        },
         "use": "reviews; security-sensitive work"
       },
       "max": {
@@ -376,6 +390,9 @@
           "claude": "max",
           "codex": "xhigh",
           "antigravity": "max"
+        },
+        "model": {
+          "claude": "fable"
         },
         "use": "architecture; a slice that failed at best"
       }

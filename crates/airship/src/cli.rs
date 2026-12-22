@@ -678,6 +678,7 @@ fn dispatch(
         | CommandId::RuntimesLs
         | CommandId::RuntimesSignInStatus
         | CommandId::RuntimesSignIn
+        | CommandId::RuntimesUpdate
         | CommandId::AccountsLs
         | CommandId::AccountsAdd
         | CommandId::AccountsDefault

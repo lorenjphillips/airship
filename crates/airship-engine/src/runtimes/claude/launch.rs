@@ -169,7 +169,7 @@ impl Claude {
             };
             argv.extend(["--effort".into(), chosen]);
         }
-        if !exec {
+        if !exec && !crate::titles::placeholder(&spec.unit) {
             argv.extend(["-n".into(), spec.unit.clone()]);
         }
         argv.extend(self.permission_argv(&spec.permission, exec)?);

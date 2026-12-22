@@ -305,6 +305,9 @@ pub async fn dispatch(
             "authorization policy changed during resolution",
         ));
     }
+    if let Some(spec) = &spec {
+        super::super::runtime_cmds::launchable(spec)?;
+    }
     let name = if let Some(name) = start_name {
         name
     } else {
@@ -432,6 +435,7 @@ pub async fn dispatch(
             session: current.session_id.clone(),
         };
         let mut saved = current.spec;
+        super::super::runtime_cmds::launchable(&saved)?;
         if let Some(pending) =
             super::super::observations::policy::pending(service, &origin.unit).await?
         {

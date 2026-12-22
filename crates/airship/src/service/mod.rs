@@ -62,12 +62,13 @@ use crate::async_util::{
     Either::{Left, Right},
     race,
 };
+use crate::inspector::NativeProcessInspector;
 use crate::wire;
 use airship_engine::{
     config::Config,
     decisions::{Asker, CreateDecision, Decision, DecisionInput, DecisionLimits},
     events::{Cursor as EngineCursor, Frame},
-    host::process::{NativeProcessInspector, ProcessInspector},
+    host::process::ProcessInspector,
     identity::{self, ManagedRoot, ManagedRoots, PeerCredentials, Principal, VerifiedCaller},
     operations::{Authorization, Operation, RequestKey},
     paths::Paths,

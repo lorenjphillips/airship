@@ -82,6 +82,13 @@ mod tests {
 
     #[test]
     fn start_maps_one_reviewed_request() -> Result<(), Box<dyn std::error::Error>> {
+        let named = arguments(
+            br#"{"host":"local","role":"agent","cwd":"~","idle":"yes","request_id":"0123456789abcdef0123456789abcdef"}"#,
+        )
+        .map_err(|_| "start")?;
+        assert!(airship_engine::titles::placeholder(
+            named.1["name"].as_str().unwrap_or_default()
+        ));
         let routes =
             Routes::from_plan(&json!({"requested_groups":["start"]})).map_err(|e| e.message)?;
         let reads =

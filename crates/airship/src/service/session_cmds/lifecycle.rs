@@ -100,6 +100,7 @@ async fn start_saved(
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     spec.parent = units::lanes::caller_parent(service, caller).await?;
     let _guard = context.gate.lock().await;
+    super::super::runtime_cmds::launchable(&spec)?;
     spec.launch.unit = name.into();
     spec.launch.prompt = None;
     spec.launch.resume_id = Some(session.into());

@@ -57,6 +57,8 @@ macro_rules! command {
     };
 }
 
+#[path = "catalog_data/runtimes.rs"]
+mod runtimes;
 #[path = "catalog_data/tiers.rs"]
 mod tiers;
 #[path = "catalog_data/titles.rs"]
@@ -838,26 +840,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         output_schema: Some("sign-in"),
         exits: &[0, 7],
     },
-    command! {
-        RuntimesSignIn, ["runtimes", "sign-in"], "models", Write, Remote,
-        "Start or repeat native account sign-in on a host, or update its active attempt";
-        args: &[
-            arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
-            arg!(
-                "attempt", ["--attempt"], String,
-                "attempt returned by sign-in; required with --code or --cancel", metavar: Some("ID"),
-            ),
-            arg!(
-                "code", ["--code"], String, "browser return code; sent only to the native login process",
-                metavar: Some("CODE"), group: Some("operation"),
-            ),
-            arg!("cancel", ["--cancel"], Bool, "cancel the specified attempt", group: Some("operation")),
-        ],
-        dry_run: true,
-        agent_safe: false,
-        output_schema: Some("sign-in"),
-        exits: &[0, 4, 5, 6, 7],
-    },
+    runtimes::SIGN_IN,
+    runtimes::UPDATE,
     command! {
         AccountsLs, ["accounts", "ls"], "models", Read, Remote,
         "Runtime accounts on a host with identity, plan, usage windows and limits";

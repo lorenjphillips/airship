@@ -26,6 +26,7 @@ pub struct Tui {
     directory: PathBuf,
     transcript: PathBuf,
     session: String,
+    name: Option<String>,
     cwd: PathBuf,
     emulation: Emulation,
     settings: Value,
@@ -807,6 +808,20 @@ pub fn execute(args: &[String], directory: PathBuf) -> io::Result<u8> {
         writeln!(
             io::stdout().lock(),
             "--permission-mode (acceptEdits, dontAsk, auto) --permission-prompts --effort (low, medium, high, xhigh, max) --approve-for-me"
+        )?;
+        return Ok(0);
+    }
+    if args == ["update"] {
+        writeln!(io::stdout().lock(), "Synthetic runtime is up to date")?;
+        return Ok(0);
+    }
+    if args.iter().any(|arg| arg == "--print") && args.iter().any(|arg| arg == "--input-format") {
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":"commands","response":{
+                "commands":[],"models":[{"value":"synthetic-latest","resolvedModel":"synthetic-9","displayName":"Synthetic",
+                    "supportedEffortLevels":["low","medium","high","xhigh","max"]}]}}})
         )?;
         return Ok(0);
     }

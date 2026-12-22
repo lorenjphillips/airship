@@ -634,6 +634,16 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: sign-in
 | `--code` | false | browser return code; sent only to the native login process |
 | `--cancel` | false | cancel the specified attempt |
 
+## runtimes update
+
+Update runtime CLIs with their own updater and report old and new versions
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `runtime` | false | only this runtime |
+
 ## accounts ls
 
 Runtime accounts on a host with identity, plan, usage windows and limits

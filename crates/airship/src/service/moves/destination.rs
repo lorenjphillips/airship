@@ -303,6 +303,7 @@ pub(super) async fn launch_unit(
     let saved: airship_engine::units::Unit = serde_json::from_value(source.spec["unit"].clone())
         .map_err(|failure| error("internal", failure.to_string()))?;
     let mut spec = saved.spec.clone();
+    super::super::runtime_cmds::launchable(&spec)?;
     if !rollback {
         spec.worktree = None;
         spec.cwd = destination_workspace(

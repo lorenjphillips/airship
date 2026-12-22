@@ -473,6 +473,7 @@ pub fn response_timeout(
             crate::delivery::wait_duration(arguments.get("timeout"))?.max(Duration::from_secs(120))
                 + Duration::from_secs(60),
         ),
+        CommandId::RuntimesUpdate => Some(Duration::from_secs(300)),
         _ => None,
     })
 }
