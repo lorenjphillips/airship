@@ -10,15 +10,13 @@ impl<H: Host> Runner<'_, H> {
     }
 
     pub(super) fn default_branch(&mut self) -> Result<String> {
-        gates::default_ref(self.host, &self.spec)
-            .and_then(|name| {
-                name.strip_prefix("refs/heads/")
-                    .map(String::from)
-                    .ok_or_else(|| format!("{name} is not a branch"))
-            })
-            .map_err(|failure| {
+        let saved = self.step("default_branch", |r| {
+            let name = gates::default_ref(r.host, &r.spec).map_err(|failure| {
                 format!("cannot determine the default branch; nothing was pushed: {failure}")
-            })
+            })?;
+            Ok(json!(name.strip_prefix("refs/heads/").unwrap_or(&name)))
+        })?;
+        Ok(string(&saved))
     }
 
     pub(super) fn subject(&mut self, fallback: &str) -> Result<String> {

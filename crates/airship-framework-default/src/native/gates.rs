@@ -105,15 +105,6 @@ pub(super) fn default_ref(host: &mut impl Host, spec: &Value) -> Result<String> 
     if !named.is_empty() {
         return Ok(format!("refs/heads/{named}"));
     }
-    let local = git(
-        host,
-        spec,
-        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-        false,
-    )?;
-    if let Some(branch) = local.strip_prefix("refs/remotes/origin/") {
-        return Ok(format!("refs/heads/{branch}"));
-    }
     git(
         host,
         spec,
