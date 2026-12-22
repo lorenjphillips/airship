@@ -100,7 +100,7 @@ fn origin_commit(host: &mut impl Host, spec: &Value, name: &str) -> Result<Optio
         .ok_or_else(|| format!("{name} moved while it was fetched; retry the gate"))
 }
 
-fn default_ref(host: &mut impl Host, spec: &Value) -> Result<String> {
+pub(super) fn default_ref(host: &mut impl Host, spec: &Value) -> Result<String> {
     let named = text(&spec["repo"], "default_branch", "");
     if !named.is_empty() {
         return Ok(format!("refs/heads/{named}"));

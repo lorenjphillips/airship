@@ -43,12 +43,17 @@ impl Writer {
                 pending_bytes: Arc::new(AtomicUsize::new(0)),
                 completed_revision,
                 changes,
+                launches: Default::default(),
             }),
             Err(error) => {
                 let _ = thread.join();
                 Err(error)
             }
         }
+    }
+
+    pub fn launches(&self) -> &crate::framework::queue::Queue {
+        &self.launches
     }
 
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
