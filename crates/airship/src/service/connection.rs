@@ -705,9 +705,16 @@ async fn stalled_watch_write_ends_after_one_frame_deadline() {
     let start = tokio::time::Instant::now();
     let result = send_watch_frame(
         &mut stream,
-        Message::SnapshotChunk {
+        Message::Event {
             id: "status".into(),
-            chunk_index: 0,
+            cursor: Cursor {
+                generation: "generation".into(),
+                seq: 1,
+            },
+            entity_kind: "host".into(),
+            entity_id: "studio".into(),
+            revision: 1,
+            event_type: "refresh".into(),
             data: json!({"units":[]}),
         },
     )

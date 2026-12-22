@@ -14,6 +14,15 @@ fn wait_for_idle(
     name: &str,
     previous_launch: Option<&str>,
 ) -> Result<Value, Box<dyn std::error::Error>> {
+    wait_for_activity(fixture, name, "idle", previous_launch)
+}
+
+fn wait_for_activity(
+    fixture: &Fixture,
+    name: &str,
+    activity: &str,
+    previous_launch: Option<&str>,
+) -> Result<Value, Box<dyn std::error::Error>> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let reply = fixture
@@ -22,8 +31,8 @@ fn wait_for_idle(
         assert_eq!(reply["ok"], true, "{reply}");
         let unit = &reply["data"]["unit"];
         if unit["phase"] == "live"
-            && unit["activity"] == "idle"
-            && unit["observation_complete"] == true
+            && unit["activity"] == activity
+            && (activity != "idle" || unit["observation_complete"] == true)
             && unit["launch_id"]
                 .as_str()
                 .is_some_and(|id| Some(id) != previous_launch)
@@ -31,9 +40,10 @@ fn wait_for_idle(
             return Ok(unit.clone());
         }
         if Instant::now() >= deadline {
-            return Err(
-                format!("{name} did not reach idle after {previous_launch:?}: {unit}").into(),
-            );
+            return Err(format!(
+                "{name} did not reach {activity} after {previous_launch:?}: {unit}"
+            )
+            .into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -193,6 +203,20 @@ fn guarded_set_and_restart_refuse_to_discard_pending_settings()
         "{after}"
     );
     assert_eq!(after["data"]["unit"]["launch_id"], unit["launch_id"]);
+    std::fs::remove_file(unit["transcript"].as_str().ok_or("transcript")?)?;
+    fixture
+        .tmux(&["send-keys", "-R", "-t", "probe"])
+        .ok_or("clear screen")?;
+    wait_for_activity(&fixture, "probe", "unknown", None)?;
+    let revision = unit["conversation_revision"].as_u64().ok_or("revision")?;
+    for dry_run in [false, true] {
+        let unknown = interrupt(revision, dry_run)?;
+        assert_eq!(unknown["error"]["code"], "busy", "{unknown}");
+        assert_eq!(
+            unknown["error"]["message"],
+            "No working turn could be verified."
+        );
+    }
     Ok(())
 }
 
