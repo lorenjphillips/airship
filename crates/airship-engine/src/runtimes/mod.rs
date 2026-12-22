@@ -453,7 +453,8 @@ impl Reader {
             Self::Codex {
                 reader, headers, ..
             } => Some(ReadPosition(reader.progress(), headers.progress())),
-            _ => None,
+            Self::Claude { reader, .. } => Some(ReadPosition(reader.progress(), (0, 0))),
+            Self::Antigravity => None,
         }
     }
 }

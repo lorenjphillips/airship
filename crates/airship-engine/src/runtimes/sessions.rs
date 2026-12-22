@@ -9,7 +9,7 @@ use std::{
 
 pub enum Parser {
     Antigravity,
-    Claude(claude::transcript::Parser),
+    Claude(Box<claude::transcript::Parser>),
     Codex(Box<codex::transcript::Parser>),
 }
 
@@ -141,7 +141,9 @@ impl ReadAdapter {
     pub fn index_parser(self, session: &str, pending: Vec<TranscriptEvent>) -> Parser {
         match self {
             Self::Antigravity => Parser::Antigravity,
-            Self::Claude => Parser::Claude(claude::transcript::Parser::for_index(session, pending)),
+            Self::Claude => Parser::Claude(Box::new(claude::transcript::Parser::for_index(
+                session, pending,
+            ))),
             Self::Codex => Parser::Codex(Box::new(codex::transcript::Parser::for_index(
                 session, pending,
             ))),

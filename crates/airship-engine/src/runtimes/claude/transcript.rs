@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::TranscriptEvent;
+use super::super::codex::transcript::{EVENT_LIMIT, RETAIN_LIMIT, event_size};
 use super::{session, string, text, usage};
 
 pub(crate) fn native_body_v1(text: &str) -> &str {
@@ -161,12 +162,13 @@ pub struct Parser {
     index: BTreeMap<String, usize>,
     retained_bytes: usize,
     pub reconciliation_required: bool,
-    session_mismatch: bool,
+    pub(crate) trimmed: bool,
     unmatched_result: bool,
     pub usage: usage::TokenUsage,
     pub history_seen: bool,
     pub turn_active: Option<bool>,
     pub turn_completed: Option<i64>,
+    pub(crate) compacted: Option<i64>,
 }
 
 impl Parser {
@@ -182,12 +184,13 @@ impl Parser {
             index: BTreeMap::new(),
             retained_bytes: 0,
             reconciliation_required: false,
-            session_mismatch: false,
+            trimmed: false,
             unmatched_result: false,
             usage: usage::TokenUsage::default(),
             history_seen: false,
             turn_active: None,
             turn_completed: None,
+            compacted: None,
         }
     }
     pub fn for_transcript(session_id: &str) -> Self {
@@ -219,6 +222,10 @@ impl Parser {
             TranscriptEvent::bound_pending(&mut self.events, 128, 4 * 1024 * 1024, |event| {
                 event.text.len() + event.tool.as_ref().map_or(0, |tool| tool.to_string().len())
             });
+        self.reindex();
+        std::mem::take(&mut self.unmatched_result) || bounded
+    }
+    fn reindex(&mut self) {
         self.index.clear();
         self.calls.clear();
         for (index, event) in self.events.iter().enumerate() {
@@ -227,8 +234,6 @@ impl Parser {
                 self.calls.insert(id.into(), event.id.clone());
             }
         }
-        self.retained_bytes = 0;
-        std::mem::take(&mut self.unmatched_result) || bounded
     }
     fn event(&self, record: &Value, key: &str, kind: &str, text: String) -> TranscriptEvent {
         let id: String = Sha256::digest(format!("{}\0{key}", self.session_id).as_bytes())
@@ -248,12 +253,34 @@ impl Parser {
         }
     }
     fn store(&mut self, event: &TranscriptEvent) {
-        if let Some(index) = self.index.get(&event.id) {
-            self.events[*index] = event.clone();
-        } else {
+        let slot = self.index.get(&event.id).map(|i| &mut self.events[*i]);
+        let replaced = slot.map(|slot| std::mem::replace(slot, event.clone()));
+        if replaced.is_none() {
             self.index.insert(event.id.clone(), self.events.len());
             self.events.push(event.clone());
         }
+        if !self.full {
+            self.retained_bytes = (self.retained_bytes + event_size(event))
+                .saturating_sub(replaced.as_ref().map_or(0, event_size));
+            if self.events.len() > EVENT_LIMIT || self.retained_bytes > RETAIN_LIMIT {
+                self.trim();
+            }
+        }
+    }
+    fn trim(&mut self) {
+        let mut dropped = 0;
+        for event in &self.events {
+            if self.events.len() - dropped <= EVENT_LIMIT * 3 / 4
+                && self.retained_bytes <= RETAIN_LIMIT * 3 / 4
+            {
+                break;
+            }
+            self.retained_bytes = self.retained_bytes.saturating_sub(event_size(event));
+            dropped += 1;
+        }
+        self.events.drain(..dropped);
+        self.trimmed = true;
+        self.reindex();
     }
     pub fn feed(&mut self, record: &Value, offset: u64) -> Vec<TranscriptEvent> {
         let during_turn = crate::runtimes::ReadAdapter::Claude.turn_record(record);
@@ -266,46 +293,23 @@ impl Parser {
             .is_some_and(|value| value.as_str() != Some(self.session_id.as_str()))
         {
             self.reconciliation_required = true;
-            self.session_mismatch = true;
             return Vec::new();
         }
         let named = crate::runtimes::ReadAdapter::Claude;
         if let Some(title) = named.record_title(record, &mut self.custom_title_seen) {
             self.title = title;
         }
-        let bytes = record.to_string().len();
-        let content = record["message"]["content"].as_array();
-        let blocks = if ["summary", "system", "error"].contains(&string(&record["type"])) {
-            1
-        } else {
-            content.map_or(1, |blocks| {
-                blocks.iter().filter(|b| b["type"] != "tool_result").count()
-            })
-        };
-        let calls = content.map_or(0, |blocks| {
-            blocks.iter().filter(|b| b["type"] == "tool_use").count()
-        });
-        if !self.full
-            && (self.events.len().saturating_add(blocks) > 1024
-                || self.calls.len().saturating_add(calls) > 1024
-                || self.retained_bytes.saturating_add(bytes) > 4 * 1024 * 1024)
-        {
-            self.reconciliation_required = true;
-            return Vec::new();
-        }
         if !self.full {
             self.usage.consume(record);
-            if self.usage.reconciliation_required {
-                self.reconciliation_required = true;
-                return Vec::new();
-            }
         }
-        self.retained_bytes += bytes;
         if record["isSidechain"] == true {
             return Vec::new();
         }
         let kind = string(&record["type"]);
-        if kind == "user" || kind == "assistant" {
+        if kind == "system" && record["subtype"] == "compact_boundary" {
+            self.compacted = usage::epoch(&record["timestamp"]).map(|at| at as i64);
+        }
+        if (kind == "user" || kind == "assistant") && record["isCompactSummary"] != true {
             let ended = kind == "assistant" && record["message"]["stop_reason"] == "end_turn";
             self.turn_active = Some(!ended);
             self.turn_completed = ended
@@ -784,15 +788,15 @@ impl Reader {
         })
     }
     pub(crate) fn input_error(&self) -> Option<&'static str> {
-        if self.parser.session_mismatch {
+        if self.parser.reconciliation_required {
             Some("transcript session evidence does not match")
-        } else if let Some(loss) = self.loss {
-            Some(loss)
-        } else if self.parser.reconciliation_required {
-            Some("transcript state bound reached; reconciliation required")
         } else {
-            None
+            self.loss
         }
+    }
+    pub(crate) fn progress(&self) -> (u64, u64) {
+        let verified = self.verification.as_ref();
+        (self.cursor, verified.map_or(0, |(_, offset, _)| *offset))
     }
     pub fn context_tokens(&self, path: &Path) -> Option<u64> {
         session::ctx_tokens(&session::tail_records(path))

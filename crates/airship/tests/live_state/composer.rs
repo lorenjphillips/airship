@@ -122,10 +122,11 @@ fn listed(fixture: &Fixture) -> TestResult<Value> {
     Ok(status["data"]["hosts"][0]["units"][0].clone())
 }
 
-fn late_hook(fixture: &Fixture, row: &Value, event: &str) -> TestResult {
+pub(super) fn late_hook(fixture: &Fixture, row: &Value, event: &str) -> TestResult {
     let payload = serde_json::json!({
         "hook_event_name": event, "session_id": row["session_id"],
         "transcript_path": row["transcript"], "notification_type": "idle_prompt",
+        "source": "compact", "trigger": "auto",
     });
     std::fs::write(fixture.root.join("payload.json"), payload.to_string())?;
     let done = fixture.root.join("late-done");
@@ -150,15 +151,11 @@ fn late_hook(fixture: &Fixture, row: &Value, event: &str) -> TestResult {
     Ok(std::fs::remove_file(done)?)
 }
 
+pub(super) const LATE_HOOKS: &str = "@spawn /bin/sh -c 'while cd $AIRSHIP_HOME/..; do if mv late-hook running; then . ./running; fi; sleep 0.05; done'";
+
 #[test]
 fn hold_starts_after_the_submitted_prompt_leaves_the_box_and_survives_late_hooks() -> TestResult {
-    let watch = "while cd $AIRSHIP_HOME/..; do if mv late-hook running; then . ./running; fi; sleep 0.05; done";
-    let (fixture, _) = conversation_with_prompt(
-        "late",
-        "claude",
-        "--composer-rows 4",
-        &format!("@spawn /bin/sh -c '{watch}'"),
-    )?;
+    let (fixture, _) = conversation_with_prompt("late", "claude", "--composer-rows 4", LATE_HOOKS)?;
     let gate = fixture.root.join("home/units/probe/hold-prompt-hook");
     std::fs::write(&gate, "")?;
     let prompt = format!("@draft {}", long_text());

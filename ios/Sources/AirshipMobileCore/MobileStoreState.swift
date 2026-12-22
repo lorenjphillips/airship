@@ -72,6 +72,11 @@ public enum WriteState: Equatable, Sendable {
 }
 
 extension MobileStore {
+    typealias Reads = MobileReads
+    public var hosts: [HostStatus] { directory.hosts }
+    public var needsCount: Int { decisions.count + directory.blocked.count }
+    public var loadingOutputs: Set<UnitReference> { reads.loadingOutputs }
+
     public func cancelOutput(_ target: UnitReference) {
         reads.cancel(host: target.host, kind: .peek, request: .peek(target))
     }

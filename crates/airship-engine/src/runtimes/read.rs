@@ -395,8 +395,7 @@ impl Reader {
                     && batch
                         .as_ref()
                         .is_some_and(|batch| !batch.continuation && !batch.reconciliation_required)
-                    && !reader.parser.reconciliation_required
-                    && !reader.parser.usage.reconciliation_required;
+                    && !reader.parser.reconciliation_required;
                 if context_turn && complete {
                     match selected
                         .as_deref()
@@ -504,6 +503,8 @@ impl Reader {
                     observation,
                     events: if complete {
                         reader.parser.events.clone()
+                    } else if reader.parser.trimmed {
+                        Vec::new()
                     } else {
                         events
                     },
