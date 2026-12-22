@@ -1,8 +1,11 @@
+mod audience;
 pub mod channels;
 use crate::{
     operations::random_hex,
     storage::{self, Error, Result, db, unsigned},
 };
+pub use audience::Attention;
+use audience::Subject;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,11 +19,29 @@ CREATE TABLE IF NOT EXISTS notification_dispatch(seq INTEGER PRIMARY KEY,phase T
 CREATE TABLE IF NOT EXISTS notification_app_seen(singleton INTEGER PRIMARY KEY CHECK(singleton=1),seen INTEGER NOT NULL);
 ";
 
+const OVERDUE: u64 = 600;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Blocked,
+    Decision,
+    Exited,
+    Framework,
+    FrameworkError,
+    Move,
+    PermissionChanged,
+    RefreshGiveup,
+    Refreshed,
+    RestartGiveup,
+    Restarted,
+    StopFailure,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Event {
     #[serde(rename = "type")]
-    pub kind: String,
-    pub level: String,
+    pub kind: Kind,
     pub unit: Option<String>,
     pub title: String,
     pub body: String,
@@ -30,6 +51,7 @@ pub struct Event {
 
 pub enum Request {
     Blocked { unit: String, blocked: Value },
+    Escalate,
     Claim,
     Finish { seq: u64, delivered: bool },
     Read { after: u64 },
@@ -40,6 +62,7 @@ pub enum Request {
 
 pub enum Reply {
     Claimed(Option<(Value, u64)>),
+    Escalated(bool),
     Events(Vec<Value>),
     Updated,
 }
@@ -69,10 +92,74 @@ pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply
 }
 
 pub(crate) fn emit(transaction: &Transaction<'_>, event: &Event, now: u64) -> Result<bool> {
-    if !matches!(event.level.as_str(), "quiet" | "normal" | "urgent")
-        || event.key.is_empty()
-        || serde_json::to_vec(event)?.len() > 64 * 1024
-    {
+    let name = event.unit.as_deref();
+    let subject = match name {
+        Some(name) => Subject::find(transaction, name)?,
+        None => None,
+    };
+    let title = match (&subject, name) {
+        (Some(subject), _) => subject.title(transaction)?,
+        (None, Some(name)) if !crate::titles::placeholder(name) => name.into(),
+        _ => "A unit".into(),
+    };
+    let attention = audience::classify(event, subject.as_ref());
+    record(transaction, event, &title, attention, now)
+}
+
+pub(crate) fn exited(
+    transaction: &Transaction<'_>,
+    unit: &str,
+    launch: &str,
+    now: u64,
+) -> Result<bool> {
+    let event = Event {
+        kind: Kind::Exited,
+        unit: Some(unit.into()),
+        title: "{unit} exited".into(),
+        body: String::new(),
+        key: format!("exited:{unit}:{launch}"),
+        data: json!({"launch":launch}),
+    };
+    emit(transaction, &event, now)
+}
+
+pub(crate) fn ended(
+    transaction: &Transaction<'_>,
+    unit: &crate::units::Unit,
+    phase: &str,
+    now: u64,
+) -> Result<()> {
+    if phase != "stopped" || unit.phase == phase {
+        return Ok(());
+    }
+    let settled = crate::units::move_hooks::lease(transaction, &unit.id)?.is_none()
+        && crate::units::session_ops::state(transaction, &unit.id)?
+            .refresh
+            .is_none()
+        && !audience::requested(transaction, &unit.name)?;
+    if settled {
+        exited(transaction, &unit.name, &unit.launch_id, now)?;
+    }
+    Ok(())
+}
+
+fn escalate(transaction: &Transaction<'_>, now: u64) -> Result<bool> {
+    let cutoff = db(now.saturating_sub(OVERDUE))?;
+    let mut raised = false;
+    for (title, event) in audience::overdue(transaction, cutoff)? {
+        raised |= record(transaction, &event, &title, Attention::NeedsYou, now)?;
+    }
+    Ok(raised)
+}
+
+fn record(
+    transaction: &Transaction<'_>,
+    event: &Event,
+    unit: &str,
+    attention: Attention,
+    now: u64,
+) -> Result<bool> {
+    if event.key.is_empty() || serde_json::to_vec(event)?.len() > 64 * 1024 {
         return Err(Error::InvalidRequest("notification"));
     }
     transaction.execute(
@@ -101,6 +188,9 @@ pub(crate) fn emit(transaction: &Transaction<'_>, event: &Event, now: u64) -> Re
         |row| row.get(0),
     )?;
     let mut value = serde_json::to_value(event)?;
+    value["title"] = json!(event.title.replace("{unit}", unit));
+    value["attention"] = json!(attention);
+    value["level"] = json!(attention.level());
     value["seq"] = json!(seq);
     value["ts"] = json!(now);
     value["host"] = json!(host);
@@ -108,11 +198,13 @@ pub(crate) fn emit(transaction: &Transaction<'_>, event: &Event, now: u64) -> Re
         "INSERT INTO notification_projection VALUES(?1,?2,?3)",
         params![db(seq)?, db(now)?, value.to_string()],
     )?;
-    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'notification.created',?2,?3,'public',?4,?5)", params![random_hex(16)?,event.unit.as_deref().unwrap_or(&host),db(seq)?,json!({"seq":seq,"type":event.kind,"level":event.level,"unit":event.unit}).to_string(),db(now)?])?;
-    transaction.execute(
-        "INSERT INTO notification_dispatch VALUES(?1,'pending')",
-        [db(seq)?],
-    )?;
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'notification.created',?2,?3,'public',?4,?5)", params![random_hex(16)?,event.unit.as_deref().unwrap_or(&host),db(seq)?,json!({"seq":seq,"type":event.kind,"attention":attention,"level":attention.level(),"unit":event.unit}).to_string(),db(now)?])?;
+    if attention != Attention::Activity {
+        transaction.execute(
+            "INSERT INTO notification_dispatch VALUES(?1,'pending')",
+            [db(seq)?],
+        )?;
+    }
     prune(transaction, now)?;
     Ok(true)
 }
@@ -138,15 +230,14 @@ pub(crate) fn blocked(
         .as_str()
         .filter(|value| !value.is_empty());
     let key = fingerprint.map(|fingerprint| format!("{prefix}{fingerprint}"));
-    transaction.execute("DELETE FROM notification_dedupe WHERE substr(key,1,length(?1))=?1 AND (?2 IS NULL OR key<>?2)", params![prefix,key])?;
+    transaction.execute("DELETE FROM notification_dedupe WHERE (substr(key,1,length(?1))=?1 OR substr(key,1,length(?1)+8)='waiting:'||?1) AND (?2 IS NULL OR key NOT IN (?2,'waiting:'||?2))", params![prefix,key])?;
     if let Some(key) = key {
         emit(
             transaction,
             &Event {
-                kind: "blocked".into(),
-                level: "urgent".into(),
+                kind: Kind::Blocked,
                 unit: Some(unit.into()),
-                title: format!("{unit} needs you"),
+                title: "{unit} needs you".into(),
                 body: blocked["text"].as_str().unwrap_or_default().into(),
                 key,
                 data: blocked.clone(),
@@ -177,6 +268,11 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
         return Ok(Reply::Events(events));
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if matches!(request, Request::Escalate) {
+        let raised = escalate(&transaction, now)?;
+        transaction.commit()?;
+        return Ok(Reply::Escalated(raised));
+    }
     let mut claimed = None;
     let is_claim = matches!(request, Request::Claim);
     match request {
@@ -220,7 +316,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             transaction.execute("DELETE FROM delivery_links WHERE decision IN (SELECT id FROM decisions WHERE (status='resolved' OR delivered=1) AND updated_at<?1) AND attempt IN (SELECT id FROM delivery_attempts WHERE confirmed=1)", [cutoff])?;
             transaction.execute("DELETE FROM decisions WHERE (status='resolved' OR delivered=1) AND updated_at<?1 AND NOT EXISTS(SELECT 1 FROM delivery_links WHERE decision=decisions.id)", [cutoff])?;
         }
-        Request::Read { .. } => return Err(Error::InvalidRequest("notification read")),
+        Request::Read { .. } | Request::Escalate => {
+            return Err(Error::InvalidRequest("notification read"));
+        }
     }
     transaction.commit()?;
     if is_claim {
@@ -229,6 +327,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
         Ok(Reply::Updated)
     }
 }
+
+#[cfg(test)]
+mod audience_tests;
 
 #[cfg(test)]
 mod tests {
@@ -274,8 +375,7 @@ mod tests {
             [],
         )?;
         let event = Event {
-            kind: "framework".into(),
-            level: "normal".into(),
+            kind: Kind::Framework,
             unit: None,
             title: "Fixture".into(),
             body: String::new(),

@@ -6,7 +6,6 @@ import AppKit
     static var ownsScopedKeys = false
     private static var pageContentSize: CGSize?
     static var reliabilityStages: [[String: Any]] = []
-
     enum Kind { case window, sheet(ASheetWidth), settings, page }
     enum Size: String { case small, standard = "default", large }
 

@@ -285,23 +285,21 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     |row| row.get(0),
                 )?;
                 let success = previous.phase == "resuming";
-                let outcome = if success {
-                    "context refreshed"
-                } else {
-                    "refresh stopped"
-                };
                 crate::notifications::emit(
                     &transaction,
                     &crate::notifications::Event {
                         kind: if success {
-                            "refreshed"
+                            crate::notifications::Kind::Refreshed
                         } else {
-                            "refresh_giveup"
+                            crate::notifications::Kind::RefreshGiveup
+                        },
+                        unit: Some(name.clone()),
+                        title: if success {
+                            "{unit}: context refreshed"
+                        } else {
+                            "{unit}: refresh stopped"
                         }
                         .into(),
-                        level: if success { "quiet" } else { "normal" }.into(),
-                        unit: Some(name.clone()),
-                        title: format!("{name}: {outcome}"),
                         body: String::new(),
                         key: format!("refresh:{name}:{}", previous.id),
                         data: serde_json::json!({"cycle":previous.id}),
@@ -327,34 +325,20 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 return Err(Error::RevisionChanged);
             }
             let mut saved = state(&transaction, &unit)?;
-            let (name, owned_lane): (String, bool) = transaction.query_row(
-                "SELECT name,coalesce(json_extract(spec,'$.role')='lane' AND json_extract(spec,'$.parent') IS NOT NULL,0) FROM units WHERE id=?1",
-                [&unit],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            let name: String =
+                transaction.query_row("SELECT name FROM units WHERE id=?1", [&unit], |row| {
+                    row.get(0)
+                })?;
             if saved.exited_seen.is_none() && next.exited_seen.is_some() {
-                crate::notifications::emit(
-                    &transaction,
-                    &crate::notifications::Event {
-                        kind: "exited".into(),
-                        level: if owned_lane { "quiet" } else { "normal" }.into(),
-                        unit: Some(name.clone()),
-                        title: format!("{name} exited"),
-                        body: String::new(),
-                        key: format!("exited:{name}:{launch}"),
-                        data: serde_json::json!({"launch":launch}),
-                    },
-                    now,
-                )?;
+                crate::notifications::exited(&transaction, &name, &launch, now)?;
             }
             if next.restart_giveup && !saved.restart_giveup {
                 crate::notifications::emit(
                     &transaction,
                     &crate::notifications::Event {
-                        kind: "restart_giveup".into(),
-                        level: "urgent".into(),
+                        kind: crate::notifications::Kind::RestartGiveup,
                         unit: Some(name.clone()),
-                        title: format!("{name} restart limit reached"),
+                        title: "{unit} reached its restart limit".into(),
                         body: "Restart this unit explicitly to reset the restart limit".into(),
                         key: format!("giveup:{name}"),
                         data: serde_json::json!({}),

@@ -119,7 +119,9 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             engine_units::request(&service.writer, Request::Transition {
                 unit: first.id.clone(), operation: first.operation_id.clone(), phase: "stopped".into(), diagnostic: None,
             }).await?;
-            assert!(matches!(subscription.next().await, Some(Frame::Event(_))));
+            for kind in ["notification.created", "unit.changed"] {
+                assert!(matches!(subscription.next().await, Some(Frame::Event(event)) if event.kind == kind));
+            }
             assert_eq!(units::snapshot(&service).await.map_err(|e| io::Error::other(e.message))?.units.iter().find(|unit| unit.id == first.id).map(|unit| unit.phase.as_str()), Some("stopped"));
             for _ in 0..2 {
                 let mut updated = status_subscription_units(&service.writer, authorization.clone()).await?;

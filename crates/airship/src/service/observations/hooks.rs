@@ -234,10 +234,9 @@ pub async fn hook(
     if event == "StopFailure" {
         projection.data["notification_event"] =
             serde_json::to_value(airship_engine::notifications::Event {
-                kind: "stop_failure".into(),
-                level: "normal".into(),
+                kind: airship_engine::notifications::Kind::StopFailure,
                 unit: Some(unit.name.clone()),
-                title: format!("{} failed to stop", unit.name),
+                title: "{unit}: a turn ended with an error".into(),
                 body: payload["message"]
                     .as_str()
                     .or_else(|| payload["error"].as_str())

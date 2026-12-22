@@ -1162,6 +1162,32 @@ Queue messages may include `control_receipt` with `kind="clear"`, authenticated 
 
 History rows may expose `delivery_unsettled` for their retained immutable `unit_id`. Clients offer queue/operation inspection for that unit and preserve the original delivery states. The flag is not permission to resume, edit, cancel or replay closed work; history resume reports `busy` while delivery remains unsettled.
 
+## Notification events
+
+`status.hosts[].events[]` is a host's event history: up to 2,000 events from the last seven days,
+newest `seq` last. The engine gives every event one audience in `attention` when it is created,
+from the event's `type` and the role and owner of its unit. `level` follows from it.
+
+| `attention` | Meaning | Events | `level` |
+|---|---|---|---|
+| `needs_you` | Waits for a person | Decision requests; a prompt blocking an orchestrator, an agent or a lane with no orchestrator; restart limit reached for those units; an orchestrator or agent that ended without anyone asking; a permission change to approve | `urgent` |
+| `finished` | Work the operator started has ended | A lane or one-shot agent the operator started directly has ended | `normal` |
+| `machine` | A machine needs a look | Host-level failures: a move that failed, or a framework check's own notice | `normal` |
+| `activity` | Kept in history, never shown as a notification | Everything about a lane that has an orchestrator; restarts, refreshes, routine moves; units stopped or closed on request; framework check failures; `stop_failure` (a turn ended with an error) | `quiet` |
+
+- A prompt blocking a lane that has an orchestrator is `activity`. If the same prompt is still open
+  after 10 minutes, the next health tick adds one `needs_you` event of type `blocked` whose title
+  names the lane and whose body names the orchestrator. Answering it earlier adds nothing. A lane
+  whose orchestrator has closed has no one to answer it, so its prompt is `needs_you` at once.
+- A decision request is `needs_you` even when a lane with an orchestrator asks it.
+- A permission mode change is `needs_you` once it is saved; it has no separate approval event.
+- Clients show nothing for `activity`. The service never offers it to the desktop or to
+  `notify.command`.
+- `title` names the unit by its manual title, or by its unit name when a person or orchestrator
+  chose one. Automatic titles come from conversation text and generated names such as
+  `sample-1a2b3c` say nothing, so both are replaced by the role and orchestrator: "A lane of
+  planner". `unit` keeps the unit name for navigation.
+
 ## Conversation display titles
 
 Unit, history and search objects optionally include `title` and `title_source` (`manual`,
@@ -1182,8 +1208,8 @@ from that prompt in its launch transaction; otherwise a local phrase appears on 
 confirmed or observed input. A greeting can refine when a useful topic arrives. Native titles
 override local titles,
 and manual titles override every automatic candidate. Local text is a heuristic, not redaction:
-private topics can remain visible in the app. [Mac notifications](notifications.md) never include
-them.
+private topics can remain visible in the app. Notifications never carry it: see
+[Notification events](#notification-events) and [Mac notifications](notifications.md).
 
 `off` hides automatic candidates and stops automatic work, preserving manual titles.
 Generated requests are disabled for every runtime because no verified hook-free invocation

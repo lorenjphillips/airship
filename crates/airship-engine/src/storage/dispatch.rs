@@ -330,6 +330,13 @@ impl Database {
                 let result =
                     crate::notifications::apply(&mut self.connection, request, self.clock.now())
                         .map(DbReply::Notifications);
+                let changed = changed
+                    || matches!(
+                        &result,
+                        Ok(DbReply::Notifications(
+                            crate::notifications::Reply::Escalated(true)
+                        ))
+                    );
                 if changed && result.is_ok() {
                     for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                         subscriber.invalidate();
