@@ -337,29 +337,42 @@ pub(super) async fn stop(service: &Service, operation: &str, owner: &Unit) -> Ou
 
 pub(super) async fn reap(
     service: &Service,
-    operation: &str,
+    job: &units::Job,
     owner: &str,
     result: &mut Value,
 ) -> Result<(), ErrorRecord> {
-    let units = &snapshot(service).await?.units;
+    let saved = snapshot(service).await?;
+    let askers = super::settle::askers(service).await?;
     let (mut finished, mut kept) = (Vec::new(), Vec::new());
-    for lane in lineage::lanes(units, owner) {
+    let (mut interrupted, mut asking) = (Vec::new(), Vec::new());
+    for lane in lineage::lanes(&saved.units, owner) {
         if lane.phase != "stopped" {
             continue;
         }
+        let row =
+            |reason: &str| json!({"unit":format!("{}:{}",lane.host,lane.name),"reason":reason});
+        if !job.with_lanes && !super::settle::finished(service, &saved, lane).await? {
+            interrupted.push(row(units::lane::INTERRUPTED));
+            continue;
+        }
+        if let Some(held) = super::settle::question(service, lane, &askers).await? {
+            asking.push(row(&held.message));
+        }
         if let Some(reason) = unsaved(service, lane, true).await? {
-            kept.push(json!({"unit":format!("{}:{}",lane.host,lane.name),"reason":reason}));
+            kept.push(row(&reason));
         }
         finished.push(lane.id.clone());
     }
     let mut reaped = Vec::new();
     if !finished.is_empty() {
-        (reaped, _) = cascade(service, operation, finished)
+        (reaped, _) = cascade(service, &job.operation, finished)
             .await
             .unwrap_or_default();
     }
     result["reaped_lanes"] = json!(reaped);
     result["kept_lanes"] = json!(kept);
+    result["interrupted_lanes"] = json!(interrupted);
+    result["asking_lanes"] = json!(asking);
     Ok(())
 }
 

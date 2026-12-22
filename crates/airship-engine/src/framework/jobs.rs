@@ -81,6 +81,27 @@ pub enum Reply {
         authorized: bool,
     },
 }
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Finding {
+    pub framework: String,
+    pub check: String,
+    pub key: String,
+    pub seen: Value,
+}
+
+pub(crate) fn remember(tx: &rusqlite::Transaction<'_>, finding: &Finding) -> Result<()> {
+    let target = params![finding.framework, finding.check];
+    let state: String = tx.query_row(
+        "SELECT state FROM framework_state WHERE framework=?1 AND hook='tick.check' AND hook_id=?2",
+        target,
+        |row| row.get(0),
+    )?;
+    let mut state: serde_json::Map<String, Value> = serde_json::from_str(&state)?;
+    state.insert(finding.key.clone(), finding.seen.clone());
+    tx.execute("UPDATE framework_state SET state=?3,revision=revision+1 WHERE framework=?1 AND hook='tick.check' AND hook_id=?2", params![finding.framework, finding.check, serde_json::to_string(&state)?])?;
+    Ok(())
+}
+
 impl Request {
     pub(crate) fn changes_state(&self) -> bool {
         !matches!(

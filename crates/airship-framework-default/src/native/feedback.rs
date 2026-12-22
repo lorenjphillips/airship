@@ -141,7 +141,7 @@ fn wake<'a>(
     mine: &BTreeMap<&'a str, &Value>,
     state: &mut serde_json::Map<String, Value>,
     reads: &mut usize,
-) -> Option<(&'static str, &'a str)> {
+) -> Option<(&'static str, &'a str, Value)> {
     for (url, lane) in mine {
         let pr = &lane["framework"]["data"]["pr"];
         let seen = state.entry(*url).or_insert_with(
@@ -151,14 +151,15 @@ fn wake<'a>(
             seen["findings"] = json!(false);
         }
         if let Some(kind) = finding(seen, pr) {
+            let mut told = seen.clone();
             if kind == "ci" {
-                seen["ci"] = pr["head"].clone();
+                told["ci"] = pr["head"].clone();
             } else {
-                seen["findings"] = json!(true);
-                seen["updated"] = pr["updated"].clone();
+                told["findings"] = json!(true);
+                told["updated"] = pr["updated"].clone();
             }
-            seen["comments"] = json!(0);
-            return Some((kind, url));
+            told["comments"] = json!(0);
+            return Some((kind, url, told));
         }
     }
     for (url, lane) in mine {
@@ -175,10 +176,11 @@ fn wake<'a>(
             let Ok(discussed) = discussed(host, lane, since, until) else {
                 continue;
             };
-            seen["updated"] = updated.clone();
             if discussed {
-                seen["comments"] = json!(wakes + 1);
-                return Some(("comments", url));
+                let mut told = seen.clone();
+                told["updated"] = updated.clone();
+                told["comments"] = json!(wakes + 1);
+                return Some(("comments", url, told));
             }
         }
         seen["updated"] = updated.clone();
@@ -213,12 +215,12 @@ pub(super) fn tick(request: &Value, host: &mut impl Host) -> Result<(Value, Valu
         };
         let mine = lanes.iter().filter(assigned).copied();
         let mine = mine.collect::<BTreeMap<_, _>>();
-        if let Some((kind, url)) = wake(host, &mine, &mut state, &mut reads) {
+        if let Some((kind, url, seen)) = wake(host, &mine, &mut state, &mut reads) {
             let lane = mine[url];
             let head = &lane["framework"]["data"]["pr"]["head"];
             actions.push(
                 json!({"unit":unit["name"],"kind":"send","text":message(kind, lane, own),
-                "nudge":{"url":url,"head":head,"kind":kind}}),
+                "nudge":{"url":url,"head":head,"kind":kind},"seen":seen}),
             );
         }
     }
@@ -267,6 +269,7 @@ mod tests {
         lane: Value,
         state: Value,
         now: u64,
+        refused: bool,
     }
 
     impl Loop {
@@ -282,6 +285,7 @@ mod tests {
                     "activity":"stopped","branch":"topic","dir":"/fixture/lane","started":800}),
                 state: json!({}),
                 now: 1000,
+                refused: false,
             }
         }
 
@@ -303,7 +307,11 @@ mod tests {
             let mut reply = hook("default.ticks", &request, &mut self.forge)?;
             assert_eq!(reply["ok"], true, "{reply}");
             self.state = reply["state"].take();
-            Ok(rows(&reply["result"]["actions"]).to_vec())
+            let actions = rows(&reply["result"]["actions"]).to_vec();
+            for action in actions.iter().filter(|_| !self.refused) {
+                self.state[text(&action["nudge"], "url", "")] = action["seen"].clone();
+            }
+            Ok(actions)
         }
 
         fn comment(&mut self) {
@@ -333,6 +341,25 @@ mod tests {
         assert!(feedback.tick()?.is_empty());
         feedback.comment();
         assert_eq!(feedback.tick()?[0]["nudge"]["kind"], "comments");
+        Ok(())
+    }
+
+    #[test]
+    fn a_finding_is_raised_again_until_its_message_is_queued() -> Result<()> {
+        let mut feedback = Loop::new();
+        feedback.tick()?;
+        for kind in ["comments", "findings", "ci"] {
+            match kind {
+                "comments" => feedback.comment(),
+                "findings" => feedback.forge.pr["reviewDecision"] = json!("CHANGES_REQUESTED"),
+                _ => feedback.forge.pr["statusCheckRollup"][0]["conclusion"] = json!("FAILURE"),
+            }
+            for refused in [true, true, false] {
+                feedback.refused = refused;
+                assert_eq!(feedback.tick()?[0]["nudge"]["kind"], kind);
+            }
+            assert!(feedback.tick()?.is_empty());
+        }
         Ok(())
     }
 

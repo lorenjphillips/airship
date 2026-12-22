@@ -142,6 +142,7 @@ pub struct Begin {
     pub launch_id: String,
     pub slots: u64,
     pub heavy_slots: u64,
+    pub settled: Option<String>,
     pub dry_run: bool,
 }
 

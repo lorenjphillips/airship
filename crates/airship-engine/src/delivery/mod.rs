@@ -413,6 +413,7 @@ pub struct FrameworkMessage {
     pub min_gap: u64,
     pub completions: Vec<(String, String)>,
     pub nudge: Option<Nudge>,
+    pub finding: Option<crate::framework::jobs::Finding>,
 }
 
 pub enum Request {

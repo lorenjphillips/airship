@@ -103,11 +103,8 @@ pub(in crate::service) async fn completion_input(
     let owners: BTreeSet<_> = applicable.iter().map(|u| u.id.as_str()).collect();
     let mut recipients = BTreeSet::new();
     let mut rows = vec![];
-    let mut page = units
-        .iter()
-        .filter(|u| engine_units::lineage::reportable(u, now()))
-        .filter(|u| u.spec.role == "lane" && u.spec.runner.is_some())
-        .filter(|u| u.phase != "stop_intent")
+    let mut page = engine_units::lineage::reportable(units, &owners)
+        .into_iter()
         .filter_map(|lane| Some((lane, owners.get(lane.spec.parent.as_deref()?)?)))
         .skip(*cursor)
         .take(129)
@@ -145,7 +142,11 @@ pub(in crate::service) async fn completion_input(
             } else {
                 saved
             };
-            let Some(result) = native::completion_result(result) else {
+            let result = if units::settle::interrupted(service, lane)? {
+                json!({"status":"interrupted","summary":engine_units::lane::INTERRUPTED})
+            } else if let Some(result) = native::completion_result(result) {
+                result
+            } else {
                 continue;
             };
             rows.push(json!({
@@ -545,10 +546,21 @@ pub(super) async fn framework_pass(
                 random: key.random,
                 issued_at: key.issued_at,
             };
+            let nudge: Option<engine_units::lane::Nudge> =
+                serde_json::from_value(action["nudge"].clone()).ok();
+            let finding = nudge.as_ref().filter(|_| feedback).map(|nudge| {
+                airship_engine::framework::jobs::Finding {
+                    framework: framework.identity.clone(),
+                    check: id.into(),
+                    key: nudge.url.clone(),
+                    seen: action["seen"].clone(),
+                }
+            });
             let send = airship_engine::delivery::FrameworkMessage {
                 min_gap,
                 completions,
-                nudge: serde_json::from_value(action["nudge"].clone()).ok(),
+                nudge,
+                finding,
             };
             let delivery = delivery::dispatch_with_framework(
                 service,

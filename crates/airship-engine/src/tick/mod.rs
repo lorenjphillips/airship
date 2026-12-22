@@ -74,10 +74,7 @@ pub fn plan(
     if exhausted(&mut next, now, policy) {
         return (Action::Giveup, next);
     }
-    next.recent_restarts
-        .retain(|time| (policy.elapsed)(*time, now) < LANE_WINDOW);
-    let looping = unit.spec.role == "lane" && next.recent_restarts.len() >= LANE_RESTARTS;
-    if looping || (policy.elapsed)(seen, now) < policy.restart_after {
+    if looping(unit, &mut next, now, policy) || (policy.elapsed)(seen, now) < policy.restart_after {
         return (Action::Waiting, next);
     }
     if !matches!(unit.phase.as_str(), "live" | "stopped") {
@@ -90,7 +87,16 @@ pub fn resume(unit: &Unit, mut next: State, now: u64, policy: Policy) -> (Action
     if exhausted(&mut next, now, policy) {
         return (Action::Giveup, next);
     }
+    if looping(unit, &mut next, now, policy) {
+        return (Action::Waiting, next);
+    }
     restarted(unit, next, now)
+}
+
+fn looping(unit: &Unit, next: &mut State, now: u64, policy: Policy) -> bool {
+    next.recent_restarts
+        .retain(|time| (policy.elapsed)(*time, now) < LANE_WINDOW);
+    unit.spec.role == "lane" && next.recent_restarts.len() >= LANE_RESTARTS
 }
 
 fn exhausted(next: &mut State, now: u64, policy: Policy) -> bool {
@@ -182,17 +188,23 @@ mod tests {
             elapsed: |since, now| now.saturating_sub(since),
             ..Policy::default()
         };
-        let mut state = State::default();
-        let mut restarts = Vec::new();
-        for now in (1000..1400).step_by(20) {
-            let (action, next) = plan(&unit, &state, true, false, now, false, policy);
-            if action == Action::Restart {
-                restarts.push(now);
-                unit.launch_id = format!("launch-{now}");
+        for interrupted in [false, true] {
+            let mut state = State::default();
+            let mut restarts = Vec::new();
+            for now in (1000..1400).step_by(20) {
+                let (action, next) = if interrupted {
+                    resume(&unit, state, now, policy)
+                } else {
+                    plan(&unit, &state, true, false, now, false, policy)
+                };
+                if action == Action::Restart {
+                    restarts.push(now);
+                    unit.launch_id = format!("launch-{now}");
+                }
+                state = plan(&unit, &next, false, false, now + 10, false, policy).1;
             }
-            state = plan(&unit, &next, false, false, now + 10, false, policy).1;
+            assert_eq!(restarts, [1000, 1020, 1040, 1300, 1320, 1340]);
         }
-        assert_eq!(restarts, [1000, 1020, 1040, 1300, 1320, 1340]);
         Ok(())
     }
 

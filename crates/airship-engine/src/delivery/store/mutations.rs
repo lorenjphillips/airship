@@ -13,7 +13,7 @@ fn framework_message(
     message: &FrameworkMessage,
     now: u64,
 ) -> Result<()> {
-    use crate::units::{lineage, move_hooks, session_ops};
+    use crate::units::{move_hooks, session_ops};
     move_hooks::require_available(tx, unit)?;
     let valid: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase='live')",
@@ -34,14 +34,17 @@ fn framework_message(
     };
     for (child, generation) in &message.completions {
         let owned: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND coalesce(closed,?4)>=?4 AND json_extract(spec,'$.parent')=?3)",
-            params![child, generation, unit, integer(now.saturating_sub(lineage::REPORTABLE))?], |row| row.get(0))?;
+            "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND json_extract(spec,'$.parent')=?3)",
+            params![child, generation, unit], |row| row.get(0))?;
         let mut state = session_ops::state(tx, child)?;
         if !owned || child == unit || state.reported_launch.as_ref() == Some(generation) {
             return Err(Error::RevisionChanged);
         }
         state.reported_launch = Some(generation.clone());
         save(child, &state)?;
+    }
+    if let Some(finding) = &message.finding {
+        crate::framework::jobs::remember(tx, finding)?;
     }
     saved.framework_sent_at = now;
     save(unit, &saved)

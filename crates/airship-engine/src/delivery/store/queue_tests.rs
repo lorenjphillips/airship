@@ -469,3 +469,54 @@ fn a_stale_nudge_is_withdrawn_but_an_ordinary_message_is_not() -> Result<()> {
     assert_eq!(left.iter().map(|m| &m.id).collect::<Vec<_>>(), [&ordinary]);
     Ok(())
 }
+
+#[test]
+fn a_finding_is_remembered_only_when_its_message_is_queued() -> Result<()> {
+    let mut db = database()?;
+    db.execute_batch(crate::framework::jobs::SCHEMA)?;
+    db.execute("INSERT INTO framework_state VALUES('default','tick.check','pr-feedback','{\"pr/7\":{\"ci\":null}}','{}',1,1000,NULL)", [])?;
+    let remembered = |db: &Connection| -> Result<serde_json::Value> {
+        let state: String =
+            db.query_row("SELECT state FROM framework_state", [], |row| row.get(0))?;
+        Ok(serde_json::from_str(&state)?)
+    };
+    let send = |db: &mut Connection, random: &str| {
+        let send = Mutation {
+            authorization: authorization(),
+            generation: "generation".into(),
+            key: RequestKey {
+                random: random.into(),
+                issued_at: 1000,
+            },
+            action: Action::Send {
+                unit: "unit".into(),
+                launch: Some("launch".into()),
+                conversation_revision: Some(0),
+                text: "CI failed on PR #7".into(),
+                draft: false,
+                attachments: vec![],
+            },
+            dry_run: false,
+            answered_by: None,
+        };
+        let message = FrameworkMessage {
+            min_gap: 0,
+            completions: vec![],
+            nudge: None,
+            finding: Some(crate::framework::jobs::Finding {
+                framework: "default".into(),
+                check: "pr-feedback".into(),
+                key: "pr/7".into(),
+                seen: json!({"ci":"abc"}),
+            }),
+        };
+        apply(db, Request::FrameworkSend(Box::new(send), message), 1001)
+    };
+    db.execute("UPDATE units SET phase='stop_intent'", [])?;
+    assert!(send(&mut db, &"a".repeat(32)).is_err());
+    assert_eq!(remembered(&db)?, json!({"pr/7":{"ci":null}}));
+    db.execute("UPDATE units SET phase='live'", [])?;
+    send(&mut db, &"b".repeat(32))?;
+    assert_eq!(remembered(&db)?, json!({"pr/7":{"ci":"abc"}}));
+    Ok(())
+}

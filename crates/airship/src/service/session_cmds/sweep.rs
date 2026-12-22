@@ -48,20 +48,30 @@ async fn abandoned(
 
 pub(crate) async fn sweep(service: &Service, at: u64) -> Result<Vec<String>, ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
-    let mut lanes = lineage::finished(&snapshot);
+    settle(service, &snapshot, at).await
+}
+
+pub(in crate::service) async fn settle(
+    service: &Service,
+    snapshot: &engine_units::Snapshot,
+    at: u64,
+) -> Result<Vec<String>, ErrorRecord> {
+    let mut lanes = lineage::stopped(&snapshot.units);
     if let Some(mut checked) = units::settle::checked(service)? {
-        checked.retain(|id, _| lanes.iter().any(|lane| &lane.id == id));
+        checked.retain(|launch, _| lanes.iter().any(|lane| &lane.launch_id == launch));
         lanes.retain(|lane| {
             let mut stopped = snapshot.history.iter();
             let stopped = stopped.find(|row| row.launch_id == lane.launch_id);
             let stopped = stopped.and_then(|row| row.record["closed"].as_u64());
             stopped.is_none_or(|stopped| at >= stopped.saturating_add(SETTLED))
-                && checked.get(&lane.id).is_none_or(|(last, held)| {
+                && checked.get(&lane.launch_id).is_none_or(|(last, held)| {
                     at >= last.saturating_add(RECHECK)
-                        || held.as_ref().is_some_and(|held| held.reason == "question")
+                        || held
+                            .as_ref()
+                            .is_some_and(|held| matches!(held.reason, "question" | "interrupted"))
                 })
         });
-        lanes.sort_by_key(|lane| checked.get(&lane.id).map(|(last, _)| *last));
+        lanes.sort_by_key(|lane| checked.get(&lane.launch_id).map(|(last, _)| *last));
     }
     let mut closed = Vec::new();
     if lanes.is_empty() {
@@ -70,7 +80,11 @@ pub(crate) async fn sweep(service: &Service, at: u64) -> Result<Vec<String>, Err
     let askers = units::settle::askers(service).await?;
     let mut silent = BTreeSet::new();
     for lane in lanes.into_iter().take(BATCH) {
-        let mut held = units::settle::question(service, lane, &askers).await?;
+        let mut held = if units::settle::finished(service, snapshot, lane).await? {
+            units::settle::question(service, lane, &askers).await?
+        } else {
+            Some(Held::interrupted())
+        };
         if held.is_none()
             && let Some(reason) = units::lanes::unsaved(service, lane, true).await?
         {
@@ -86,16 +100,16 @@ pub(crate) async fn sweep(service: &Service, at: u64) -> Result<Vec<String>, Err
                 random: key.random,
                 issued_at: key.issued_at,
             };
-            if lifecycle::close(service, &mut caller, lane, &key)
-                .await
-                .is_ok()
-            {
-                closed.push(lane.name.clone());
-                continue;
+            match lifecycle::close(service, &mut caller, lane, &key, Some(&lane.launch_id)).await {
+                Ok(()) => {
+                    closed.push(lane.name.clone());
+                    continue;
+                }
+                Err(failure) => held = Some(Held::close_failed(&failure.message)),
             }
         }
         if let Some(mut checked) = units::settle::checked(service)? {
-            checked.insert(lane.id.clone(), (at, held));
+            checked.insert(lane.launch_id.clone(), (at, held));
         }
     }
     Ok(closed)

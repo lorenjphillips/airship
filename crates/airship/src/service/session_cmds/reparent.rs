@@ -150,6 +150,7 @@ pub(super) async fn reparent_existing(
             launch_id: engine_units::new_launch_id().map_err(failure)?,
             slots: host["slots"].as_u64().unwrap_or(2),
             heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
+            settled: None,
             dry_run: false,
         })),
     )

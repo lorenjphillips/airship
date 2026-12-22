@@ -44,6 +44,7 @@ pub(super) async fn launch_with(
         launch_id: units::new_launch_id()?,
         slots: 20,
         heavy_slots: 20,
+        settled: None,
         dry_run: false,
     }));
     let Reply::Accepted { unit, .. } = units::request(&service.writer, begin).await? else {
@@ -385,7 +386,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let mut closed = build.clone();
         closed.closed = Some(1);
         let mut lanes = vec![stale; 128];
-        lanes.extend([closed, build, failed, foreign]);
+        lanes.extend([closed, failed, foreign]);
         let mut cursor = 0;
         let owners = [&owner, &other];
         let skipped = session_cmds::completion_input(&service, &lanes, &owners, &mut cursor)
@@ -423,7 +424,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         assert_eq!(action["unit_id"], owner.id);
         assert_eq!(
             action["text"],
-            "build done: PR #42\nreview failed: checks failed"
+            "review failed: checks failed\nbuild done: PR #42"
         );
         assert_eq!(
             actions[1]["text"],
@@ -455,6 +456,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
                     min_gap: 0,
                     completions: serde_json::from_value(action["completions"].clone())?,
                     nudge: None,
+                    finding: None,
                 },
             ))
         };
@@ -512,6 +514,7 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
         let selected = owner.id.as_str();
         for (name, pid) in [(selected, 72), ("worker-two", 73)] {
             let lane = launch(&service, name, Some(&owner.id), pid).await?;
+            finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
             units::request(
                 &service.writer,
                 Request::Transition {

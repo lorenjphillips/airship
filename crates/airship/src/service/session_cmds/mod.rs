@@ -15,6 +15,8 @@ pub(super) use lifecycle::server;
 pub(super) use lifecycle::service_caller;
 use lifecycle::session_key;
 mod sweep;
+#[cfg(test)]
+pub(super) use sweep::settle;
 pub(super) use sweep::sweep;
 mod health;
 pub(super) use health::health;

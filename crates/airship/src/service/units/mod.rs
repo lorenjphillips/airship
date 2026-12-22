@@ -3,6 +3,7 @@ pub(super) use resolution::adoption_spec;
 use resolution::resolve;
 mod commands;
 pub use commands::dispatch;
+pub(super) use commands::dispatch_settled;
 use commands::launch_id;
 mod accounts;
 use accounts::account_switch;

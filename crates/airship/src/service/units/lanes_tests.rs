@@ -100,7 +100,11 @@ async fn started(service: &Service, name: &str, parent: &str, pid: u32) -> TestR
     Ok(lane)
 }
 
-async fn accept(service: &Service, target: &str, with_lanes: bool) -> TestResult<String> {
+pub(super) async fn accept(
+    service: &Service,
+    target: &str,
+    with_lanes: bool,
+) -> TestResult<String> {
     let mut caller = session_cmds::service_caller(service).map_err(failure)?;
     let mut stop = lanes::targeting(CommandId::Stop, target);
     stop.arguments

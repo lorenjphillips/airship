@@ -323,7 +323,7 @@ pub(in crate::service) async fn execute_job(
         _ => return Err(error("busy", "unit effect remains unconfirmed")),
     };
     if job.command == "close" || stops && super::lanes::may_own_lanes(unit) {
-        super::lanes::reap(service, operation, &unit.id, &mut lanes).await?;
+        super::lanes::reap(service, &job, &unit.id, &mut lanes).await?;
     }
     for (key, value) in lanes.as_object().into_iter().flatten() {
         if value.as_array().is_some_and(|rows| !rows.is_empty()) {

@@ -10,6 +10,16 @@ pub async fn dispatch(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
+    dispatch_settled(service, caller, invocation, key, None).await
+}
+
+pub(in crate::service) async fn dispatch_settled(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    settled: Option<&str>,
+) -> DispatchResult {
     let mutation = matches!(
         invocation.command,
         CommandId::Start
@@ -46,7 +56,6 @@ pub async fn dispatch(
                 }) {
                     observed.push(super::super::observations::public_unit(service, unit).await?);
                 }
-                super::super::public::drop_finished_lanes(&mut observed);
                 let mut data = json!({"stopped":super::super::public::count_stopped(&observed),"units":observed,"other":[]});
                 if !flag(invocation, "all") && !flag(invocation, "dead") {
                     super::super::public::hide_stopped(&mut data);
@@ -515,6 +524,7 @@ pub async fn dispatch(
         launch_id: launch.clone(),
         slots: host["slots"].as_u64().unwrap_or(2),
         heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
+        settled: settled.map(String::from),
         dry_run,
     };
     let mut backoff = super::super::retry::Backoff::writer();

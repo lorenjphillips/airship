@@ -38,6 +38,7 @@ fn begin_request(name: &str) -> Result<Begin> {
         launch_id: crate::units::new_launch_id()?,
         slots: 2,
         heavy_slots: 1,
+        settled: None,
         dry_run: false,
     })
 }

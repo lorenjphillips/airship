@@ -178,26 +178,50 @@ fn owner(connection: &Connection, parent: Option<&str>) -> Result<(Value, Value)
     Ok((parent.into(), title))
 }
 
-fn outcome(connection: &Connection, row: &mut History) -> Result<Option<String>> {
-    let mut query = connection.prepare_cached("SELECT json_extract(u.spec,'$.parent'),CASE WHEN u.launch_id=?2 THEN u.diagnostic END,coalesce(json_extract(s.payload,'$.result.result.status'),json_extract(u.spec,'$.runner.failure.status')),substr(coalesce(json_extract(s.payload,'$.result.result.summary'),json_extract(u.spec,'$.runner.failure.summary'),''),1,512) FROM units u LEFT JOIN runner_steps s ON s.unit=u.id AND s.key='_finish' AND s.launch=?2 AND s.unfinished=0 WHERE u.id=?1 ORDER BY s.revision DESC LIMIT 1")?;
-    let (parent, reason, status, summary): (_, String, Option<String>, String) =
-        query.query_row([&row.unit_id, &row.launch_id], |row| {
-            let reason: Option<String> = row.get(1)?;
-            Ok((
-                row.get(0)?,
-                reason.unwrap_or_default(),
-                row.get(2)?,
-                row.get(3)?,
-            ))
-        })?;
-    if row.record["role"] == "lane" {
-        row.record["reason"] = reason.into();
-        row.record["result"] = status.map_or(
-            Value::Null,
-            |status| serde_json::json!({"status":status,"summary":summary}),
-        );
+pub(super) fn record_outcome(transaction: &Transaction<'_>, unit: &Unit) -> Result<()> {
+    if unit.spec.role != "lane" {
+        return Ok(());
     }
-    Ok(parent)
+    let saved: Option<String> = transaction.query_row("SELECT json_extract(payload,'$.result.result') FROM runner_steps WHERE unit=?1 AND key='_finish' AND launch=?2 AND unfinished=0 ORDER BY revision DESC LIMIT 1", [&unit.id, &unit.launch_id], |row| row.get(0)).optional()?.flatten();
+    let result = match saved {
+        Some(saved) => serde_json::from_str(&saved)?,
+        None => {
+            let runner = unit.spec.runner.as_ref();
+            runner
+                .and_then(|runner| runner.failure.clone())
+                .unwrap_or_default()
+        }
+    };
+    if !result["status"].is_string() {
+        return Ok(());
+    }
+    let field = |value: &Value| -> String {
+        let text = value.as_str().unwrap_or_default();
+        text.chars().take(512).collect()
+    };
+    let blocked: Vec<_> = result["blocked"].as_array().into_iter().flatten().take(2)
+        .map(|asked| serde_json::json!({"question":field(&asked["question"]),"recommend":field(&asked["recommend"])}))
+        .collect();
+    let outcome = serde_json::json!({"status":field(&result["status"]),"summary":field(&result["summary"]),"blocked":blocked});
+    transaction.execute("INSERT INTO unit_outcomes VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET payload=excluded.payload", params![unit.launch_id, outcome.to_string()])?;
+    Ok(())
+}
+
+fn outcome(connection: &Connection, row: &mut History) -> Result<()> {
+    if row.record["role"] != "lane" {
+        return Ok(());
+    }
+    let mut query = connection.prepare_cached("SELECT CASE WHEN u.launch_id=?2 THEN u.diagnostic END,o.payload FROM units u LEFT JOIN unit_outcomes o ON o.launch=?2 WHERE u.id=?1")?;
+    let (reason, saved): (Option<String>, Option<String>) = query
+        .query_row([&row.unit_id, &row.launch_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    row.record["reason"] = reason.unwrap_or_default().into();
+    row.record["result"] = saved
+        .map(|saved| serde_json::from_str(&saved))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(())
 }
 
 pub(crate) fn history(connection: &Connection, limit: u32, open: bool) -> Result<Vec<History>> {
@@ -208,8 +232,10 @@ pub(crate) fn history(connection: &Connection, limit: u32, open: bool) -> Result
     let mut delivery_states = std::collections::BTreeMap::new();
     for row in statement.query_map(params![limit, open], |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,String>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let mut row=row?;
         let spec: Option<String> = connection.query_row("SELECT spec FROM unit_launch_specs WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
+        let mut parent: Option<Option<String>> = None;
         if let Some(spec) = spec {
             let spec: Spec = serde_json::from_str(&spec)?;
+            parent = Some(spec.parent.clone());
             row.record["owns_worktree"] = serde_json::json!(super::super::worktree::owned_path(&spec).is_some());
             row.record["model"] = serde_json::json!(spec.model);
             row.record["effort"] = serde_json::json!(spec.effort);
@@ -224,7 +250,11 @@ pub(crate) fn history(connection: &Connection, limit: u32, open: bool) -> Result
             let key = format!("session:{session}");
             crate::titles::decorate(connection, &row.unit_id, &key, &mut row.record)?;
         }
-        let parent = outcome(connection, &mut row)?;
+        outcome(connection, &mut row)?;
+        let parent = match parent {
+            Some(parent) => parent,
+            None => connection.query_row("SELECT json_extract(spec,'$.parent') FROM units WHERE id=?1", [&row.unit_id], |saved| saved.get(0))?,
+        };
         if !owners.contains_key(&parent) {
             owners.insert(parent.clone(), owner(connection, parent.as_deref())?);
         }

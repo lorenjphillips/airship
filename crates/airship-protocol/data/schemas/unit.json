@@ -269,7 +269,7 @@
         "owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
         "owner_title": {"type": ["string", "null"], "description": "Owner title, or its name; kept after the owner closes. Null for operator or an owner recorded only on another host."},
         "reason": {"type": "string", "description": "Why the workspace of a closed lane was kept on disk, or empty."},
-        "result": {"type": ["object", "null"], "description": "How a lane ended; null when it was stopped before it reported.", "required": ["status", "summary"], "properties": {"status": {"type": "string"}, "summary": {"type": "string"}}},
+        "result": {"type": ["object", "null"], "description": "How a lane ended; null when it was stopped before it reported, or closed by an older service.", "required": ["status", "summary"], "properties": {"status": {"type": "string"}, "summary": {"type": "string"}, "blocked": {"type": "array", "description": "Questions the lane ended on.", "items": {"type": "object", "properties": {"question": {"type": "string"}, "recommend": {"type": "string"}}, "required": ["question", "recommend"]}}}},
         "unit_id": {
           "type": "string"
         },
@@ -761,7 +761,7 @@
         "auto": {
           "type": "boolean"
         },
-        "lane": {"type": "object", "description": "Lane state computed when read; absent on other roles. Sort by status in enum order. Finished lanes leave for history, so a stopped lane listed here is held.", "required": ["status", "no_checks", "held"], "properties": {"status": {"enum": ["needs_input", "ci_failed", "changes_requested", "merge_conflict", "mergeable", "working", "idle"]}, "no_checks": {"type": "boolean", "description": "The open PR has reported no checks for 15 minutes."}, "held": {"type": ["object", "null"], "description": "Why a finished lane has not gone to history.", "required": ["reason", "message"], "properties": {"reason": {"enum": ["unsaved_work", "question"]}, "message": {"type": "string"}}}}},
+        "lane": {"type": "object", "description": "Lane state computed when read; absent on other roles. Sort by status in enum order. A stopped lane stays listed until it is closed into history.", "required": ["status", "no_checks", "held"], "properties": {"status": {"enum": ["needs_input", "ci_failed", "changes_requested", "merge_conflict", "mergeable", "working", "idle"]}, "no_checks": {"type": "boolean", "description": "The open PR has reported no checks for 15 minutes."}, "held": {"type": ["object", "null"], "description": "Why a finished lane has not gone to history.", "required": ["reason", "message"], "properties": {"reason": {"enum": ["unsaved_work", "question", "interrupted", "close_failed"]}, "message": {"type": "string"}}}}},
         "owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
         "parent": {
           "description": "Calling unit name at launch, or null for an external launch; preserved across host forwarding.",
@@ -1056,7 +1056,7 @@
     "data_ls": {
       "type": "object",
       "properties": {
-        "stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given. Finished lanes are in history and never listed or counted.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
+        "stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given. Lanes are never counted here: a stopped lane stays in units[] until it is closed into history.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
         "units": {
           "type": "array",
           "items": {
@@ -1077,7 +1077,7 @@
     "data_lane_ls": {
       "type": "object",
       "properties": {
-        "stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given. Finished lanes are in history and never listed or counted.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
+        "stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given. Lanes are never counted here: a stopped lane stays in units[] until it is closed into history.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
         "units": {
           "type": "array",
           "items": {

@@ -120,12 +120,8 @@ fn stopped(unit: &Value) -> bool {
 fn hidden(unit: &Value) -> bool {
     let moving = unit["move"]["state"].as_str();
     (unit["phase"] == "stopped" || stopped(unit))
-        && unit["lane"]["held"].is_null()
+        && unit["role"] != "lane"
         && matches!(moving, None | Some("done" | "rolled_back"))
-}
-
-pub(super) fn drop_finished_lanes(units: &mut Vec<Value>) {
-    units.retain(|unit| !reapable(unit) || !hidden(unit));
 }
 
 pub(super) fn count_stopped(units: &[Value]) -> Value {

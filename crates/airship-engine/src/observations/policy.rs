@@ -106,6 +106,7 @@ impl Pending {
             launch_id: self.replacement_launch.clone(),
             slots,
             heavy_slots,
+            settled: None,
             dry_run: false,
         })
     }

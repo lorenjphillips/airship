@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const CHECKS_DUE: u64 = 15 * 60;
+pub const INTERRUPTED: &str =
+    "Stopped before it reported a result. Restart it to resume, or close it.";
+const SETTLING: &str = "Stopped; it moves to history once checked.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held {
@@ -11,20 +14,31 @@ pub struct Held {
 }
 
 impl Held {
-    pub fn question(message: &str) -> Self {
+    fn new(reason: &'static str, message: impl Into<String>) -> Self {
         Self {
-            reason: "question",
+            reason,
             message: message.into(),
             result: None,
         }
     }
 
+    pub fn question(message: &str) -> Self {
+        Self::new("question", message)
+    }
+
     pub fn unsaved(message: String) -> Self {
-        Self {
-            reason: "unsaved_work",
-            message,
-            result: None,
-        }
+        Self::new("unsaved_work", message)
+    }
+
+    pub fn interrupted() -> Self {
+        Self::new("interrupted", INTERRUPTED)
+    }
+
+    pub fn close_failed(cause: &str) -> Self {
+        Self::new(
+            "close_failed",
+            format!("Could not move to history: {cause}"),
+        )
     }
 }
 
@@ -108,6 +122,8 @@ pub fn decorate(unit: &mut Value, facts: &Facts) {
         if let Some(result) = held.result.as_ref().filter(|_| unit["result"].is_null()) {
             unit["result"] = result.clone();
         }
+    } else if unit["phase"] == "stopped" && matches!(unit["reason"].as_str(), None | Some("")) {
+        unit["reason"] = json!(SETTLING);
     }
     unit["lane"] = json!({
         "status":status(unit, facts),"no_checks":no_checks(pr(unit), facts.now),
@@ -193,6 +209,12 @@ mod tests {
             assert_eq!(unit["lane"], expected);
         }
         let mut unit = lane("stopped", Value::Null);
+        unit["phase"] = json!("stopped");
+        for (recorded, shown) in [("", SETTLING), ("Workspace was kept", "Workspace was kept")] {
+            unit["reason"] = json!(recorded);
+            decorate(&mut unit, &facts(false));
+            assert_eq!(unit["reason"], shown);
+        }
         let held = Some(Held::unsaved("uncommitted changes".into()));
         decorate(
             &mut unit,

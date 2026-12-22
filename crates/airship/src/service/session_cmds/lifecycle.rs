@@ -166,6 +166,7 @@ async fn start_saved(
             launch_id: launch,
             slots: host["slots"].as_u64().unwrap_or(2),
             heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
+            settled: None,
             dry_run: invocation.options.get("dry_run") == Some(&Value::Bool(true)),
         })),
     )
@@ -223,8 +224,9 @@ pub(super) async fn reap(
     let mut reaped = Vec::new();
     let mut skipped = Vec::new();
     let parent_key = key.ok_or_else(|| error("idempotency_conflict", "request key is required"))?;
-    for unit in units::snapshot(service)
-        .await?
+    let snapshot = units::snapshot(service).await?;
+    let named = !text(invocation, "name").is_empty();
+    for unit in snapshot
         .units
         .iter()
         .filter(|unit| {
@@ -257,12 +259,20 @@ pub(super) async fn reap(
         {
             continue;
         }
+        if !named
+            && unit.spec.role == "lane"
+            && unit.phase == "stopped"
+            && !units::settle::finished(service, &snapshot, &unit).await?
+        {
+            skipped.push(json!({"unit":target,"reason":engine_units::lane::INTERRUPTED}));
+            continue;
+        }
         if let Some(reason) = units::lanes::unsaved(service, &unit, !dry_run).await? {
             skipped.push(json!({"unit":target,"reason":reason}));
             continue;
         }
         if !dry_run {
-            match close(service, caller, &unit, &parent_key).await {
+            match close(service, caller, &unit, &parent_key, None).await {
                 Err(failure) if failure.code == "confirmation_required" => {
                     skipped.push(json!({"unit":target,"reason":"lanes running"}));
                     continue;
@@ -281,13 +291,15 @@ pub(super) async fn close(
     caller: &mut VerifiedCaller,
     unit: &engine_units::Unit,
     key: &airship_protocol::ipc::RequestKey,
+    settled: Option<&str>,
 ) -> Result<(), ErrorRecord> {
     let close = units::lanes::targeting(CommandId::Close, &unit.id);
     let child = airship_protocol::ipc::RequestKey {
         random: session_key(&key.random, &unit.id),
         issued_at: key.issued_at,
     };
-    let (_, receipt) = units::dispatch(service, caller, &close, Some(child)).await?;
+    let (_, receipt) =
+        units::dispatch_settled(service, caller, &close, Some(child), settled).await?;
     if let Some(operation) = receipt.and_then(|receipt| receipt.job) {
         arm_unit_job(service, &operation).await?;
         units::run_job(service, &operation).await?;

@@ -12,8 +12,9 @@
   only when it is held for unsaved work or an unanswered question, with the reason. History groups sessions by
   orchestrator, then "Started by you". Stop and Close warn how many running lanes will stop too. Finished lanes only play a sound, and an orchestrator's finished notice waits for its lanes.
 - `ls` and `status` count stopped units per owner; `--all` lists them. `lanes.max_depth` limits lane nesting.
-- Move finished lanes to history by themselves within about a minute. A lane stays listed only while it has unsaved
-  work or an unanswered question, and `lane.held` says which. History rows keep their owner's ID and title, and
+- Move finished lanes to history by themselves within about a minute. A lane stays listed while it has unsaved
+  work or an unanswered question, and `lane.held` says which. A lane cut off by a reboot or crash is never closed
+  by itself: it stays listed until you restart or close it, and its owner is told. History rows keep their owner's ID and title, and
   `history ls --owner` filters by it.
 - Compute lane status from the PR's current facts, and guard PR feedback: stale messages are withdrawn, comment-only
   wakes stop after 10 in a row, missing checks are flagged after 15 minutes, and a lane restarts at most 3 times in
