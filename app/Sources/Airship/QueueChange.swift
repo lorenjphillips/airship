@@ -14,19 +14,19 @@ struct QueueChange: Equatable {
             + ["--revision", String(revision)] + (action == "edit" ? ["--text", text] : [])
     }
 
-    func retry(after failure: Envelope, on fresh: MessageQueue, editable: (QueuedMessage) -> Bool = { _ in true }) -> Retry {
+    func retry(after failure: Envelope, on fresh: MessageQueue, current: (QueuedMessage) -> Bool = { _ in true }) -> Retry {
         guard failure.code == "queue_changed" else { return .refused(failure) }
         var next = self
         next.revision = fresh.revision ?? 0
         let rows = fresh.messages ?? []
-        func refused(_ code: String, _ message: String) -> Retry {
-            .refused(.local(code, message, hint: "The queue now shows its current state."))
+        func refused(_ code: String, _ message: String, hint: String = "The queue now shows its current state.") -> Retry {
+            .refused(.local(code, message, hint: hint))
         }
         switch action {
         case "reorder":
             let pending = rows.filter { $0.status == "pending" }.map(\.id)
             guard pending.count == order.count, Set(pending) == Set(order) else {
-                return refused("queue_changed", "The queued messages changed before the move applied.")
+                return refused("queue_changed", "The queued messages changed before the move applied")
             }
             return .again(next)
         case "cancel":
@@ -34,15 +34,21 @@ struct QueueChange: Equatable {
             guard let row = rows.first(where: { $0.id == message.id }) else { return .done }
             if row.status == message.status, row.status != "delivered" { return .again(next) }
             return row.status == "delivered"
-                ? refused("queue_message_not_found", "That message was already sent.")
-                : refused("queue_delivering", "That message is being sent and can no longer be removed.")
+                ? refused("queue_message_not_found", "That message was already sent")
+                : refused("queue_delivering", "That message is being sent and can no longer be removed")
         case "edit":
             guard let message else { return .refused(failure) }
             guard let row = rows.first(where: { $0.id == message.id }) else {
-                return refused("queue_message_not_found", "That message is no longer queued.")
+                return refused("queue_message_not_found", "That message is no longer queued")
             }
-            guard row.status == "pending", editable(row) else {
-                return refused("queue_delivering", "That message is being sent and can no longer be edited.")
+            guard row.status == "pending" else {
+                return refused("queue_delivering", "That message is being sent and can no longer be edited")
+            }
+            guard current(row) else {
+                return refused("queue_changed", "That message belongs to a previous conversation and can no longer be edited")
+            }
+            guard row.text == message.text else {
+                return refused("queue_changed", "That message was edited somewhere else", hint: "The queue now shows the other edit. Save again to replace it with yours.")
             }
             return .again(next)
         default: return .refused(failure)
@@ -50,27 +56,42 @@ struct QueueChange: Equatable {
     }
 }
 
+extension QueueChange {
+    @MainActor func reportAway(_ failure: Envelope, target: TermTarget, store: AirshipStore) {
+        store.setToast(Toast(message: failure.sentence("Could not change the queue"), hint: "In " + target.title + ". Open that session to check its queue.",
+                             command: "airship " + Shell.join(CLIArgs.full(arguments, host: target.host)), error: true))
+    }
+}
+
+extension ChatSession {
+    func refreshEdit(of message: QueuedMessage?, from latest: MessageQueue) {
+        guard let message, editingMessage?.id == message.id else { return }
+        queueEditRevision = latest.revision
+        editingMessage = latest.messages?.first { $0.id == message.id } ?? editingMessage
+    }
+}
+
 extension CLIError {
     private static let sentences = [
-        "queue_changed": "The queue changed before this action applied.",
-        "queue_delivering": "That message is already being delivered.",
-        "queue_message_not_found": "That message is no longer queued.",
-        "queue_full": "The queue is full. Let some messages deliver first.",
-        "outbox_full": "Too many messages are waiting. Let some deliver first.",
-        "busy": "The agent is busy. Try again in a moment.",
-        "timeout": "Timed out waiting for the agent.",
-        "unit_not_found": "That session no longer exists.",
-        "unit_moving": "That session is moving to another host.",
-        "not_submitted": "The message was not submitted.",
-        "content_too_large": "The message is too large.",
-        "operator_only": "Only the operator can do this.",
-        "store_busy": "Airship is busy. Try again in a moment.",
+        "queue_changed": "The queue changed before this action applied",
+        "queue_delivering": "That message is already being delivered",
+        "queue_message_not_found": "That message is no longer queued",
+        "queue_full": "The queue is full; let some messages deliver first",
+        "outbox_full": "Too many messages are waiting; let some deliver first",
+        "busy": "The agent is busy; try again in a moment",
+        "timeout": "Timed out waiting for the agent",
+        "unit_not_found": "That session no longer exists",
+        "unit_moving": "That session is moving to another host",
+        "not_submitted": "The message was not submitted",
+        "content_too_large": "The message is too large",
+        "operator_only": "Only the operator can do this",
+        "store_busy": "Airship is busy; try again in a moment",
     ]
 
     private var readableMessage: String? {
         guard let message = message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { return nil }
-        if message.contains("(\"") || message.contains("\")") || message.contains("::") { return nil }
-        if message.range(of: #"^[A-Za-z0-9_]+(\(.*\))?$"#, options: .regularExpression) != nil { return nil }
+        let debugForm = #"(?s)^[A-Za-z0-9_]+(::[A-Za-z0-9_]+)*(\(.*\)| \{.*\})?$|\b[A-Z][A-Za-z0-9]*\(""#
+        if message.range(of: debugForm, options: .regularExpression) != nil { return nil }
         return message
     }
 

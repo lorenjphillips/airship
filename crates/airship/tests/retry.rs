@@ -257,7 +257,6 @@ fn policy_changes_and_dialog_reads_absorb_background_unit_writes()
                     let code = reply["error"]["code"].as_str().unwrap_or_default();
                     let message = reply["error"]["message"].as_str().unwrap_or_default();
                     if matches!(code, "store_busy" | "internal")
-                        || message.contains("RevisionChanged")
                         || message.contains("kept changing")
                     {
                         if let Ok(mut conflicts) = conflicts.lock() {

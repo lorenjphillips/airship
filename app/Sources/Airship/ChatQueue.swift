@@ -7,6 +7,7 @@ struct ChatQueue: View {
     @Bindable var chat: ChatSession
     private var snapshot: MessageQueue { chat.queue(unit) }
     private var available: Bool { store.canSend(target) }
+    private var editable: Bool { Self.canEdit(target, store: store) }
     @State private var refreshing = false
     @State private var overflows = false
     private var rowHeight: CGFloat { Space.scaled(30) }
@@ -47,7 +48,7 @@ struct ChatQueue: View {
                     .frame(height: min(CGFloat(visible.count + (hasUncertain ? 2 : 0)), 4) * rowHeight)
                 }
                 if let message = chat.editingMessage {
-                    let editable = pending.contains { $0.id == message.id && chat.isCurrentConversation($0) }
+                    let current = pending.contains { $0.id == message.id && chat.isCurrentConversation($0) }
                     Hairline()
                     VStack(alignment: .leading, spacing: Space.x4) {
                         ATextArea(text: $chat.queueEditText, placeholder: "Message").frame(height: Space.scaled(60))
@@ -56,13 +57,14 @@ struct ChatQueue: View {
                             AButton("Cancel", kind: .quiet, size: .sm) { chat.editingMessage = nil }
                             AButton("Save", kind: .secondary, size: .sm) {
                                 chat.changeQueue("edit", message: message, revision: chat.queueEditRevision, target: target, store: store)
-                            }.disabled(chat.queueBusy || !available || !editable || chat.queueEditText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }.disabled(chat.queueBusy || !editable || !current || chat.queueEditText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }.padding(Space.x6)
                 }
             }.background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3)).stroked(P.border, radius: Radius.r3)
         }
     }
+    static func canEdit(_ target: TermTarget, store: AirshipStore) -> Bool { store.canSend(target) && store.canCompose(target) }
     static func refresh(_ target: TermTarget, chat: ChatSession, store: AirshipStore) async {
         guard store.active, store.terminal?.id == target.id, store.chat === chat,
               chat.contextSession == nil, !chat.queueBusy, !chat.inspecting else { return }
@@ -96,15 +98,15 @@ struct ChatQueue: View {
             if let attachments = message.attachments, !attachments.isEmpty { QueueAttachments(items: attachments) }
             Spacer(minLength: Space.x4)
             let failure = state == .attention || state == .kept ? message.error : nil
-            if state != .uncertain && (failure == nil || state == .kept) {
+            if state != .uncertain {
                 Text(reason).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
                     .help(message.error?.sentence(reason) ?? reason)
             }
             if let failure {
-                AButton(state == .kept ? "Details" : reason, kind: .quiet, size: .sm, help: failure.sentence("Queued input needs attention")) {
+                AButton("Details", kind: .quiet, size: .sm, help: failure.sentence("Queued input needs attention")) {
                     chat.queueFailure = Envelope(ok: false, error: failure)
                     chat.queueCommand = ["queue", "ls", chat.requestTarget(target, store: store)]
-                }
+                }.fixedSize()
             }
             HStack(spacing: Space.x2) {
                 if message.status == "pending" {
@@ -123,7 +125,7 @@ struct ChatQueue: View {
                         chat.changeQueue("cancel", message: message, target: target, store: store)
                     }.fixedSize()
                 }
-            }.disabled(!available)
+            }.disabled(!editable)
         }.padding(.horizontal, Space.x8).frame(height: rowHeight)
     }
 

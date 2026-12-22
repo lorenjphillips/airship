@@ -682,18 +682,19 @@ import Observation
               store.unitForDisplay(target)?.conversationBinding == draftBinding,
               store.canCompose(target), !queueBusy else { return }
         if action == "edit", let message, !isCurrentConversation(message) { return }
-        let scope = key(target), selector = requestTarget(target, store: store)
+        let scope = key(target), selector = requestTarget(target, store: store), owner = draftBinding
         var change = QueueChange(action: action, selector: selector, message: message, order: order, text: queueEditText, revision: revision ?? queue(nil).revision ?? 0)
         queueBusy = true; queueFailure = nil; queueCommand = change.arguments
         Task {
             var result = await store.cli.run(change.arguments, host: target.host)
             var settled = result.succeeded, latest: MessageQueue?
             if !settled {
-                let fresh = await read(["queue", "ls", selector], host: target.host, store: store)
+                let fresh = await store.cli.run(["queue", "ls", selector], host: target.host)
                 if fresh.succeeded, let queue = fresh.data(as: MessageQueue.self), queue.belongs(to: target.target) { latest = queue }
                 if let latest { retainQueue(latest, target: target, scope: scope) }
-                if let latest, draftTarget == target.id, draftKey == scope { queueEditRevision = latest.revision }
-                switch latest.map({ change.retry(after: result, on: $0, editable: isCurrentConversation) }) {
+                if action == "edit", let latest, draftTarget == target.id, draftKey == scope { refreshEdit(of: message, from: latest) }
+                let binding = store.unitForDisplay(target)?.conversationBinding ?? owner
+                switch latest.map({ change.retry(after: result, on: $0, current: { $0.conversation_revision == binding.revision }) }) {
                 case .done: settled = true
                 case .refused(let refusal): result = refusal
                 case .again(let next): change = next; result = await store.cli.run(next.arguments, host: target.host); settled = result.succeeded
@@ -702,7 +703,9 @@ import Observation
             }
             store.refresh(); queueBusy = false
             let shown = draftTarget == target.id && draftKey == scope
-            guard settled else { if shown { queueFailure = result; queueCommand = change.arguments }; return }
+            guard settled else {
+                if shown { queueFailure = result; queueCommand = change.arguments } else { change.reportAway(result, target: target, store: store) }; return
+            }
             if action == "cancel", let message {
                 var saved = drafts.get(scope)
                 for index in (saved.inputs ?? []).indices where saved.inputs?[index].matches(message) == true { saved.inputs?[index].phase = .cancelled; saved.inputs?[index].failure = nil }
