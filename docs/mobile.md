@@ -162,7 +162,10 @@ information can be shared with every connected device.
 |---|---|---|
 | `/v1/launch-options` | `launch-options --host all` | `hosts` with reachability, accepted roles, capacity, roster time, recent choice and agents with installation, sign-in, account, provider, model, optional context window and effort choices and defaults, plus `truncated_hosts` |
 | `/v1/projects` | `projects --host all` | `projects` with host, name, path, repository, branch, last use, use count and recent choice, plus `truncated_hosts` |
-| `/v1/accounts?host=box-a` | `accounts ls --host box-a` | `accounts` with runtime, ID, name, default and sign-in state, optional plan, usage windows, observation and reset times and exhaustion time |
+| `/v1/accounts?host=box-a` | `accounts ls --host box-a` | `accounts` with runtime, ID, name, default and sign-in state, optional plan, usage windows, observation and reset times and exhaustion time, plus optional `complete` |
+
+Both account reads pass `complete` through. When it is false, some usage was not read, so a missing
+window or limit is not a fresh reading. An absent `complete` means true.
 
 Accounts require exactly one concrete host. Key accounts by envelope host and full
 account ID. Missing limits or sign-in state mean unknown. Invalid plan or usage
@@ -331,7 +334,7 @@ The following optional reads require one inventory host ID and accept no other p
 
 | Group | GET path | Service operation and returned data |
 |---|---|---|
-| `usage` | `/v1/usage/accounts?host=ID` | `accounts ls` returns account IDs, runtime, name, sign-in state, plan, exhaustion and limit windows |
+| `usage` | `/v1/usage/accounts?host=ID` | `accounts ls` returns account IDs, runtime, name, sign-in state, plan, exhaustion and limit windows, plus optional `complete` |
 | `usage` | `/v1/usage?host=ID` | `usage` returns retained session scope, token count and completeness |
 | `providers` | `/v1/providers?host=ID` | `providers ls` returns provider IDs, names and key presence |
 | `providers` | `/v1/providers/roster?host=ID` | `launch-options` returns cached agents with runtime, account, installation and provider model IDs |

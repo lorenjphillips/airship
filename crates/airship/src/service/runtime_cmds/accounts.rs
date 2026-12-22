@@ -212,6 +212,16 @@ pub(in crate::service) async fn launch_accounts(
     Ok(listed)
 }
 
+fn live_usage(
+    projection: Result<airship_engine::observations::Projection, ErrorRecord>,
+) -> Result<Option<Value>, ErrorRecord> {
+    match projection {
+        Ok(mut projection) => Ok(Some(projection.data["usage"].take())),
+        Err(failure) if failure.code == "store_busy" => Ok(None),
+        Err(failure) => Err(failure),
+    }
+}
+
 fn merge_retained(
     observed: &mut BTreeMap<String, Vec<Value>>,
     retained: storage::Result<Value>,
@@ -231,15 +241,17 @@ async fn rows(service: &Service, refresh: bool) -> Result<(Vec<Value>, bool), Er
     let adapters = adapters(service)?;
     let registry = registry(service, &adapters)?;
     let mut observed: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut complete = true;
     for unit in units::snapshot(service).await?.units.iter().filter(|unit| {
         unit.closed.is_none()
             && !plain::is_plain(&unit.spec)
             && adapters.contains_key(&unit.spec.runtime)
     }) {
-        let usage = super::super::observations::projection(service, unit)
-            .await?
-            .data["usage"]
-            .take();
+        let projection = super::super::observations::projection(service, unit).await;
+        let Some(usage) = live_usage(projection)? else {
+            complete = false;
+            continue;
+        };
         if usage.is_object() {
             observed
                 .entry(engine_accounts::of(
@@ -250,7 +262,7 @@ async fn rows(service: &Service, refresh: bool) -> Result<(Vec<Value>, bool), Er
                 .push(usage);
         }
     }
-    let complete = merge_retained(
+    complete &= merge_retained(
         &mut observed,
         airship_engine::sessions::request(
             &service.writer,
@@ -564,5 +576,14 @@ mod tests {
         ));
         assert_eq!(observed["stub:default"], [live]);
         assert!(merge_retained(&mut observed, Ok(json!({}))));
+    }
+
+    #[test]
+    fn a_busy_projection_is_skipped_and_other_failures_still_surface() {
+        assert_eq!(
+            live_usage(Err(storage_error(storage::Error::StoreBusy))),
+            Ok(None)
+        );
+        assert!(live_usage(Err(storage_error(storage::Error::Closed))).is_err());
     }
 }

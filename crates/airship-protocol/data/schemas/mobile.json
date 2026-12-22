@@ -593,7 +593,8 @@
         "command": {"const": "accounts ls"},
         "data": {
           "properties": {
-            "accounts": {"type": "array", "items": {"$ref": "#/$defs/snapshot_account"}}
+            "accounts": {"type": "array", "items": {"$ref": "#/$defs/snapshot_account"}},
+            "complete": {"type": "boolean"}
           },
           "required": ["accounts"],
           "additionalProperties": false
@@ -631,6 +632,7 @@
         "data": {
           "type": ["object", "null"],
           "properties": {
+            "complete": {"type": "boolean"},
             "accounts": {
               "type": ["array", "null"],
               "items": {

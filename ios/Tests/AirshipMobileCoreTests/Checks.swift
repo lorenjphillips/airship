@@ -97,6 +97,7 @@ struct MobileChecks {
         await run("demo nudges and pending handoff", ContextControlTests().testDemo)
         let usage = UsageTests()
         await run("usage window clock and exhaustion", usage.testClock)
+        await run("incomplete account reports keep limits", usage.testIncompleteReport)
         await run("host reports, partial refresh and opt-in", usage.testReports)
         await run("bounded reports and late replies", usage.testReportLifetime)
         await run("usage demo and credential-free snapshots", usage.testDemo)

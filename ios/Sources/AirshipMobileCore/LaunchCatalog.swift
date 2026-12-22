@@ -12,6 +12,7 @@ struct Projects: Codable, Sendable {
 
 struct Accounts: Codable, Sendable {
     let accounts: [UsageAccount]
+    let complete: Bool?
 }
 
 public struct LaunchLast: Codable, Sendable {
@@ -202,14 +203,20 @@ public struct LaunchCatalog: Sendable {
         }
     }
 
-    mutating func merge(_ result: ReadResult<Accounts>?, on host: String, providers: ReadResult<ReportData>? = nil) {
+    mutating func merge(_ result: ReadResult<Accounts>?, on host: String, providers: ReadResult<ReportData>? = nil,
+                        at now: Double = Date().timeIntervalSince1970) {
         guard active.contains(host) else { return }
         let reported = providers?.partial == nil ? providers?.value.providers ?? [] : []
         machines[host]?.unavailableProviders = Set(reported.filter { $0.key_present == false }.map(\.id))
         guard let result, result.partial == nil else { machines[host]?.accountsCurrent = false; return }
         let accounts = Dictionary(grouping: result.value.accounts, by: \.id)
-        machines[host]?.accounts = accounts.compactMapValues { $0.count == 1 ? $0.first : nil }
-        machines[host]?.accountsCurrent = true
+        let incomplete = result.value.complete == false
+        let cached = incomplete ? machines[host]?.accounts ?? [:] : [:]
+        machines[host]?.accounts = accounts.compactMapValues { rows in
+            guard rows.count == 1, let row = rows.first else { return nil }
+            return cached[row.id].map { row.keepingUnread(from: $0, at: now) } ?? row
+        }
+        machines[host]?.accountsCurrent = !incomplete
     }
 
     private func answeredHosts<T>(_ result: ReadResult<T>?, truncated: [String]?) -> Set<String> {

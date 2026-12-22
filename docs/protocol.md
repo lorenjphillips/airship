@@ -751,9 +751,12 @@ those hosts in `stale`, and the controller's retry delivers them. Read-only call
 more than 15 minutes ago or over a minute in the future. A window past its reset reports zero
 percent and a null `resets_at`.
 
-`complete` is false when the store could not return retained readings in time. Missing windows then
-mean not read rather than no reading, so clients keep the windows they already show. An absent
-`complete` means true.
+`complete` is false when the store was too busy to return a session's current usage or could not
+return retained readings in time. The command still succeeds with the rows it has. Missing windows then
+mean not read rather than no reading, so clients keep the windows they already show and do not count
+the read as fresh. For a window in both, the later `observed_at` wins unless the kept window has reset.
+The limit is the latest unexpired reset among the resulting full windows and any limit that no window
+in its own read explains. An absent `complete` means true.
 
 ### Usage (`usage`, optional `status.hosts[].usage`)
 

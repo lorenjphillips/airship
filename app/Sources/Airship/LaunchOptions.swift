@@ -95,6 +95,12 @@ struct AccountWindow: Codable, Equatable, Sendable {
     var window_minutes: Double?
     var observed_at: Double?
     var state: String?
+
+    var fullUntil: Double? { (used_percent ?? 0) >= 100 ? resets_at : nil }
+
+    func isNewer(than other: AccountWindow, at now: Double) -> Bool {
+        (observed_at ?? 0) > (other.observed_at ?? 0) && resets_at.map { $0 > now } != false
+    }
 }
 
 struct RuntimeAccount: Codable, Equatable, Identifiable, Sendable {
@@ -113,6 +119,23 @@ struct RuntimeAccount: Codable, Equatable, Identifiable, Sendable {
     var usedPercent: Double { (windows ?? []).compactMap(\.used_percent).max() ?? 0 }
     func exhausted(at now: Double = Date().timeIntervalSince1970) -> Bool { exhausted_until.map { $0 > now } ?? false }
     var identity: String { [email, plan?.capitalized].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
+
+    mutating func keepUnread(from kept: RuntimeAccount, at now: Double) {
+        let read = windows ?? [], cached = kept.windows ?? []
+        let merged = read.map { window in
+            cached.first { $0.id == window.id && $0.isNewer(than: window, at: now) } ?? window
+        } + cached.filter { old in !read.contains { $0.id == old.id } }
+        let limits = [unexplainedLimit, kept.unexplainedLimit].compactMap { $0 } + merged.compactMap(\.fullUntil)
+        windows = merged
+        exhausted_until = limits.filter { $0 > now }.max()
+        plan = plan ?? kept.plan
+    }
+
+    private var unexplainedLimit: Double? {
+        exhausted_until.flatMap { limit in
+            (windows ?? []).compactMap(\.fullUntil).contains { abs($0 - limit) < 1 } ? nil : limit
+        }
+    }
 }
 
 struct AccountsData: Codable, Sendable {
@@ -157,15 +180,12 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
         projects = fresh + kept
     }
 
-    mutating func merge(accounts fresh: AccountsData, host: String) {
+    mutating func merge(accounts fresh: AccountsData, host: String, at now: Double = Date().timeIntervalSince1970) {
         guard var rows = fresh.accounts else { return }
         if fresh.complete == false {
             for index in rows.indices {
                 guard let kept = account(host: host, id: rows[index].id ?? "") else { continue }
-                let windows = rows[index].windows ?? []
-                rows[index].windows = windows + (kept.windows ?? []).filter { old in !windows.contains { $0.id == old.id } }
-                rows[index].exhausted_until = rows[index].exhausted_until ?? (windows.isEmpty ? kept.exhausted_until : nil)
-                rows[index].plan = rows[index].plan ?? kept.plan
+                rows[index].keepUnread(from: kept, at: now)
             }
         }
         accounts[host] = rows
@@ -236,7 +256,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
             guard let self, !Task.isCancelled else { return result }
             self.accountReads[host] = nil
             if let fresh = result.data(as: AccountsData.self), fresh.accounts != nil {
-                self.accountsReadAt[host] = started
+                if fresh.complete != false { self.accountsReadAt[host] = started }
                 var next = self.snapshot
                 next.merge(accounts: fresh, host: host)
                 self.replace(next)

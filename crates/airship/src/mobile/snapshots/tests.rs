@@ -281,13 +281,17 @@ async fn cache_shares_one_read_per_host_and_expires_without_background_work() ->
     assert_eq!(rows[1]["id"], "second:work");
     assert_eq!(rows[1]["signed_in"], false);
     assert!(rows[1]["exhausted_until"].is_null() && rows[1]["windows"].is_null());
+    assert!(result["data"].get("complete").is_none());
+    let mut incomplete = accounts("box-b", "team");
+    incomplete.data["complete"] = json!(false);
     let other = cache
-        .read(b, ready(accounts("box-b", "team")))
+        .read(b, ready(incomplete))
         .await
         .ok_or("missing second host")?;
     let other = decoded(&other)?;
     assert_eq!(other["host"], "box-b");
     assert_eq!(other["data"]["accounts"][0]["plan"], "team");
+    assert_eq!(other["data"]["complete"], false);
     tokio::time::advance(LIFETIME).await;
     let fresh = cache
         .read(a, ready(accounts("box-a", "new")))
