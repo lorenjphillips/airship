@@ -23,6 +23,11 @@ type NativeWatcher = notify::KqueueWatcher;
 #[cfg(not(target_os = "macos"))]
 type NativeWatcher = notify::RecommendedWatcher;
 
+fn bound_reached(diagnostic: &Value) -> bool {
+    diagnostic
+        .as_str()
+        .is_some_and(|saved| saved.contains("bound reached"))
+}
 fn watch_root(path: &Path) -> Option<&Path> {
     if cfg!(target_os = "macos") {
         Some(path)
