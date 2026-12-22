@@ -137,8 +137,12 @@ import SwiftUI
                         await settle(window)
                         let stage = "\(detail.rawValue) \(failed ? "connection failure" : "connected") zoom \(ZoomState.shared.percentage) \(Int(host.bounds.width))x\(Int(host.bounds.height))"
                         samples += 1
-                        guard let split = views(NSSplitView.self, in: host).first else { failures.append(stage + ": missing split view"); continue }
-                        inside(split, "split view", stage)
+                        let splits = views(NSSplitView.self, in: host)
+                        for split in splits { inside(split, "split view", stage) }
+                        guard let split = splits.first(where: { split in
+                            guard let sidebar = split.arrangedSubviews.first else { return false }
+                            return views(NSSplitView.self, in: sidebar).isEmpty && !views(NSTableView.self, in: sidebar).isEmpty
+                        }) else { failures.append(stage + ": missing navigation split view with a sidebar list"); continue }
                         guard split.arrangedSubviews.count >= 2 else { failures.append(stage + ": missing columns"); continue }
                         inside(split.arrangedSubviews[0], "sidebar column", stage)
                         inside(split.arrangedSubviews[1], "detail column", stage)
