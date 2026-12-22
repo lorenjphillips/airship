@@ -462,6 +462,64 @@ fn a_runner_waits_for_the_service_and_never_repeats_a_delivered_turn()
 }
 
 #[test]
+fn a_runner_waits_as_long_as_the_service_asks_up_to_fifteen_minutes()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (asked, expected) in [
+        (json!(120), 120),
+        (json!(86_400), 900),
+        (json!(u64::MAX), 900),
+    ] {
+        let home = std::env::temp_dir().join(format!(
+            "as-wait-{}",
+            airship_engine::operations::random_hex(8)?
+        ));
+        std::fs::create_dir_all(home.join("run"))?;
+        let invocation = Invocation {
+            command: CommandId::Exec,
+            arguments: serde_json::from_value(json!({"key":"agent"}))?,
+            options: Default::default(),
+        };
+        let runner = Runner {
+            directory: home.clone(),
+            launch: "launch-fixture".into(),
+        };
+        let mut busy = error("busy", "no free turn");
+        busy.details = json!({"retryable":true,"retry_after_s":asked});
+        let replies = vec![
+            Some(airship_protocol::public::Envelope::failure(
+                "exec", "h", busy,
+            )),
+            Some(airship_protocol::public::Envelope::success(
+                "exec",
+                "h",
+                json!({"exit":0}),
+            )),
+        ];
+        let outcome = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()?
+            .block_on(async {
+                let service = tokio::spawn({
+                    let home = home.clone();
+                    async move { restarted_service(&home, replies).await }
+                });
+                tokio::task::yield_now().await;
+                let started = tokio::time::Instant::now();
+                let result = outlast_restart(&home, invocation, &runner).await;
+                let waited = started.elapsed();
+                service.await.map_err(io::Error::other)??;
+                Ok::<_, io::Error>((result, waited))
+            });
+        std::fs::remove_dir_all(home)?;
+        let (result, waited) = outcome?;
+        assert!(result.is_ok_and(|envelope| envelope.ok));
+        assert_eq!(waited.as_secs(), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_connection_closed_by_a_stopping_service_is_retryable() {
     for kind in [
         io::ErrorKind::NotConnected,

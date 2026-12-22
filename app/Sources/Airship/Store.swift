@@ -100,7 +100,7 @@ enum ConnectionPhase: String {
     var connectionCommand: [String] = ["service", "status"]
     var localHost: String?
     private var recovering = false
-    private var feedFailures = 0
+    private(set) var feedFailures = 0
     private let feedsEnabled: Bool
     var cliVersion = ""
     var doctorChecks: [Check] = []
@@ -204,6 +204,7 @@ enum ConnectionPhase: String {
     private var frameworkIdentity: [String: String] = [:]
     private var toastGeneration = 0
     @ObservationIgnored private var resumeAfterWake = false
+    @ObservationIgnored let reconnects = ReconnectQueue()
 
     init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard, feedsEnabled: Bool? = nil, snapshotDirectory: URL? = nil) {
         viewer = ViewerStore(preferences: env["AIRSHIP_MOCK"] == "1" || env["AIRSHIP_PREVIEW"] == "1" || runner != nil ? nil : preferences)
@@ -222,6 +223,7 @@ enum ConnectionPhase: String {
         launchCatalog = LaunchCatalog(cache: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("launch-options.json"))
         notifier = Notifier(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("notified.json"), enabled: !mock && runner == nil)
         snapshots = SnapshotCache(directory: mock ? nil : snapshotDirectory ?? (runner != nil ? nil : AirshipPaths.support.appendingPathComponent("Snapshots", isDirectory: true)))
+        reconnects.reconnect = { [weak self] host in if let self, self.isAnswering(host) { self.reloadHistory(host) } }
         frameTable.onChange = { [weak self] _ in self?.refreshStale(); self?.rebuildRows() }
         restoreSnapshot()
     }
@@ -367,7 +369,7 @@ enum ConnectionPhase: String {
         if feedUp != up { feedUp = up }
         if up {
             if feedFailures != 0 { feedFailures = 0 }
-            if connection != .connected || resumeAfterWake { resumeAfterWake = false; resumeEndedTerminal() }
+            if connection != .connected || resumeAfterWake { resumeAfterWake = false; resumeEndedTerminal(); if chat.ended { reconnectVisibleConversation() } }
             if connection != .connected { connection = .connected }
             if recovered, !supportingLoaded, !supportingLoading, feed != nil, onboarding == nil, connectionFailure == nil || CLIArgs.connectionFailure(connectionFailure ?? .success()) {
                 let id = launchID
@@ -418,12 +420,6 @@ enum ConnectionPhase: String {
         let host = host == "local" ? localConnectionHost : host
         if mock || !feedsEnabled { return frames[host]?.reachable != false }
         return connection == .connected && !isStale(host)
-    }
-
-    func isConnecting(_ host: String) -> Bool {
-        let host = host == "local" ? localConnectionHost : host
-        guard active, !canMutate(host), frames[host]?.reachable != false, frames[host]?.error == nil else { return false }
-        return [.starting, .connecting].contains(connection) || connection == .reconnecting && feedFailures == 0
     }
 
     @discardableResult func reloadInventory(report: Bool = true) async -> Envelope {
@@ -503,7 +499,10 @@ enum ConnectionPhase: String {
             if visible.history == nil, feedsEnabled, !mock {
                 visible.history = frames[id]?.history
                 let current = Set((visible.units ?? []).map { $0.unit_id ?? $0.displayName })
-                if historyUnits[id] != current || reconnected { historyUnits[id] = current; reloadHistory(id) }
+                if historyUnits[id] != current || reconnected {
+                    historyUnits[id] = current
+                    if reconnected { reconnects.add(id, held: terminal.map { !isAnswering($0.host) } ?? false) } else { reloadHistory(id) }
+                }
             }
             if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0; visible.capacity?.heavy_used = 0 }
             for key in Array(clearedDialogs.keys) where key.hasPrefix(id + "|") {
@@ -547,6 +546,7 @@ enum ConnectionPhase: String {
             if reconnected, visible.reachable != false, visible.error == nil, let target = terminal, target.host == id {
                 chat.reconnect(target, store: self)
                 resumeEndedTerminal(host: id)
+                reconnects.visibleReconnected()
             }
             if let target = terminal, target.host == id,
                visible.units?.first(where: { $0.displayName == target.target })?.blocked == nil, chat.showsDialog {
@@ -753,5 +753,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { reconnects.cancel(); viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
 }

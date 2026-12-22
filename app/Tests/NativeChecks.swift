@@ -77,7 +77,7 @@ final class NativeChecks {
         print(result.out.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    static let regressions = ["ViewerIntegrationHarness", "RenderStateHarness", "AppDataHarness", "TranscriptRecoveryHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "ComposerStateHarness", "ShellLayoutHarness"]
+    static let regressions = ["ViewerIntegrationHarness", "RenderStateHarness", "AppDataHarness", "TranscriptRecoveryHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ReconnectHarness", "ConversationLifecycleHarness", "ComposerStateHarness", "ShellLayoutHarness"]
     static let shared = ["ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness"]
 
     func concurrently(_ jobs: [() throws -> Void]) throws {
@@ -96,7 +96,7 @@ final class NativeChecks {
 
     func harnesses() throws {
         try concurrently([{ _ = try self.buildApp() }, notifications, permissions, compilerOverlay])
-        try shared(Self.shared + ["ComposerStateHarness", "ShellLayoutHarness"])
+        try shared(Self.shared + ["ReconnectHarness", "ComposerStateHarness", "ShellLayoutHarness"])
     }
 
     func shared(_ names: [String]) throws {

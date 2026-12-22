@@ -1113,6 +1113,13 @@ Reliability rules:
   host that refuses this host's certificate is retried every 5 minutes. A certificate or SSH host key
   this host refuses is not retried until the host is enrolled again. `airship host check ID` ends
   the last three waits; waking from sleep ends every wait except the last.
+- A retryable failure may carry `error.details.retry_after_s`, whole seconds. A waiting runner step
+  retries no sooner than that, capped at 15 minutes. The wait counts towards the 10 minutes a runner
+  waits for the service, so after a longer one it tries once more before it gives up. The limit on
+  open runner turns asks for 5 seconds.
+- When hosts return, the Mac app reconnects the visible conversation first, then reloads the
+  conversation lists of returned hosts one at a time, 250 ms apart. If the visible conversation's
+  host is still away after 2 seconds, the others go ahead.
 - Each status watcher has its own bounded queue. On overflow the service drops the queue, sends
   `resync_required` and closes the subscription without slowing other watchers.
 
