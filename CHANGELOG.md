@@ -6,6 +6,9 @@
   left by an earlier process with the same id are ignored, time asleep no longer counts towards
   idle, stall, restart and move limits, host reconnects follow the cause of the failure, and a slow
   `status --watch` is disconnected and resynced from a snapshot instead of holding up the service.
+- Show friendly names for new Claude threads again. A generated unit name such as
+  `project-1a2b3c` is no longer passed to Claude as the session name, so Claude titles the thread
+  itself, and existing threads fall back to their first message. Names you choose still show.
 - Keep up with new models and runtime releases. Default tiers use Claude's moving aliases unless
   you pin a model, and the model list comes from the runtime itself. `airship runtimes update
   [--host all]` updates runtime CLIs that no unit is using and reports old and new versions.
