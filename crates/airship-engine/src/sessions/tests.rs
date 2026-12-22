@@ -580,7 +580,7 @@ fn a_partial_statusline_preserves_each_older_window_timestamp() -> Result<()> {
 
 #[test]
 fn a_reading_stays_with_the_account_that_reported_it() -> Result<()> {
-    let fixture = Fixture::new()?;
+    let mut fixture = Fixture::new()?;
     fixture.unit("unit", "session")?;
     let mut projection = crate::observations::Projection {
         fence: crate::observations::Fence {
@@ -615,6 +615,15 @@ fn a_reading_stays_with_the_account_that_reported_it() -> Result<()> {
     };
     assert_eq!(ids("claude:default"), [json!("five_hour")]);
     assert_eq!(ids("claude:spare"), [json!("seven_day")]);
+    fixture.database.pragma_update(None, "query_only", true)?;
+    let read = apply(
+        &mut fixture.database,
+        &fixture.paths,
+        Request::AccountUsage,
+        1200,
+    )?;
+    assert_eq!(read, retained, "account reads must not write");
+    fixture.database.pragma_update(None, "query_only", false)?;
     fixture
         .database
         .execute("DELETE FROM retained_sessions WHERE unit='unit'", [])?;

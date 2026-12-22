@@ -219,7 +219,6 @@ struct FrameworkStatus: Codable, Equatable {
 struct BriefError: Codable, Equatable { var code: String?; var message: String?; var hint: String?; var kind: String?; var details: JSONValue?; var reachable: Bool? }
 
 struct HostStatus: Codable, Equatable {
-    var usage: HostUsage?
     var id: String?
     var label: String?
     var reachable: Bool?
@@ -735,47 +734,6 @@ struct PermissionPlan: Codable, Equatable {
     var policy_stale: Bool?
 }
 
-struct UsageWindow: Codable, Equatable {
-    var id: String?
-    var used_percent: Double?
-    var reported_used_percent: Double?
-    var window_minutes: Double?
-    var resets_at: Double?
-    var observed_at: Double?
-    var freshness: String?
-    var state: String?
-
-    var label: String {
-        guard let window_minutes, window_minutes > 0 else { return "Limit" }
-        let minutes = Int(window_minutes)
-        switch minutes {
-        case 10080: return "Weekly"
-        case 1440: return "Daily"
-        case _ where minutes % 1440 == 0: return "\(minutes / 1440)-day"
-        case _ where minutes % 60 == 0: return "\(minutes / 60)-hour"
-        default: return "\(minutes)-minute"
-        }
-    }
-
-    func currentPercent(at date: Date) -> Double? {
-        guard state != "reset_passed", freshness == "fresh",
-              let observed_at, date.timeIntervalSince1970 - observed_at <= 900,
-              observed_at <= date.timeIntervalSince1970 + 60,
-              resets_at.map({ $0 > date.timeIntervalSince1970 }) ?? true,
-              let used_percent, used_percent.isFinite, (0...100).contains(used_percent) else { return nil }
-        return used_percent
-    }
-}
-
-struct UsageAccount: Codable, Equatable {
-    var runtime: String?
-    var account: String?
-    var plan: String?
-    var observed_at: Double?
-    var windows: [UsageWindow]?
-    var source: String?
-}
-
 struct UsageUnit: Codable, Equatable {
     var unit: String?
     var runtime: String?
@@ -786,7 +744,6 @@ struct UsageUnit: Codable, Equatable {
 
 struct HostUsage: Codable, Equatable {
     var id: String?
-    var accounts: [UsageAccount]?
     var units: [UsageUnit]?
     var tokens: Int?
     var tokens_complete: Bool?

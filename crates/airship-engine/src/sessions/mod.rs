@@ -180,8 +180,10 @@ pub(crate) fn apply(
     now: u64,
 ) -> storage::Result<Value> {
     let result = (|| {
-        connection.execute_batch(SCHEMA)?;
-        seed(connection)?;
+        if !matches!(request, Request::AccountUsage) {
+            connection.execute_batch(SCHEMA)?;
+            seed(connection)?;
+        }
         match request {
             Request::Search(request) => search::run(connection, paths, request, now),
             Request::Transcript(request) => search::transcript(connection, paths, request, now),

@@ -370,6 +370,10 @@ that controller remains in the inventory. A configured alias that fails is still
   idle or stall limit, as the default `idle` and `stall` checks do.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
+- Reading a transcript keeps a rolling window of the latest events (at most 1,024 events and 4 MiB). A long
+  conversation is still fully read, so its length never sets `observation_complete: false` or holds its queue.
+- Compaction is not a turn. An idle conversation stays ready after it; one that compacts during a turn stays
+  `working` until that turn ends.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
 - In status and show, `caps.refresh` indicates whether the unit and adapter support Refresh Context. The input gate still applies. Immediate compaction uses normal synchronous delivery and keeps the current session. A handoff that would clear a conversation without a verified input boundary is unavailable. The service explains why in `caps_reason`, refuses both immediate and queued requests with `no_refresh_cap`, and skips automatic attempts.
 - `caps.auto` controls access to Auto Nudges independently of adapter refresh support. Clients reading older frames fall back to `caps.refresh`. The top-level `auto` field reports the current setting.
@@ -736,6 +740,20 @@ whose push failed or could not be recorded, stays pending without affecting the 
 delegated configuration change saves on the controller without pushing: it returns `partial` with
 those hosts in `stale`, and the controller's retry delivers them. Read-only callers cannot approve.
 
+
+### Accounts (`accounts ls`)
+
+`accounts ls [--host ID] [--refresh]` returns `{accounts:[...],complete}`. Rows contain `id`
+(`runtime:name`), `runtime`, `name`, nullable `home`, `default`, nullable `signed_in`, `email` and
+`plan`, `windows[]` and nullable `exhausted_until`. Window rows contain `id` (a short span such as
+`5h` or `7d`), nullable `used_percent`, `resets_at`, `window_minutes` and `observed_at`, plus
+`state` (`fresh|stale|unknown|reset_passed`). All times are epoch seconds. Stale means observed
+more than 15 minutes ago or over a minute in the future. A window past its reset reports zero
+percent and a null `resets_at`.
+
+`complete` is false when the store could not return retained readings in time. Missing windows then
+mean not read rather than no reading, so clients keep the windows they already show. An absent
+`complete` means true.
 
 ### Usage (`usage`, optional `status.hosts[].usage`)
 
@@ -1126,6 +1144,10 @@ Reliability rules:
   host that refuses this host's certificate is retried every 5 minutes. A certificate or SSH host key
   this host refuses is not retried until the host is enrolled again. `airship host check ID` ends
   the last three waits; waking from sleep ends every wait except the last.
+- Caller verification only uses launch roots read at one units revision. While units keep changing,
+  the service reads again every 20 ms for up to two seconds, inside the client's five-second hello
+  limit, then refuses with a retryable `service_unavailable` whose `details.reason` is
+  `launch_ownership_changing`.
 - A retryable failure may carry `error.details.retry_after_s`, whole seconds. A waiting runner step
   retries no sooner than that, capped at 15 minutes. The wait counts towards the 10 minutes a runner
   waits for the service, so after a longer one it tries once more before it gives up. The limit on

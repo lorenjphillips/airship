@@ -790,7 +790,7 @@ fn bound_event(event: &mut TranscriptEvent) {
         }
     }
 }
-fn event_size(event: &TranscriptEvent) -> usize {
+pub(crate) fn event_size(event: &TranscriptEvent) -> usize {
     serde_json::to_vec(event)
         .map(|v| v.len())
         .unwrap_or(RETAIN_LIMIT)

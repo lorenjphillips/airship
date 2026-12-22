@@ -77,7 +77,7 @@ import AppKit
             return listLive && s.sheet == nil && (pane || currentUnit(s) != nil)
         case .stop: return !terminalDetail && (listLive || chatLive(s)) && s.sheet == nil && currentUnit(s) != nil
         case .closeToHistory: return !terminalDetail && (listLive || (chatLive(s) && !st.fieldFocused)) && s.sheet == nil && currentUnit(s) != nil
-        case .rename: return s.sheet == nil && !s.settingsOpen && currentUnit(s) != nil
+        case .rename: return st.mainWindowIsKey && s.sheet == nil && !s.settingsOpen && !s.paletteOpen && !st.explorerFocused && currentUnit(s) != nil
         case .sendMessage, .restart, .copyName, .modelContext: return listLive && s.sheet == nil && currentUnit(s) != nil
         case .autoNudges: return listLive && s.sheet == nil && currentUnit(s)?.1.caps?.canToggleAuto == true
         case .refreshContext: return listLive && s.sheet == nil && currentUnit(s)?.1.caps?.refresh == true

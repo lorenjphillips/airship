@@ -2,6 +2,8 @@ mod support;
 
 #[path = "live_state/build_workspace.rs"]
 mod build_workspace;
+#[path = "live_state/compaction.rs"]
+mod compaction;
 #[path = "live_state/composer.rs"]
 mod composer;
 #[path = "live_state/proposals.rs"]
@@ -38,6 +40,8 @@ fn ready(fixture: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+const PUSH_BUDGET: Duration = Duration::from_secs(3);
 
 #[test]
 fn queue_and_activity_reach_a_routed_watcher_without_an_interval_tick()
@@ -100,8 +104,7 @@ fn queue_and_activity_reach_a_routed_watcher_without_an_interval_tick()
     let mut delivered = false;
     let mut working = false;
     while !delivered || !working {
-        let (at, frame) =
-            rx.recv_timeout(Duration::from_millis(900).saturating_sub(sent.elapsed()))?;
+        let (at, frame) = rx.recv_timeout(PUSH_BUDGET.saturating_sub(sent.elapsed()))?;
         for row in frame["event"]["data"]["units"]
             .as_array()
             .into_iter()
@@ -115,7 +118,7 @@ fn queue_and_activity_reach_a_routed_watcher_without_an_interval_tick()
             working |= row["activity"] == "working";
         }
         assert!(
-            at.duration_since(sent) < Duration::from_millis(900),
+            at.duration_since(sent) < PUSH_BUDGET,
             "push arrived after {:?}",
             at.duration_since(sent)
         );

@@ -89,7 +89,7 @@ final class ShellShortcutTests: XCTestCase {
         }
         let global = Set(bound.filter { $0.scope == .global }.flatMap { $0.chord!.expanded })
         for sc in bound where [.chat, .list, .rows, .needsYou, .terminal, .explorer].contains(sc.scope) {
-            for chord in sc.chord!.expanded { XCTAssertFalse(global.contains(chord), "\(sc.id) (\(sc.scope)) collides with a global \(chord)") }
+            for chord in sc.chord!.expanded where sc.id != .explorerReveal { XCTAssertFalse(global.contains(chord), "\(sc.id) (\(sc.scope)) collides with a global \(chord)") }
         }
     }
 

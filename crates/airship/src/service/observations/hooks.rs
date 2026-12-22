@@ -258,7 +258,12 @@ pub async fn hook(
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
     let screen_attention = projection.data["observation"]["blocked"].is_object()
         || projection.data["observation"]["turn_active"] == true
-        || (event == "SessionStart" && projection.data["complete"] != true);
+        || (event == "SessionStart" && projection.data["complete"] != true)
+        || context
+            .observers
+            .retrying
+            .lock()
+            .is_ok_and(|retrying| retrying.contains(&unit.launch_id));
     observations::request(
         &service.writer,
         Request::Commit {
