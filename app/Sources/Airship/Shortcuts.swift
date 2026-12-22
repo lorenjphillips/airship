@@ -229,7 +229,7 @@ enum Shortcuts {
         Shortcut(id: .refreshContext, title: "Refresh Context", chord: Chord("R", [.option, .command]), scope: .list, menu: .unit),
         Shortcut(id: .autoNudges, title: "Auto Nudges", chord: Chord("A", [.option, .command]), scope: .list, menu: .unit),
         Shortcut(id: .restart, title: "Restart", chord: Chord("R", [.control, .command]), scope: .list, menu: .unit),
-        Shortcut(id: .rename, title: "Rename…", chord: Chord("R", [.shift, .command]), scope: .list, menu: .unit),
+        Shortcut(id: .rename, title: "Rename…", chord: Chord("R", [.shift, .command]), scope: .global, menu: .unit),
         Shortcut(id: .move, title: "Move…", chord: Chord("M", [.shift, .command]), scope: .list, menu: .unit),
         Shortcut(id: .copyName, title: "Copy Name", chord: Chord("C"), scope: .list, menu: .unit, bindsInMenu: false),
         Shortcut(id: .stop, title: "Stop", chord: Chord(".", [.control, .command]), scope: .list, menu: .unit, destructive: true),

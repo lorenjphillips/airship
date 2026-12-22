@@ -11,6 +11,19 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
     var chosenMode = "ask"
     var partialHostSet = false
     var delay: UInt64 = 0
+    private var gate: (count: Int, waiting: [CheckedContinuation<Void, Never>])?
+    func holdUntil(_ count: Int) { lock.withLock { gate = (count, []) } }
+    private func arrive() async {
+        await withCheckedContinuation { continuation in
+            let ready = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                guard var held = gate else { return [continuation] }
+                held.waiting.append(continuation)
+                gate = held.waiting.count < held.count ? held : nil
+                return gate == nil ? held.waiting : []
+            }
+            ready.forEach { $0.resume() }
+        }
+    }
     var history: [String] = []
     var queueReply = Envelope.success()
     private var timeouts: [String: Int] = [:]
@@ -23,6 +36,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
             recorded.append(args); running += 1; peak = max(peak, running)
             return serviceDown
         }
+        await arrive()
         if delay > 0 {
             await withCheckedContinuation { continuation in
                 let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInitiated))
@@ -165,14 +179,15 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
     }
 
     @MainActor static func testLaunchReadsRunInParallelWithoutPrechecks() async {
-        let runner = DataRunner(); runner.delay = 50_000_000
+        let runner = DataRunner(); runner.holdUntil(4)
         let store = AirshipStore(env: [:], runner: runner)
-        let start = Date()
-        await store.launch()
-        check(Date().timeIntervalSince(start) < 0.19, "Four 50 ms reads finish together, not in series")
+        let launch = Task { await store.launch() }
+        let deadline = Date().addingTimeInterval(30)
+        while runner.maxConcurrent < 4, Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        check(runner.maxConcurrent == 4, "All four launch reads are in flight together")
+        await launch.value
         check(Set(runner.heads()) == ["version", "doctor", "host ls", "framework describe"])
         check(runner.calls.count == 4)
-        check(runner.maxConcurrent >= 3)
         check(store.inventory.compactMap(\.id) == ["box-a", "box-b"]); check(store.cliVersion == Schema.minCLI)
         store.shutdown()
     }

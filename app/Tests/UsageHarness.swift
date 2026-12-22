@@ -5,13 +5,15 @@ import Foundation
     var calls: [String] = []
     var responses: [String: Envelope] = [:]
     var held: [String: CheckedContinuation<Void, Never>] = [:]
+    var waiting: [CheckedContinuation<Void, Never>] = []
     var slow: Set<String> = []
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         let key = CLIArgs.command(args) + "|" + (host ?? "")
         calls.append(key)
-        if slow.contains(host ?? "") { await withCheckedContinuation { held[key] = $0 } }
+        if slow.contains(host ?? "") { await withCheckedContinuation { if let earlier = held.updateValue($0, forKey: key) { waiting.append(earlier) } } }
         return responses[key] ?? .local("unreachable", "host did not answer", hint: "Check the connection.")
     }
+    func release() { (Array(held.values) + waiting).forEach { $0.resume() }; held = [:]; waiting = [] }
     nonisolated func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { preconditionFailure("No detached jobs") }
 }
 
@@ -68,9 +70,14 @@ import Foundation
         check(unknown.phase(at: now) == .unknown && unknown.percent(at: now) == nil && unknown.detail(at: now) == "no reading yet", "unknown reading")
         let quiet = PlanAccount(id: "a", host: "studio", runtime: "claude", name: "work", signedIn: true, windows: [])
         check(quiet.note(at: now) == .noReading && UsageSummary.title([quiet], at: now) == "Usage", "no reading")
-        let retained = UsageSummary.accounts([HostUsage(id: "studio", accounts: [UsageAccount(runtime: "codex", account: "work", plan: "pro",
-            windows: [UsageWindow(id: "w", used_percent: nil, reported_used_percent: 42, window_minutes: 300, resets_at: now + 60, observed_at: now - 4000, freshness: "stale", state: "stale")])])])
-        check(retained[0].windows[0].percent(at: now) == 42 && retained[0].note(at: now) == .stale, "machine usage maps to the same rows")
+        var partial = AccountsData(accounts: rows, complete: false)
+        partial.accounts?[0].windows = []; partial.accounts?[0].exhausted_until = nil
+        var kept = snapshot
+        kept.merge(accounts: partial, host: "studio")
+        check(kept.accounts["studio"] == rows, "an incomplete reading keeps the cached windows")
+        partial.complete = nil
+        kept.merge(accounts: partial, host: "studio")
+        check(kept.accounts["studio"]?[0].windows == [], "a complete reading replaces them")
 
         let runner = UsageRunner()
         let catalog = LaunchCatalog(cache: nil)
@@ -97,12 +104,50 @@ import Foundation
         await board.settle()
         check(board.reading.isEmpty && board.machineReading.isEmpty, "reads settle")
         check(board.machines["studio"]?.tokens == 1200 && board.machineFailures["dead"] != nil, "machine usage is read per machine")
-        let quick = UsageBoard(floor: 0.05)
+        let quick = UsageBoard(floor: 0.05), unread = LaunchCatalog(cache: nil)
         let before = runner.calls.count
-        for _ in 0..<3 { quick.readAccounts(runner: runner, catalog: catalog, hosts: ["studio"], follow: true) }
+        for _ in 0..<3 { quick.readAccounts(runner: runner, catalog: unread, hosts: ["studio"], follow: true) }
         check(runner.calls.count - before <= 1, "a change inside the floor waits")
         await quick.settle()
         check(runner.calls.count == before + 2, "changes inside the floor are read once when it ends")
+        try await ownership(rows: rows, answer: envelope.data ?? .object([:]))
         print("usage: ok")
+    }
+    @MainActor static func ownership(rows: [RuntimeAccount], answer: JSONValue) async throws {
+        func settle(_ done: () -> Bool) async { for _ in 0..<2000 where !done() { await Task.yield() } }
+        let runner = UsageRunner()
+        runner.responses["launch-options|"] = .success(.object(["hosts": .array(["studio", "dead"].map { .object(["host": .string($0), "reachable": .bool(true), "agents": .array([])]) })]), command: "launch-options")
+        runner.responses["accounts ls|studio"] = .success(answer, command: "accounts ls")
+        runner.responses["accounts ls|dead"] = .success(answer, command: "accounts ls")
+        func reads(_ host: String) -> Int { runner.calls.filter { $0 == "accounts ls|" + host }.count }
+        let catalog = LaunchCatalog(cache: nil), board = UsageBoard()
+        runner.slow = ["studio"]
+        catalog.refresh(runner: runner, inventory: ["studio", "dead"])
+        await settle { runner.held["accounts ls|studio"] != nil }
+        board.readAccounts(runner: runner, catalog: catalog, hosts: ["studio", "dead"])
+        for _ in 0..<50 { await Task.yield() }
+        check(reads("studio") == 1 && reads("dead") == 1, "launch reads each machine once")
+        catalog.remember(LaunchTarget(host: "studio"))
+        runner.responses["accounts ls|dead"] = .success(.object(["accounts": .array([])]), command: "accounts ls")
+        board.readAccounts(runner: runner, catalog: catalog, hosts: ["dead"], force: true)
+        await settle { catalog.snapshot.accounts["dead"] == [] }
+        runner.held.removeValue(forKey: "accounts ls|studio")?.resume()
+        await catalog.settle(); await board.settle()
+        check(catalog.snapshot.accounts["dead"] == [] && catalog.snapshot.last?.host == "studio", "a catalog refresh keeps writes that landed while it waited")
+        check(catalog.snapshot.accounts["studio"]?.count == rows.count && catalog.hosts.count == 2, "the refresh still lands")
+
+        let returning = UsageBoard()
+        returning.readAccounts(runner: runner, catalog: catalog, hosts: ["studio"], force: true)
+        returning.readMachines(runner: runner, hosts: ["studio"])
+        await settle { runner.held.count == 2 }
+        returning.cancel()
+        returning.readAccounts(runner: runner, catalog: catalog, hosts: ["studio"])
+        returning.readMachines(runner: runner, hosts: ["studio"])
+        check(returning.reading == ["studio"] && returning.machineReading == ["studio"], "a cancelled read does not hold the floor")
+        await settle { runner.calls.filter { $0 == "usage|studio" }.count == 2 }
+        runner.slow = []
+        runner.release()
+        await returning.settle()
+        check(returning.reading.isEmpty && returning.failures.isEmpty, "the repeated read settles")
     }
 }

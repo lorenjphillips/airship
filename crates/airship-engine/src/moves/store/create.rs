@@ -161,6 +161,7 @@ pub(super) fn create(transaction: &Transaction<'_>, request: Create, now: u64) -
     };
     if record.role == Role::Source {
         crate::units::move_conversation::capture(transaction, &mut record, false)?;
+        record.spec["display_title"] = crate::titles::export(transaction, &binding.unit)?;
     }
     persist(transaction, &record, Some(Phase::Reserve), now)?;
     transaction.execute(

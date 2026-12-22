@@ -24,8 +24,8 @@
   },
   "file-size": {
     "app/Sources/Airship/ChatSession.swift": 719,
-    "app/Sources/Airship/Model.swift": 911,
-    "app/Sources/Airship/PreviewWindow.swift": 1023,
+    "app/Sources/Airship/Model.swift": 868,
+    "app/Sources/Airship/PreviewWindow.swift": 1017,
     "app/Sources/Airship/Store.swift": 757,
     "crates/airship-engine/src/config/document.rs": 827,
     "crates/airship-engine/src/config/write.rs": 950,

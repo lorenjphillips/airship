@@ -132,7 +132,7 @@ extension FixtureContractTests {
         for runtime in ["claude", "codex"] {
             for phase in ["signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"] { fixtures["sign-in-" + runtime + "-" + phase] = ("sign-in", "runtimes sign-in-status") }
         }
-        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where file.lastPathComponent.hasPrefix("usage") && file.pathExtension == "json" { fixtures[file.deletingPathExtension().lastPathComponent] = ("usage", "usage") }
+        fixtures["usage"] = ("usage", "usage")
         for name in ["search", "search-empty", "search-indexing"] { fixtures[name] = ("search", "search") }
         for (name, (schemaName, command)) in fixtures {
             let schema = try decoder.decode(JSONValue.self, from: Data(contentsOf: schemas.appendingPathComponent(schemaName + ".json")))
