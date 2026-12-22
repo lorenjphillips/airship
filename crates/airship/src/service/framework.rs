@@ -7,7 +7,9 @@ use airship_engine::{
     identity::{CallbackScope, HelperRoot, ManagedRoot, Restrictions},
     storage::LaunchRoot,
 };
-use std::{collections::BTreeMap, ffi::OsString};
+use std::{collections::BTreeMap, ffi::OsString, time::Instant};
+
+const RESOLVER_WAIT: Duration = Duration::from_secs(60);
 
 pub(super) async fn roots(service: &Service) -> Result<Arc<Vec<HelperRoot>>, ErrorRecord> {
     match jobs::request(&service.writer, jobs::Request::Roots)
@@ -172,40 +174,48 @@ pub(super) fn dispatch(
 ) -> Result<Outcome, ErrorRecord> {
     let isolation =
         hooks::isolation(hook.hook).map_err(|failure| error(&failure.code, failure.message))?;
-    let revision = match submit(writer, jobs::Request::Policy)? {
-        jobs::Reply::Policy(policy) => policy,
-        _ => return Err(error("internal", "policy unavailable")),
-    };
-    let cached = submit(
-        writer,
-        jobs::Request::Cached {
-            framework: hook.entry.framework.clone(),
-            hook: hook.hook.into(),
-            hook_id: hook.id.into(),
-        },
-    )?;
-    let (state, cache, updated_at) = match cached {
-        jobs::Reply::Cached {
-            state,
-            result,
-            updated_at,
-            ..
-        } => (state, result, updated_at),
-        _ => return Err(error("internal", "hook state unavailable")),
-    };
-    hook.request["state"] = state;
-    let intent = Intent {
+    let mut intent = Intent {
         id: hook.job_id,
         framework: hook.entry.framework.clone(),
         hook: hook.hook.into(),
         hook_id: hook.id.into(),
         scope: hook.scope,
-        policy_revision: revision,
-        deadline: SystemClock
-            .now()
-            .saturating_add(hook.timeout.as_secs().max(1)),
+        policy_revision: 0,
+        deadline: 0,
     };
-    submit(writer, jobs::Request::Begin(intent.clone()))?;
+    let patience = Instant::now() + RESOLVER_WAIT;
+    let (state, cache, updated_at) = loop {
+        intent.policy_revision = match submit(writer, jobs::Request::Policy)? {
+            jobs::Reply::Policy(policy) => policy,
+            _ => return Err(error("internal", "policy unavailable")),
+        };
+        intent.deadline = SystemClock
+            .now()
+            .saturating_add(hook.timeout.as_secs().max(1));
+        match submit(writer, jobs::Request::Begin(intent.clone())) {
+            Ok(jobs::Reply::Cached {
+                state,
+                result,
+                updated_at,
+                ..
+            }) => break (state, result, updated_at),
+            Ok(_) => return Err(error("internal", "hook state unavailable")),
+            Err(failure)
+                if failure.code == "store_busy"
+                    && matches!(isolation, hooks::Isolation::RefuseRole) =>
+            {
+                if Instant::now() >= patience || *hook.cancelled.borrow() {
+                    return Err(error(
+                        "busy",
+                        "other launches are still resolving their roles; nothing was launched",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(failure) => return Err(failure),
+        }
+    };
+    hook.request["state"] = state;
     let mut admission = Admission {
         writer,
         intent: &intent,
