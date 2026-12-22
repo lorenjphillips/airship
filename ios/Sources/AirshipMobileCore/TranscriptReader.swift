@@ -54,15 +54,22 @@ final class TranscriptReader {
                         read = recovery
                         continue
                     }
-                    self.issue = issue
+                    self.fail(read, issue)
                     return
                 }
             }
         }
         if ticket == nil && !scheduled {
-            issue = MobileError(.server, "Other reads are in progress. Refresh again shortly.")
+            fail(initial, MobileError(.server, "Other reads are in progress. Refresh again shortly."))
         }
         return ticket
+    }
+
+    private func fail(_ read: TranscriptRead, _ issue: MobileError) {
+        self.issue = issue
+        if case .full(let id) = read, timeline.events.contains(where: { $0.id == id && $0.truncated == true }) {
+            timeline.failedFull.insert(id)
+        }
     }
 }
 
@@ -97,12 +104,7 @@ extension MobileStore {
     private func perform(_ read: TranscriptRead) async {
         guard !Task.isCancelled else { return }
         transcripts.cancel()
-        let binding = transcripts.binding
         if let ticket = requestTranscript(read, scheduled: false) { await reads.wait(for: ticket) }
-        if case .full(let id) = read, binding == transcripts.binding, !Task.isCancelled,
-           timeline.events.contains(where: { $0.id == id && $0.truncated == true }) {
-            transcripts.timeline.failedFull.insert(id)
-        }
     }
 
     func refreshSelection(scheduled: Bool) -> Reads.Ticket? {

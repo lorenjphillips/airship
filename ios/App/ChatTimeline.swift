@@ -24,8 +24,8 @@ struct ChatTimeline: View {
             .scrollTargetLayout()
             if let working = detail.working { BusyLabel(text: working).font(.subheadline) }
             if let issue = detail.issue { IssueView(issue: issue) }
-            if let reason = timeline.reason {
-                Text("Chat unavailable · \(reason)").foregroundStyle(MobilePalette.warning)
+            if let unavailable = timeline.unavailableText {
+                Text(unavailable).foregroundStyle(MobilePalette.warning)
             }
             if detail.issue != nil || timeline.reason != nil {
                 Button("Retry chat") { Task { await detail.refresh() } }
@@ -46,7 +46,7 @@ struct TurnRow: View {
     let failed: Bool
 
     var body: some View {
-        let turn = ChatTurn(event)
+        let turn = detail?.turn(for: event) ?? ChatTurn(event)
         VStack(alignment: .leading, spacing: 8) {
             if turn.collapsible, let detail {
                 Button {
@@ -65,9 +65,9 @@ struct TurnRow: View {
                     BlockView(content: block.content)
                 }
                 if case .tool(let tool) = turn.kind {
-                    if let input = tool.input { Text(input).font(.system(.callout, design: .monospaced)) }
-                    if let output = tool.output { Text(output).font(.system(.callout, design: .monospaced)) }
-                    if let diff = tool.diff { CodeView(code: diff) }
+                    if let input = tool.input { CodeView(title: "Input", code: input) }
+                    if let output = tool.output { CodeView(title: "Output", code: output) }
+                    if let diff = tool.diff { CodeView(title: "Diff", code: diff) }
                     if let exit = tool.exit { Text("Exit \(exit)").font(.caption) }
                 }
                 if turn.isTruncated && detail == nil { Text("Partial message").font(.caption) }
@@ -137,14 +137,15 @@ private struct BlockView: View {
 }
 
 private struct CodeView: View {
+    var title: String?
     let code: ChatCode
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(code.language ?? "Code").font(.caption.bold())
+                Text(title ?? code.language ?? "Code").font(.caption.bold())
                 Spacer()
-                CopyChatText(label: "Copy code", text: code.copyText)
+                CopyChatText(label: title.map { "Copy \($0.lowercased())" } ?? "Copy code", text: code.copyText)
             }
             ScrollView(.horizontal) {
                 if let lines = code.diffLines {
@@ -154,10 +155,13 @@ private struct CodeView: View {
                         }
                     }
                 } else {
-                    Text(verbatim: code.copyText)
+                    Text(verbatim: code.displayText)
                 }
             }
             .font(.system(.callout, design: .monospaced))
+            if code.isShortened {
+                Text("Showing the beginning. Copy for more.").font(.caption).foregroundStyle(MobilePalette.secondary)
+            }
         }
         .padding(12)
         .background(MobilePalette.inset, in: RoundedRectangle(cornerRadius: 12))

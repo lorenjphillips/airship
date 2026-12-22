@@ -8,6 +8,14 @@ public struct ConversationTimeline: Sendable {
     public private(set) var session: String?
     public private(set) var anchor: String?
     public private(set) var reason: String?
+    public var unavailableText: String? {
+        switch reason {
+        case "runtime_unsupported": "Chat isn’t available for this runtime."
+        case "session_unknown": "This conversation hasn’t been identified yet."
+        case "transcript_missing": "This conversation’s transcript isn’t available yet."
+        case let code: code.map { "Chat unavailable · \($0)" }
+        }
+    }
     public private(set) var needsLatest = false
     public var pendingCount: Int { pending.count }
     public var canLoadEarlier: Bool { earlier != nil }
@@ -52,14 +60,13 @@ public struct ConversationTimeline: Sendable {
     }
 
     mutating func recover(from read: TranscriptRead, issue: MobileError) -> TranscriptRead? {
-        if case .around = read {
-            earlier = nil
-            return nil
-        }
         guard issue.kind == .invalidInput || ["invalid_value", "cursor_expired", "resync_required"].contains(issue.code ?? "") else {
             return nil
         }
         switch read {
+        case .around:
+            earlier = nil
+            return nil
         case .before:
             return events.first.map { .around($0.id) }
         case .after where browsing:
@@ -67,7 +74,7 @@ public struct ConversationTimeline: Sendable {
             needsLatest = true
             return nil
         case .after: return .tail
-        case .tail, .around, .full: return nil
+        case .tail, .full: return nil
         }
     }
 

@@ -82,6 +82,30 @@ final class DetailTests {
         try expectNil(detail.timeline)
     }
 
+    func testScroll() async throws {
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false)
+        await store.startDemo()
+        defer { store.disconnect() }
+        let detail = SessionDetailState(store: store, target: target)
+        detail.open()
+        try await eventually { !detail.loading }
+        detail.beginScroll()
+        detail.proximity(atBottom: false)
+        detail.visible("edit")
+        let anchor = try require(detail.timeline?.anchor)
+        detail.visible("thought")
+        try expectEqual(detail.timeline?.anchor, anchor)
+        try expectEqual(detail.position, .message("thought"))
+        detail.close()
+        detail.open()
+        try expectEqual(detail.position, .message("thought"))
+        try await eventually { !detail.loading }
+        var event = TranscriptEvent(id: "reply", kind: "assistant", text: "partial")
+        try expectEqual(detail.turn(for: event), ChatTurn(event))
+        event.text = "partial and more"
+        try expectEqual(detail.turn(for: event).copyText, "partial and more")
+    }
+
     func testFull() async throws {
         let transport = DemoTransport()
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
