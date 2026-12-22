@@ -5,6 +5,15 @@ extension Unit {
     var isFinished: Bool { ["done", "failed", "stopped"].contains(activity ?? "") || result?.object?.isEmpty == false }
     var isLane: Bool { caps?.oneshot ?? (roleName == "lane") }
     var isMoving: Bool { activity == "moving" || move.map { !["done", "rolled_back"].contains($0.state ?? "active") } == true }
+    var isSettledLane: Bool {
+        guard roleName == "lane", !isMoving else { return false }
+        guard let phase else { return isFinished }
+        return ["stopped", "closed"].contains(phase) || ["done", "failed"].contains(activity ?? "")
+    }
+    var ownerID: String? {
+        guard let owner, !owner.isEmpty, owner != "operator" else { return nil }
+        return owner.split(separator: ":", maxSplits: 1).last.map(String.init)
+    }
     var isTypeable: Bool { !isLane && !isCommand && (!isFinished || isMoving) }
 }
 
@@ -49,90 +58,175 @@ enum ComposerState: Equatable {
     }
 }
 
+struct HostedUnit: Equatable, Identifiable {
+    let host: String
+    let unit: Unit
+    var key: String { host + ":" + unit.displayName }
+    var id: String { key }
+    static func lanesKey(_ host: String) -> String { host + ":@lanes" }
+}
+
+struct LaneHold: Equatable {
+    let label: String
+    let detail: String
+
+    init?(_ unit: Unit, decisions: [Decision]) {
+        guard unit.isSettledLane else { return nil }
+        let asked = decisions.first { ($0.status == nil || $0.status == "open") && $0.asker?.unit == unit.displayName }
+        let left = unit.result?["blocked"].flatMap { $0.array ?? ($0.isNull || $0.string?.isEmpty == true ? [] : [$0]) }?.first
+        if asked != nil || unit.blocked != nil || left != nil {
+            label = "Unanswered question"
+            detail = asked?.question ?? unit.blocked?.text ?? left.map { $0["question"]?.string ?? $0.string ?? $0.display } ?? label
+        } else if let reason = unit.reason, reason.contains(" was kept") {
+            label = reason.contains("uncommitted") ? "Uncommitted changes" : reason.contains("unpushed") ? "Unpushed commits" : "Unsaved work"
+            detail = reason
+        } else { return nil }
+    }
+}
+
+struct LaneRoll: Equatable {
+    private(set) var homes: [String: String] = [:]
+    private(set) var visiting: [String: [HostedUnit]] = [:]
+    private(set) var held: [String: LaneHold] = [:]
+
+    init(_ hosts: [(String, HostStatus?)] = []) {
+        var owners: [String: HostedUnit] = [:]
+        for (host, status) in hosts {
+            for unit in status?.units ?? [] {
+                if let id = unit.unit_id, owners[id]?.unit.isAlive != true { owners[id] = HostedUnit(host: host, unit: unit) }
+            }
+        }
+        func orchestrator(_ owner: String?) -> HostedUnit? {
+            var cursor = owner, seen = Set<String>()
+            while let id = cursor, seen.insert(id).inserted, let found = owners[id] {
+                if found.unit.roleName == "orchestrator" { return found }
+                cursor = found.unit.ownerID
+            }
+            return nil
+        }
+        for (host, status) in hosts {
+            for lane in status?.units ?? [] where lane.roleName == "lane" {
+                let row = HostedUnit(host: host, unit: lane)
+                if let hold = LaneHold(lane, decisions: status?.decisions ?? []) { held[row.key] = hold }
+                guard let home = orchestrator(lane.ownerID)?.host, home != host else { continue }
+                homes[row.key] = home
+                visiting[home, default: []].append(row)
+            }
+        }
+    }
+}
+
 struct SessionTree {
     struct Row {
+        var host: String
         var unit: Unit
         var depth: Int
         var childCount: Int
         var inLanesGroup = false
+        var hold: LaneHold?
+        var heldBelow = 0
+        var key: String { host + ":" + unit.displayName }
     }
-    let units: [Unit]
     let host: String
-    private var parents: [String: String] {
-        let names = Set(units.map(\.displayName))
-        let orchestrators = Set(units.filter { $0.roleName == "orchestrator" }.map(\.displayName))
-        let identities = Dictionary(units.compactMap { unit in unit.unit_id.map { ($0, unit.displayName) } }, uniquingKeysWith: { first, _ in first })
+    let units: [HostedUnit]
+    private let parents: [String: String]
+    private let held: [String: LaneHold]
+
+    init(units local: [Unit], host: String, roll: LaneRoll = LaneRoll()) {
+        self.host = host
+        let members = local.map { HostedUnit(host: host, unit: $0) }.filter { roll.homes[$0.key] == nil } + (roll.visiting[host] ?? [])
+        let links = Self.links(members, host: host)
+        held = roll.held
+        let settled = Set(members.filter { $0.unit.isSettledLane && roll.held[$0.key] == nil }.map(\.key))
+        func visibleParent(_ key: String) -> String? {
+            var cursor = links[key]
+            while let parent = cursor, settled.contains(parent) { cursor = links[parent] }
+            return cursor
+        }
+        units = members.filter { !settled.contains($0.key) }
+        parents = Dictionary(uniqueKeysWithValues: Set(units.map(\.key)).compactMap { key in visibleParent(key).map { (key, $0) } })
+    }
+
+    private static func links(_ members: [HostedUnit], host: String) -> [String: String] {
+        let keys = Set(members.map(\.key))
+        let orchestrators = Set(members.filter { $0.unit.roleName == "orchestrator" }.map(\.key))
+        let identities = Dictionary(members.compactMap { member in member.unit.unit_id.map { ($0, member.key) } }, uniquingKeysWith: { first, _ in first })
         var links: [String: String] = [:]
-        for unit in units {
-            guard unit.roleName != "orchestrator", let raw = unit.parent else { continue }
-            let name: String
-            if raw.contains(":") {
+        for member in members where member.unit.roleName != "orchestrator" {
+            var owner: String?
+            if member.unit.owner != nil { owner = member.unit.ownerID.flatMap { identities[$0] } }
+            else if let raw = member.unit.parent {
                 let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)
-                guard parts.count == 2, parts[0] == host else { continue }
-                name = parts[1]
-            } else { name = raw }
-            let resolved = identities[name] ?? name
-            if resolved != unit.displayName && names.contains(resolved) { links[unit.displayName] = resolved }
+                guard let name = parts.last, parts.count == 1 || parts[0] == host else { continue }
+                owner = identities[name] ?? host + ":" + name
+            }
+            if let owner, owner != member.key, keys.contains(owner) { links[member.key] = owner }
         }
         let original = links
-        for name in original.keys {
-            var seen = Set<String>(), cursor: String? = name
+        for key in original.keys {
+            var seen = Set<String>(), cursor: String? = key
             while let current = cursor {
-                if !seen.insert(current).inserted { links[name] = nil; break }
+                if !seen.insert(current).inserted { links[key] = nil; break }
                 cursor = original[current]
             }
         }
-        for unit in units where unit.roleName == "lane" {
-            var cursor = links[unit.displayName]
-            var owned = false
-            while let name = cursor {
-                if orchestrators.contains(name) { owned = true; break }
-                cursor = links[name]
-            }
-            if !owned { links[unit.displayName] = nil }
+        for member in members where member.unit.roleName == "lane" {
+            var cursor = links[member.key]
+            while let key = cursor, !orchestrators.contains(key) { cursor = links[key] }
+            if cursor == nil { links[member.key] = nil }
         }
         return links
     }
-    func parent(of name: String) -> String? { parents[name] }
-    var lanesKey: String { host + ":@lanes" }
-    var unownedLanes: [Unit] {
-        let links = parents
-        return units.filter { $0.roleName == "lane" && links[$0.displayName] == nil }
+
+    var lanesKey: String { HostedUnit.lanesKey(host) }
+    var heldUnowned: Int { units.filter { held[$0.key] != nil && isInLanesGroup($0.key) }.count }
+    var unownedLanes: [HostedUnit] { units.filter { $0.unit.roleName == "lane" && parents[$0.key] == nil } }
+    var isEmpty: Bool { units.isEmpty }
+    func parent(of key: String) -> String? { parents[key] }
+    func isInLanesGroup(_ key: String) -> Bool {
+        var root = key
+        while let parent = parents[root] { root = parent }
+        return unownedLanes.contains { $0.key == root }
     }
-    func isInLanesGroup(_ name: String) -> Bool {
-        let links = parents
-        var root = name
-        while let parent = links[root] { root = parent }
-        return unownedLanes.contains { $0.displayName == root }
+    var orchestrators: [(HostedUnit, Int)] {
+        var running: [String: Int] = [:]
+        for lane in units where lane.unit.roleName == "lane" && !lane.unit.isSettledLane {
+            var cursor = parents[lane.key]
+            while let key = cursor { running[key, default: 0] += 1; cursor = parents[key] }
+        }
+        return units.filter { $0.unit.roleName == "orchestrator" }.map { ($0, running[$0.key, default: 0]) }
     }
+
     func rows(expanded: Set<String>, matching: ((Unit) -> Bool)? = nil) -> [Row] {
-        let links = parents
-        func ordered(_ rows: [Unit]) -> [Unit] {
+        func ordered(_ rows: [HostedUnit]) -> [HostedUnit] {
             let ranks = ["orchestrator": 0, "lane": 1, "agent": 2]
-            return rows.sorted { (ranks[$0.roleName, default: 3], $0.displayName) < (ranks[$1.roleName, default: 3], $1.displayName) }
+            return rows.sorted { (ranks[$0.unit.roleName, default: 3], $0.unit.displayName, $0.host) < (ranks[$1.unit.roleName, default: 3], $1.unit.displayName, $1.host) }
         }
-        var included = Set(units.filter { matching?($0) ?? true }.map(\.displayName))
-        for name in included {
-            var cursor = links[name]
-            while let parent = cursor { included.insert(parent); cursor = links[parent] }
+        var included = Set(units.filter { matching?($0.unit) ?? true }.map(\.key))
+        for key in included {
+            var cursor = parents[key]
+            while let parent = cursor { included.insert(parent); cursor = parents[parent] }
         }
-        var children: [String: [Unit]] = [:]
-        var roots: [Unit] = []
-        for unit in units where included.contains(unit.displayName) {
-            if let parent = links[unit.displayName] { children[parent, default: []].append(unit) }
-            else { roots.append(unit) }
+        var children: [String: [HostedUnit]] = [:]
+        var roots: [HostedUnit] = []
+        for member in units where included.contains(member.key) {
+            if let parent = parents[member.key] { children[parent, default: []].append(member) }
+            else { roots.append(member) }
         }
         var result: [Row] = []
-        func visit(_ unit: Unit, depth: Int, inLanesGroup: Bool = false) {
-            let nested = children[unit.displayName] ?? []
-            result.append(Row(unit: unit, depth: depth, childCount: nested.count, inLanesGroup: inLanesGroup))
-            if matching != nil || expanded.contains(host + ":" + unit.displayName) {
+        func holds(below key: String) -> Int {
+            (children[key] ?? []).reduce(0) { $0 + (held[$1.key] == nil ? 0 : 1) + holds(below: $1.key) }
+        }
+        func visit(_ member: HostedUnit, depth: Int, inLanesGroup: Bool = false) {
+            let nested = children[member.key] ?? [], open = matching != nil || expanded.contains(member.key)
+            result.append(Row(host: member.host, unit: member.unit, depth: depth, childCount: nested.count, inLanesGroup: inLanesGroup, hold: held[member.key], heldBelow: open ? 0 : holds(below: member.key)))
+            if open {
                 for child in ordered(nested) { visit(child, depth: depth + 1, inLanesGroup: inLanesGroup) }
             }
         }
-        for root in ordered(roots) where root.roleName != "lane" { visit(root, depth: 0) }
+        for root in ordered(roots) where root.unit.roleName != "lane" { visit(root, depth: 0) }
         if matching != nil || expanded.contains(lanesKey) {
-            for root in ordered(roots) where root.roleName == "lane" { visit(root, depth: 1, inLanesGroup: true) }
+            for root in ordered(roots) where root.unit.roleName == "lane" { visit(root, depth: 1, inLanesGroup: true) }
         }
         return result
     }

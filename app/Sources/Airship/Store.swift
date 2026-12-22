@@ -33,7 +33,7 @@ struct QueuedAnswer: Codable, Equatable {
 }
 
 enum AppSheet: Identifiable {
-    case removeHost(String), permissions(String), permissionUndo(String, String), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, historySearch, savedDrafts, send(String, Unit), rename(String, Unit), renameHost(String), adopt(String, OtherPane)
+    case removeHost(String), laneStop(LaneStop), permissions(String), permissionUndo(String, String), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, historySearch, savedDrafts, send(String, Unit), rename(String, Unit), renameHost(String), adopt(String, OtherPane)
     var id: String { String(describing: self) }
 }
 
@@ -73,7 +73,7 @@ enum ConnectionPhase: String {
     }
     private(set) var units: [(String, Unit)] = []
     private(set) var decisions: [(String, Decision)] = []
-    private(set) var historyCount = 0
+    private(set) var historyCount = 0; private(set) var laneRoll = LaneRoll()
     private var unitKeys: Set<String> = []
     @ObservationIgnored private var unitRows: [String: UnitRow] = [:]
     func unit(_ host: String, _ name: String) -> Unit? {
@@ -241,6 +241,7 @@ enum ConnectionPhase: String {
         let order = hosts
         let nextUnits = order.flatMap { h in (frameTable[h]?.units ?? []).map { (h, $0) } }
         if !nextUnits.elementsEqual(units, by: { $0.0 == $1.0 && $0.1 == $1.1 }) { units = nextUnits }
+        let roll = LaneRoll(order.map { ($0, frameTable[$0]) }); if roll != laneRoll { laneRoll = roll }
         var keys = Set<String>()
         for (host, unit) in nextUnits {
             let key = host + "|" + unit.displayName
@@ -251,7 +252,7 @@ enum ConnectionPhase: String {
             for key in unitKeys.subtracting(keys) { unitRows.removeValue(forKey: key) }
             unitKeys = keys
         }
-        let history = order.reduce(0) { $0 + (frameTable[$1]?.history?.count ?? 0) }
+        let history = order.reduce(0) { $0 + (frameTable[$1]?.history ?? []).filter { $0.role != "lane" }.count }
         if history != historyCount { historyCount = history }
         let nextDecisions = order.flatMap { h in (frameTable[h]?.decisions ?? []).filter { $0.status == nil || $0.status == "open" || $0.isMoving || $0.isDeliveryUnknown }.map { (h, $0) } }.sorted { ($0.1.created ?? 0) < ($1.1.created ?? 0) }
         if !nextDecisions.elementsEqual(decisions, by: { $0.0 == $1.0 && $0.1 == $1.1 }) { decisions = nextDecisions }
@@ -597,12 +598,13 @@ enum ConnectionPhase: String {
         let n = decisions.filter { $0.1.status == "open" || $0.1.isDeliveryUnknown }.count + units.filter { $0.1.blocked != nil }.count + blockedOthers
         if !mock { let badge = n > 0 ? String(n) : hosts.contains(where: { isStale($0) }) ? "!" : nil; if NSApp.dockTile.badgeLabel != badge { NSApp.dockTile.badgeLabel = badge } }
         for host in hosts { notifier.unreachable(host, label: label(host), stale: isStale(host), seen: lastSeen[host], now: now) }
+        announceFinishedOrchestrators(now: now)
     }
 
     @discardableResult func action(_ args: [String], host: String? = nil, silent: Bool = false) async -> Envelope {
         let e = await cli.run(args, host: host)
         feed?.refresh()
-        if !(e.succeeded && (silent || sheet != nil) && message(of: e).isEmpty) { show(e, args: args, host: host) }
+        if !UnitActions.asksAboutLanes(e, args), !(e.succeeded && (silent || sheet != nil) && message(of: e).isEmpty) { show(e, args: args, host: host) }
         if e.succeeded {
             if args.first == "host" { await reloadInventory() }
             if ["history", "close", "stop"].contains(args.first ?? "") {

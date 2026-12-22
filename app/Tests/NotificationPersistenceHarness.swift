@@ -48,6 +48,27 @@ enum Shell {
         precondition(reported())
         notifier.unreachable("box-a", stale: false, seen: paused, now: paused.addingTimeInterval(32))
         precondition(!reported())
+        var posts: [(String, Notifier.Alert)] = []
+        notifier.onPost = { posts.append(($0, $1)) }
+        func lane(_ name: String, _ activity: String) -> Unit { Unit(name: name, role: "lane", activity: activity, started: 1) }
+        notifier.consume(host: "box-c", frame: HostStatus(units: [lane("old", "done")]), focus: { _ in })
+        precondition(posts.isEmpty, "Lanes that finished before the first report stay silent")
+        let ended = HostStatus(units: [lane("old", "done"), lane("a", "done"), lane("b", "failed")], events: [HostEvent(seq: 1, type: "exited", level: "normal", unit: "a")])
+        for _ in 0..<2 { notifier.consume(host: "box-c", frame: ended, focus: { _ in }) }
+        precondition(posts.count == 1 && posts[0].1 == .sound && posts[0].0.isEmpty, "Finished lanes play one sound without a banner")
+        posts = []
+        func report(_ activity: String, running: Int, after seconds: TimeInterval) {
+            notifier.orchestrators([(host: "box-c", label: "Box C", unit: Unit(name: "planner", role: "orchestrator", activity: activity), running: running)], now: start.addingTimeInterval(seconds), focus: { _, _ in })
+        }
+        report("working", running: 0, after: 0); report("idle", running: 0, after: 100)
+        precondition(posts.isEmpty, "A turn without lanes sends no finished notice")
+        report("idle", running: 2, after: 200); report("idle", running: 1, after: 400); report("idle", running: 0, after: 410)
+        report("working", running: 0, after: 430); report("idle", running: 0, after: 440)
+        precondition(posts.isEmpty, "The notice waits for every lane and for the turn that reads their reports")
+        report("idle", running: 0, after: 495); report("idle", running: 0, after: 900)
+        precondition(posts.count == 1 && posts[0].0 == "planner · Box C" && posts[0].1 == .normal)
+        report("idle", running: 1, after: 1000); report("stopped", running: 0, after: 1010); report("idle", running: 0, after: 2000)
+        precondition(posts.count == 1, "Stopping an orchestrator is not a finish")
         print("Notification persistence regressions passed")
     }
 }
