@@ -279,7 +279,7 @@ pub fn spawn(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<S
     claimed.dispatching = true;
     let step = save(launcher, step, claimed)?;
     let execution = step.execution.as_ref().ok_or(storage::Error::NotFound)?;
-    let _ =
+    let opened =
         launcher
             .server
             .new_step_window_recorded(&owned, &execution.window, &argv, |identity| {
@@ -293,27 +293,44 @@ pub fn spawn(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<S
                     .map(|_| ())
                     .map_err(|_| tmux::Error::Invalid("step client persistence failed"))
             });
-    settle(launcher, unit, &step)
+    settle(launcher, unit, &step).map_err(|settled| match opened {
+        Ok(()) => settled,
+        Err(_) => storage::Error::InvalidRequest("step_window"),
+    })
 }
 fn settle(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step> {
-    let mut attempts = 0;
-    loop {
-        let saved = call(
-            launcher,
-            steps::Request::Read {
-                unit: unit.id.clone(),
-                key: step.key.clone(),
-            },
-        )?
-        .ok_or(storage::Error::NotFound)?;
-        match reconcile(launcher, unit, &saved) {
-            Err(storage::Error::RevisionChanged) if attempts < 5 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
+    retry_conflict(
+        || {
+            call(
+                launcher,
+                steps::Request::Read {
+                    unit: unit.id.clone(),
+                    key: step.key.clone(),
+                },
+            )?
+            .ok_or(storage::Error::NotFound)
+        },
+        |saved| reconcile(launcher, unit, saved),
+    )
+}
+fn retry_conflict(
+    mut read: impl FnMut() -> storage::Result<Step>,
+    mut attempt: impl FnMut(&Step) -> storage::Result<Step>,
+) -> storage::Result<Step> {
+    let mut saved = read()?;
+    for _ in 0..5 {
+        match attempt(&saved) {
+            Err(storage::Error::RevisionChanged) => {
+                let latest = read()?;
+                if latest.revision == saved.revision {
+                    return Err(storage::Error::RevisionChanged);
+                }
+                saved = latest;
             }
             settled => return settled,
         }
     }
+    attempt(&saved)
 }
 pub fn reconcile(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step> {
     let mut execution = step.execution.clone().ok_or(storage::Error::NotFound)?;
@@ -378,6 +395,7 @@ pub fn reconcile(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Resu
 pub fn exit(step: &Step) -> storage::Result<Option<i32>> {
     let execution = step.execution.as_ref().ok_or(storage::Error::NotFound)?;
     match fs::read_to_string(execution.directory.join("exit")) {
+        Ok(value) if value.trim().is_empty() => Ok(None),
         Ok(value) => {
             Ok(Some(value.trim().parse().map_err(|_| {
                 storage::Error::InvalidRequest("step_exit")
@@ -401,6 +419,16 @@ pub fn output(step: &Step) -> storage::Result<(String, Option<i32>)> {
         return Err(storage::Error::StoreBusy);
     }
     Ok((String::from_utf8_lossy(&bytes).into_owned(), exit(step)?))
+}
+pub fn written(step: &Step) -> u64 {
+    let Some(execution) = &step.execution else {
+        return 0;
+    };
+    ["stdout", "stderr"]
+        .iter()
+        .filter_map(|name| fs::metadata(execution.directory.join(name)).ok())
+        .map(|metadata| metadata.len())
+        .sum()
 }
 #[derive(Default)]
 pub struct Tail {
@@ -555,6 +583,76 @@ fn close_window(launcher: &Launcher, unit: &Unit, execution: &Execution) -> stor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn step(revision: u64, directory: &Path) -> Step {
+        Step {
+            revision,
+            policy_revision: 0,
+            unit_id: "u-fixture".into(),
+            launch_id: "launch".into(),
+            key: "agent".into(),
+            session_id: String::new(),
+            runtime: "synthetic".into(),
+            provider: None,
+            phase: "running".into(),
+            result: None,
+            execution: Some(Execution {
+                id: "one".into(),
+                directory: directory.into(),
+                window: "step-one".into(),
+                pane: None,
+                client: None,
+                root: None,
+                members: Vec::new(),
+                stopped: false,
+                dispatching: true,
+            }),
+        }
+    }
+
+    #[test]
+    fn settle_retries_only_when_the_saved_step_moved() {
+        for (moves, attempts) in [(0_u64, 1), (1, 2), (3, 4), (9, 6)] {
+            let revision = std::cell::Cell::new(0_u64);
+            let mut tried = 0;
+            let settled = retry_conflict(
+                || Ok(step(revision.get(), Path::new("/fixture"))),
+                |saved| {
+                    tried += 1;
+                    if saved.revision < moves {
+                        revision.set(revision.get() + 1);
+                        Err(storage::Error::RevisionChanged)
+                    } else if moves == 0 {
+                        Err(storage::Error::RevisionChanged)
+                    } else {
+                        Ok(saved.clone())
+                    }
+                },
+            );
+            assert_eq!(tried, attempts, "{moves}");
+            assert_eq!(settled.is_ok(), (1..=5).contains(&moves), "{moves}");
+        }
+    }
+
+    #[test]
+    fn exit_waits_for_a_complete_code_and_output_is_measured()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("as-exit-{}", crate::units::new_launch_id()?));
+        fs::create_dir(&root)?;
+        let step = step(1, &root);
+        let result = (|| {
+            assert_eq!((exit(&step)?, written(&step)), (None, 0));
+            fs::write(root.join("exit"), "")?;
+            fs::write(root.join("stdout"), "four")?;
+            fs::write(root.join("stderr"), "two")?;
+            assert_eq!((exit(&step)?, written(&step)), (None, 7));
+            fs::write(root.join("exit"), "3\n")?;
+            assert_eq!(exit(&step)?, Some(3));
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
 
     #[test]
     fn tail_reads_each_line_once_with_bounded_memory() -> Result<(), Box<dyn std::error::Error>> {

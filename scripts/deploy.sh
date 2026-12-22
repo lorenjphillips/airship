@@ -33,19 +33,30 @@ if [ "${1:-}" = --digest ]; then
   exit 0
 fi
 
+service_pid() {
+  "$launchctl" print "$service" 2>/dev/null |
+    sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' | sed -n 1p
+}
+
 restart_launchd() {
+  previous=$(service_pid)
   "$launchctl" enable "$service"
   unloaded=1
-  "$launchctl" bootout "$service" 2>/dev/null || :
+  "$launchctl" bootout "$service" 2>"$stage/bootout" || :
   until "$launchctl" bootstrap "$domain" "$plist" 2>"$stage/launchctl"; do
+    current=$(service_pid)
+    if [ -n "$current" ] && [ "$current" != "$previous" ]; then
+      break
+    fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
-      cat "$stage/launchctl" >&2
+      cat "$stage/bootout" "$stage/launchctl" >&2
+      [ -z "$current" ] || fail "The previous service (pid $current) is still running after ${timeout}s."
       fail "Service could not be registered again within ${timeout}s."
     fi
+    [ -z "$current" ] || "$launchctl" bootout "$service" 2>"$stage/bootout" || :
     sleep 1
   done
   unloaded=
-  "$launchctl" kickstart "$service"
 }
 
 finish_install() {
@@ -159,7 +170,7 @@ binary=${CARGO_TARGET_DIR:-target}/fast/airship
 if [ "${DEPLOY_DRY_RUN:-0}" = 1 ]; then
   printf '%s build --locked --profile fast -p airship --bin airship\n' "${CARGO:-cargo}"
   for host in local ${DEPLOY_HOSTS:-}; do
-    printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, /usr/bin/codesign --verify --strict the staged copy (macOS arm64), save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): require ~/Library/LaunchAgents/party.airship.service.plist before the mv, then /bin/launchctl enable and /bin/launchctl bootout gui/<uid>/party.airship.service, bootstrap gui/<uid> with that plist and kickstart (macOS; a fresh registration drops the launch constraint pinned to the previous binary; an exit in between attempts bootstrap once more, and an unchanged binary whose job is not loaded is registered again) or /usr/bin/systemctl --user restart airship.service (Linux); verify SHA256 and service status --json ready within %ss\n' \
+    printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, /usr/bin/codesign --verify --strict the staged copy (macOS arm64), save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): require ~/Library/LaunchAgents/party.airship.service.plist before the mv, then /bin/launchctl enable and /bin/launchctl bootout gui/<uid>/party.airship.service, bootstrap gui/<uid> with that plist, which also starts it (macOS; a job loaded meanwhile with a new pid counts as registered; a fresh registration drops the launch constraint pinned to the previous binary; an exit in between attempts bootstrap once more, and an unchanged binary whose job is not loaded is registered again) or /usr/bin/systemctl --user restart airship.service (Linux); verify SHA256 and service status --json ready within %ss\n' \
       "$host" "$binary" "${AIRSHIP_HOME:-~/.airship}" "$skip_restart" "$no_services" "$timeout"
   done
   exit 0

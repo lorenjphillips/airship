@@ -1,1 +1,1 @@
-A repository gate is due. Run airship lane gate. Treat failure as the top-priority fix-forward.
+A repository gate is due. Run airship lane gate. Treat failure as the top-priority fix-forward. A toolchain failure is the host's: rerun on another host. After a timeout, check for a hang before raising gate.timeout_minutes.

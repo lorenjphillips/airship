@@ -1,5 +1,6 @@
 use crate::runtimes::{ReadBudget, ReadInput};
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -27,7 +28,7 @@ pub fn path(home: &Path, id: &str) -> Option<PathBuf> {
 pub fn discover(home: &Path, budget: &mut ReadBudget) -> Vec<(String, SystemTime)> {
     let mut sessions = Vec::new();
     if let Ok(entries) = fs::read_dir(home.join("antigravity-cli/conversations")) {
-        for entry in entries.take(4096).flatten() {
+        for entry in entries.flatten() {
             if !budget.available() {
                 break;
             }
@@ -48,35 +49,32 @@ pub fn discover(home: &Path, budget: &mut ReadBudget) -> Vec<(String, SystemTime
         }
     }
     sessions.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    sessions.truncate(4096);
     sessions
 }
 
-pub fn selected(input: &ReadInput<'_>, budget: &mut ReadBudget) -> Option<String> {
+pub fn selected(input: &ReadInput<'_>) -> Option<String> {
     if !input.running {
         return None;
     }
-    let mut sessions = discover(input.config, budget)
-        .into_iter()
-        .filter_map(|(id, _)| {
+    let sessions: BTreeSet<_> = input
+        .opened
+        .iter()
+        .filter(|file| input.processes.contains(&file.process))
+        .filter_map(|file| {
+            let id = file.path.file_stem()?.to_str()?;
             if input
                 .expected_session
                 .is_some_and(|expected| expected != id)
             {
                 return None;
             }
-            let expected = path(input.config, &id)?;
-            let metadata = fs::symlink_metadata(&expected).ok()?;
-            input
-                .opened
-                .iter()
-                .any(|file| {
-                    input.processes.contains(&file.process)
-                        && file.path == expected
-                        && metadata.dev() == file.device
-                        && metadata.ino() == file.inode
-                })
-                .then_some(id)
-        });
+            let path = path(input.config, id).filter(|path| *path == file.path)?;
+            let metadata = fs::symlink_metadata(path).ok()?;
+            (metadata.dev() == file.device && metadata.ino() == file.inode).then(|| id.to_owned())
+        })
+        .collect();
+    let mut sessions = sessions.into_iter();
     let first = sessions.next()?;
     sessions.next().is_none().then_some(first)
 }

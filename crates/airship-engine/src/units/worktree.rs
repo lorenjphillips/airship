@@ -215,12 +215,33 @@ fn default_branch(executable: &Path, source: &Path) -> storage::Result<String> {
         .ok_or(invalid("worktree_default_base"))
 }
 
-fn private_refs(path: &Path) -> [String; 2] {
+const PRIVATE_REFS: &str = "refs/airship/workspaces/";
+const PRIVATE_REF_SECONDS: u64 = 3600;
+
+fn private_refs(path: &Path, now: u64) -> [String; 2] {
     let hash = crate::operations::hash(path.as_os_str().as_encoded_bytes());
     [
-        format!("refs/airship/workspaces/{hash}"),
-        format!("refs/airship/workspaces/{hash}-base"),
+        format!("{PRIVATE_REFS}{now}-{hash}"),
+        format!("{PRIVATE_REFS}{now}-{hash}-base"),
     ]
+}
+
+fn sweep_private_refs(executable: &Path, source: &Path, now: u64) -> storage::Result<()> {
+    let names = git(
+        executable,
+        source,
+        &["for-each-ref", "--format=%(refname)", PRIVATE_REFS],
+    )?;
+    for name in names.lines() {
+        let started = name
+            .strip_prefix(PRIVATE_REFS)
+            .and_then(|name| name.split('-').next())
+            .and_then(|started| started.parse::<u64>().ok());
+        if started.is_none_or(|started| started.saturating_add(PRIVATE_REF_SECONDS) < now) {
+            let _ = git(executable, source, &["update-ref", "-d", name]);
+        }
+    }
+    Ok(())
 }
 
 struct PrivateRefs<'a> {
@@ -261,10 +282,12 @@ pub fn fetch(
         &location.source,
         &["check-ref-format", reference],
     )?;
+    let now = storage::Clock::now(&storage::SystemClock);
+    let _ = sweep_private_refs(executable, &location.source, now);
     let refs = PrivateRefs {
         git: executable,
         source: &location.source,
-        names: private_refs(&location.path),
+        names: private_refs(&location.path, now),
     };
     let mut refspecs = vec![format!("+{reference}:{}", refs.names[0])];
     if let Some(compare) = &request.compare {
@@ -603,26 +626,61 @@ pub fn prepare(paths: &Paths, spec: &Spec) -> storage::Result<()> {
     Ok(())
 }
 
+pub fn unsaved(spec: &Spec) -> storage::Result<Option<String>> {
+    let plain = spec
+        .runner
+        .as_ref()
+        .map(|runner| &runner.specification["worktree"])
+        .filter(|_| super::plain::is_plain(spec));
+    let field = |key: &str| plain.and_then(|tree| tree[key].as_str());
+    let intent = spec.worktree.as_ref().filter(|intent| intent.disposable);
+    let (executable, path, base) = match (intent, field("git"), field("path"), field("base")) {
+        (Some(intent), ..) => (&*intent.git, &*intent.path, &*intent.base),
+        (_, Some(git), Some(path), Some(base)) => (Path::new(git), Path::new(path), base),
+        _ => return Ok(None),
+    };
+    if fs::symlink_metadata(path).is_err() {
+        return Ok(None);
+    }
+    let changed = git(
+        executable,
+        path,
+        &["status", "--porcelain", "--untracked-files=all"],
+    )?;
+    let head = git(executable, path, &["rev-parse", "HEAD"])?;
+    let work = if !changed.is_empty() {
+        "uncommitted changes"
+    } else if head != base && !published(executable, path, &head)? {
+        "unpushed commits"
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(format!(
+        "Workspace {} was kept because it has {work}.",
+        path.display()
+    )))
+}
+
+fn published(executable: &Path, cwd: &Path, commit: &str) -> storage::Result<bool> {
+    let args = [
+        "for-each-ref",
+        "--count=1",
+        "--contains",
+        commit,
+        "refs/remotes",
+    ];
+    Ok(!git(executable, cwd, &args)?.is_empty())
+}
+
 pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<Option<String>> {
     let Some(intent) = spec.worktree.as_ref().filter(|intent| intent.disposable) else {
         return Ok(None);
     };
-    for name in private_refs(&intent.path) {
-        let _ = git(&intent.git, &intent.source, &["update-ref", "-d", &name]);
-    }
     let path = intent.path.to_str().ok_or(invalid("worktree_path"))?;
     if fs::symlink_metadata(&intent.path).is_ok() {
         prepare(paths, spec)?;
-        if !git(
-            &intent.git,
-            &intent.path,
-            &["status", "--porcelain", "--untracked-files=all"],
-        )?
-        .is_empty()
-        {
-            return Ok(Some(format!(
-                "Workspace {path} was kept because it has uncommitted changes."
-            )));
+        if let Some(kept) = unsaved(spec)? {
+            return Ok(Some(kept));
         }
         git(
             &intent.git,
@@ -647,20 +705,7 @@ pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<Option<String>> {
     ) else {
         return Ok(None);
     };
-    if tip != intent.base
-        && git(
-            &intent.git,
-            &intent.source,
-            &[
-                "for-each-ref",
-                "--count=1",
-                "--contains",
-                &tip,
-                "refs/remotes",
-            ],
-        )?
-        .is_empty()
-    {
+    if tip != intent.base && !published(&intent.git, &intent.source, &tip)? {
         return Ok(Some(format!(
             "Branch {} was kept because it has unpushed commits.",
             intent.branch

@@ -544,7 +544,7 @@ fn run_process(
 }
 
 #[cfg(target_os = "linux")]
-fn running(pid: Pid) -> std::io::Result<bool> {
+pub fn running(pid: Pid) -> std::io::Result<bool> {
     waitid(
         Id::Pid(pid),
         WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
@@ -553,7 +553,7 @@ fn running(pid: Pid) -> std::io::Result<bool> {
     .map_err(std::io::Error::from)
 }
 #[cfg(target_os = "macos")]
-fn running(pid: Pid) -> std::io::Result<bool> {
+pub fn running(pid: Pid) -> std::io::Result<bool> {
     psutil::process::os::macos::kinfo_process(pid.as_raw() as u32)
         .map(|info| info.kp_proc.p_stat != 5)
         .map_err(std::io::Error::other)

@@ -113,3 +113,18 @@ Each fence keeps a header newline, its text and a terminator in the message's st
 - Making a match current scrolls its code block sideways once. Streaming updates leave a manual sideways scroll alone.
 - A trackpad gesture belongs to the block or the transcript from its first movement through momentum. Zero-delta events at the start wait for that decision. Wheel events without a phase are routed individually.
 - Copy buttons are listed as accessibility children of the message. Increase Contrast adds a one-point border around each block.
+
+## Typing in Mac Chat (issue 234)
+
+A session is typeable unless it is a lane, a command or finished. `caps.oneshot` decides whether a unit is a lane; without it, the `lane` role does. A parent, `caps.inbox` and current activity do not affect typing, and the service reports any refusal. There is no local override to press, so a new session ID or an app relaunch changes nothing. `ComposerState` holds the rule, the copy and the actions; `ComposerNotice` renders them in the composer, the footer and the command detail.
+
+Decisions beyond the issue text:
+
+- `process_kind: command` marks a command, because the service sends `process_kind` rather than `kind`.
+- A move overrides a stopped activity, since the source stops partway through. It lasts until its state is `done` or `rolled_back`. The destination is `move.to`, falling back to `peer`.
+- An unreachable host takes precedence over a move. Lanes, commands and stopped sessions keep their own copy while offline; Restart is then disabled and Open Terminal stays enabled.
+- Message Orchestrator opens the nearest typeable ancestor, so a command started by a lane reaches the orchestrator above that lane. Parent references resolve by unit ID or name, including on another host.
+- A session missing from its host's list offers Retry and Open Terminal. This includes a session closed or replaced while its chat is open; its draft stays editable and Send stays blocked.
+- Before the first connection failure, startup says it is connecting and offers Open Terminal. The offline copy is kept for failed connections and unreachable or stale hosts.
+- `make check-app` builds the app package to run `ComposerStateHarness`, so store behaviour is covered without opening windows.
+- The Send Message sheet applies the same rule and keeps its text when it refuses.

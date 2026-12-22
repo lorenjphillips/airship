@@ -32,6 +32,14 @@ pub(in crate::service) fn record(home: &Path, host: &str, failure: Option<&Error
     peer.failure = failure.cloned();
 }
 
+pub(in crate::service) async fn retry_now(service: &Service, host: &str) {
+    if let Ok(context) = context(service).await
+        && let Ok(peer) = context.trust.enrollment(host)
+    {
+        context.pool.retry_peer(&peer.endpoint.identity).await;
+    }
+}
+
 pub(in crate::service) fn reached_since(home: &Path, host: &str, since: u64) -> bool {
     PEERS.lock().is_ok_and(|peers| {
         peers

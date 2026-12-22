@@ -4,6 +4,7 @@ pub use multiplex::{ChannelRequests, ChannelResponder, MultiplexedChannel};
 use super::{
     ChannelAuthority, Error, Result, ServiceIdentity, TrustStore,
     identity::{roots, server_name},
+    retry::handshake_error,
 };
 use crate::identity::VerifiedCaller;
 use airship_protocol::ipc::{
@@ -135,10 +136,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
             let tls = TlsConnector::from(Arc::new(config))
                 .connect(server_name(peer)?, stream)
                 .await
-                .map_err(handshake_error)?;
-            if tls.get_ref().1.peer_certificates() != Some(&[authority.certificate()][..])
-                || tls.get_ref().1.alpn_protocol() != Some(ipc::PROTOCOL.as_bytes())
-            {
+                .map_err(|failure| handshake_error(&failure))?;
+            if tls.get_ref().1.peer_certificates() != Some(&[authority.certificate()][..]) {
+                return Err(Error::Certificate);
+            }
+            if tls.get_ref().1.alpn_protocol() != Some(ipc::PROTOCOL.as_bytes()) {
                 return Err(Error::Authentication);
             }
             let mut stream = TlsStream::Client(tls);
@@ -148,7 +150,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 capabilities,
             } = receive(&mut stream)
                 .await
-                .map_err(|_| Error::Incompatible)?
+                .map_err(|failure| match failure {
+                    Error::Io(failure) => match handshake_error(&failure) {
+                        refused @ (Error::Certificate | Error::Refused) => refused,
+                        _ => Error::Incompatible,
+                    },
+                    _ => Error::Incompatible,
+                })?
             else {
                 return Err(Error::Delegation);
             };
@@ -249,7 +257,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
             let tls = TlsAcceptor::from(Arc::new(config))
                 .accept(stream)
                 .await
-                .map_err(handshake_error)?;
+                .map_err(|failure| handshake_error(&failure))?;
             if tls.get_ref().1.alpn_protocol() != Some(ipc::PROTOCOL.as_bytes()) {
                 return Err(Error::Authentication);
             }
@@ -757,19 +765,6 @@ pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
-}
-
-fn handshake_error(error: std::io::Error) -> Error {
-    match error
-        .get_ref()
-        .and_then(|error| error.downcast_ref::<rustls::Error>())
-    {
-        Some(
-            rustls::Error::NoApplicationProtocol
-            | rustls::Error::AlertReceived(rustls::AlertDescription::NoApplicationProtocol),
-        ) => Error::Incompatible,
-        _ => Error::Authentication,
-    }
 }
 
 async fn receive_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {

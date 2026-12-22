@@ -154,18 +154,22 @@ pub(super) fn invocation(root: &Path) -> Invocation {
     }
 }
 pub(super) async fn service(root: &Path) -> TestResult<Service> {
+    service_on(root, "destination").await
+}
+
+pub(super) async fn service_on(root: &Path, host: &str) -> TestResult<Service> {
     let uid = std::fs::metadata(root)?.uid();
     let paths = Paths::resolve(&root.join("service"), uid)?;
     let writer = Arc::new(Writer::open(
         paths.clone(),
-        "destination".into(),
+        host.into(),
         Arc::new(SystemClock),
         DecisionLimits::default(),
     )?);
     std::fs::write(
         paths.home().join("config.json"),
         serde_json::to_vec(&json!({
-            "framework":"none","hosts":{"destination":{"slots":20,"min_free_pct":0,"min_disk_gb":0,"permissions":{"mode":"ask"}}}
+            "framework":"none","hosts":{host:{"slots":20,"min_free_pct":0,"min_disk_gb":0,"permissions":{"mode":"ask"}}}
         }))?,
     )?;
     let roots = Arc::new(RwLock::new(Vec::new()));
@@ -185,6 +189,7 @@ pub(super) async fn service(root: &Path) -> TestResult<Service> {
         framework: "none".into(),
         gate: Default::default(),
         move_input_gate: Default::default(),
+        lane_passes: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
         authority: Default::default(),
@@ -204,7 +209,7 @@ pub(super) async fn service(root: &Path) -> TestResult<Service> {
     Ok(Service {
         writer,
         home: paths.home().into(),
-        host: "destination".into(),
+        host: host.into(),
         uid,
         roots,
         units: Some(context),

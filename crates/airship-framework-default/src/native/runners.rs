@@ -1,10 +1,14 @@
 mod checkpoint;
+mod gate_run;
 mod pr_body;
+mod summary;
+mod work;
 use super::*;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use summary::{headline, runtime_error};
 
 fn read(path: &Path) -> Value {
     fs::read(path)
@@ -140,16 +144,27 @@ impl<H: Host> Runner<'_, H> {
             return Ok(());
         }
         if resolve && intent["rejected"] == true && intent["retry"] != true {
-            self.git(&["pull", "--rebase", remote, branch], true)?;
+            let lease = self.reconcile_history(remote, branch, &observed)?;
             let oid = self.git(&["rev-parse", "HEAD"], true)?;
             self.state["push_intent"] =
                 json!({"remote":remote,"ref":reference,"oid":oid,"previous":observed,"retry":true});
             save(&self.dir.join("runner.json"), &self.state)?;
             let head = format!("{oid}:{reference}");
-            let output = self.execute(&["git", "push", remote, &head], false)?;
+            let mut push = vec!["git", "push"];
+            push.extend(lease.as_deref());
+            push.extend([remote, &head]);
+            let output = self.execute(&push, false)?;
             if output.code == 0 || self.remote_oid(remote, reference)? == oid {
                 self.checkpoint("push", json!({"branch":branch}))?;
                 return Ok(());
+            }
+            if ["stale info", "non-fast-forward", "fetch first"]
+                .iter()
+                .any(|reason| output.stderr.contains(reason))
+            {
+                return Err(format!(
+                    "{branch} moved on the remote during the push; nothing was pushed"
+                ));
             }
         }
         Err("push outcome is uncertain; inspect remote before recovery".into())
@@ -194,12 +209,8 @@ impl<H: Host> Runner<'_, H> {
                 return self.checkpoint_pr(pr.clone());
             }
         }
-        if truth(&self.spec["parent"]) {
-            let label = format!(
-                "{}{}",
-                text(&self.spec["settings"], "labels.owner_prefix", "airship:"),
-                string(&self.spec["parent"])
-            );
+        let owner = self.owner_label();
+        if let Some(label) = owner.clone() {
             if self.state.get("label_intent").is_none() {
                 self.state["label_intent"] =
                     json!({"remote":self.spec["repo"]["remote"],"label":label});
@@ -236,7 +247,7 @@ impl<H: Host> Runner<'_, H> {
         let mut body = pr_body::render(message, reference, notes, &self.footer(), &marker);
         let title = format!(
             "{title}{}",
-            if digits(reference) {
+            if digits(reference) && !title.contains(&format!("(#{reference})")) {
                 format!(" (#{reference})")
             } else {
                 String::new()
@@ -244,15 +255,10 @@ impl<H: Host> Runner<'_, H> {
         );
         let warnings = rows(&self.state["steps"]["owner-label"]["warnings"]);
         pr_body::append_warnings(&mut body, warnings);
-        let labels = if warnings.is_empty() && truth(&self.spec["parent"]) {
-            vec![format!(
-                "{}{}",
-                text(&self.spec["settings"], "labels.owner_prefix", "airship:"),
-                string(&self.spec["parent"])
-            )]
-        } else {
-            vec![]
-        };
+        let labels = owner
+            .filter(|_| warnings.is_empty())
+            .into_iter()
+            .collect::<Vec<_>>();
         let mut request = json!({"title":title,"body":body,"head":branch,"base":base,"draft":truth(&self.spec["flags"]["draft"]) || draft,"labels":labels});
         let record = match self.forge("pr-create", request.clone()) {
             Err(error)
@@ -339,6 +345,14 @@ impl<H: Host> Runner<'_, H> {
             "--json",
         ]
         .map(String::from);
+        let mut argv = argv.to_vec();
+        if self.spec["resume"] == true
+            && read(&self.dir.join("exec.json"))["agent"]["exit"]
+                .as_i64()
+                .is_some_and(|exit| exit != 0)
+        {
+            argv.push("--again".into());
+        }
         let output = self.host.turn(&argv, cwd(&self.spec))?;
         let env: Value = serde_json::from_str(&output.stdout)
             .map_err(|_| "airship exec did not return JSON".to_owned())?;
@@ -346,6 +360,9 @@ impl<H: Host> Runner<'_, H> {
             return Err(text(&env["error"], "message", "agent failed").into());
         }
         let recorded = read(&self.dir.join("exec.json"));
+        let exit = [&recorded["agent"], &env["data"]]
+            .into_iter()
+            .find_map(|result| result["exit"].as_i64());
         let text = fs::read_to_string(last).unwrap_or_else(|_| {
             recorded["agent"]["last_message"]
                 .as_str()
@@ -354,6 +371,9 @@ impl<H: Host> Runner<'_, H> {
                 .unwrap_or("")
                 .into()
         });
+        if let Some(exit) = exit.filter(|exit| *exit != 0) {
+            return Err(runtime_error(exit, &text));
+        }
         let denied = recorded["agent"]
             .get("denied")
             .or_else(|| env["data"].get("denied"))
@@ -389,9 +409,15 @@ impl<H: Host> Runner<'_, H> {
             write(&prompt,body.as_bytes(),0o600)?;
             Ok(metadata)
         })?;
-        let agent = self.step("agent", |r| {
+        let title = text(&metadata, "title", &reference).to_owned();
+        let agent = match self.step("agent", |r| {
             r.agent(if role == "review" { "read" } else { "write" })
-        })?;
+        }) {
+            Err(failure) if role != "review" => {
+                return Err(self.keep_work(&title, &reference, role, failure));
+            }
+            agent => agent?,
+        };
         let message = text(&agent, "text", "").to_owned();
         let denied = agent.get("denied").cloned().unwrap_or(json!([]));
         if role == "review" {
@@ -427,20 +453,8 @@ impl<H: Host> Runner<'_, H> {
         let range = format!("{}...HEAD", text(&self.spec, "base", "HEAD~1"));
         let initial_diff = self.git(&["diff", &range], true)?;
         let (initial_blocked, _, _) = notes(&message, &initial_diff, &denied);
-        let title = text(&metadata, "title", &reference).to_owned();
         let ahead = self.step("finalize", |r| {
-            if !r.git(&["status", "--porcelain"], true)?.is_empty() {
-                r.git(&["add", "-A"], true)?;
-                let title = format!(
-                    "{title}{}",
-                    if digits(&reference) && role == "build" {
-                        format!(" (#{reference})")
-                    } else {
-                        String::new()
-                    }
-                );
-                r.git(&["commit", "-m", &title], true)?;
-            }
+            r.commit_work(&title, &reference, role)?;
             let range = format!("{}..HEAD", text(&r.spec, "base", "HEAD~1"));
             let count = r.git(&["rev-list", "--count", &range], true)?;
             Ok(json!(count.parse::<u64>().map_err(|e| e.to_string())?))
@@ -460,6 +474,11 @@ impl<H: Host> Runner<'_, H> {
         if branch.is_empty() || branch.strip_prefix("refs/heads/").unwrap_or(&branch) == default {
             return Err("refusing to push the default branch or detached HEAD".into());
         }
+        let title = if role == "build" {
+            string(&self.step("title", |r| Ok(json!(r.subject(&title)?)))?)
+        } else {
+            title
+        };
         self.push(&branch, role == "resolve")?;
         let record = if role == "build" {
             self.create_pr(
@@ -635,36 +654,47 @@ impl<H: Host> Runner<'_, H> {
             Ok(json!({"output":r.execute(&[&bin,"_rehydrate",&dir,"--json"],true)?.stdout}))
         })?;
         let command = self.gate_command()?;
-        let result = self.step("run", |r| {
-            let output = r.host.run(&command, cwd(&r.spec))?;
-            let combined = format!("{}{}", output.stdout, output.stderr);
-            let start = combined.ceil_char_boundary(combined.len().saturating_sub(16 * 1024));
-            let lines = combined[start..].lines().collect::<Vec<_>>();
-            Ok(json!({"exit":output.code,"tail":&lines[lines.len().saturating_sub(40)..]}))
-        })?;
-        let failed = result["exit"] != 0;
-        let first_bad = if failed && prs.len() > 1 {
+        let result = match self.state["steps"].get("run") {
+            Some(result) => gate_run::restore(result.clone())?,
+            None => {
+                let result = gate_run::run(self, &command)?;
+                if result["infrastructure"] == true {
+                    result
+                } else {
+                    self.checkpoint("run", result)?
+                }
+            }
+        };
+        let bisect = if result["failure"] == "command" && prs.len() > 1 {
             self.step("bisect", |r| {
                 let (mut good, mut bad) = (0, prs.len());
-                while bad - good > 1 {
+                let mut timed_out = false;
+                while bad - good > 1 && !timed_out {
                     let middle = (good + bad) / 2;
                     r.merge_prefix(&prs[..middle], &base, false)?;
-                    if r.host.run(&command, cwd(&r.spec))?.code != 0 {
-                        bad = middle;
-                    } else {
-                        good = middle;
+                    match gate_run::execute(r, &command)?.0 {
+                        Some(0) => good = middle,
+                        Some(_) => bad = middle,
+                        None => timed_out = true,
                     }
                 }
                 r.git(&["checkout", "--detach", text(&setup, "head", "")], true)?;
-                Ok(prs[bad - 1].clone())
+                Ok(if timed_out {
+                    json!(gate_run::BISECT_TIMED_OUT)
+                } else {
+                    prs[bad - 1].clone()
+                })
             })?
         } else {
             Value::Null
         };
-        let summary = if failed { "gate failed" } else { "gate passed" };
-        Ok(
-            json!({"status":if failed {"failed"} else {"done"},"summary":summary,"chips":[{"text":summary,"tone":if failed {"bad"} else {"ok"}}],"data":{"command":command,"tail":result["tail"],"first_bad_pr":first_bad}}),
-        )
+        Ok(gate_run::report(
+            &self.spec,
+            &command,
+            &result,
+            &bisect,
+            &setup["head"],
+        ))
     }
 }
 fn notes(message: &str, diff: &str, denied: &Value) -> (Vec<Value>, Vec<String>, String) {

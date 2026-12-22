@@ -271,6 +271,32 @@ fn claude_statusline_fixture_parity() -> Result {
 }
 
 #[test]
+fn session_record_left_by_an_earlier_process_with_the_same_id_is_ignored() -> Result {
+    use airship_engine::host::process::{NativeStartIdentity, ProcessIdentity};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let scratch = Scratch::new()?;
+    fs::create_dir(scratch.0.join("sessions"))?;
+    let record = scratch.0.join("sessions/42.json");
+    fs::write(&record, br#"{"pid":42,"sessionId":"earlier"}"#)?;
+    let process = ProcessIdentity {
+        boot_id: "fixture-boot".into(),
+        pid: 42,
+        start: NativeStartIdentity::MacOs {
+            seconds: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+            microseconds: 0,
+        },
+        uid: 501,
+    };
+    assert!(session::process_session(&scratch.0, &process, "%1").is_some());
+    fs::File::options()
+        .write(true)
+        .open(&record)?
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))?;
+    assert!(session::process_session(&scratch.0, &process, "%1").is_none());
+    Ok(())
+}
+
+#[test]
 fn claude_exact_session_identity() -> Result {
     let scratch = Scratch::new()?;
     let config = scratch.0.join("config");

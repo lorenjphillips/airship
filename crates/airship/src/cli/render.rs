@@ -15,6 +15,21 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
     if envelope.ok && envelope.command == "host setup-prompt" {
         return envelope.data["prompt"].as_str().unwrap_or_default().into();
     }
+    if envelope.command == "runtimes update"
+        && let Some(rows) = envelope.data["updates"]
+            .as_array()
+            .filter(|rows| !rows.is_empty())
+    {
+        let mut lines: Vec<String> = rows.iter().map(runtime_update).collect();
+        if let Some(error) = &envelope.error {
+            lines.push(format!("error: {} [{}]", error.message, error.code));
+            for (host, failure) in error.details["hosts"].as_object().into_iter().flatten() {
+                let message = failure["message"].as_str().unwrap_or_default();
+                lines.push(format!("  {host}: {message}"));
+            }
+        }
+        return lines.join("\n");
+    }
     if let Some(error) = &envelope.error {
         return format!(
             "error: {} [{}]{}",
@@ -47,6 +62,16 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
     if envelope.command == "ls"
         && let Some(units) = envelope.data["units"].as_array()
     {
+        let shown = units.iter().any(|unit| unit["phase"] == "stopped");
+        let rows = envelope.data["stopped"].as_array().into_iter().flatten();
+        let counts = rows.filter(|_| !shown).map(|row| {
+            let owner = units.iter().find(|unit| unit["unit_id"] == row["owner"]);
+            let owner = owner.map_or(&row["owner"], |unit| &unit["name"]);
+            let [host, role, owner] =
+                [&row["host"], &row["role"], owner].map(|value| value.as_str().unwrap_or_default());
+            let count = &row["count"];
+            format!("{host}: {count} stopped {role} of {owner} hidden (--all)")
+        });
         return units
             .iter()
             .map(|unit| {
@@ -78,6 +103,7 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
                     format!("{name}  {activity}{reason}")
                 }
             })
+            .chain(counts)
             .collect::<Vec<_>>()
             .join("\n");
     }
@@ -134,4 +160,28 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
             .join("\n");
     }
     serde_json::to_string_pretty(&envelope.data).unwrap_or_default()
+}
+
+fn runtime_update(row: &Value) -> String {
+    let text = |key: &str| row[key].as_str().unwrap_or("unknown");
+    let state = match text("state") {
+        "updated" => format!("{} → {}", text("previous"), text("version")),
+        "current" => format!("{} (already current)", text("version")),
+        "not_installed" => "not installed".into(),
+        "would_update" => format!("{} (would update)", text("previous")),
+        "in_use" => {
+            let units = row["units"].as_array().into_iter().flatten();
+            let units: Vec<_> = units.filter_map(Value::as_str).collect();
+            format!("{} (in use by {})", text("version"), units.join(", "))
+        }
+        "failed" => format!("{} (failed: {})", text("version"), text("error")),
+        _ => "updater finished; version unknown".into(),
+    };
+    let warning = row["warning"].as_str().map(|text| format!("; {text}"));
+    format!(
+        "{}  {}  {state}{}",
+        text("host"),
+        text("runtime"),
+        warning.unwrap_or_default()
+    )
 }

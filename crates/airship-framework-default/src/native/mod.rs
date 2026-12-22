@@ -10,6 +10,7 @@ mod time;
 pub use hooks::static_reply;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::time::Duration;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -24,6 +25,18 @@ pub trait Host {
     fn run(&mut self, argv: &[String], cwd: Option<&Path>) -> Result<Output>;
     fn turn(&mut self, argv: &[String], cwd: Option<&Path>) -> Result<Output> {
         self.run(argv, cwd)
+    }
+    fn gate(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+        log: &Path,
+        _limit: Duration,
+    ) -> Result<Option<i32>> {
+        let output = self.run(argv, cwd)?;
+        std::fs::write(log, format!("{}{}", output.stdout, output.stderr))
+            .map_err(|e| e.to_string())?;
+        Ok(Some(output.code))
     }
     fn airship_bin(&self) -> &Path;
     fn framework_dir(&self) -> &Path;

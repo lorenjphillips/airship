@@ -265,7 +265,8 @@ Long-press a session or open its **Session view** menu. Enable each action separ
 with [the companion groups](mobile.md#request-contract). A manual title can be reset to
 automatic naming. Reviews expire after five minutes. Changes to the launch, revision,
 or session invalidate the review. Stop, restart and close also require the same unit
-phase. Changes in turn activity leave the review open. Lanes stay protected even while idle.
+phase. Stop and close reviews show how many running lanes will stop too, and expire
+if another lane starts. Changes in turn activity leave the review open. Lanes stay protected even while idle.
 
 In demo, use **review-ui**. Confirm **Stop**, then review **Undo stop by restarting**
 after status confirms the same stopped session. Cancel or confirm the restart.

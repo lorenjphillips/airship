@@ -21,9 +21,16 @@ impl Tui {
         if self.emulation == Emulation::Codex {
             self.held.push(file);
         } else if self.emulation == Emulation::Claude && !self.resume {
-            for record in [
-                json!({"type":"custom-title","sessionId":self.session,"customTitle":"synthetic title"}),
-                json!({"type":"agent-name","sessionId":self.session,"agentName":"synthetic agent"}),
+            let named = match &self.name {
+                Some(name) => vec![
+                    json!({"type":"custom-title","sessionId":self.session,"customTitle":name}),
+                    json!({"type":"agent-name","sessionId":self.session,"agentName":name}),
+                ],
+                None => vec![
+                    json!({"type":"ai-title","sessionId":self.session,"aiTitle":"Synthetic generated title"}),
+                ],
+            };
+            for record in named.into_iter().chain([
                 json!({"type":"mode","sessionId":self.session,"mode":"synthetic"}),
                 json!({"type":"permission-mode","sessionId":self.session,"permissionMode":"synthetic"}),
                 json!({"type":"atis-latch","sessionId":self.session,"atis":"synthetic-latch"}),
@@ -31,7 +38,7 @@ impl Tui {
                 json!({"type":"file-history-snapshot","messageId":"synthetic-snapshot","snapshot":{},"isSnapshotUpdate":false}),
                 json!({"type":"api-request-blob","sessionId":self.session,"hash":"synthetic-context","message":{"role":"user","content":"synthetic bootstrap snapshot"}}),
                 json!({"type":"future-setting","sessionId":self.session,"enabled":true}),
-            ] {
+            ]) {
                 append(&self.transcript, &record)?;
             }
         }

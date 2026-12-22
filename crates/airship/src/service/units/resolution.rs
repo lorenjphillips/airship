@@ -194,7 +194,7 @@ pub(super) fn resolve(
         } else {
             start_cwd(invocation).unwrap_or_else(|| ".".into())
         };
-        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":caller_cwd,"repo":{}}}});
+        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":caller_cwd,"delegated":authority.delegated,"repo":{}}}});
         resolved = super::super::framework::dispatch(
             &authority.launcher.writer,
             &context,
@@ -292,7 +292,7 @@ pub(super) fn resolve(
             "runtime adapter is unavailable",
         ));
     }
-    let framework_tier = resolved_tier.as_ref().map(|tier| {
+    let mut framework_tier = resolved_tier.as_ref().map(|tier| {
         json!({runtime.clone():{
             "model":tier.model.get(&runtime).or_else(||tier.model.get("*")),
             "effort":tier.effort.get(&runtime).or_else(||tier.effort.get("*"))
@@ -321,6 +321,9 @@ pub(super) fn resolve(
     };
     let mut model_config = raw.clone();
     if provider.is_some() {
+        if let Some(tier) = framework_tier.as_mut() {
+            tier[&runtime]["model"] = Value::Null;
+        }
         if let Some(models) = model_config["models"][&runtime].as_object_mut() {
             models.remove("windows");
         }
@@ -638,6 +641,7 @@ pub(in crate::service) async fn adoption_spec(
     let runtimes = context.runtimes.clone();
     let invocation = invocation.clone();
     let authority = ResolverAuthority {
+        delegated: false,
         launcher: context.launcher.clone(),
         scope: identity::CallbackScope {
             framework_label: "framework".into(),

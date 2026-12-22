@@ -109,16 +109,15 @@ pub fn tiers(framework: &Framework, config: &Value) -> Vec<Value> {
                     ("effort", &tier.effort, &mut effort),
                     ("model", &tier.model, &mut model),
                 ] {
-                    output[runtime] = config["tiers"][name][runtime][field]
-                        .as_str()
-                        .map(|s| json!(s))
-                        .or_else(|| {
-                            declared
-                                .get(runtime)
-                                .or_else(|| declared.get("*"))
-                                .map(|s| json!(s))
-                        })
-                        .unwrap_or_else(|| config["models"][runtime]["default"][field].clone());
+                    let declared = declared.get(runtime).or_else(|| declared.get("*"));
+                    let pinned = config["models"][runtime]["default"][field].as_str();
+                    let fallback = if field == "model" {
+                        pinned.or(declared.map(String::as_str))
+                    } else {
+                        declared.map(String::as_str).or(pinned)
+                    };
+                    output[runtime] =
+                        json!(config["tiers"][name][runtime][field].as_str().or(fallback));
                 }
             }
             Some(json!({"name":name,"use":tier.usage,"effort":effort,"model":model,"options":options,"source":source}))

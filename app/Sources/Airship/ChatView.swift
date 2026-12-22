@@ -9,7 +9,7 @@ struct SessionWorkspace: View {
     var body: some View {
         Group {
             if terminalMode { TerminalPane(term: term) }
-            else if let unit, store.historyHit == nil, unit.isCommand || unit.isFinished && unit.isProgrammatic {
+            else if let unit, store.historyHit == nil, unit.isCommand || unit.isFinished && unit.isLane {
                 LaneDetail(term: term, unit: unit)
             } else { ChatPane(term: term, chat: store.chat) }
         }
@@ -265,7 +265,7 @@ struct ChatPane: View {
             ErrorBlock(message: failure.sentence("Could not interrupt turn"), hint: failure.error?.hint ?? "Open Terminal to check the current turn.", command: "airship " + Shell.join(CLIArgs.full(["interrupt", term.target], host: term.host)))
         }
         if let failure = chat.queueFailure {
-            ErrorBlock(message: failure.sentence("Could not change the queue"), hint: failure.error?.hint ?? "Reload the queue and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.queueCommand, host: term.host)))
+            ChatQueueFailure(failure: failure, target: term, chat: chat, store: store)
         }
         if let failure = chat.sendFailure, !inlineFailure {
             ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: chat.sendUncertain), command: "airship " + Shell.join(CLIArgs.full(chat.sendUncertain ? chat.inspectionArguments() : chat.failedSendCommand, host: term.host)))
@@ -318,19 +318,10 @@ struct ChatPane: View {
                 ErrorBlock(message: failure.error?.message ?? "Could not load conversation", hint: failure.error?.hint,
                            command: "airship " + Shell.join(CLIArgs.full(chat.command, host: term.host)))
             } else if chat.ended { Text("Conversation disconnected").textStyle(.caption).foregroundStyle(P.text2) }
-            HStack {
-                Text(unit?.isFinished == true ? "Finished conversation · read only" : "Agent conversation · read only").textStyle(.caption).foregroundStyle(P.text2)
-                Spacer()
-                if chat.unavailable != nil || chat.failure != nil || chat.ended {
-                    AButton("Retry", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } }
-                }
-                AButton("Open Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
-                if unit?.needsTakeover == true {
-                    AButton("Take over", kind: .secondary, size: .sm, help: Shortcuts.help("Enable typing for this agent conversation", .takeOver)) {
-                        store.takenOver.insert(store.takeoverKey(term))
-                    }
-                }
+            if chat.unavailable != nil || chat.failure != nil || chat.ended {
+                AButton("Reload conversation", size: .sm) { Task { await chat.open(term, store: store) } }
             }
+            ComposerNotice(term: term)
         }.padding(.horizontal, Space.x24).padding(.vertical, Space.x12)
     }
 
@@ -341,6 +332,7 @@ struct ChatPane: View {
     @State private var noticeHeight: CGFloat = 260
     private func dock(prompt: CGFloat, noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            ComposerNotice(term: term)
             FileTransferFeedback(target: term)
             if !proposals.isEmpty || unit?.blocked?.kind == "limit" || chat.dialog != nil || chat.dialogFailure != nil || (chat.sendFailure != nil && !inlineFailure) || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.unavailable != nil || starting != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
                 ScrollView {

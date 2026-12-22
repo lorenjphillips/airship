@@ -371,7 +371,7 @@ impl Routes {
                 options.insert("host".into(), json!("all"));
                 (
                     CommandId::Status,
-                    json!({}),
+                    json!({"all":true}),
                     matches!(operation, Operation::Stream),
                 )
             }
@@ -395,7 +395,7 @@ impl Routes {
             }
             (Operation::HostStatus, Some(query)) => {
                 options.insert("host".into(), json!(reports::host(query)?));
-                (CommandId::Status, json!({}), false)
+                (CommandId::Status, json!({"all":true}), false)
             }
             (Operation::LaneResult, Some(query)) => (
                 CommandId::Show,
@@ -716,11 +716,12 @@ mod tests {
     fn default_and_opted_in_plans_keep_the_six_routes() -> Result<(), Box<dyn std::error::Error>> {
         let all = json!({"host":"all","client":"app"});
         let app = json!({"client":"app"});
+        let shown = || json!({"all":true});
         let send = r#"{"text":"go","target":"box-a:planner"}"#;
         let answer = r#"{"text":"yes","id":"d-123456abcdef","host":"box-a"}"#;
         let cases = [
-            ("GET", "/v1/status", "", "status", json!({}), &all),
-            ("GET", "/v1/status/stream", "", "status", json!({}), &all),
+            ("GET", "/v1/status", "", "status", shown(), &all),
+            ("GET", "/v1/status/stream", "", "status", shown(), &all),
             ("GET", "/v1/decisions", "", "decisions ls", json!({}), &all),
             (
                 "GET",

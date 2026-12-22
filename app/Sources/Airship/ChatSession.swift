@@ -35,7 +35,7 @@ import Observation
         self.attachmentDirectory = attachmentDirectory
     }
     private var draftTarget: String?
-    private var draftKey: String?
+    private(set) var draftKey: String?
     private var draftTitle: String?
     private var draftBinding = ConversationBinding()
     private var storageKeys: [String: String] = [:]
@@ -49,7 +49,7 @@ import Observation
     var interrupting = false
     var interruptFailure: Envelope?
     var interruptFeedback: InterruptFeedback?
-    var queueFailure: Envelope?
+    var queueFailure: Envelope?; let omittedQueue = OmittedQueueReads()
     var queueCommand: [String] = []
     var queueBusy = false
     var editingMessage: QueuedMessage?
@@ -85,6 +85,7 @@ import Observation
                          slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand, inputs: inputs, boundSession: boundSession, binding: draftBinding, title: draftTitle), key: key)
     }
     func selectDraft(_ target: TermTarget, store: AirshipStore) {
+        defer { readOmittedQueue(target, store: store) }
         drafts.configure(durable: !store.mock && durableDrafts)
         persistDraft()
         let unit = store.unitForDisplay(target)
@@ -173,7 +174,7 @@ import Observation
     private var followingIdentity: String?
     private var automaticResets = 0
     private var reads: [UUID: Task<Envelope, Never>] = [:]
-    private var queueSnapshots: [String: MessageQueue] = [:]
+    private(set) var queueSnapshots: [String: MessageQueue] = [:]
     private func read(_ args: [String], host: String, store: AirshipStore) async -> Envelope {
         let id = UUID()
         let task = Task { await store.cli.run(args, host: host) }
@@ -430,7 +431,7 @@ import Observation
         await submit(input, target: target, store: store)
     }
 
-    func beginMessage(_ target: TermTarget, text: String, unit: Unit, store: AirshipStore) -> ConversationInput? {
+    func beginMessage(_ target: TermTarget, text: String, unit: Unit, store: AirshipStore, queue: MessageQueue? = nil) -> ConversationInput? {
         drafts.configure(durable: !store.mock && durableDrafts)
         persistDraft()
         let scope = unit.unit_id.map { target.host + "|unit:" + $0 } ?? target.id
@@ -438,8 +439,9 @@ import Observation
         guard store.canMutate(target.host), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               latest == nil || latest?.conversationBinding == unit.conversationBinding,
               !inFlight.contains(target.id), !(drafts.get(scope).inputs ?? []).contains(where: { $0.blocksInput(to: unit.conversationBinding) }),
-              !(latest?.queue?.messages ?? unit.queue?.messages ?? []).contains(where: unit.conversationBinding.blocksInput),
-              unit.allowsComposition(takenOver: store.takenOver.contains(target.id + "|" + unit.takeoverIdentity)) else { return nil }
+              queue != nil || !(latest ?? unit).queueOmitted,
+              !((queue ?? latest?.queue ?? unit.queue)?.messages ?? []).contains(where: unit.conversationBinding.blocksInput),
+              (latest ?? unit).isTypeable, !(latest ?? unit).isMoving else { return nil }
         let args = ["send", unit.unit_id ?? target.target, "--text", text, "--queue"] + unit.conversationBinding.sendArguments
         return beginInput(target, text: text, attachments: [], command: args, store: store, unit: unit, consumesDraft: false, sourceScope: messageDraftScope(target, unit: unit))
     }
@@ -478,7 +480,7 @@ import Observation
 
     func canSubmit(_ target: TermTarget, store: AirshipStore) -> Bool {
         store.canCompose(target) && store.canSend(target) && !currentSendUncertain && store.historyHit == nil
-            && !(queue(store.unitForDisplay(target)).messages ?? []).contains(where: draftBinding.blocksInput)
+            && !queueUnread(target, store: store) && !(queue(store.unitForDisplay(target)).messages ?? []).contains(where: draftBinding.blocksInput)
             && contextSession == nil && draftTarget == target.id && !sending
             && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
             && store.sessionSurfaceVisible && store.terminal?.id == target.id

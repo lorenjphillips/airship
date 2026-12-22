@@ -158,31 +158,38 @@ fn codex_trusted(bytes: &Option<Vec<u8>>, cwd: &Path) -> bool {
     trusted
 }
 
+fn claude_config(env: &BTreeMap<String, String>) -> PathBuf {
+    env.get("CLAUDE_CONFIG_DIR")
+        .or_else(|| env.get("HOME"))
+        .map(|path| Path::new(path).join(".claude.json"))
+        .unwrap_or_else(|| PathBuf::from(".claude.json"))
+}
+
 pub fn probe(
     adapter: ReadAdapter,
     env: &BTreeMap<String, String>,
     cwd: &Path,
     created: bool,
 ) -> Result<()> {
-    if matches!(adapter, ReadAdapter::Antigravity) {
-        return Err(super::antigravity::unsupported());
-    }
     if !cwd.is_absolute() {
         return Err(error("destination directory is not absolute"));
     }
-    if matches!(adapter, ReadAdapter::Codex) && created {
-        return Ok(());
-    }
-    let path = super::accounts::trust_config(adapter, env);
-    let bytes = read(&path)?;
     match adapter {
         ReadAdapter::Antigravity => Err(super::antigravity::unsupported()),
-        ReadAdapter::Codex if codex_trusted(&bytes, cwd) => Ok(()),
-        ReadAdapter::Codex => Err(error(
-            "the pre-existing destination lacks exact native trust",
-        )),
+        ReadAdapter::Codex if created => Ok(()),
+        ReadAdapter::Codex => {
+            let path = adapter.config_home(env).join("config.toml");
+            if codex_trusted(&read(&path)?, cwd) {
+                Ok(())
+            } else {
+                Err(error(
+                    "the pre-existing destination lacks exact native trust",
+                ))
+            }
+        }
         ReadAdapter::Claude => {
-            let value = document(&bytes)?;
+            let path = claude_config(env);
+            let value = document(&read(&path)?)?;
             let key = cwd
                 .to_str()
                 .ok_or_else(|| error("destination path is not UTF-8"))?;
@@ -408,7 +415,7 @@ fn prepare_with(
     if matches!(adapter, ReadAdapter::Codex) {
         return Ok(Vec::new());
     }
-    let path = super::accounts::trust_config(adapter, env);
+    let path = claude_config(env);
     let key = cwd
         .to_str()
         .ok_or_else(|| error("destination path is not UTF-8"))?;

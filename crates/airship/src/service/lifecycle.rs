@@ -1,5 +1,65 @@
 use super::*;
 
+const CONNECTIONS: usize = 32;
+const TURNS: usize = 64;
+const REFUSALS: usize = 8;
+
+pub(super) struct Admission {
+    control: Option<tokio::sync::OwnedSemaphorePermit>,
+    turns: Arc<Semaphore>,
+    turn: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+impl Admission {
+    pub(super) fn new(control: tokio::sync::OwnedSemaphorePermit, turns: Arc<Semaphore>) -> Self {
+        Self {
+            control: Some(control),
+            turns,
+            turn: None,
+        }
+    }
+    pub(super) fn hold(&mut self, invocation: &Invocation) -> Result<(), ErrorRecord> {
+        if !matches!(
+            invocation.command,
+            CommandId::Exec | CommandId::InternalRehydrate
+        ) || invocation.options.get("dry_run") == Some(&Value::Bool(true))
+        {
+            return Ok(());
+        }
+        let permit = self.turns.clone().try_acquire_owned().map_err(|_| {
+            error(
+                "busy",
+                format!("{TURNS} runner turns are already open on this host; retry when one ends"),
+            )
+        })?;
+        self.turn = Some(permit);
+        self.control = None;
+        Ok(())
+    }
+}
+
+pub(crate) fn overloaded(host: &str) -> Message {
+    let mut failure = error(
+        "service_unavailable",
+        format!("All {CONNECTIONS} connections on this host are in use; try again in a moment"),
+    );
+    failure.details = json!({"stage":"admission","reason":"busy","retryable":true});
+    let envelope = Envelope::failure("hello", host, failure);
+    Message::Reply {
+        id: "hello".into(),
+        exit: envelope.exit_code(),
+        envelope,
+        operation_id: None,
+    }
+}
+
+async fn refuse_connection(mut stream: UnixStream, host: &str) {
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        wire::receive(&mut stream).await?;
+        wire::send(&mut stream, overloaded(host)).await
+    })
+    .await;
+}
+
 pub(crate) fn admit_run(
     home: &Path,
     host: &str,
@@ -208,6 +268,8 @@ pub(crate) async fn run_inner(
         let mut full_interval = Duration::from_secs(600);
         let mut background = audit::Background::default();
         let mut retry: Option<tokio::task::AbortHandle> = None;
+        let mut sweep: Option<tokio::task::AbortHandle> = None;
+        let mut lanes: Option<tokio::task::AbortHandle> = None;
         let mut busy = true;
         loop {
             match race(
@@ -218,6 +280,7 @@ pub(crate) async fn run_inner(
             {
                 Left(_) => break,
                 Right(_) => {
+                    airship_engine::awake::observe();
                     if periodic_service
                         .maintenance
                         .load(std::sync::atomic::Ordering::Acquire)
@@ -232,6 +295,18 @@ pub(crate) async fn run_inner(
                     }
                     let moving = background.moves(&periodic_service).await;
                     let urgent = units::reconcile(&periodic_service).await;
+                    if lanes.as_ref().is_none_or(|worker| worker.is_finished())
+                        && let Ok(owed) = units::lanes::owed(&periodic_service).await
+                        && !owed.is_empty()
+                    {
+                        let worker = periodic_service.clone();
+                        let pass = async move {
+                            for operation in owed {
+                                let _ = units::lanes::remote_pass(&worker, &operation).await;
+                            }
+                        };
+                        lanes = Some(periodic_service.jobs.spawn(pass).await);
+                    }
                     let delivering = background.delivery(&periodic_service).await;
                     let _ = background.notices(&periodic_service).await;
                     let tagging = background.tags(&periodic_service).await;
@@ -257,6 +332,13 @@ pub(crate) async fn run_inner(
                             last_full = last_health;
                         }
                         let _ = session_cmds::health(&periodic_service, fast, false).await;
+                        if !fast && sweep.as_ref().is_none_or(|worker| worker.is_finished()) {
+                            let worker = periodic_service.clone();
+                            let pass = async move {
+                                let _ = session_cmds::sweep(&worker, now()).await;
+                            };
+                            sweep = Some(periodic_service.jobs.spawn(pass).await);
+                        }
                         if let Ok(raw) = units::raw_config(&periodic_service.home) {
                             health_interval = Duration::from_secs(
                                 raw["tick"]["fast_seconds"].as_u64().unwrap_or(60).max(1),
@@ -276,7 +358,9 @@ pub(crate) async fn run_inner(
     });
     let listener = bridge::Listener::bind_service(&paths)?;
     let bridge_listener = bridge::Listener::bind(&paths)?;
-    let admission = Arc::new(Semaphore::new(32));
+    let admission = Arc::new(Semaphore::new(CONNECTIONS));
+    let turns = Arc::new(Semaphore::new(TURNS));
+    let refusals = Arc::new(Semaphore::new(REFUSALS));
     let mut tasks = JoinSet::new();
     tasks.spawn(observations::run(service.clone()));
     tasks.spawn(launch::run(service.clone()));
@@ -318,13 +402,20 @@ pub(crate) async fn run_inner(
                     .store(tasks.len(), std::sync::atomic::Ordering::Release);
                 if let Ok(permit) = admission.clone().try_acquire_owned() {
                     let service = service.clone();
+                    let turns = turns.clone();
                     tasks.spawn(async move {
-                        let _permit = permit;
                         let _ = if delegated {
+                            let _permit = permit;
                             bridge::inbound(stream, service).await
                         } else {
-                            connection(stream, service).await
+                            connection(stream, service, Admission::new(permit, turns)).await
                         };
+                    });
+                } else if !delegated && let Ok(permit) = refusals.clone().try_acquire_owned() {
+                    let host = service.host.clone();
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        refuse_connection(stream, &host).await;
                     });
                 }
             }

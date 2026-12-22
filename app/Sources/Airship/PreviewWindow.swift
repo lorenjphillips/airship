@@ -26,7 +26,6 @@ import AppKit
         @MainActor func openUnit(_ s: AirshipStore, _ name: String) {
             if let (h, u) = unit(s, name) {
                 ShellState.shared.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: false)
-                if u.needsTakeover, let target = s.terminal { s.takenOver.insert(s.takeoverKey(target)) }
                 if let target = s.terminal, !target.isPane { s.terminalModes[target.id] = false }
             }
         }
@@ -193,11 +192,17 @@ import AppKit
                 }
             }) { s in AnyView(HistorySearchSheet(search: s.historySearch).environment(s)) }
         }
-        let programmaticScreens: [Screen] = ["tree", "command", "finished", "running", "takeover", "unavailable"].map { state in
+        let programmaticScreens: [Screen] = ["tree", "command", "finished", "running", "unavailable", "child", "stopped", "moving", "offline"].map { state in
             Screen(name: "programmatic-" + state, kind: .window, note: "Synthetic programmatic session " + state, prepare: { s in
                 let response = await s.cli.run(["programmatic-tree"], host: nil)
                 let host = firstHost(s)
                 s.frames[host]?.units = response.data?["units"]?.decode([Unit].self)
+                if ["child", "stopped", "moving", "offline"].contains(state) {
+                    var child = Unit(name: "worker", role: "orchestrator", caps: UnitCaps(oneshot: false), runtime: "codex", activity: state == "child" ? "working" : state, parent: "u-coordinator")
+                    if state == "moving" { child.move = MoveInfo(to: "box-a", state: "active") }
+                    s.frames[host]?.units?.removeAll { $0.displayName == "worker" }; s.frames[host]?.units?.append(child)
+                    if state == "offline" { s.frames[host]?.reachable = false }
+                }
                 ShellState.shared.expandedParents = state == "tree" ? [host + ":coordinator", host + ":worker", host + ":@lanes"] : []
                 let name = state == "command" ? "command" : state == "finished" ? "finished" : state == "tree" ? "coordinator" : "worker"
                 if state == "unavailable" {
@@ -206,7 +211,6 @@ import AppKit
                 if let (h, u) = unit(s, name) {
                     ShellState.shared.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: false)
                 }
-                if state == "takeover", let target = s.terminal { s.takenOver.insert(s.takeoverKey(target)) }
             }) { s in AnyView(RootView().environment(s)) }
         }
         let staticScreens: [Screen] = [
@@ -451,7 +455,6 @@ import AppKit
                 s.chat.draftAttachments = [DraftAttachment(path: "/synthetic/notes.md", name: "notes.md", size: 2048, kind: "file", lineStart: 2, lineEnd: 5)]
                 if let (host, destination) = s.units.first(where: { $0.0 != originalHost && $0.1.runtime != nil }) {
                     s.openTerminal(host, destination.displayName)
-                    if let target = s.terminal { s.takenOver.insert(s.takeoverKey(target)) }
                 } else { s.closeTerminal() }
             }) { s in AnyView(SavedDraftsSheet().environment(s)) },
             Screen(name: "session-draft-palette", kind: .window, note: "Searchable draft chip values", prepare: { s in

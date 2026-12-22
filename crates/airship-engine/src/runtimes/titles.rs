@@ -66,6 +66,13 @@ impl ReadAdapter {
         match self {
             Self::Antigravity => None,
             Self::Claude => match record["type"].as_str() {
+                Some("custom-title")
+                    if record["customTitle"]
+                        .as_str()
+                        .is_some_and(crate::titles::placeholder) =>
+                {
+                    None
+                }
                 Some("custom-title") => {
                     *custom_seen = true;
                     Some(
@@ -146,6 +153,27 @@ mod tests {
         let mut secret = crate::runtimes::claude::transcript::Parser::new("synthetic-session");
         secret.feed(&json!({"type":"custom-title","sessionId":"synthetic-session","customTitle":"sk-synthetic-secret-token"}), 0);
         assert!(secret.title.is_none());
+    }
+
+    #[test]
+    fn a_generated_unit_name_never_hides_the_native_title() {
+        let mut parser = crate::runtimes::claude::transcript::Parser::new("session");
+        parser.feed(
+            &json!({"type":"custom-title","sessionId":"session","customTitle":"sample-1a2b3c"}),
+            0,
+        );
+        assert!(parser.title.is_none());
+        assert!(!parser.custom_title_seen);
+        parser.feed(
+            &json!({"type":"ai-title","sessionId":"session","aiTitle":"Rank search results"}),
+            1,
+        );
+        assert_eq!(parser.title.as_deref(), Some("Rank search results"));
+        parser.feed(
+            &json!({"type":"custom-title","sessionId":"session","customTitle":"release-lead"}),
+            2,
+        );
+        assert_eq!(parser.title.as_deref(), Some("release-lead"));
     }
 
     #[test]
