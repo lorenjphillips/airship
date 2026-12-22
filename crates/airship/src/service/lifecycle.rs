@@ -279,6 +279,7 @@ pub(crate) async fn run_inner(
             {
                 Left(_) => break,
                 Right(_) => {
+                    airship_engine::awake::observe();
                     if periodic_service
                         .maintenance
                         .load(std::sync::atomic::Ordering::Acquire)

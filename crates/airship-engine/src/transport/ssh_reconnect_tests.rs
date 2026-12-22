@@ -167,6 +167,83 @@ fn refused_host_fails_once_then_fails_fast_during_backoff() -> TestResult {
 }
 
 #[test]
+fn identity_failures_are_not_retried_until_trust_or_an_operator_says_so() -> TestResult {
+    let fixture = Fixture::new()?;
+    let route = fixture.shim("echo 'Host key verification failed.' >&2\nexit 255")?;
+    let peer = fixture.peer.endpoint().identity.clone();
+    runtime()?.block_on(async {
+        assert!(fixture.connect(&route).await.is_err());
+        fixture.pool.reset_peers().await;
+        let Err(Error::Unreachable(held)) = fixture.connect(&route).await else {
+            return Err("refused identity was retried".into());
+        };
+        assert!(held.contains("Host key") && held.contains("host check box-b"));
+        assert_eq!(fixture.calls().len(), 1);
+        fixture.pool.retry_peer(&peer).await;
+        assert!(fixture.connect(&route).await.is_err());
+        assert!(fixture.connect(&route).await.is_err());
+        assert_eq!(fixture.calls().len(), 2);
+        fixture.trust.enroll(Enrollment {
+            endpoint: fixture.peer.endpoint().clone(),
+            certificate: fixture.peer.certificate(),
+        })?;
+        assert!(fixture.connect(&route).await.is_err());
+        assert_eq!(fixture.calls().len(), 3);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+}
+
+#[test]
+fn a_certificate_refused_by_either_side_is_reported_as_one() -> TestResult {
+    let fixture = Fixture::new()?;
+    let uid = fs::metadata(&fixture.root)?.uid();
+    let renewed = |name: &str, home: &str, generation: &str| -> TestResult<ServiceIdentity> {
+        let trash = fixture.root.join("old").join(name);
+        fs::create_dir_all(&trash)?;
+        fs::rename(fixture.root.join(home), trash.join(home))?;
+        let paths = Paths::resolve(&fixture.root.join(home), uid)?;
+        Ok(ServiceIdentity::generate(&paths, name, generation)?)
+    };
+    let impostor = renewed("box-b", "b", "generation-b")?;
+    let stranger = renewed("box-a", "a", "generation-a")?;
+    runtime()?.block_on(async {
+        for (server, enrolled, local) in [
+            (&impostor, &fixture.origin, true),
+            (&fixture.peer, &stranger, false),
+        ] {
+            let trust = TrustStore::new(server);
+            trust.enroll(Enrollment {
+                endpoint: enrolled.endpoint().clone(),
+                certificate: enrolled.certificate(),
+            })?;
+            let pool = ChannelPool::new();
+            let (near, far) = tokio::io::duplex(65536);
+            let (_, connected) = both(
+                AuthenticatedChannel::accept_enrolled(far, server, &trust, &pool),
+                AuthenticatedChannel::connect(
+                    near,
+                    &fixture.origin,
+                    &fixture.trust,
+                    &fixture.peer.endpoint().identity,
+                    &fixture.pool,
+                ),
+            )
+            .await;
+            assert!(
+                match connected {
+                    Err(Error::Certificate) => local,
+                    Err(Error::Refused) => !local,
+                    _ => false,
+                },
+                "{:?}",
+                connected.err()
+            );
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+}
+
+#[test]
 fn hung_host_never_serialises_waiters_behind_backoff() -> TestResult {
     let fixture = Fixture::new()?;
     let route = fixture.shim("exec sleep 30")?;
