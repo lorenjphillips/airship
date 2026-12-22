@@ -327,7 +327,7 @@ import Foundation
             before = changes("cancel").count
             store.chat.changeQueue("cancel", message: racing, target: target, store: store)
             try await until("Repeated queue change surfaces", { !store.chat.queueBusy })
-            check(store.chat.queueFailure?.sentence("Could not change the queue") == "The queue changed before this action applied." && changes("cancel").count == before + 2 && runner.queue.messages?.count == 1, "A queue action is retried once and a second failure shows a readable sentence")
+            check(store.chat.queueFailure?.sentence("Could not change the queue") == "The queue changed before this action applied" && changes("cancel").count == before + 2 && runner.queue.messages?.count == 1, "A queue action is retried once and a second failure shows a readable sentence")
             runner.strictQueue = false; store.chat.queueFailure = nil
             store.chat.draft = "Acceptance needs inspection"
             store.chat.send(target, store: store)

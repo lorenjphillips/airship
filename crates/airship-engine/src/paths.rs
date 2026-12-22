@@ -14,10 +14,10 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::Io(_) => "home path IO failure",
-            Self::OwnerBusy => "home already has an owner",
-            Self::Substituted => "home path identity changed",
-            Self::InvalidPath => "home path ownership or type is invalid",
+            Self::Io(_) => "Home path IO failure",
+            Self::OwnerBusy => "Home already has an owner",
+            Self::Substituted => "Home path identity changed",
+            Self::InvalidPath => "Home path ownership or type is invalid",
         })
     }
 }

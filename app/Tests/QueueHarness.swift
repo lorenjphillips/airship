@@ -1,5 +1,19 @@
 import Foundation
 
+@MainActor private final class QueueRunner: CLIRunner {
+    nonisolated let path: String? = nil
+    var calls: [[String]] = []
+    var replies: [Envelope] = []
+    var onList: () -> Void = {}
+    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
+        guard args.first == "queue" else { return .success() }
+        calls.append(args)
+        if args[1] == "ls" { onList() }
+        return replies.isEmpty ? .success() : replies.removeFirst()
+    }
+    nonisolated func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { preconditionFailure("No detached process") }
+}
+
 @main struct QueueHarness {
     static func row(_ id: String, _ status: String = "pending", revision: UInt64? = nil) -> QueuedMessage {
         QueuedMessage(id: id, text: "Synthetic " + id, status: status, conversation_revision: revision)
@@ -28,7 +42,12 @@ import Foundation
         for queue in [MessageQueue(revision: 5, messages: [row("first", "delivering")]), MessageQueue(revision: 5, messages: [second])] {
             guard case .refused = edit.retry(after: stale, on: queue) else { preconditionFailure("Edit does not retry a message that is no longer editable") }
         }
-        guard case .refused = edit.retry(after: stale, on: MessageQueue(revision: 5, messages: [first]), editable: { _ in false }) else { preconditionFailure("Edit respects the conversation gate") }
+        guard case .refused = edit.retry(after: stale, on: MessageQueue(revision: 5, messages: [first]), current: { _ in false }) else { preconditionFailure("Edit respects the conversation gate") }
+        var overwritten = first; overwritten.text = "Another client's text"
+        guard case .conflict(let conflict) = edit.retry(after: stale, on: MessageQueue(revision: 5, messages: [overwritten])) else { preconditionFailure("Edit never overwrites text the user has not seen") }
+        precondition(conflict.code == "queue_changed")
+        overwritten.text = "Edited"
+        precondition(edit.retry(after: stale, on: MessageQueue(revision: 5, messages: [overwritten])) == .done, "An edit already in the queue is not a conflict")
 
         let reorder = QueueChange(action: "reorder", selector: "unit", order: ["second", "first"], revision: 3)
         precondition(reorder.arguments == ["queue", "reorder", "unit", "second", "first", "--revision", "3"])
@@ -42,12 +61,18 @@ import Foundation
     }
 
     static func sentences() {
-        precondition(Envelope.local("queue_changed", "DeliveryCode(\"queue_changed\")").sentence("Could not change the queue") == "The queue changed before this action applied.")
+        precondition(Envelope.local("queue_changed", "DeliveryCode(\"queue_changed\")").sentence("Could not change the queue") == "The queue changed before this action applied")
         precondition(Envelope.local("unlisted", "DeliveryCode(\"unlisted\")").sentence("Could not change the queue") == "Could not change the queue")
         precondition(Envelope.local("internal", "RevisionChanged").sentence("Message was not sent") == "Message was not sent")
-        precondition(Envelope.local("busy", "storage::Error::StoreBusy").sentence("Message was not sent") == "The agent is busy. Try again in a moment.")
+        precondition(Envelope.local("busy", "storage::Error::StoreBusy").sentence("Message was not sent") == "The agent is busy; try again in a moment")
         precondition(Envelope.local("busy", "The agent is finishing a turn (about 10 s)").sentence("Message was not sent") == "The agent is finishing a turn (about 10 s)")
-        precondition(Envelope.local("queue_changed", "  ").sentence("Fallback") == "The queue changed before this action applied.")
+        precondition(Envelope.local("queue_changed", "  ").sentence("Fallback") == "The queue changed before this action applied")
+        for readable in ["ssh: connect to host fe80::1 port 22: Connection refused", "ssh: connect to host 2001:db8::dead:beef port 22: Connection refused", "unknown flag (\"--revison\"); did you mean --revision"] {
+            precondition(Envelope.local("internal", readable).sentence("Fallback") == readable)
+        }
+        for debug in ["Request failed: DeliveryCode(\"queue_changed\")", "Failure { code: 1 }", "storage::Error::Paths(OwnerBusy)", "Request failed: storage::Error::Paths(OwnerBusy)"] {
+            precondition(Envelope.local("internal", debug).sentence("Fallback") == "Fallback")
+        }
         precondition(Envelope(ok: false).sentence("Fallback") == "Fallback" && CLIError().sentence("Fallback") == "Fallback")
     }
 
@@ -139,12 +164,110 @@ import Foundation
         precondition(summary([released]).label == "0 waiting · 1 for review")
     }
 
-    static func main() {
+    @MainActor static func sessions() async throws {
+        let suite = "queue-sessions-" + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let runner = QueueRunner()
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner, preferences: prefs)
+        let chat = store.chat
+        let message = row("first", revision: 2)
+        func reply(_ revision: Int, _ rows: [QueuedMessage]) throws -> Envelope {
+            .success(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(MessageQueue(revision: revision, messages: rows))))
+        }
+        func show(_ activity: String) {
+            let worker = Unit(name: "worker", activity: activity, queue: MessageQueue(revision: 3, messages: [message]), unit_id: "u-worker", conversation_revision: 2)
+            let other = Unit(name: "other", activity: "idle", unit_id: "u-other", conversation_revision: 7)
+            store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [worker, other])
+        }
+        func open() { chat.editingMessage = message; chat.queueEditText = "Mine"; chat.queueEditRevision = 3 }
+        func holds(_ text: String, _ revision: Int) -> Bool {
+            chat.editingMessage?.text == text && chat.queueEditText == "Mine" && chat.queueEditRevision == revision
+        }
+        func edit(_ target: TermTarget) async throws { open(); try await save(target) }
+        func save(_ target: TermTarget) async throws {
+            chat.changeQueue("edit", message: chat.editingMessage, revision: chat.queueEditRevision, target: target, store: store)
+            let deadline = Date().addingTimeInterval(5)
+            while chat.queueBusy, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(!chat.queueBusy)
+        }
+        let stale = Envelope.local("queue_changed", "The queue changed before this action applied")
+        show("idle")
+        store.openTerminal("box-a", "worker")
+        let target = store.terminal!
+        precondition(ChatQueue.canEdit(target, store: store))
+
+        var theirs = message; theirs.text = "Theirs"
+        runner.replies = [stale, try reply(4, [theirs])]
+        try await edit(target)
+        precondition(runner.calls.map { $0[1] } == ["edit", "ls"] && chat.queueFailure != nil)
+        precondition(holds("Theirs", 4), "A conflict keeps the user's text and shows the other edit")
+
+        let invalid = Envelope.local("invalid_value", "Queued text cannot be a session command")
+        runner.calls = []; runner.replies = [invalid, try reply(4, [theirs])]
+        try await edit(target)
+        precondition(chat.queueFailure?.code == "invalid_value" && holds(message.text, 3), "Another failure never adopts an edit the user was not told about")
+        runner.replies = [stale, try reply(4, [theirs])]
+        try await save(target)
+        precondition(runner.calls.map { $0[1] } == ["edit", "ls", "edit", "ls"] && chat.queueFailure?.code == "queue_changed" && holds("Theirs", 4), "The next save reports the conflict")
+        runner.replies = [try reply(5, [theirs])]
+        try await save(target)
+        precondition(runner.calls.last?.contains("4") == true && chat.editingMessage == nil && chat.queueFailure == nil, "Saving again after the notice replaces the other edit")
+        runner.replies = [invalid, try reply(5, [message])]
+        try await edit(target)
+        precondition(holds(message.text, 5), "An unchanged row advances the edit's base")
+
+        func leaving(_ rows: [QueuedMessage]) async throws {
+            store.openTerminal("box-a", "worker")
+            chat.selectDraft(target, store: store)
+            chat.editingMessage = nil; runner.calls = []; store.toast = nil
+            runner.replies = [stale, try reply(5, rows), try reply(6, rows)]
+            runner.onList = {
+                store.openTerminal("box-a", "other")
+                chat.selectDraft(store.terminal!, store: store)
+            }
+            try await edit(target)
+            runner.onList = {}
+            precondition(chat.queueFailure == nil && chat.editingMessage == nil, "Another session never shows this session's failure or edit")
+            store.openTerminal("box-a", "worker")
+            chat.selectDraft(target, store: store)
+        }
+        try await leaving([message])
+        precondition(runner.calls.map { $0[1] } == ["edit", "ls", "edit"] && store.toast == nil && chat.editingMessage == nil, "Switching sessions does not refuse the retry and a saved edit stays closed")
+        try await leaving([theirs])
+        precondition(runner.calls.map { $0[1] } == ["edit", "ls"] && store.toast?.error == true && holds(message.text, 3), "An edit refused after switching sessions is reported and kept with its original base")
+        runner.replies = [stale, try reply(6, [theirs])]
+        runner.onList = {
+            store.openTerminal("box-a", "other"); chat.selectDraft(store.terminal!, store: store)
+            store.openTerminal("box-a", "worker"); chat.selectDraft(target, store: store)
+        }
+        try await edit(target)
+        runner.onList = {}
+        precondition(chat.queueFailure?.code == "queue_changed" && holds("Theirs", 6), "Returning before a save is refused shows the conflict beside the open editor")
+        runner.replies = [try reply(7, [message])]
+        chat.changeQueue("reorder", order: [message.id], target: target, store: store)
+        let deadline = Date().addingTimeInterval(5)
+        while chat.queueBusy, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(!chat.queueBusy && holds("Theirs", 6), "Moving a row keeps an open edit")
+
+        show("stopped")
+        store.openTerminal("box-a", "worker")
+        chat.selectDraft(target, store: store)
+        precondition(!ChatQueue.canEdit(target, store: store) && !chat.visibleQueueMessages(store.unitForDisplay(target)).isEmpty)
+        runner.calls = []; runner.replies = [try reply(9, [message])]
+        try await edit(target)
+        precondition(runner.calls.isEmpty, "A finished session's queue is read-only")
+        await ChatQueue.refresh(target, chat: chat, store: store)
+        precondition(runner.calls == [["queue", "ls", "u-worker"]] && chat.queue(nil).revision == 9 && chat.queueFailure == nil)
+    }
+
+    static func main() async throws {
         uncertainPaste()
         retries()
         sentences()
         reasons()
         projection()
+        try await sessions()
         print("PASS queue")
     }
 }

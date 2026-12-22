@@ -6,6 +6,9 @@ import Foundation
     var startFailure: Envelope?
     var rejectRequestID = false
     var legacy = false
+    var late = false
+    var lateAgents = [("claude", "default")]
+    var lateAccepts: [String]?
     var starts: [String: Int] = [:]
     var heldOptions: CheckedContinuation<Envelope, Never>?
     var holdOptions = false
@@ -35,7 +38,8 @@ import Foundation
                          "last": .object(["cwd": .string("/workspace/project"), "runtime": .string("codex"), "account": .string("codex:work"), "model": .string("alpha-small"), "effort": .string("low")])]),
                 .object(["host": .string("build-box"), "reachable": .bool(true), "accepts": .array([.string("agent"), .string("lane")]), "agents": .array([Self.agent("claude", "default")]),
                          "last": .object(["cwd": .string("/srv/service"), "runtime": .string("claude"), "account": .string("claude:default")])]),
-            ])]), command: "launch-options")
+            ] + (late ? [.object(["host": .string("late-box"), "reachable": .bool(true), "accepts": lateAccepts.map { .array($0.map(JSONValue.string)) } ?? .null, "agents": .array(lateAgents.map { Self.agent($0.0, $0.1) }),
+                                  "last": .object(["cwd": .string("/srv/late"), "runtime": .string("claude"), "account": .string("claude:default")])])] : []))]), command: "launch-options")
         case "projects":
             if legacy { return .local("usage", "unknown command projects") }
             return .success(.object(["projects": .array([
@@ -75,6 +79,142 @@ import Foundation
         store.refreshLaunchCatalog(force: true)
         await store.launchCatalog.settle()
         return store
+    }
+
+    @MainActor private static func machines(_ prefs: UserDefaults, _ check: (Bool, String) -> Void) async throws {
+        func reset(_ store: AirshipStore) { store.closeTerminal(); store.pendingSession = nil; ShellState.shared.selection = nil; prefs.removeObject(forKey: AirshipStore.draftKey) }
+        func onHost(_ host: String, _ store: AirshipStore) { Palette.commands(store).first { $0.id == "new-on-" + host }?.run() }
+        let runner = DraftRunner()
+        let store = await fresh(runner, prefs)
+        defer { reset(store); store.shutdown() }
+        reset(store)
+        let settled = runner.calls.count
+        onHost("build-box", store)
+        check(store.pendingSession?.target == LaunchTarget(host: "build-box", cwd: "/srv/service", runtime: "claude", account: "claude:default"),
+              "New on a machine with no draft opens in that machine's own last folder and agent")
+        check(runner.calls.count == settled, "New on a machine opens from the cached catalog without a remote call")
+
+        store.inventory += [InventoryHost(id: "lane-box", accepts: ["lane"]), InventoryHost(id: "late-box")]
+        store.frames["lane-box"] = HostStatus(id: "lane-box", reachable: true, units: [])
+        store.frames["late-box"] = HostStatus(id: "late-box", reachable: true, units: [])
+        func entry(_ host: String) -> AMenuItem? { HostMenu.items(host, store).first { $0.title == "New Thread Here" } }
+        check(entry("lane-box")?.disabledReason != nil && entry("late-box")?.disabledReason == nil, "Only a machine that refuses threads disables New Thread Here")
+        let offered = Set(Palette.commands(store).map(\.id))
+        check(offered.contains("new-on-late-box") && !offered.contains("new-on-lane-box"), "The palette offers New on every machine that accepts threads")
+        reset(store); store.beginNew(host: "lane-box")
+        let refused = store.pendingSession!
+        refused.text = "Review the project"
+        await store.launchDraft(refused)
+        check(refused.target.host == "lane-box" && refused.failure?.code == "not_accepting" && refused.text == "Review the project" && !refused.busy && !runner.calls.contains { $0.first == "start" },
+              "A machine that accepts only lanes is never asked to start a thread and the draft is kept")
+
+        for edited in [false, true] {
+            runner.late = false
+            let store = await fresh(runner, prefs)
+            store.inventory.append(InventoryHost(id: "late-box"))
+            store.frames["late-box"] = HostStatus(id: "late-box", reachable: true, units: [])
+            reset(store)
+            if edited { store.beginNew(); store.pendingSession?.text = "Keep me" }
+            onHost("late-box", store)
+            let draft = store.pendingSession!
+            check(draft.target.host == "late-box" && draft.target.cwd == "~", "A machine the catalog has not listed yet is kept instead of swapped for the default")
+            runner.late = true
+            store.refreshLaunchCatalog(force: true)
+            for _ in 0..<500 where draft.target.cwd == "~" { try await Task.sleep(for: .milliseconds(2)) }
+            check(draft.target.host == "late-box" && draft.target.cwd == "/srv/late" && draft.target.runtime == "claude" && draft.target.account == "claude:default" && draft.text == (edited ? "Keep me" : ""),
+                  "Once the catalog lists that machine the draft takes its folder and agent")
+            reset(store); store.shutdown()
+        }
+        try await unconfirmed(prefs, check)
+    }
+
+    @MainActor private static func unconfirmed(_ prefs: UserDefaults, _ check: (Bool, String) -> Void) async throws {
+        func lateStore(_ runner: DraftRunner) async -> AirshipStore {
+            prefs.removeObject(forKey: AirshipStore.draftKey)
+            let store = await fresh(runner, prefs)
+            store.inventory.append(InventoryHost(id: "late-box"))
+            store.frames["late-box"] = HostStatus(id: "late-box", reachable: true, units: [])
+            return store
+        }
+        func list(_ runner: DraftRunner, _ store: AirshipStore, late: Bool = true) async throws {
+            runner.late = late
+            store.refreshLaunchCatalog(force: true)
+            await store.launchCatalog.settle()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        func starts(_ runner: DraftRunner) -> [[String]] { runner.calls.filter { $0.first == "start" } }
+
+        for agents in [[("claude", "default")], [("codex", "default"), ("codex", "work")]] {
+            for reopen in [false, true] {
+                let runner = DraftRunner(); runner.lateAgents = agents; runner.lateAccepts = ["agent"]
+                let store = await lateStore(runner)
+                store.beginNew(); store.beginNew(host: "late-box")
+                var draft = store.pendingSession!
+                draft.text = "Review the project"
+                runner.startFailure = .local("timeout", "The CLI timed out")
+                await store.launchDraft(draft)
+                let sent = draft.target
+                check(sent.runtime == "codex" && draft.unconfirmed, "A start on an unlisted machine can end unconfirmed")
+                try await list(runner, store)
+                if reopen { store.closeTerminal(); store.beginNew(); draft = store.pendingSession! }
+                store.beginNew(host: "late-box")
+                check(store.pendingSession === draft && draft.target == sent, "Listing the machine leaves an unconfirmed draft as it was sent")
+                runner.startFailure = nil
+                await store.launchDraft(draft)
+                check(starts(runner).count == 2 && starts(runner)[0] == starts(runner)[1] && draft.opened != nil, "The retry repeats the whole start and its request id after the machine appears")
+                store.closeTerminal(); store.shutdown()
+            }
+        }
+
+        let runner = DraftRunner(); runner.lateAgents = [("codex", "default"), ("codex", "work")]
+        let store = await lateStore(runner)
+        store.beginNew(); store.beginNew(host: "late-box")
+        let edited = store.pendingSession!
+        runner.startFailure = .local("timeout", "The CLI timed out")
+        await store.launchDraft(edited, terminal: true)
+        await store.retryLaunch(edited)?.value
+        check(starts(runner).count == 2 && starts(runner)[0] == starts(runner)[1] && edited.attempt?.terminal == true, "Retry repeats an unconfirmed Terminal start that has no text")
+        try await list(runner, store)
+        let firstID = edited.requestID
+        store.editDraft(edited) { $0.account = "codex:default" }
+        await store.launchDraft(edited, terminal: true)
+        check(edited.requestID != firstID && starts(runner).last?.contains("--account") == true, "Choosing an account after an unconfirmed start is a new request that names it")
+        runner.lateAccepts = ["lane"]
+        try await list(runner, store)
+        let sentCount = starts(runner).count
+        check(!store.canRetry(edited) && store.threadBlock("late-box") != nil && store.retryLaunch(edited) == nil, "Retry is unavailable on a machine that stopped accepting threads")
+        await store.launchDraft(edited, terminal: true)
+        check(edited.unconfirmed && starts(runner).count == sentCount, "A refusal never hides that an earlier start is unconfirmed")
+        store.pendingSession = nil; prefs.removeObject(forKey: AirshipStore.draftKey)
+
+        runner.startFailure = nil; runner.lateAccepts = nil
+        try await list(runner, store)
+        store.beginNew(host: "late-box")
+        let orphan = store.pendingSession!
+        orphan.text = "Keep me here"
+        let chosen = orphan.target
+        store.inventory.removeAll { $0.id == "late-box" }; store.frames.removeValue(forKey: "late-box")
+        try await list(runner, store, late: false)
+        check(orphan.target == chosen, "A removed machine never moves its draft to another machine")
+        await store.launchDraft(orphan)
+        check(orphan.failure?.code == "host_removed" && starts(runner).count == sentCount && orphan.text == "Keep me here", "A draft on a removed machine is refused and kept")
+        store.closeTerminal(); store.beginNew()
+        check(store.pendingSession?.target == chosen, "Reopening a draft on a removed machine keeps its choice")
+        store.beginNew(host: "build-box")
+        check(store.pendingSession?.target.host == "build-box" && store.pendingSession?.target.cwd == "/srv/service" && store.pendingSession?.failure == nil, "Choosing another machine moves the draft")
+        store.pendingSession = nil; store.shutdown()
+
+        for reopen in [false, true] {
+            let runner = DraftRunner()
+            let store = await lateStore(runner)
+            store.beginNew(host: "late-box")
+            store.editDraft(store.pendingSession!) { $0.model = "alpha-small" }
+            if reopen { store.closeTerminal(); store.beginNew() }
+            try await list(runner, store)
+            check(store.pendingSession?.target.cwd == "/srv/late" && store.pendingSession?.target.model == "alpha-small", "Changing the model or reopening still takes the machine's folder once it is listed")
+            store.pendingSession = nil; store.shutdown()
+        }
+        prefs.removeObject(forKey: AirshipStore.draftKey)
     }
 
     @MainActor static func main() async throws {
@@ -149,10 +289,10 @@ import Foundation
         await store.launchDraft(restored)
         check(restored.failure?.code == "timeout" && restored.opened == nil && restored.pendingLabel == "Start unconfirmed", "A slow start stays retryable without claiming failure")
         let relaunched = AirshipStore(env: [:], runner: runner, preferences: prefs).savedDraft()
-        check(relaunched?.requestID == restored.requestID && relaunched?.attempted == restored.attempted && relaunched?.text == restored.text, "Quitting after an unconfirmed start keeps the request it already sent")
+        check(relaunched?.requestID == restored.requestID && relaunched?.attempt == restored.attempt && relaunched?.text == restored.text, "Quitting after an unconfirmed start keeps the request it already sent")
         store.closeTerminal(); store.beginNew()
         let recovered = store.pendingSession!
-        check(recovered !== restored && recovered.requestID == restored.requestID && recovered.attempted == restored.attempted, "A reopened unconfirmed draft retries the same request")
+        check(recovered !== restored && recovered.requestID == restored.requestID && recovered.attempt == restored.attempt, "A reopened unconfirmed draft retries the same request")
         store.pendingSession = restored
         runner.startFailure = nil
         let beforeStart = runner.calls.count
@@ -274,7 +414,7 @@ import Foundation
         runner.heldStart?.resume(); runner.heldStart = nil
         await running.value
         store.saveNewDraft(copy)
-        check(retried.opened != nil && copy.opened == nil && copy.requestID != retried.requestID && copy.attempted == nil && store.savedDraft()?.requestID == nil, "A start that succeeds releases its request from the reopened draft")
+        check(retried.opened != nil && copy.opened == nil && copy.requestID != retried.requestID && copy.attempt == nil && store.savedDraft()?.requestID == nil, "A start that succeeds releases its request from the reopened draft")
         store.pendingSession = nil; prefs.removeObject(forKey: AirshipStore.draftKey)
 
         let notes = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("session-draft-notes-" + UUID().uuidString + ".md")
@@ -338,6 +478,8 @@ import Foundation
               "Files that could not be typed stay visible as copyable paths")
         ShellState.shared.selection = nil
         store.closeTerminal(); ShellState.shared.selection = nil
+
+        try await machines(prefs) { check($0, $1) }
 
         let old = DraftRunner(); old.rejectRequestID = true
         let oldStore = await fresh(old, prefs)

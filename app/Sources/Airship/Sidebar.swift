@@ -80,7 +80,28 @@ struct SidebarView: View {
     }
 }
 
+enum SidebarGroup { case host(String), parent(String), panes(String) }
+
 @MainActor enum SidebarTree {
+    static func isOpen(_ group: SidebarGroup, _ s: AirshipStore) -> Bool {
+        let shell = ShellState.shared
+        if s.filterActive { return true }
+        switch group {
+        case .host(let host): return !shell.collapsedHosts.contains(host)
+        case .parent(let key): return shell.expandedParents.contains(key)
+        case .panes(let host): return shell.openPanes.contains(host)
+        }
+    }
+    static func setOpen(_ group: SidebarGroup, _ open: Bool, _ s: AirshipStore) {
+        let shell = ShellState.shared
+        guard !s.filterActive else { return }
+        switch group {
+        case .host(let host): if open { shell.collapsedHosts.remove(host) } else { shell.collapsedHosts.insert(host) }
+        case .parent(let key): if open { shell.expandedParents.insert(key) } else { shell.expandedParents.remove(key) }
+        case .panes(let host): if open { shell.openPanes.insert(host) } else { shell.openPanes.remove(host) }
+        }
+    }
+    static func toggle(_ group: SidebarGroup, _ s: AirshipStore) { setOpen(group, !isOpen(group, s), s) }
     static func tree(_ host: String, _ s: AirshipStore) -> SessionTree {
         SessionTree(units: s.frames[host]?.units ?? [], host: host, roll: s.laneRoll)
     }
@@ -92,13 +113,13 @@ struct SidebarView: View {
         let shell = ShellState.shared
         switch shell.selection {
         case .host(let host)?:
-            if expanded { shell.collapsedHosts.remove(host) } else { shell.collapsedHosts.insert(host) }
+            setOpen(.host(host), expanded, s)
             return true
         case .unit(let host, let name)?:
             let key = host + ":" + name, home = s.laneRoll.homes[key] ?? host, tree = tree(home, s)
             if let row = rows(home, s).first(where: { $0.key == key }), row.childCount > 0,
-               expanded || shell.expandedParents.contains(key) {
-                if expanded { shell.expandedParents.insert(key) } else { shell.expandedParents.remove(key) }
+               expanded || isOpen(.parent(key), s) {
+                setOpen(.parent(key), expanded, s)
                 return true
             }
             if !expanded, let parent = tree.units.first(where: { $0.key == tree.parent(of: key) }) {
@@ -106,35 +127,34 @@ struct SidebarView: View {
                 return true
             }
         case .pane(let host, _)?:
-            if expanded { shell.openPanes.insert(host) } else { shell.openPanes.remove(host) }
+            setOpen(.panes(host), expanded, s)
             return true
         default: break
         }
         return false
     }
     static func reveal(_ host: String, _ name: String, _ s: AirshipStore) {
-        let shell = ShellState.shared, key = host + ":" + name
+        let key = host + ":" + name
         let home = s.laneRoll.homes[key] ?? host, tree = tree(home, s)
         guard tree.units.contains(where: { $0.key == key }) else { return }
-        shell.collapsedHosts.remove(home)
-        if tree.isInLanesGroup(key) { shell.expandedParents.insert(tree.lanesKey) }
+        setOpen(.host(home), true, s)
+        if tree.isInLanesGroup(key) { setOpen(.parent(tree.lanesKey), true, s) }
         var parent = tree.parent(of: key)
         while let owner = parent {
-            shell.expandedParents.insert(owner)
+            setOpen(.parent(owner), true, s)
             parent = tree.parent(of: owner)
         }
     }
     static func visibleUnits(_ s: AirshipStore) -> [(String, Unit)] {
         s.hosts.flatMap { host in
-            ShellState.shared.collapsedHosts.contains(host) && !s.filterActive ? [] : rows(host, s).map { ($0.host, $0.unit) }
+            isOpen(.host(host), s) ? rows(host, s).map { ($0.host, $0.unit) } : []
         }
     }
     static func order(_ s: AirshipStore) -> [String] {
-        let shell = ShellState.shared
-        return s.hosts.flatMap { host -> [String] in
-            guard !shell.collapsedHosts.contains(host) || s.filterActive else { return [] }
+        s.hosts.flatMap { host -> [String] in
+            guard isOpen(.host(host), s) else { return [] }
             var keys = rows(host, s).map { RowID.unit(host: $0.host, name: $0.unit.displayName).key }
-            if shell.openPanes.contains(host) || s.filterActive {
+            if isOpen(.panes(host), s) {
                 keys += (s.frames[host]?.other ?? []).filter { s.matchesFilter($0.title) }.map { RowID.pane(host: host, ref: $0.paneRef).key }
             }
             return keys
@@ -152,13 +172,13 @@ struct SidebarHostSection: View {
         let trouble = HostTrouble.of(host, store)
         let selected = shell.shownKey(store)
         let tree = SidebarTree.tree(host, store)
-        let rows = (shell.collapsedHosts.contains(host) && !store.filterActive ? [] : SidebarTree.rows(host, store)).map { (key: RowID.unit(host: $0.host, name: $0.unit.displayName).key, row: $0) }
+        let rows = (SidebarTree.isOpen(.host(host), store) ? SidebarTree.rows(host, store) : []).map { (key: RowID.unit(host: $0.host, name: $0.unit.displayName).key, row: $0) }
         Group {
             SidebarHostHeader(host: host, trouble: trouble)
                 .padding(.top, Space.x8)
                 .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 .listRowBackground(Color.clear)
-            if !shell.collapsedHosts.contains(host) || store.filterActive {
+            if SidebarTree.isOpen(.host(host), store) {
             notices(status)
             if status == nil {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Loading…").foregroundStyle(P.text2) }
@@ -166,15 +186,15 @@ struct SidebarHostSection: View {
                 ForEach(rows.filter { !$0.row.inLanesGroup }, id: \.key) { entry in
                     unitRow(entry.row, selected: selected)
                 }
-                let lanes = tree.unownedLanes.count, lanesOpen = store.filterActive || shell.expandedParents.contains(tree.lanesKey)
+                let lanes = tree.unownedLanes.count, lanesOpen = SidebarTree.isOpen(.parent(tree.lanesKey), store)
                 if (!store.filterActive && lanes > 0) || rows.contains(where: { $0.row.inLanesGroup }) {
                     HStack(spacing: 8) {
                         Text("Started by you").font(AType.small.font).foregroundStyle(P.text2)
                         Spacer(minLength: 4)
                         if !lanesOpen, tree.heldUnowned > 0 { AttentionBadge(count: tree.heldUnowned) }
                         Text(String(lanes)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3)
-                        SidebarDisclosure(open: lanesOpen, label: "Started by you") {
-                            if !shell.expandedParents.insert(tree.lanesKey).inserted { shell.expandedParents.remove(tree.lanesKey) }
+                        SidebarDisclosure(open: lanesOpen, label: "Started by you", locked: store.filterActive) {
+                            SidebarTree.toggle(.parent(tree.lanesKey), store)
                         }
                     }
                     .listRowBackground(Color.clear)
@@ -236,22 +256,23 @@ struct SidebarHostSection: View {
         if !panes.isEmpty {
             let truncated = status?.truncated == true || status?.tmux?.truncated == true
             Button {
-                if !shell.openPanes.insert(host).inserted { shell.openPanes.remove(host) }
+                SidebarTree.toggle(.panes(host), store)
             } label: {
             HStack(spacing: 8) {
                 Text("Other Terminals").foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.appSystem(size: 9, weight: .medium))
-                    .rotationEffect(.degrees(shell.openPanes.contains(host) ? 90 : 0)).foregroundStyle(P.text3)
+                    .rotationEffect(.degrees(SidebarTree.isOpen(.panes(host), store) ? 90 : 0)).foregroundStyle(P.text3)
                     .frame(width: 20, height: Space.scaled(24))
                 ACount(count: panes.count, suffix: truncated ? "+" : "")
             }
             }
             .buttonStyle(.plain)
+            .disabled(store.filterActive)
             .modifier(ASidebarRow(selected: false))
             .selectionDisabled()
             .help("Terminal sessions on \(store.label(host)) outside Airship. Select a row to attach.")
-            if shell.openPanes.contains(host) || store.filterActive {
+            if SidebarTree.isOpen(.panes(host), store) {
                 ForEach(panes, id: \.paneRef) { pane in
                     let key = RowID.pane(host: host, ref: pane.paneRef).key
                     PaneSidebarRow(host: host, pane: pane)
@@ -305,9 +326,8 @@ struct UnitSidebarRow: View, Equatable {
                 if childCount > 0 {
                     if heldBelow + (hold == nil ? 0 : 1) > 0 { AttentionBadge(count: heldBelow + (hold == nil ? 0 : 1)) }
                     Text(String(childCount)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3)
-                    SidebarDisclosure(open: store.filterActive || ShellState.shared.expandedParents.contains(host + ":" + unit.displayName), label: unit.visibleTitle) {
-                        let key = host + ":" + unit.displayName
-                        if !ShellState.shared.expandedParents.insert(key).inserted { ShellState.shared.expandedParents.remove(key) }
+                    SidebarDisclosure(open: SidebarTree.isOpen(.parent(host + ":" + unit.displayName), store), label: unit.visibleTitle, locked: store.filterActive) {
+                        SidebarTree.toggle(.parent(host + ":" + unit.displayName), store)
                     }
                 } else if let index, index < 9 {
                     Text("⌘\(index + 1)").font(.appSystem(size: 11)).foregroundStyle(P.text2)

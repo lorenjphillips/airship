@@ -321,6 +321,8 @@ struct ChatPane: View {
             if chat.unavailable != nil || chat.failure != nil || chat.ended {
                 AButton("Reload conversation", size: .sm) { Task { await chat.open(term, store: store) } }
             }
+            if let failure = chat.queueFailure { ChatQueueFailure(failure: failure, target: term, chat: chat, store: store) }
+            ChatQueue(target: term, unit: unit, chat: chat)
             ComposerNotice(term: term)
         }.padding(.horizontal, Space.x24).padding(.vertical, Space.x12)
     }

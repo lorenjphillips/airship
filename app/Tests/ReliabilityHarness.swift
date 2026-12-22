@@ -115,6 +115,38 @@ import Foundation
         precondition(SidebarTree.order(store) == ["unit:box-a:planner", "unit:box-b:far"], "A lane on another host nests under its owner and finished lanes have no row")
     }
 
+    @MainActor static func filtering(_ store: AirshipStore) {
+        let shell = ShellState.shared, open = shell.openPanes
+        defer { shell.collapsedHosts = []; shell.openPanes = open; shell.filterText = "" }
+        let groups: [SidebarGroup] = [.host("box-a"), .parent("box-a:planner"), .parent(HostedUnit.lanesKey("box-a")), .panes("box-a")]
+        let selections: [RowID] = [.host("box-a"), .unit(host: "box-a", name: "planner"), .pane(host: "box-a", ref: "%1")]
+        for expanded in [false, true] {
+            shell.filterText = ""
+            for group in groups { SidebarTree.setOpen(group, expanded, store) }
+            let before = (shell.collapsedHosts, shell.expandedParents, shell.openPanes)
+            shell.filterText = "build"
+            let visible = SidebarTree.order(store)
+            precondition(visible == ["unit:box-a:planner", "unit:box-a:build-auth"], "A filter shows matches and their ancestors whatever was collapsed")
+            for group in groups {
+                precondition(SidebarTree.isOpen(group, store), "A filter draws every group open")
+                SidebarTree.toggle(group, store)
+            }
+            for selection in selections {
+                shell.selection = selection
+                for arrow in [false, true] { precondition(SidebarTree.disclose(arrow, store), "Arrow keys on a forced-open row are consumed") }
+            }
+            shell.activate(RowID.unit(host: "box-a", name: "build-auth").key, store, focusTerminal: false)
+            ShellActions.perform(.nextUnit, store)
+            precondition(SidebarTree.order(store) == visible)
+            shell.filterText = ""
+            precondition((shell.collapsedHosts, shell.expandedParents, shell.openPanes) == before, "Clearing the filter restores the expansion chosen before it")
+            for group in groups {
+                SidebarTree.toggle(group, store)
+                precondition(SidebarTree.isOpen(group, store) != expanded, "Without a filter every group still toggles")
+            }
+        }
+    }
+
     @MainActor static func navigation() {
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
@@ -144,6 +176,7 @@ import Foundation
         shell.collapsedHosts.insert("box-a")
         ShellActions.perform(.nextUnit, store)
         check(store.terminal?.target == "review" && !shell.collapsedHosts.contains("box-a"), "Navigation reveals the displayed host before stepping")
+        filtering(store)
         shell.expandedParents = []
         store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "first"), Unit(name: "middle"), Unit(name: "last")])
         store.frames["box-b"] = HostStatus(id: "box-b", units: [Unit(name: "first")])
