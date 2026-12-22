@@ -17,8 +17,6 @@ public final class MobileStore {
     public internal(set) var pendingRoute: MobileRoute?
     public internal(set) var alerts = ForegroundAlerts()
     @ObservationIgnored var alertClock: () -> TimeInterval = { Date().timeIntervalSince1970 }
-    public var hosts: [HostStatus] { directory.hosts }
-    public var needsCount: Int { decisions.count + directory.blocked.count }
     public private(set) var decisions: [Decision] = []
     public private(set) var lastUpdated: Date?
     public private(set) var isRefreshing = false
@@ -40,7 +38,6 @@ public final class MobileStore {
         }
         return errors
     }
-    public var loadingOutputs: Set<UnitReference> { reads.loadingOutputs }
     public internal(set) var startReview: StartReview?
     public internal(set) var startedThread: UnitReference?
     var startAttempt: StartReview?
@@ -86,7 +83,6 @@ public final class MobileStore {
     public internal(set) var settings: LiveSettings?
     public private(set) var reports: [String: UsageReport] = [:]
     @ObservationIgnored private var recentReports: [String] = []
-    typealias Reads = MobileReads
     let reads = Reads()
     @ObservationIgnored private var recentOutputs: [UnitReference] = []
     @ObservationIgnored private var acknowledgedAnswers: Set<DecisionReference> = []
