@@ -390,7 +390,11 @@ fn project(request: &Invocation, mut reply: Envelope) -> Option<Envelope> {
         )?,
         CommandId::AccountsLs => {
             let accounts: Vec<Account> = serde_json::from_value(data.remove("accounts")?).ok()?;
-            json!({"accounts":accounts})
+            let mut out = json!({"accounts":accounts});
+            if let Some(complete) = data.get("complete").and_then(Value::as_bool) {
+                out["complete"] = json!(complete);
+            }
+            out
         }
         _ => return None,
     };

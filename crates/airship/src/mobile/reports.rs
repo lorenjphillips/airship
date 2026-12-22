@@ -66,7 +66,13 @@ pub(super) fn project(command: CommandId, envelope: &mut Envelope) {
         .as_array()
         .is_some_and(|hosts| hosts.len() == 1);
     envelope.data = match command {
-        CommandId::AccountsLs => json!({"accounts":rows(&data["accounts"], account)}),
+        CommandId::AccountsLs => {
+            let mut out = json!({"accounts":rows(&data["accounts"], account)});
+            if let Some(complete) = data["complete"].as_bool() {
+                out["complete"] = json!(complete);
+            }
+            out
+        }
         CommandId::ProvidersLs => json!({"providers":rows(&data["providers"], |row| {
             let mut provider = fields(row, &["id","name"]);
             provider["key_present"] = json!(row["key_present"].as_bool());
@@ -92,6 +98,7 @@ mod tests {
     fn projections_only_pass_display_fields() {
         let private = json!({"home":"private","headers":{"auth":"private"},"key":"private"});
         let data = json!({
+            "complete":false,
             "providers":[{"id":"p","name":"Provider","base_url":"private","headers":private,"key_present":true,"models":[private]},{"id":"unknown","key_present":"private"}],
             "accounts":[{"id":"r:a","runtime":"r","home":"private","email":"private","plan":private,"windows":[{"id":"5h","used_percent":40,"raw":private}]}],
             "hosts":[{"id":"a","host":"a","tokens":25,"scope":"retained_sessions","units":[private],"last":private,
@@ -105,7 +112,7 @@ mod tests {
             ),
             (
                 CommandId::AccountsLs,
-                json!({"accounts":[{"id":"r:a","runtime":"r","windows":[{"id":"5h","used_percent":40}]}]}),
+                json!({"complete":false,"accounts":[{"id":"r:a","runtime":"r","windows":[{"id":"5h","used_percent":40}]}]}),
             ),
             (
                 CommandId::Usage,

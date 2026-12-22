@@ -75,6 +75,16 @@ import Foundation
         var kept = snapshot
         kept.merge(accounts: partial, host: "studio")
         check(kept.accounts["studio"] == rows, "an incomplete reading keeps the cached windows")
+        partial.accounts?[0].windows = [AccountWindow(id: "7d", used_percent: 62, resets_at: now + 300_000)]
+        kept.merge(accounts: partial, host: "studio", at: now)
+        check(kept.accounts["studio"]?[0].windows?.count == 2 && kept.accounts["studio"]?[0].exhausted(at: now) == true, "a restored full window keeps its limit")
+        kept.merge(accounts: partial, host: "studio", at: now + 5400)
+        check(kept.accounts["studio"]?[0].exhausted_until == nil, "a restored window past its reset sets no limit")
+        partial.accounts?[0].windows = [AccountWindow(id: "5h", used_percent: 3, resets_at: now + 18000)]
+        kept = snapshot
+        kept.merge(accounts: partial, host: "studio", at: now)
+        check(kept.accounts["studio"]?[0].exhausted(at: now) == false, "a fresh window replaces the limit it caused")
+        partial.accounts?[0].windows = []
         partial.complete = nil
         kept.merge(accounts: partial, host: "studio")
         check(kept.accounts["studio"]?[0].windows == [], "a complete reading replaces them")
@@ -149,5 +159,15 @@ import Foundation
         runner.release()
         await returning.settle()
         check(returning.reading.isEmpty && returning.failures.isEmpty, "the repeated read settles")
+
+        guard case .object(var incomplete) = answer else { fatalError("accounts fixture is not an object") }
+        incomplete["complete"] = .bool(false)
+        runner.responses["accounts ls|studio"] = .success(.object(incomplete), command: "accounts ls")
+        let retried = LaunchCatalog(cache: nil), since = Date(), before = reads("studio")
+        _ = await retried.readAccounts(runner: runner, host: "studio", since: since)
+        check(retried.snapshot.accounts["studio"]?.count == rows.count, "an incomplete read still shows its rows")
+        runner.responses["accounts ls|studio"] = .success(answer, command: "accounts ls")
+        for _ in 0..<2 { _ = await retried.readAccounts(runner: runner, host: "studio", since: since) }
+        check(reads("studio") == before + 2, "an incomplete read is retried until one completes")
     }
 }

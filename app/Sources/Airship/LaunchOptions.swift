@@ -157,14 +157,17 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
         projects = fresh + kept
     }
 
-    mutating func merge(accounts fresh: AccountsData, host: String) {
+    mutating func merge(accounts fresh: AccountsData, host: String, at now: Double = Date().timeIntervalSince1970) {
         guard var rows = fresh.accounts else { return }
         if fresh.complete == false {
             for index in rows.indices {
                 guard let kept = account(host: host, id: rows[index].id ?? "") else { continue }
                 let windows = rows[index].windows ?? []
-                rows[index].windows = windows + (kept.windows ?? []).filter { old in !windows.contains { $0.id == old.id } }
-                rows[index].exhausted_until = rows[index].exhausted_until ?? (windows.isEmpty ? kept.exhausted_until : nil)
+                let restored = (kept.windows ?? []).filter { old in !windows.contains { $0.id == old.id } }
+                let full = restored.filter { ($0.used_percent ?? 0) >= 100 }.compactMap(\.resets_at).filter { $0 > now }
+                let limits = [rows[index].exhausted_until, windows.isEmpty ? kept.exhausted_until : nil].compactMap { $0 } + full
+                rows[index].windows = windows + restored
+                rows[index].exhausted_until = limits.max()
                 rows[index].plan = rows[index].plan ?? kept.plan
             }
         }
@@ -236,7 +239,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
             guard let self, !Task.isCancelled else { return result }
             self.accountReads[host] = nil
             if let fresh = result.data(as: AccountsData.self), fresh.accounts != nil {
-                self.accountsReadAt[host] = started
+                if fresh.complete != false { self.accountsReadAt[host] = started }
                 var next = self.snapshot
                 next.merge(accounts: fresh, host: host)
                 self.replace(next)
