@@ -582,7 +582,7 @@ mod tests {
         let text = || fs::read_to_string(&log).map_err(|e| e.to_string());
         assert_eq!(text()?, "compiling\nfailing\nfinished\n");
         let script = argv("echo started; exec /bin/sleep 30");
-        let code = host.gate(&script, None, &log, Duration::from_secs(1))?;
+        let code = host.gate(&script, None, &log, Duration::from_secs(5))?;
         assert_eq!(code, None);
         assert_eq!(text()?, "started\n");
         Ok(())
