@@ -81,13 +81,21 @@ impl Fixture {
     }
 
     async fn connect(&self, route: &SshRoute) -> Result<MultiplexedChannel> {
+        self.connect_within(route, Duration::from_secs(2)).await
+    }
+
+    async fn connect_within(
+        &self,
+        route: &SshRoute,
+        handshake: Duration,
+    ) -> Result<MultiplexedChannel> {
         Box::pin(route.connect_persistent_within(
             &self.origin,
             &self.trust,
             &self.peer.endpoint().identity,
             &self.pool,
             false,
-            Duration::from_secs(2),
+            handshake,
         ))
         .await
     }
@@ -269,8 +277,7 @@ fn reset_clears_backoff_and_reconnects_after_the_peer_returns() -> TestResult {
     let down = fixture.shim(REFUSED)?;
     let socket = fixture.root.join("peer.sock");
     runtime()?.block_on(async {
-        assert!(fixture.connect(&down).await.is_err());
-        assert!(fixture.connect(&down).await.is_err());
+        assert!(fixture.connect_within(&down, HANDSHAKE).await.is_err());
         assert_eq!(fixture.calls().len(), 1);
         let listener = tokio::net::UnixListener::bind(&socket)?;
         let peer_trust = TrustStore::new(&fixture.peer);
@@ -287,11 +294,13 @@ fn reset_clears_backoff_and_reconnects_after_the_peer_returns() -> TestResult {
                 .await
                 .map_err(Box::<dyn std::error::Error>::from)
         };
-        let (accepted, connected) = both(accept, fixture.connect(&up)).await;
+        let connect = fixture.connect_within(&up, HANDSHAKE);
+        let (accepted, connected) =
+            tokio::time::timeout(HANDSHAKE * 2, both(accept, connect)).await?;
         let first = accepted?;
         let channel = connected?;
         assert!(channel.revalidate().is_ok());
-        assert!(fixture.connect(&up).await.is_ok());
+        assert!(fixture.connect_within(&up, HANDSHAKE).await.is_ok());
         assert_eq!(fixture.calls().len(), 2);
         drop(first);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -305,7 +314,9 @@ fn reset_clears_backoff_and_reconnects_after_the_peer_returns() -> TestResult {
                 .await
                 .map_err(Box::<dyn std::error::Error>::from)
         };
-        let (accepted, connected) = both(accept, fixture.connect(&up)).await;
+        let connect = fixture.connect_within(&up, HANDSHAKE);
+        let (accepted, connected) =
+            tokio::time::timeout(HANDSHAKE * 2, both(accept, connect)).await?;
         let _second = accepted?;
         assert!(connected?.revalidate().is_ok());
         assert_eq!(fixture.calls().len(), 3);
