@@ -12,7 +12,8 @@ enum ReportPart: String, CaseIterable, Sendable {
 }
 
 struct ReportData: Codable, Sendable {
-    let accounts: [UsageAccount]?
+    var accounts: [UsageAccount]?
+    let complete: Bool?
     let tokens: UInt64?
     let scope: String?
     let tokens_complete: Bool?
@@ -65,6 +66,12 @@ public struct UsageWindow: Codable, Sendable {
     }
 
     public var reset: Date? { resets_at.map(Date.init(timeIntervalSince1970:)) }
+
+    var fullUntil: Double? { (used_percent ?? 0) >= 100 ? resets_at : nil }
+
+    func isNewer(than other: UsageWindow, at now: Double) -> Bool {
+        (observed_at ?? 0) > (other.observed_at ?? 0) && resets_at.map { $0 > now } != false
+    }
 }
 
 public struct UsageAccount: Codable, Sendable {
@@ -79,6 +86,21 @@ public struct UsageAccount: Codable, Sendable {
 
     func isExhausted(at now: Date) -> Bool {
         (exhausted_until ?? 0) > now.timeIntervalSince1970 || limits.contains { $0.reading(at: now) == (.current, 100) }
+    }
+
+    func keepingUnread(from kept: UsageAccount, at now: Double) -> UsageAccount {
+        let merged = limits.map { window in
+            kept.limits.first { $0.id == window.id && $0.isNewer(than: window, at: now) } ?? window
+        } + kept.limits.filter { old in !limits.contains { $0.id == old.id } }
+        let until = [unexplainedLimit, kept.unexplainedLimit].compactMap { $0 } + merged.compactMap(\.fullUntil)
+        return UsageAccount(id: id, runtime: runtime, name: name, plan: plan ?? kept.plan, signed_in: signed_in,
+                            exhausted_until: until.filter { $0 > now }.max(), windows: merged)
+    }
+
+    private var unexplainedLimit: Double? {
+        exhausted_until.flatMap { limit in
+            limits.compactMap(\.fullUntil).contains { abs($0 - limit) < 1 } ? nil : limit
+        }
     }
 
     public func status(at now: Date) -> String {
@@ -101,10 +123,18 @@ public struct UsageReport: Sendable {
     private var data: [ReportPart: ReportData] = [:]
     private var stale: Set<ReportPart> = []
 
-    mutating func update(_ part: ReportPart, _ result: ReadResult<ReportData>?) {
+    mutating func update(_ part: ReportPart, _ result: ReadResult<ReportData>?,
+                         at now: Double = Date().timeIntervalSince1970) {
         guard let result, result.value.contains(part) else { stale.insert(part); return }
-        data[part] = result.value
-        if result.partial == nil { stale.remove(part) } else { stale.insert(part) }
+        var next = result.value
+        let incomplete = part == .accounts && next.complete == false
+        if incomplete {
+            next.accounts = next.accounts?.map { row in
+                accounts?.first { $0.id == row.id }.map { row.keepingUnread(from: $0, at: now) } ?? row
+            }
+        }
+        data[part] = next
+        if result.partial == nil && !incomplete { stale.remove(part) } else { stale.insert(part) }
     }
 
     mutating func invalidate() { stale.formUnion(data.keys) }

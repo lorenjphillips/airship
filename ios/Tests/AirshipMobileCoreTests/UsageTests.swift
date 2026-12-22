@@ -31,6 +31,29 @@ final class UsageTests {
         try expectEqual(full.title, "r · a · Studio")
     }
 
+    func testIncompleteReport() throws {
+        func read(_ windows: String, until: Int? = nil, complete: Bool = false) throws -> ReadResult<ReportData> {
+            let limit = until.map(String.init) ?? "null"
+            let raw = #"{"complete":\#(complete),"accounts":[{"id":"r:a","runtime":"r","exhausted_until":\#(limit),"windows":[\#(windows)]}]}"#
+            return ReadResult(value: try JSONDecoder().decode(ReportData.self, from: Data(raw.utf8)),
+                              warnings: [], partial: nil, capabilities: [])
+        }
+        let time = now.timeIntervalSince1970
+        let day = #"{"id":"5h","used_percent":99,"observed_at":9900,"resets_at":10100}"#
+        let week = #"{"id":"7d","used_percent":40,"observed_at":9950,"resets_at":20000}"#
+        var report = UsageReport()
+        report.update(.accounts, try read(day, until: 10100, complete: true), at: time)
+        try expectEqual(report.issues, [])
+        report.update(.accounts, try read(week), at: time)
+        try expectEqual(report.issues, ["Accounts incomplete or stale"])
+        try expectEqual(report.accounts?.first?.limits.map(\.id), ["7d", "5h"])
+        try expectEqual(report.accounts?.first?.exhausted_until, 10100)
+        report.update(.accounts, try read(week, complete: true), at: time)
+        try expectEqual(report.issues, [])
+        try expectEqual(report.accounts?.first?.limits.count, 1)
+        try expectNil(report.accounts?.first?.exhausted_until)
+    }
+
     func testReports() async throws {
         let groups = LockedBox(#"["usage","providers"]"#)
         let partial = LockedBox(false)

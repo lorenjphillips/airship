@@ -173,7 +173,12 @@ final class LaunchTests {
         try catalog.merge(snapshot(limits), on: host)
         try expectEqual(catalog.machines[host]?.canStart(at: 100), false)
         try expectEqual(catalog.machines[host]?.canStart(at: 110), true)
+        let busy = #"{"complete":false,"accounts":[{"id":"sample:work","runtime":"sample","windows":[{"id":"day","used_percent":80,"observed_at":90,"resets_at":110}]}]}"#
+        try catalog.merge(snapshot(busy), on: host, at: 100)
+        try expectEqual(catalog.machines[host]?.accountsCurrent, false)
+        try expectEqual(catalog.machines[host]?.accounts["sample:work"]?.exhausted_until, 110)
         try catalog.merge(snapshot(accounts(until: 200)), on: host)
+        try expectEqual(catalog.machines[host]?.accountsCurrent, true)
         try expectEqual(catalog.machines[host]?.usableAgents(at: 100).map(\.account), ["other:work"])
         try catalog.merge(snapshot(options, failed: host) as ReadResult<LaunchOptions>)
         try expectEqual(catalog.machines[host]?.options?.last?.cwd, "/workshop")

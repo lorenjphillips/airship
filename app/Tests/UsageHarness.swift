@@ -73,17 +73,32 @@ import Foundation
         var partial = AccountsData(accounts: rows, complete: false)
         partial.accounts?[0].windows = []; partial.accounts?[0].exhausted_until = nil
         var kept = snapshot
-        kept.merge(accounts: partial, host: "studio")
+        kept.merge(accounts: partial, host: "studio", at: now)
         check(kept.accounts["studio"] == rows, "an incomplete reading keeps the cached windows")
         partial.accounts?[0].windows = [AccountWindow(id: "7d", used_percent: 62, resets_at: now + 300_000)]
         kept.merge(accounts: partial, host: "studio", at: now)
         check(kept.accounts["studio"]?[0].windows?.count == 2 && kept.accounts["studio"]?[0].exhausted(at: now) == true, "a restored full window keeps its limit")
         kept.merge(accounts: partial, host: "studio", at: now + 5400)
         check(kept.accounts["studio"]?[0].exhausted_until == nil, "a restored window past its reset sets no limit")
-        partial.accounts?[0].windows = [AccountWindow(id: "5h", used_percent: 3, resets_at: now + 18000)]
+        partial.accounts?[0].windows = [AccountWindow(id: "5h", used_percent: 3, resets_at: now + 18000, observed_at: now)]
         kept = snapshot
         kept.merge(accounts: partial, host: "studio", at: now)
         check(kept.accounts["studio"]?[0].exhausted(at: now) == false, "a fresh window replaces the limit it caused")
+        partial.accounts?[0].windows = [AccountWindow(id: "5h", used_percent: 100, resets_at: now + 7200, observed_at: now - 600)]
+        partial.accounts?[0].exhausted_until = now + 7200
+        kept.merge(accounts: partial, host: "studio", at: now)
+        check(kept.accounts["studio"]?[0].usedPercent != 100 && kept.accounts["studio"]?[0].exhausted(at: now) == false, "an older full window sets no limit")
+        partial.accounts?[0].windows = [AccountWindow(id: "5h", used_percent: 80, resets_at: now + 5400, observed_at: now - 86400)]
+        partial.accounts?[0].exhausted_until = nil
+        kept = snapshot
+        kept.merge(accounts: partial, host: "studio", at: now)
+        check(kept.accounts["studio"]?[0].usedPercent == 100 && kept.accounts["studio"]?[0].exhausted(at: now) == true, "an older window does not replace a newer limit")
+        kept.accounts["studio"]?[0].windows = [AccountWindow(id: "5h", used_percent: 99, resets_at: now + 5400, observed_at: now)]
+        partial.accounts?[0].windows = [AccountWindow(id: "7d", used_percent: 62, resets_at: now + 300_000, observed_at: now)]
+        kept.merge(accounts: partial, host: "studio", at: now)
+        check(kept.accounts["studio"]?[0].exhausted(at: now) == true, "a limit no window explains is kept")
+        kept.merge(accounts: partial, host: "studio", at: now + 5400)
+        check(kept.accounts["studio"]?[0].exhausted_until == nil, "an unexplained limit ends when it expires")
         partial.accounts?[0].windows = []
         partial.complete = nil
         kept.merge(accounts: partial, host: "studio")
