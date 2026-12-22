@@ -211,7 +211,8 @@ final class TerminalCacheTests: XCTestCase {
         first.terminalModes[worker.id] = false; first.terminalModes[worker.id] = true
         XCTAssertEqual(first.termGeneration, generation, "hide, lock and mode toggles never rebuild the terminal")
         let job = TermTarget(host: "studio", target: "job", title: "job")
-        XCTAssertFalse(first.showsTerminal(job), "finished command lanes keep their result view")
+        first.terminalModes[job.id] = true
+        XCTAssertTrue(first.showsTerminal(job), "a finished lane opens its terminal once that is chosen")
         let second = store()
         defer { second.shutdown() }
         XCTAssertTrue(second.showsTerminal(worker), "the choice is remembered per thread")
