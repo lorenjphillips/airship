@@ -611,12 +611,13 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
         ],
     )?;
     assert_eq!(numeric, "8701094110cc5ed9869a14e77a3a59f6817d5a73");
+    let marked = format!("#{}", &numeric[..10]);
     for (reference, delegated, expected) in [
         ("8701094", false, Some(&numeric)),
         ("8701094110", false, Some(&numeric)),
         ("8701094110", true, None),
         ("870109", false, None),
-        ("#8701094110", false, None),
+        (marked.as_str(), false, None),
     ] {
         let resolved = checkout.resolve(reference, delegated)?;
         assert_eq!(
