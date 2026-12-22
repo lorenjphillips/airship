@@ -59,6 +59,25 @@ fn draft_below_a_blank_first_row_is_not_an_empty_box() {
 }
 
 #[test]
+fn bare_border_below_an_empty_box_is_not_a_draft() {
+    let rule = "─".repeat(80);
+    let screen = |input: &str, below: &str| {
+        claude::screen::input_draft(&format!("❯\u{a0}{input}\n{rule}\n{below}\n"))
+    };
+    let suggested = "\x1b[7mT\x1b[0;2mry a synthetic prompt\x1b[0m";
+    for below in [
+        "",
+        "Unrecognised status",
+        "────────────────────\n? for shortcuts",
+    ] {
+        assert_eq!(screen("", below), "", "{below}");
+        assert_eq!(screen(suggested, below), "", "{below}");
+        assert_eq!(screen("unsent", below), "unsent", "{below}");
+        assert_eq!(screen("\n  person text", below), "person text", "{below}");
+    }
+}
+
+#[test]
 fn scrolled_box_with_an_unknown_lower_border_is_occupied() {
     let rule = "─".repeat(100);
     let frame = claude(3, &["visible words".into()]);
