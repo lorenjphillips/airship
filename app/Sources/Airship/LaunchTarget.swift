@@ -62,13 +62,14 @@ extension LaunchTarget {
     }
 }
 
-enum LaunchRequest {
-    static func intent(_ arguments: [String], text: String, files: [String], terminal: Bool) -> [String] {
-        arguments + [terminal ? "terminal" : "chat", text] + files
-    }
-    static func id(_ current: String, attempted: [String]?, next: [String]) -> String {
-        attempted == nil || attempted == next ? current : UUID().uuidString
-    }
+struct LaunchAttempt: Codable, Equatable, Sendable {
+    var target: LaunchTarget
+    var text: String
+    var files: [String]
+    var terminal: Bool
+    var prompt: String?
+    var role: String
+    var multipleAccounts: Bool
 }
 
 enum StagedFiles {
@@ -124,7 +125,9 @@ enum LaunchResolver {
         var target = proposed
         let hosts = snapshot.hosts
         if target.host.isEmpty || (!hosts.isEmpty && snapshot.host(target.host) == nil && !known.contains(target.host)) {
-            target.host = defaultHost(hosts, local: local) ?? (target.host.isEmpty ? local ?? "local" : target.host)
+            let fallback = defaultHost(hosts, local: local) ?? (target.host.isEmpty ? local ?? "local" : target.host)
+            if !target.host.isEmpty, target.host != "local", fallback != target.host { target.cwd = ""; target.worktree = false }
+            target.host = fallback
         }
         let host = snapshot.host(target.host)
         let hostChanged = previous.map { $0.host != target.host } ?? true

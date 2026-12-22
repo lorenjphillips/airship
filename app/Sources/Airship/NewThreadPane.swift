@@ -195,6 +195,8 @@ struct NewThreadPane: View {
         Group {
             if let blockedHighlight {
                 NewThreadNote(text: blockedHighlight, warns: true)
+            } else if store.machineRemoved(draft.target.host), let removed = store.threadBlock(draft.target.host) {
+                NewThreadNote(text: removed + ". Choose another machine; the draft is kept.", warns: true)
             } else if !store.canMutate(draft.target.host) {
                 NewThreadNote(text: "Not connected to " + store.label(draft.target.host) + ". The draft is kept.", warns: true)
             } else if draft.lane == nil, let blocked = store.threadBlock(draft.target.host) {
@@ -258,8 +260,8 @@ struct NewThreadPane: View {
                        hint: slow ? "Retry is safe: it returns the same thread if it already started." : hint(failure),
                        command: "airship " + Shell.join(CLIArgs.full(draft.command, host: nil)))
             HStack(spacing: Space.x8) {
-                AButton("Retry", kind: .secondary, size: .sm, help: "Retry with the same request; never starts a second thread") { send() }
-                    .disabled(!store.canMutate(draft.target.host))
+                AButton("Retry", kind: .secondary, size: .sm, help: "Retry with the same request; never starts a second thread") { store.retryLaunch(draft) }
+                    .disabled(!store.canRetry(draft))
                 if !draft.pendingText.isEmpty {
                     AButton("Edit", kind: .quiet, size: .sm) {
                         draft.pendingText = ""; draft.failure = nil
@@ -275,6 +277,7 @@ struct NewThreadPane: View {
                 if failure.code == "invalid_value", draft.pendingText.isEmpty {
                     AButton("Choose folder…", kind: .quiet, size: .sm) { NotificationCenter.default.post(name: .airshipSessionChip, object: ComposerChipKey.place.rawValue) }
                 }
+                if let blocked = store.threadBlock(draft.target.host), blocked != failure.error?.message { NewThreadNote(text: blocked, warns: true) }
             }
         }
     }
