@@ -1609,8 +1609,7 @@ fn thirteen_phase_fault_matrix_preserves_single_live_copy_and_source_bytes() -> 
         "controller_sleep",
     ];
     for phase in 1usize..13 {
-        for fault in &faults[..if phase == 1 { 1 } else { faults.len() }] {
-            let fault = *fault;
+        for &fault in &faults[..if phase == 1 { 1 } else { faults.len() }] {
             let mut connection = database()?;
             setup(&mut connection)?;
             let cut = phase.saturating_sub(2);

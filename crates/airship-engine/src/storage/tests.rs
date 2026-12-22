@@ -40,13 +40,11 @@ impl Fixture {
     fn database(&self) -> Result<Database> {
         let owner = self.paths.acquire_owner()?;
         self.paths.prepare_database()?;
-        Database::open(
-            self.paths.clone(),
-            "host-test".into(),
-            self.clock.clone(),
-            owner,
-            DecisionLimits::default(),
-        )
+        let (host, limits) = ("host-test".into(), DecisionLimits::default());
+        let database = Database::open(self.paths.clone(), host, self.clock.clone(), owner, limits)?;
+        #[cfg(target_os = "macos")]
+        database.connection.execute_batch("PRAGMA fullfsync=OFF")?;
+        Ok(database)
     }
     fn writer(&self) -> Result<Writer> {
         Writer::open(
@@ -270,12 +268,12 @@ fn sqlite_identity_pragmas_and_private_modes() -> TestResult {
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
     assert_eq!(journal, "wal");
     #[cfg(target_os = "macos")]
-    assert_eq!(
-        database
-            .connection
-            .query_row("PRAGMA fullfsync", [], |row| row.get::<_, i64>(0))?,
-        1
-    );
+    {
+        let connection = Connection::open(fixture.paths.database())?;
+        configure(&connection, true)?;
+        let flush: i64 = connection.query_row("PRAGMA fullfsync", [], |row| row.get(0))?;
+        assert_eq!(flush, 1);
+    }
     for path in [
         fixture.paths.home().to_owned(),
         fixture.paths.home().join("run"),
@@ -874,7 +872,6 @@ fn operation_capacity_reserves_inspection_and_nonterminal_admission() -> TestRes
         Err(Error::StoreBusy)
     ));
     assert!(lookup_operation(&database.connection, &authorization(), "op-seed-1").is_ok());
-    drop(database);
     let fixture = Fixture::new()?;
     let mut database = fixture.database()?;
     let generation = cursor(&database.connection)?.0.generation;

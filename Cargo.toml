@@ -41,3 +41,21 @@ opt-level = 2
 
 [profile.dev.package.sha2]
 opt-level = 2
+
+[profile.dev.package.xtask]
+opt-level = 1
+
+[profile.dev.package.regex]
+opt-level = 3
+
+[profile.dev.package.aho-corasick]
+opt-level = 3
+
+[profile.dev.package.memchr]
+opt-level = 3
+
+[profile.dev.package.regex-syntax]
+opt-level = 3
+
+[profile.dev.package.fancy-regex]
+opt-level = 3
