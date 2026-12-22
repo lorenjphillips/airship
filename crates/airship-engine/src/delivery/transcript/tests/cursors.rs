@@ -101,6 +101,30 @@ fn rewrite_and_growth_after_validation_retry_with_current_events() -> Result<()>
 }
 
 #[test]
+fn a_growing_transcript_is_read_once_it_settles_and_retries_are_bounded() -> Result<()> {
+    for (writes, settles) in [(5, true), (usize::MAX, false)] {
+        let fixture = Fixture::new()?;
+        fixture.append(&[user(0, "first")])?;
+        let mut attempts = 0;
+        let snapshot = read(&fixture.path(), SESSION, Window::Tail(20), |_| {
+            attempts += 1;
+            if attempts <= writes {
+                assert!(fixture.append(&[user(attempts, "more")]).is_ok());
+            }
+            (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
+        });
+        if settles {
+            assert_eq!(attempts, 6);
+            assert_eq!(snapshot?.events.len(), 6);
+        } else {
+            assert!(matches!(snapshot, Err(Error::RevisionChanged)));
+            assert!(attempts <= GROWING.len() + 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn idle_partial_record_skips_history_reads_until_completion() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.append(&[user(0, &"x".repeat(128 * 1024))])?;

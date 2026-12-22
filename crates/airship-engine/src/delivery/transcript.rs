@@ -23,6 +23,7 @@ const LARGEST: u64 = 64 * 1024 * 1024;
 const SLACK: u64 = 4 * 1024 * 1024;
 const PENDING: u64 = 8 * 1024 * 1024;
 const BUDGET: Duration = Duration::from_millis(1500);
+const GROWING: [u64; 7] = [0, 5, 10, 20, 40, 80, 160];
 
 type Feed = (Parser, Option<super::store::SubmittedInput<'static>>);
 
@@ -256,12 +257,17 @@ pub(crate) fn read(
     window: Window,
     mut feed: impl FnMut(super::Source) -> Feed,
 ) -> Result<Snapshot> {
-    match read_once(path, session, window, &mut feed, SystemTime::now()) {
-        Err(Error::RevisionChanged) => {
-            read_once(path, session, window, &mut feed, SystemTime::now())
+    let started = Instant::now();
+    for pause in GROWING {
+        match read_once(path, session, window, &mut feed, SystemTime::now()) {
+            Err(Error::RevisionChanged) if started.elapsed() < BUDGET => {
+                std::thread::sleep(Duration::from_millis(pause));
+            }
+            Err(Error::RevisionChanged) => break,
+            result => return result,
         }
-        result => result,
     }
+    read_once(path, session, window, &mut feed, SystemTime::now())
 }
 
 fn read_once(
