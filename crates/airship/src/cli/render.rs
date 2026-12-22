@@ -47,6 +47,16 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
     if envelope.command == "ls"
         && let Some(units) = envelope.data["units"].as_array()
     {
+        let shown = units.iter().any(|unit| unit["phase"] == "stopped");
+        let rows = envelope.data["stopped"].as_array().into_iter().flatten();
+        let counts = rows.filter(|_| !shown).map(|row| {
+            let owner = units.iter().find(|unit| unit["unit_id"] == row["owner"]);
+            let owner = owner.map_or(&row["owner"], |unit| &unit["name"]);
+            let [host, role, owner] =
+                [&row["host"], &row["role"], owner].map(|value| value.as_str().unwrap_or_default());
+            let count = &row["count"];
+            format!("{host}: {count} stopped {role} of {owner} hidden (--all)")
+        });
         return units
             .iter()
             .map(|unit| {
@@ -78,6 +88,7 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
                     format!("{name}  {activity}{reason}")
                 }
             })
+            .chain(counts)
             .collect::<Vec<_>>()
             .join("\n");
     }

@@ -117,6 +117,45 @@ fn stopped(unit: &Value) -> bool {
         || !unit["finished"].is_null())
 }
 
+fn hidden(unit: &Value) -> bool {
+    let moving = unit["move"]["state"].as_str();
+    (unit["phase"] == "stopped" || stopped(unit))
+        && matches!(moving, None | Some("done" | "rolled_back"))
+}
+
+pub(super) fn count_stopped(units: &[Value]) -> Value {
+    let mut counts = std::collections::BTreeMap::new();
+    for unit in units.iter().filter(|unit| hidden(unit)) {
+        let field = |key: &str| unit[key].as_str().unwrap_or_default();
+        let key = (field("host"), field("owner"), field("role"));
+        *counts.entry(key).or_insert(0u64) += 1;
+    }
+    let rows = counts.into_iter();
+    rows.map(|((h, o, r), n)| json!({"host":h,"owner":o,"role":r,"count":n}))
+        .collect()
+}
+
+pub(super) fn hide_stopped(data: &mut Value) {
+    let Some(data) = data.as_object_mut() else {
+        return;
+    };
+    data.remove("stopped_omitted");
+    if let Some(units) = data.get_mut("units").and_then(Value::as_array_mut) {
+        units.retain(|unit| !hidden(unit));
+    }
+}
+
+pub(super) fn shape_status(host: &mut Value, invocation: &Invocation) {
+    if !flag(invocation, "all") {
+        hide_stopped(host);
+    }
+    if flag(invocation, "no_history")
+        && let Some(rows) = host.as_object_mut().and_then(|host| host.remove("history"))
+    {
+        host["history_count"] = json!(rows.as_array().map_or(0, Vec::len));
+    }
+}
+
 fn reapable(unit: &Value) -> bool {
     unit["role"] == "lane" && unit["caps"]["restart"] != true
 }

@@ -11,6 +11,7 @@ pub(super) use jobs::execute_job;
 pub use jobs::run_job;
 use jobs::runnable;
 use jobs::unused_native_session;
+pub(super) mod lanes;
 mod reconciliation;
 pub use reconciliation::reconcile;
 #[cfg(test)]
@@ -70,6 +71,12 @@ fn unit_error(failure: storage::Error) -> ErrorRecord {
             error("no_capacity", "host has no available reservation")
         }
         storage::Error::InvalidRequest("pending_settings") => pending_settings_restart(),
+        storage::Error::InvalidRequest("lanes_running") => {
+            error("confirmation_required", "repeat with --with-lanes")
+        }
+        storage::Error::InvalidRequest("owner_stopping") => {
+            error("busy", "the launching unit is stopping")
+        }
         storage::Error::InvalidRequest("conversation_unbound") => error(
             "busy",
             "the assigned conversation has no verified native transcript to resume; the current launch and queued input are preserved",

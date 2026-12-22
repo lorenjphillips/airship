@@ -447,6 +447,7 @@
       "/$defs/data_tiers_ls/properties/warnings": {"type":"array","items":{"type":"object"}}
     },
     "config": {
+      "/properties/lanes": {"type":"object","properties":{"max_depth":{"type":"integer","minimum":1,"description":"Levels of lanes allowed below an orchestrator."}}},
       "/$defs/tier_option": {"type":"object","required":["runtime","model"],"additionalProperties":false,"properties":{"runtime":{"type":"string","minLength":1,"maxLength":64},"model":{"type":"string","minLength":1,"maxLength":1024},"provider":{"type":["string","null"],"pattern":"^[a-z0-9-]{1,32}$"},"effort":{"type":["string","null"],"minLength":1,"maxLength":128}}},
       "/properties/role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
       "/properties/tiers/additionalProperties": {"type":"object","properties":{"use":{"type":"string","minLength":1,"maxLength":1024},"effort":{"type":"object","additionalProperties":{"type":"string"}},"options":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/tier_option"}}}}
@@ -485,6 +486,8 @@
       }
     },
     "status": {
+      "/$defs/unit/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
+      "/$defs/status_host/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
       "/$defs/unit/properties/queue_revision": {
         "description": "Revision of an omitted queue; present only when queue is in fields_omitted. Read the queue again when it changes.",
         "type": "integer",
@@ -612,6 +615,9 @@
       }
     },
     "unit": {
+      "/$defs/unit/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
+      "/$defs/data_ls/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
+      "/$defs/data_lane_ls/properties/stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
       "/$defs/unit/properties/queue_revision": {
         "description": "Revision of an omitted queue; present only when queue is in fields_omitted. Read the queue again when it changes.",
         "type": "integer",

@@ -243,7 +243,7 @@ that controller remains in the inventory. A configured alias that fails is still
  "effort":"high","tier":"balanced","weight":null,
  "ctx_tokens":182000,"ctx_window":1000000,"window_source":"observed","ctx_limit":700000,"ctx_limit_source":"derived:70%",
  "permissions":{"mode":"ask","read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},
- "pending":null,"auto":true,"parent":null,"dir":"/home/you/.airship/worktrees/app/planner","started":1791990000,
+ "pending":null,"auto":true,"parent":null,"owner":"operator","dir":"/home/you/.airship/worktrees/app/planner","started":1791990000,
  "tags":{},"framework":{"chips":[{"text":"3 merged/2h","tone":"ok"}],"data":{}},"result":null,
  "caps_reason":null,"refresh":{"phase":"","cooldown_until":null},
  "move":null,"moved_from":null,"moved_at":null,"move_notes":[]}
@@ -293,6 +293,22 @@ that controller remains in the inventory. A configured alias that fails is still
   latest verified cutoff, repository identity and nudge time for up to 256
   recently active owner IDs, including updates on ticks that send no message.
   It reuses a cutoff only while the repository identity still matches.
+- Every lane records its owner at launch: `owner` is the launching unit's ID, prefixed with its host when
+  that differs, or `operator`. Lanes may nest `lanes.max_depth` levels below an orchestrator (default 1);
+  a deeper start is `role_refused`.
+- `stop` and `close` also stop the unit's running lanes, nested and remote ones included. Without
+  `--with-lanes` they refuse with `confirmation_required`; that error's `details` and the `--dry-run` result carry
+  `running_lanes` (the count), `lanes` and `unreachable_hosts`. The unit stops admitting lanes first, then
+  every local lane is marked stopping in one transaction before any is killed, so none sends a late report. That
+  repeats until no local lane runs; lanes on other hosts are then stopped in one pass. The result lists
+  `stopped_lanes`, and `unreachable_hosts` whose lanes were not checked and do not block the stop.
+- Closing an orchestrator also closes its finished local lanes (`reaped_lanes`). About ten minutes after an
+  owner closes, a sweep on the ordinary full tick closes any finished lanes it left, up to 64 per pass. An
+  owner on another host counts as gone only when that host answers that it closed there and did not move. An
+  unreachable host, or an owner with no record, keeps its lanes.
+- Close, reap and the sweep keep a lane whose workspace has uncommitted or unpushed work. The reason is
+  in `kept_lanes` or `skipped` and in the lane's diagnostic. A direct `close` still closes the lane but leaves the
+  workspace on disk.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
@@ -348,8 +364,8 @@ the schema in `output_schema`.
 
 | Command | Schema | `data` |
 |---|---|---|
-| `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. Frames carry absolute timestamps only (`framework.updated_at`, never an age), so an unchanged host repeats exactly and a watch emits `host_beat`. `--no-history` replaces `history[]` with `history_count`; read the rows with `history ls`. A host frame is at most 256 KiB: stopped units are left out and counted in `stopped_omitted`, finished lanes that `lane reap` can clear first, then other roles and restartable units, oldest first within each. The count is rounded up to a multiple of 16 so small changes keep the same units (`ls` lists them all). Then live units lose their largest `last_message` fields and after those their largest `queue` fields, named in the unit's `fields_omitted`; an omitted queue is unknown, not empty, so read it with `queue ls`. The unit keeps the queue's revision in `queue_revision`, so a queue change still changes the frame: read again when it passes the revision you hold; a frame that still does not fit is an answered `store_busy` error. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
-| `ls`, `lane ls` | `unit` | `{units:[unit], other:[other]}` |
+| `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. Frames carry absolute timestamps only (`framework.updated_at`, never an age), so an unchanged host repeats exactly and a watch emits `host_beat`. `--no-history` replaces `history[]` with `history_count`; read the rows with `history ls`. A host frame is at most 256 KiB: stopped units are left out and counted in `stopped_omitted`, finished lanes that `lane reap` can clear first, then other roles and restartable units, oldest first within each. The count is rounded up to a multiple of 16 so small changes keep the same units (`ls --all` lists them all). By default stopped units are not listed at all: `stopped[]` counts them as `{host, owner, role, count}`, and `--all` returns them. Then live units lose their largest `last_message` fields and after those their largest `queue` fields, named in the unit's `fields_omitted`; an omitted queue is unknown, not empty, so read it with `queue ls`. The unit keeps the queue's revision in `queue_revision`, so a queue change still changes the frame: read again when it passes the revision you hold; a frame that still does not fit is an answered `store_busy` error. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
+| `ls`, `lane ls` | `unit` | `{units:[unit], stopped:[{host, owner, role, count}], other:[other]}`; stopped units are only counted unless `--all` or `--dead` is given |
 | `show` | `unit` | `{unit, spec, decisions[], exec, result, paths, history[], exit?, finished?}` |
 | `transcript` | `transcript` | `{unit, host, runtime, session_id, events[], before, cursor}` (§8.1) |
 | `peek` | `unit` | `{unit, host, target, activity, lines[], captured_at}` |

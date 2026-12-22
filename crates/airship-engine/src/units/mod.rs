@@ -2,6 +2,7 @@ pub(crate) mod audit;
 pub mod brief;
 pub mod conversation;
 mod launch;
+pub mod lineage;
 pub(crate) mod move_conversation;
 pub mod move_hooks;
 pub mod plain;
@@ -192,6 +193,10 @@ pub enum Request {
     },
     ExpireAccepted,
     RetireJobs,
+    Cascade {
+        operation: String,
+        reap: Vec<String>,
+    },
     BindSession {
         unit: String,
         launch: String,
@@ -304,6 +309,10 @@ pub enum Reply {
     Runner(Option<Box<steps::Step>>),
     Missing,
     StopEvidence(Value),
+    Cascade {
+        pending: Vec<String>,
+        lanes: Vec<String>,
+    },
     VerificationRoots(Vec<crate::identity::ManagedRoot>),
     Snapshot(Snapshot),
     View(view::Snapshot),
@@ -390,6 +399,7 @@ pub fn public_unit(unit: &Unit) -> Value {
         value["provider"] = serde_json::json!(provider);
     }
     value["unit_id"] = Value::String(unit.id.clone());
+    value["owner"] = serde_json::json!(unit.spec.parent.as_deref().unwrap_or("operator"));
     value["phase"] = Value::String(unit.phase.clone());
     value["conversation_revision"] = serde_json::json!(unit.conversation_revision);
     if crate::runtimes::roster::no_runtime(&unit.spec.runtime) {
@@ -466,6 +476,7 @@ impl Request {
             | Self::ExpireAccepted
             | Self::RetireJobs => 0,
             Self::Requested { request } => request.len(),
+            Self::Cascade { operation, reap } => operation.len() + reap.concat().len(),
             Self::ReadStopEvidence { launch } => launch.len(),
             Self::StopEvidence { launch, evidence } => {
                 launch.len() + serde_json::to_vec(evidence)?.len()

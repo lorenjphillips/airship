@@ -38,10 +38,7 @@ pub(super) async fn resolve(
         .paths
         .clone();
     let host = service.host.clone();
-    let parent = match caller.principal() {
-        Principal::Unit { unit_id, .. } => Some(unit_id.clone()),
-        _ => None,
-    };
+    let parent = units::lanes::caller_parent(service, caller).await?;
     let invocation = invocation.clone();
     let key = key.clone();
     tokio::task::spawn_blocking(move || resolve_input(&paths, &host, parent, &invocation, &key))

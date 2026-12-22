@@ -268,6 +268,7 @@ pub(crate) async fn run_inner(
         let mut full_interval = Duration::from_secs(600);
         let mut background = audit::Background::default();
         let mut retry: Option<tokio::task::AbortHandle> = None;
+        let mut sweep: Option<tokio::task::AbortHandle> = None;
         let mut busy = true;
         loop {
             match race(
@@ -317,6 +318,13 @@ pub(crate) async fn run_inner(
                             last_full = last_health;
                         }
                         let _ = session_cmds::health(&periodic_service, fast, false).await;
+                        if !fast && sweep.as_ref().is_none_or(|worker| worker.is_finished()) {
+                            let worker = periodic_service.clone();
+                            let pass = async move {
+                                let _ = session_cmds::sweep(&worker, now()).await;
+                            };
+                            sweep = Some(periodic_service.jobs.spawn(pass).await);
+                        }
                         if let Ok(raw) = units::raw_config(&periodic_service.home) {
                             health_interval = Duration::from_secs(
                                 raw["tick"]["fast_seconds"].as_u64().unwrap_or(60).max(1),

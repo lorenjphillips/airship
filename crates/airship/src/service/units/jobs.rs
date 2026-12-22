@@ -117,6 +117,11 @@ pub(in crate::service) async fn execute_job(
         .find(|unit| unit.id == job.unit && unit.operation_id == operation)
         .cloned()
         .ok_or_else(|| error("busy", "unit job generation changed"))?;
+    let stops = matches!(job.command.as_str(), "stop" | "close");
+    let mut lanes = Value::Null;
+    if stops {
+        lanes = super::lanes::stop(service, operation, &unit).await?;
+    }
     if job.phase == "ready" {
         if matches!(job.command.as_str(), "start" | "restart") {
             let runtime = context
@@ -165,8 +170,7 @@ pub(in crate::service) async fn execute_job(
         job.phase = "prepared".into();
     }
     if job.phase == "prepared"
-        && (matches!(job.command.as_str(), "stop" | "close")
-            || (job.command == "restart" && unit.launch_id != job.launch))
+        && (stops || (job.command == "restart" && unit.launch_id != job.launch))
     {
         phase(service, operation, "prepared", "stopping").await?;
         job.phase = "stopping".into();
@@ -286,7 +290,7 @@ pub(in crate::service) async fn execute_job(
         .await
         .map_err(storage_error)?;
     }
-    let result = match job.command.as_str() {
+    let mut result = match job.command.as_str() {
         "start" if unit.phase == "live" => units::start_result(unit),
         "restart" if unit.phase == "live" && unit.launch_id == job.launch => {
             json!({"unit":format!("{}:{}",unit.host,unit.name),"session_id":unit.session_id,"resumed":job.spec.launch.resume_id.is_some()})
@@ -312,6 +316,14 @@ pub(in crate::service) async fn execute_job(
         }
         _ => return Err(error("busy", "unit effect remains unconfirmed")),
     };
+    if job.command == "close" {
+        super::lanes::reap(service, operation, &unit.id, &mut lanes).await?;
+    }
+    for (key, value) in lanes.as_object().into_iter().flatten() {
+        if value.as_array().is_some_and(|rows| !rows.is_empty()) {
+            result[key] = value.clone();
+        }
+    }
     units::request(
         &service.writer,
         Request::Complete {

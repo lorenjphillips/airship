@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tie lanes to the orchestrator that launched them. `stop` and `close` need `--with-lanes` when lanes are
+  running. Closing an orchestrator, or a sweep after it is gone, closes its finished lanes and keeps unsaved work.
+- `ls` and `status` count stopped units per owner; `--all` lists them. `lanes.max_depth` limits lane nesting.
 - Rename a thread at any time. `airship title` and the app's Rename no longer fail while a launch
   or turn is in flight: the edit is fenced on the conversation instead of the unit revision, an
   integer `--conversation-revision` is accepted, and Rename stays enabled while the composer or

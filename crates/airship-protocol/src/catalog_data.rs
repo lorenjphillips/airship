@@ -1199,6 +1199,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         Status, ["status"], "read", Read, Fanout,
         "Full view of every host";
         args: &[
+            titles::ALL,
             arg!("brief", ["--brief"], Bool, "only capacity and metrics (no screen captures)"),
             arg!("no_history", ["--no-history"], Bool, "omit closed-unit history rows and report history_count (read rows with history ls)"),
             arg!("watch", ["--watch"], Bool, "stream status events until killed"),
@@ -1215,11 +1216,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         Ls, ["ls"], "read", Read, Fanout,
         "Flat unit list across hosts";
         args: &[
+            titles::ALL,
             arg!("role", ["--role"], Enum, "only this role", choices: Some(&["orchestrator", "lane", "agent"])),
-            arg!(
-                "parent", ["--parent"], String, "only units launched by this unit",
-                dynamic_choices: Some("units"), metavar: Some("UNIT"),
-            ),
+            arg!("parent", ["--parent"], String, "only units launched by this unit", dynamic_choices: Some("units"), metavar: Some("UNIT")),
             arg!("other", ["--other"], Bool, "include panes airship doesn't manage"),
             arg!("dead", ["--dead"], Bool, "only dead and stopped units"),
         ],
@@ -1758,6 +1757,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     command! {
         LaneLs, ["lane", "ls"], "lanes", Read, Fanout,
         "List lanes (= ls --role lane)";
+        args: &[titles::ALL],
         defaults: &[
             ("role", DefaultValue::String("lane")),
             ("parent", DefaultValue::None),

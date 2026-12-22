@@ -405,7 +405,7 @@ enum ConnectionPhase: String {
             defer { recovering = false }
             guard launchID == id else { return }
             if let host, host != localConnectionHost {
-                let result = await cli.run(["status"], host: host)
+                let result = await cli.run(["status", "--all"], host: host)
                 guard launchID == id else { return }
                 if result.succeeded, let snapshot = result.data(as: StatusData.self) {
                     for status in snapshot.hosts ?? [] where status.id == host { apply(.host(id: host, status: status, ts: snapshot.ts)) }

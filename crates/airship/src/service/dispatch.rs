@@ -566,11 +566,7 @@ async fn dispatch_inner(
                 .map_err(storage_error)?;
             }
             let mut host = status_memo::host(service, flag(invocation, "brief")).await?;
-            if flag(invocation, "no_history")
-                && let Some(rows) = host.as_object_mut().and_then(|host| host.remove("history"))
-            {
-                host["history_count"] = json!(rows.as_array().map_or(0, Vec::len));
-            }
+            public::shape_status(&mut host, invocation);
             json!({"hosts": [host]})
         }
         CommandId::Whoami => {
