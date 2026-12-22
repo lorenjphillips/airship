@@ -345,6 +345,7 @@ struct NativeChecksMain {
         case "overlay": try checks.compilerOverlay()
         case "shell-layout": try checks.shared(["ShellLayoutHarness"])
         case "moves": try checks.shared(["MoveHarness"])
+        case "app-data": try checks.shared(["AppDataHarness"])
         case "full": try checks.fullHarness()
         case "rendering": try checks.fullHarness(rendering: true)
         case "gui": try checks.previews()

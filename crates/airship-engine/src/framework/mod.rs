@@ -3,6 +3,7 @@ pub mod hooks;
 pub mod jobs;
 mod merge;
 pub mod publish;
+pub mod queue;
 mod template;
 pub mod validate;
 

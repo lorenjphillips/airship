@@ -26,6 +26,8 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
     }
     var history: [String] = []
     var queueReply = Envelope.success()
+    private var replies: [String: Envelope] = [:]
+    func reply(_ command: String, _ envelope: Envelope) { lock.withLock { replies[command] = envelope } }
     private var timeouts: [String: Int] = [:]
     func timeOut(_ head: String, times: Int = 1) { lock.withLock { timeouts[head] = times } }
     var calls: [[String]] { lock.withLock { recorded } }
@@ -48,6 +50,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         defer { lock.withLock { running -= 1 } }
         let head = args.prefix(2).joined(separator: " ")
         if lock.withLock({ () -> Bool in guard let left = timeouts[head], left > 0 else { return false }; timeouts[head] = left - 1; return true }) { return .local("timeout", "The CLI timed out") }
+        if let saved = lock.withLock({ replies[head] ?? replies[args.first ?? ""] }) { return saved }
         switch head {
         case "version": return .success(.object(["version": .string(Schema.minCLI), "schema": .string(Schema.id)]))
         case "service ensure":
@@ -474,6 +477,89 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(runner.calls.filter { $0.first == "history" }.count == 2, "Hosts that still send history are never asked again")
     }
 
+    private static func decoded<T: Decodable>(_ type: T.Type, _ json: String) throws -> T { try JSONDecoder().decode(type, from: Data(json.utf8)) }
+
+    @MainActor static func testHeldLanesKeepARowWithTheirReasonAndActions() async throws {
+        let runner = DataRunner()
+        let store = AirshipStore(env: [:], runner: runner)
+        defer { store.shutdown() }
+        func lane(_ name: String, _ held: String) -> String {
+            #"{"name":"\#(name)","unit_id":"u-\#(name)","role":"lane","runtime":"example","activity":"stopped","phase":"stopped","owner":"u-planner","lane":{"status":"needs_input","no_checks":false,"held":\#(held)}}"#
+        }
+        let lanes = [lane("cut", #"{"reason":"interrupted","message":"Stopped early."}"#), lane("jam", #"{"reason":"close_failed","message":"Could not move to history: busy"}"#),
+                     lane("later", #"{"reason":"new_kind","message":"Look here"}"#), lane("ready", "null")]
+        let status = try decoded(HostStatus.self, #"{"id":"box-a","reachable":true,"units":[{"name":"planner","unit_id":"u-planner","role":"orchestrator","activity":"idle","phase":"live"},"# + lanes.joined(separator: ",") + "]}")
+        store.apply(.host(id: "box-a", status: status, ts: 1))
+        let rows = SidebarTree.tree("box-a", store).rows(expanded: ["box-a:planner"])
+        check(rows.map(\.unit.displayName) == ["planner", "cut", "jam", "later"] && rows.dropFirst().allSatisfy { $0.depth == 1 }, "Held lanes stay under their orchestrator")
+        check(rows[1].hold?.detail == "Stopped early." && rows[2].hold?.detail == "Could not move to history: busy" && rows[3].hold?.detail == "Look here")
+        check(rows.map { $0.hold?.needsRestart } == [nil, true, true, false])
+        check(Set(rows.compactMap { $0.hold?.label }).count == 3, "Each reason reads differently")
+        await UnitActions.run("box-a", rows[1].unit, store, closing: true)
+        check(runner.calls == [["close", "u-cut"]])
+    }
+
+    @MainActor static func testHistoryRowsShowTheRecordedResult() throws {
+        func row(_ json: String) throws -> HistoryRow { HistoryRow(host: "box-a", entry: try decoded(HistoryEntry.self, json)) }
+        let failed = try row(#"{"id":"h-1","name":"a","role":"lane","exit":null,"result":{"status":"failed","summary":"Checks failed"}}"#)
+        check(failed.entry?.failed == true && failed.detail == "Checks failed")
+        let recovered = try row(#"{"id":"h-2","name":"b","role":"lane","exit":1,"result":{"status":"done","summary":"","blocked":[]}}"#)
+        check(recovered.entry?.failed == false && recovered.questions.isEmpty, "The recorded result outranks the exit code")
+        let old = try row(#"{"id":"h-3","name":"c","exit":2,"last_line":"boom","result":null}"#)
+        check(old.entry?.failed == true && old.detail == "boom", "Records without a result keep using the exit code")
+        let asked = try row(#"{"id":"h-4","name":"d","result":{"status":"blocked","summary":"stuck","blocked":[{"question":"Which port?","recommend":"8080"},{"question":"Ship it?","recommend":""}]}}"#)
+        check(asked.entry?.failed == false && asked.questions == ["Which port? — recommend: 8080", "Ship it?"])
+    }
+
+    @MainActor static func testStoppingAnOrchestratorNamesInterruptedAndAskingLanes() async throws {
+        let runner = DataRunner()
+        let store = AirshipStore(env: [:], runner: runner)
+        defer { store.shutdown() }
+        let planner = Unit(name: "planner", role: "orchestrator", unit_id: "u-planner")
+        runner.reply("stop", .success(try decoded(JSONValue.self, #"{"unit":"box-a:planner","interrupted_lanes":[{"unit":"box-a:cut","reason":"Stopped early."}],"asking_lanes":[{"unit":"box-a:asks","reason":"Which port?"}]}"#)))
+        await UnitActions.run("box-a", planner, store, closing: false)
+        let hint = store.toast?.hint ?? ""
+        check(hint.contains("cut") && hint.contains("asks") && hint.contains("Which port?"), "The result names both lanes and the question")
+        check(store.toast?.undo != nil && store.toast?.error == false)
+        runner.reply("stop", .success(try decoded(JSONValue.self, #"{"unit":"box-a:planner"}"#)))
+        await UnitActions.run("box-a", planner, store, closing: false)
+        check(store.toast?.hint?.isEmpty == false && LaneOutcome(.object([:])).hint == nil, "A plain stop keeps its usual hint")
+    }
+
+    @MainActor static func testOpeningHistoryLoadsRowsBeyondTheFrame() async {
+        let runner = DataRunner()
+        let store = AirshipStore(env: [:], runner: runner, feedsEnabled: true)
+        defer { store.shutdown() }
+        func entries(_ range: ClosedRange<Int>) -> [HistoryEntry] { range.reversed().map { HistoryEntry(id: "h-\($0)", name: "n", closed: Double($0)) } }
+        func records(_ range: ClosedRange<Int>) -> Envelope {
+            .success(.object(["records": .array(range.reversed().map { .object(["id": .string("h-\($0)"), "closed": .number(Double($0))]) })]))
+        }
+        func frame(_ rows: [HistoryEntry], _ ts: Double) { store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, units: [], history: rows), ts: ts)) }
+        func ids() -> [String] { (store.frames["box-b"]?.history ?? []).compactMap(\.id) }
+        func names(_ range: ClosedRange<Int>) -> [String] { range.reversed().map { "h-\($0)" } }
+        func settle(_ expected: [String]) async { for _ in 0..<200 where ids() != expected { try? await Task.sleep(nanoseconds: 5_000_000) } }
+        func reads() -> Int { runner.heads().filter { $0 == "history ls" }.count }
+        frame(entries(31...50), 1)
+        check(ids() == names(31...50) && reads() == 0, "Frames alone never read history")
+        runner.reply("history ls", records(1...50))
+        store.loadHistory(["box-b", "box-gone"])
+        await settle(names(1...50))
+        check(ids() == names(1...50) && reads() == 1, "Opening the pane reads older rows once per answering host")
+        frame(entries(32...51), 2)
+        check(ids() == names(1...51) && reads() == 1, "A later frame keeps the loaded rows")
+        frame(entries(32...51).filter { $0.id != "h-40" }, 3)
+        check(!ids().contains("h-40") && ids().contains("h-31"), "A row removed from the frame's window is removed")
+        runner.reply("history ls", records(1...90))
+        frame(entries(71...90), 4)
+        await settle(names(1...90))
+        check(ids() == names(1...90) && reads() == 2, "A frame that skipped rows reads them again")
+        runner.delay = 50_000_000
+        store.loadHistory(["box-b"])
+        frame(entries(72...91), 5)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        check(ids() == names(1...91) && reads() == 3, "A read that started before a frame does not drop its newest row")
+    }
+
     @MainActor static func testTransientReadFailuresAreRetriedWithBackoff() async {
         let runner = DataRunner(); runner.history = ["closed-1"]; runner.timeOut("history ls")
         let store = AirshipStore(env: [:], runner: runner, feedsEnabled: true)
@@ -675,6 +761,10 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         try await testOmittedQueueFollowsItsRevisionAndRetries()
         testOneHostUpdateDoesNotInvalidateOtherHostsOrUnitList()
         await testHistoryAbsentFromFramesIsFetchedOnceAndKept()
+        try await testHeldLanesKeepARowWithTheirReasonAndActions()
+        try testHistoryRowsShowTheRecordedResult()
+        try await testStoppingAnOrchestratorNamesInterruptedAndAskingLanes()
+        await testOpeningHistoryLoadsRowsBeyondTheFrame()
         try await testDraftsAreStoredPerConversationDebouncedAndMigrated()
         testTypingStaysInMemoryUntilThreadSwitchOrQuit()
         try await testRealProcessLaunchIsParallelStableAndSelfHealing()

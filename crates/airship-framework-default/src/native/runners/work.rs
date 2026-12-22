@@ -9,6 +9,18 @@ impl<H: Host> Runner<'_, H> {
         })
     }
 
+    pub(super) fn default_branch(&mut self) -> Result<String> {
+        gates::default_ref(self.host, &self.spec)
+            .and_then(|name| {
+                name.strip_prefix("refs/heads/")
+                    .map(String::from)
+                    .ok_or_else(|| format!("{name} is not a branch"))
+            })
+            .map_err(|failure| {
+                format!("cannot determine the default branch; nothing was pushed: {failure}")
+            })
+    }
+
     pub(super) fn subject(&mut self, fallback: &str) -> Result<String> {
         let range = format!("{}..HEAD", text(&self.spec, "base", "HEAD~1"));
         let log = ["log", "--reverse", "--no-merges", "--format=%s", &range];

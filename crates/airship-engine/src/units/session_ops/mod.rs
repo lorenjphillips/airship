@@ -74,6 +74,7 @@ fn apply_action(
                         |row| row.get(0),
                     )?;
                     let mut saved = state(transaction, unit)?;
+                    saved.remember_name(&prior, &name, now);
                     if prior != name && !saved.aliases.contains(&prior) {
                         saved.aliases.push(prior.clone());
                         let launch: String = transaction.query_row(

@@ -7,7 +7,6 @@ const TAIL_LINES: usize = 40;
 const ERROR_LINES: usize = 10;
 const LINE_CHARS: usize = 400;
 const SUMMARY_CHARS: usize = 200;
-const DEFAULT_MINUTES: u64 = 60;
 pub(super) const BISECT_TIMED_OUT: &str = "timed out";
 
 #[derive(Default)]
@@ -57,11 +56,32 @@ fn scan(input: impl Read) -> Result<Log> {
     }
 }
 
-fn minutes(spec: &Value) -> u64 {
-    spec["settings"]["gate.timeout_minutes"]
-        .as_u64()
-        .unwrap_or(DEFAULT_MINUTES)
-        .clamp(1, 24 * 60)
+pub(super) fn dependencies<H: Host>(runner: &mut Runner<'_, H>) -> Result<Value> {
+    runner.step("deps", |r| {
+        let bin = r.host.airship_bin().display().to_string();
+        let dir = string(&r.spec["cwd"]);
+        let argv = [&bin, "_rehydrate", &dir, "--json"].map(String::from);
+        let limit = gates::rehydrate_limit(&r.spec);
+        let output = r.host.rehydrate(&argv, cwd(&r.spec), limit)?;
+        Ok(json!({"output":checked(&argv, output, true)?.stdout}))
+    })
+}
+
+pub(super) fn script_changed<H: Host>(runner: &mut Runner<'_, H>) -> Result<Value> {
+    if !truth(&runner.spec["ref"]) || truth(&runner.spec["settings"]["gate.command"]) {
+        return Ok(Value::Null);
+    }
+    runner.step("gate_script", |r| {
+        Ok(match gates::script_changed(r.host, &r.spec) {
+            Ok(changed) => json!(changed),
+            Err(message) => {
+                r.host.warning(&format!(
+                    "Could not tell whether the ref changes .airship/gate: {message}"
+                ));
+                Value::Null
+            }
+        })
+    })
 }
 
 pub(super) fn execute<H: Host>(
@@ -69,7 +89,7 @@ pub(super) fn execute<H: Host>(
     command: &[String],
 ) -> Result<(Option<i32>, Log)> {
     let path = runner.dir.join("gate.log");
-    let limit = Duration::from_secs(minutes(&runner.spec) * 60);
+    let limit = Duration::from_secs(gates::timeout_minutes(&runner.spec) * 60);
     let code = runner.host.gate(command, cwd(&runner.spec), &path, limit);
     let log = code.and_then(|code| {
         let file = fs::File::open(&path).map_err(|e| e.to_string())?;
@@ -119,7 +139,7 @@ pub(super) fn run<H: Host>(runner: &mut Runner<'_, H>, command: &[String]) -> Re
             Some("timeout"),
             format!(
                 "gate timed out after {} min (gate.timeout_minutes)",
-                minutes(&runner.spec)
+                gates::timeout_minutes(&runner.spec)
             ),
             first_error,
         ),
@@ -172,6 +192,7 @@ pub(super) fn report(
     result: &Value,
     bisect: &Value,
     head: &Value,
+    script_changed: &Value,
 ) -> Value {
     let failed = result["exit"] != 0;
     let reference = text(spec, "ref", "");
@@ -183,17 +204,22 @@ pub(super) fn report(
             head.get(..10).unwrap_or(&head)
         ));
     }
-    let summary = match result["detail"].as_str() {
-        Some(detail) => format!("{outcome}: {detail}"),
-        None => outcome.clone(),
-    };
+    let mut chips = vec![json!({"text":outcome,"tone":if failed {"bad"} else {"ok"}})];
+    let mut summary = outcome;
+    if *script_changed == true {
+        summary.push_str("; the ref changes .airship/gate");
+        chips.push(json!({"text":"gate script changed","tone":"warn"}));
+    }
+    if let Some(detail) = result["detail"].as_str() {
+        summary.push_str(&format!(": {detail}"));
+    }
     let summary = summary.chars().take(SUMMARY_CHARS).collect::<String>();
     let (first_bad, bisect) = if *bisect == BISECT_TIMED_OUT {
         (&Value::Null, bisect)
     } else {
         (bisect, &Value::Null)
     };
-    json!({"status":if failed {"failed"} else {"done"},"summary":summary,"chips":[{"text":outcome,"tone":if failed {"bad"} else {"ok"}}],"data":{"command":command,"failure":result["failure"],"infrastructure":result["infrastructure"],"first_error":result["first_error"],"tail":result["tail"],"first_bad_pr":first_bad,"bisect":bisect,"ref":reference,"base":string(&spec["base"]),"head":head}})
+    json!({"status":if failed {"failed"} else {"done"},"summary":summary,"chips":chips,"data":{"command":command,"failure":result["failure"],"infrastructure":result["infrastructure"],"first_error":result["first_error"],"tail":result["tail"],"first_bad_pr":first_bad,"bisect":bisect,"ref":reference,"base":string(&spec["base"]),"head":head,"gate_script_changed":script_changed}})
 }
 
 #[cfg(test)]
@@ -204,6 +230,7 @@ mod tests {
         gates: VecDeque<(Option<i32>, String)>,
         rustc: (i32, &'static str),
         limits: Vec<Duration>,
+        rehydrations: Vec<Duration>,
     }
 
     impl Host for Fixture {
@@ -219,6 +246,15 @@ mod tests {
                 stdout: stdout.into(),
                 stderr: String::new(),
             })
+        }
+        fn rehydrate(
+            &mut self,
+            argv: &[String],
+            cwd: Option<&Path>,
+            limit: Duration,
+        ) -> Result<Output> {
+            self.rehydrations.push(limit);
+            self.run(argv, cwd)
         }
         fn gate(
             &mut self,
@@ -275,6 +311,7 @@ mod tests {
             gates: gates.into(),
             rustc,
             limits: vec![],
+            rehydrations: vec![],
         }
     }
 
@@ -319,6 +356,26 @@ mod tests {
         let result = directory.gate(&mut host, true, json!({}))?;
         assert_eq!(result["status"], "done");
         assert_eq!(host.limits, [420, 3600].map(Duration::from_secs));
+        Ok(())
+    }
+
+    #[test]
+    fn dependencies_get_the_gate_timeout_and_never_less_than_the_shared_bound() -> Result<()> {
+        for (settings, limit) in [
+            (json!({"gate.timeout_minutes":7}), gates::REHYDRATE_LIMIT),
+            (
+                json!({"gate.timeout_minutes":90}),
+                Duration::from_secs(5400),
+            ),
+        ] {
+            let directory = Directory::new("rehydrate")?;
+            let mut host = host(
+                vec![(Some(0), String::new())],
+                (0, "rustc 1.99.1 (fixture)"),
+            );
+            directory.gate(&mut host, false, settings)?;
+            assert_eq!(host.rehydrations, [limit]);
+        }
         Ok(())
     }
 

@@ -418,11 +418,15 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                         .map(|started| started as f64)
                         .or_else(|| unit["started"].as_f64())
                         .unwrap_or(now);
+                    let owners = [owner, &name]
+                        .into_iter()
+                        .chain(rows(&unit["former_names"]).iter().filter_map(Value::as_str))
+                        .collect();
                     let Some(count) = gates::uncovered(
                         host,
                         &spec,
                         prefix,
-                        [owner, &name],
+                        owners,
                         now,
                         cutoff,
                         gate_fetch.is_some(),

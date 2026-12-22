@@ -645,3 +645,62 @@ fn guarded_refresh_refuses_busy_and_cooling_sessions() -> TestResult {
         Ok(())
     })
 }
+
+#[test]
+fn launches_of_one_role_at_the_same_moment_all_succeed() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut service = service(&fixture.0).await?;
+        let bin = service.home.join("frameworks/sample/bin");
+        std::fs::create_dir_all(&bin)?;
+        let script = bin.join("resolve");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\nsleep 0.2\nprintf '{\"api\":1,\"ok\":true,\"result\":{}}'\n",
+        )?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        let framework = json!({
+            "api":1,"name":"sample","summary":"Synthetic framework","version":"1.0.0",
+            "requires_core":">=1.0,<2",
+            "roles":{"work":{"kind":"orchestrator","runtime":"stub","resolve":"bin/resolve"}}
+        });
+        std::fs::write(
+            service.home.join("frameworks/sample/framework.json"),
+            framework.to_string(),
+        )?;
+        let config = service.home.join("config.json");
+        let mut document: Value = serde_json::from_slice(&std::fs::read(&config)?)?;
+        document["framework"] = json!("sample");
+        std::fs::write(&config, document.to_string())?;
+        service
+            .units
+            .as_mut()
+            .ok_or("unit context missing")?
+            .framework = "sample".into();
+        let service = Arc::new(service);
+        let mut launches = Vec::new();
+        for index in 0..6 {
+            let origin = Fixture::new()?;
+            let (mut caller, left, right) = delegated(&origin.0, true, Default::default()).await?;
+            let mut request = invocation(&fixture.0);
+            request.arguments.insert("role".into(), json!("work"));
+            request
+                .arguments
+                .insert("name".into(), json!(format!("child-{index}")));
+            let service = service.clone();
+            launches.push(tokio::spawn(async move {
+                let _held = (origin, left, right);
+                let key =
+                    request_key().map_err(|failure| error("internal", failure.to_string()))?;
+                dispatch(&service, &mut caller, &request, Some(key)).await
+            }));
+        }
+        for launch in launches {
+            launch.await?.map_err(failure)?;
+        }
+        let saved = snapshot(&service).await.map_err(failure)?;
+        assert_eq!(saved.units.len(), 6);
+        Ok(())
+    })
+}

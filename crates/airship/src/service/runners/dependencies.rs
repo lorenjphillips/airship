@@ -1,4 +1,5 @@
 use super::*;
+use airship_framework_default::native;
 
 pub(super) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
@@ -34,6 +35,13 @@ fn command_plan(unit: &Unit, directory: &Path, argv: &[String]) -> Result<Launch
         notes: Vec::new(),
         secret_env: BTreeMap::new(),
     })
+}
+pub(super) fn dependency_limit(runner: Option<&engine_units::Runner>) -> Duration {
+    runner
+        .filter(|runner| native::gate_runner(&runner.argv))
+        .map_or(native::REHYDRATE_LIMIT, |runner| {
+            native::rehydrate_limit(&runner.specification)
+        })
 }
 pub(super) async fn dependency(
     service: &Service,
@@ -83,7 +91,7 @@ pub(super) async fn dependency(
     {
         stage(service, unit, &step, command_plan(unit, directory, argv)?).await?;
     }
-    let until = tokio::time::Instant::now() + Duration::from_secs(900);
+    let until = tokio::time::Instant::now() + dependency_limit(unit.spec.runner.as_ref());
     let mut shutdown = service.stop.subscribe();
     let mut pause = Duration::from_millis(50);
     loop {

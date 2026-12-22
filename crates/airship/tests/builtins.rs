@@ -445,6 +445,12 @@ impl airship_framework_default::native::Host for Commands {
                 return reply("https://example.invalid/project/pull/9");
             }
             ["gh", ..] | ["/fixture/airship", "_rehydrate", ..] => return reply(""),
+            ["/fixture/airship", "repo", "ls", ..] => {
+                return reply(
+                    &serde_json::json!({"data":{"repos":[{"trusted":true,"identity":{},"path":cwd}]}})
+                        .to_string(),
+                );
+            }
             _ => {}
         }
         let output = std::process::Command::new(&argv[0])
@@ -589,6 +595,43 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
         );
         assert_eq!(resolved["cwd"]["detach"], true);
     }
+    let object = checkout.host.root.join("numeric");
+    std::fs::write(
+        &object,
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Fixture <fixture@example.invalid> 1000000000 +0000\ncommitter Fixture <fixture@example.invalid> 1000000000 +0000\n\nAdd 92\n",
+    )?;
+    let numeric = checkout.git(
+        &source,
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            &object.display().to_string(),
+        ],
+    )?;
+    assert_eq!(numeric, "8701094110cc5ed9869a14e77a3a59f6817d5a73");
+    let marked = format!("#{}", &numeric[..10]);
+    for (reference, delegated, expected) in [
+        ("8701094", false, Some(&numeric)),
+        ("8701094110", false, Some(&numeric)),
+        ("8701094110", true, None),
+        ("870109", false, None),
+        (marked.as_str(), false, None),
+    ] {
+        let resolved = checkout.resolve(reference, delegated)?;
+        assert_eq!(
+            resolved["cwd"]["base"].as_str(),
+            expected.map(String::as_str),
+            "{reference}: {resolved}"
+        );
+    }
+    checkout.git(
+        &source,
+        &["push", "origin", "topic~1:refs/pull/8701094/head"],
+    )?;
+    let resolved = checkout.resolve("8701094", false)?;
+    assert_eq!(resolved["cwd"]["base"], *pushed, "{resolved}");
     checkout.git(&source, &["branch", "local-only"])?;
     checkout.git(
         &source,
@@ -659,6 +702,73 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
         result["summary"],
         format!("gate passed for topic at {}", &pushed[..10])
     );
+    Ok(())
+}
+
+#[test]
+fn gate_reports_a_ref_that_changes_its_own_script() -> Result<(), Box<dyn std::error::Error>> {
+    let mut checkout = Checkout::new()?;
+    let source = checkout.source.clone();
+    let script = |body: &str| -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = source.join(".airship/gate");
+        std::fs::create_dir_all(source.join(".airship"))?;
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+    };
+    std::fs::write(source.join("Makefile"), "check:\n\ttrue\n")?;
+    script("test -f base")?;
+    let original = checkout.commit("original")?;
+    checkout.git(&source, &["push", "origin", "main"])?;
+    let behind = checkout.commit("behind")?;
+    script("test -f changed && exit 0; exit 1")?;
+    let changed = checkout.commit("changed")?;
+    std::fs::remove_file(source.join(".airship/gate"))?;
+    let removed = checkout.commit("removed")?;
+    checkout.git(&source, &["checkout", "-B", "main", &original])?;
+    script("exit 1")?;
+    checkout.commit("advanced")?;
+    checkout.git(&source, &["push", "origin", "main"])?;
+    checkout.git(
+        &source,
+        &["push", "origin", &format!("{changed}:refs/heads/trunk")],
+    )?;
+    let origin = checkout.host.root.join("origin");
+    checkout.git(&origin, &["symbolic-ref", "HEAD", "refs/heads/trunk"])?;
+    let tested = checkout.host.root.join("tested");
+    let path = tested.display().to_string();
+    checkout.git(&source, &["worktree", "add", "--detach", &path, &original])?;
+    for (index, (commit, default, expected)) in [
+        (&behind, "main", serde_json::json!(false)),
+        (&changed, "main", serde_json::json!(true)),
+        (&removed, "main", serde_json::json!(true)),
+        (&changed, "missing", serde_json::Value::Null),
+        (&changed, "", serde_json::json!(false)),
+        (&removed, "", serde_json::json!(true)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        checkout.git(&tested, &["checkout", "--detach", commit])?;
+        let unit = checkout.host.root.join(format!("unit-{index}"));
+        std::fs::create_dir(&unit)?;
+        let result = airship_framework_default::native::runner(
+            "default.gate",
+            serde_json::json!({"unit":"gate","unit_id":"u-gate","launch_id":"first","base":commit,
+                "ref":"topic","cwd":tested,"flags":{},"settings":{},"repo":{"default_branch":default}}),
+            &unit,
+            &mut checkout.host,
+        )?;
+        assert_eq!(result["status"], "done", "{index}: {result}");
+        assert_eq!(result["data"]["gate_script_changed"], expected, "{index}");
+        assert_eq!(
+            result["summary"]
+                .as_str()
+                .is_some_and(|summary| summary.contains(".airship/gate")),
+            expected == true,
+            "{index}: {result}"
+        );
+    }
     Ok(())
 }
 
@@ -745,6 +855,61 @@ fn build_pr_uses_the_owner_name_and_commit_subject() -> Result<(), Box<dyn std::
     };
     assert_eq!(value("--title"), Some("Add feature (#7)"));
     assert_eq!(value("--label"), Some("airship:planner"));
+    Ok(())
+}
+
+#[test]
+fn a_lane_never_pushes_the_default_branch() -> Result<(), Box<dyn std::error::Error>> {
+    for (branch, head, refusal) in [
+        ("topic", "trunk", ""),
+        ("main", "trunk", ""),
+        ("trunk", "trunk", "refusing to push the default branch"),
+        ("topic", "", "cannot determine the default branch"),
+    ] {
+        let mut checkout = Checkout::new()?;
+        let source = checkout.source.clone();
+        let origin = checkout.host.root.join("origin");
+        let base = checkout.git(&source, &["rev-parse", "HEAD"])?;
+        checkout.git(&source, &["push", "origin", "main:trunk"])?;
+        if head.is_empty() {
+            checkout.git(&origin, &["update-ref", "--no-deref", "HEAD", &base])?;
+        } else {
+            let head = format!("refs/heads/{head}");
+            checkout.git(&origin, &["symbolic-ref", "HEAD", &head])?;
+        }
+        checkout.git(&source, &["checkout", "-B", branch])?;
+        checkout.commit("feature")?;
+        checkout.host.turn =
+            serde_json::json!({"ok":true,"data":{"exit":0,"last_message":"SUMMARY: Done"}})
+                .to_string();
+        checkout.host.calls.clear();
+        let unit = checkout.host.root.join("unit");
+        std::fs::create_dir(&unit)?;
+        std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+        let result = airship_framework_default::native::runner(
+            "default.build",
+            serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first","base":base,
+                "branch":branch,"ref":"7","cwd":source,"prompt_file":unit.join("prompt.md")}),
+            &unit,
+            &mut checkout.host,
+        )?;
+        let calls = &checkout.host.calls;
+        let pushed = calls.iter().any(|call| call[..2] == ["git", "push"]);
+        assert_eq!(pushed, refusal.is_empty(), "{branch}: {result}");
+        if refusal.is_empty() {
+            assert_eq!(result["status"], "done", "{branch}: {result}");
+            assert!(
+                calls
+                    .iter()
+                    .any(|call| call.windows(2).any(|pair| pair == ["--base", "trunk"])),
+                "{calls:?}"
+            );
+        } else {
+            assert_eq!(result["status"], "failed", "{branch}: {result}");
+            let summary = result["summary"].as_str().unwrap_or_default();
+            assert!(summary.contains(refusal), "{branch}: {result}");
+        }
+    }
     Ok(())
 }
 

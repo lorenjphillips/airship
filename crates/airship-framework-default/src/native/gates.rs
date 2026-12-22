@@ -1,6 +1,10 @@
 use super::*;
 use std::collections::BTreeSet;
 
+pub const REHYDRATE_LIMIT: Duration = Duration::from_secs(900);
+const DEFAULT_TIMEOUT_MINUTES: u64 = 60;
+const SCRIPT: &str = ":/.airship/gate";
+
 pub fn gate_check(check: &Value) -> bool {
     check["id"] == "gate-due" && check["exec"]["builtin"] == "default.ticks"
 }
@@ -13,9 +17,24 @@ pub fn gate_since(now: u64, settings: &std::collections::BTreeMap<String, Value>
     now.saturating_sub((hours.max(24.0) * 3600.0).ceil() as u64)
 }
 
+pub(super) fn timeout_minutes(spec: &Value) -> u64 {
+    spec["settings"]["gate.timeout_minutes"]
+        .as_u64()
+        .unwrap_or(DEFAULT_TIMEOUT_MINUTES)
+        .clamp(1, 24 * 60)
+}
+
+pub fn rehydrate_limit(spec: &Value) -> Duration {
+    REHYDRATE_LIMIT.max(Duration::from_secs(timeout_minutes(spec) * 60))
+}
+
+pub fn gate_runner(argv: &[String]) -> bool {
+    matches!(argv, [_, flag, mode] if flag == "--framework-builtin" && mode == "default.gate")
+}
+
 pub fn main_gate_runner(argv: &[String], spec: &Value, role: &Value) -> bool {
     let worktree = &spec["worktree"];
-    matches!(argv, [_, flag, mode] if flag == "--framework-builtin" && mode == "default.gate")
+    gate_runner(argv)
         && role["cwd"]["base"] == "@default"
         && role["resolve"]["builtin"] == "default.roles"
         && spec["kind"] == "lane"
@@ -81,6 +100,54 @@ fn origin_commit(host: &mut impl Host, spec: &Value, name: &str) -> Result<Optio
         .ok_or_else(|| format!("{name} moved while it was fetched; retry the gate"))
 }
 
+pub(super) fn default_ref(host: &mut impl Host, spec: &Value) -> Result<String> {
+    let named = text(&spec["repo"], "default_branch", "");
+    if !named.is_empty() {
+        return Ok(format!("refs/heads/{named}"));
+    }
+    let local = git(
+        host,
+        spec,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        false,
+    )?;
+    if let Some(branch) = local.strip_prefix("refs/remotes/origin/") {
+        return Ok(format!("refs/heads/{branch}"));
+    }
+    git(
+        host,
+        spec,
+        &["ls-remote", "--symref", "--", "origin", "HEAD"],
+        true,
+    )?
+    .lines()
+    .find_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD"))
+    .map(String::from)
+    .ok_or_else(|| "origin does not name a default branch".into())
+}
+
+pub(super) fn script_changed(host: &mut impl Host, spec: &Value) -> Result<bool> {
+    let name = default_ref(host, spec)?;
+    let tip =
+        origin_commit(host, spec, &name)?.ok_or_else(|| format!("{name} is not on origin"))?;
+    let range = format!("{tip}...{}", text(spec, "base", "HEAD"));
+    let args = [
+        "git",
+        "diff",
+        "--quiet",
+        "--no-ext-diff",
+        &range,
+        "--",
+        SCRIPT,
+    ];
+    let output = execute(host, spec, &args, false)?;
+    match output.code {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(output.stderr.trim().to_owned()),
+    }
+}
+
 pub(super) fn commit(
     host: &mut impl Host,
     spec: &Value,
@@ -110,8 +177,10 @@ pub(super) fn commit(
     if let Some(number) = Some(reference.strip_prefix('#').unwrap_or(reference))
         .filter(|number| digits(number) && number.len() <= 10)
     {
-        return origin_commit(host, spec, &format!("refs/pull/{number}/head"))?
-            .ok_or_else(unresolved);
+        let pull = origin_commit(host, spec, &format!("refs/pull/{number}/head"))?;
+        if pull.is_some() || reference.starts_with('#') || number.len() < 7 {
+            return pull.ok_or_else(unresolved);
+        }
     }
     if matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit()) {
         if local_commit(host, spec, reference)?.is_none() {
@@ -156,7 +225,7 @@ pub(super) fn uncovered(
     host: &mut impl Host,
     spec: &Value,
     prefix: &str,
-    owners: [&str; 2],
+    owners: BTreeSet<&str>,
     now: f64,
     cutoff: f64,
     include_cutoff: bool,
@@ -164,7 +233,7 @@ pub(super) fn uncovered(
     let since = time::since(now);
     let mut merged = BTreeSet::new();
     let mut available = false;
-    for owner in BTreeSet::from(owners) {
+    for owner in owners {
         if owner.is_empty() {
             continue;
         }
@@ -284,6 +353,13 @@ mod tests {
             json!({"name":"planner","role":"orchestrator","started":8000});
         request["settings"]["gate.every_merges"] = json!(2);
         assert_eq!(tick(&mut request, &mut forge)?[0]["unit"], "planner");
+        request["state"] = json!({});
+        request["input"]["units"][0] = json!({"name":"lead","role":"orchestrator","unit_id":"u-one",
+            "started":8000,"former_names":["planner"]});
+        request["settings"]["gate.every_merges"] = json!(4);
+        assert_eq!(tick(&mut request, &mut forge)?, json!([]));
+        request["settings"]["gate.every_merges"] = json!(3);
+        assert_eq!(tick(&mut request, &mut forge)?[0]["unit"], "lead");
         Ok(())
     }
 

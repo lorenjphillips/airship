@@ -80,8 +80,9 @@ enum ConnectionPhase: String {
         _ = unitKeys
         return unitRows[host + "|" + name]?.unit
     }
-    @ObservationIgnored private let snapshots: SnapshotCache
-    @ObservationIgnored private var historyUnits: [String: Set<String>] = [:]
+    @ObservationIgnored let snapshots: SnapshotCache
+    @ObservationIgnored var historyUnits: [String: Set<String>] = [:]
+    @ObservationIgnored var historyPages = HistoryPages()
     private var supportingLoaded = false
     private var supportingLoading = false
     private var inventoryLive = false
@@ -101,7 +102,7 @@ enum ConnectionPhase: String {
     var localHost: String?
     private var recovering = false
     private(set) var feedFailures = 0
-    private let feedsEnabled: Bool
+    let feedsEnabled: Bool
     var cliVersion = ""
     var doctorChecks: [Check] = []
     var writtenFiles: [String] = []
@@ -196,11 +197,11 @@ enum ConnectionPhase: String {
     let answers: AnswerQueue
     let notifier: Notifier
     private var feed: Feed?
-    private var launchID = UUID()
+    private(set) var launchID = UUID()
     private var retrying: Set<String> = []
     private var moveDetailCache: [String: (Date, MoveShow)] = [:]
     private var rosterCache: [String: (Date, ModelsList, ModelsDefaults)] = [:]
-    private var readGenerations: [String: UUID] = [:]
+    var readGenerations: [String: UUID] = [:]
     private var frameworkIdentity: [String: String] = [:]
     private var toastGeneration = 0
     @ObservationIgnored private var resumeAfterWake = false
@@ -429,7 +430,7 @@ enum ConnectionPhase: String {
         guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return e }
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
             let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
-            for id in removed { inventoryWatch.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); snapshots.remove(host: id) }
+            for id in removed { inventoryWatch.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); historyPages.remove(id); snapshots.remove(host: id) }
             let changed = inventoryLive && Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
             if inventory != hosts { inventory = hosts; snapshots.save(inventory: hosts) }
             inventoryLive = true
@@ -447,18 +448,6 @@ enum ConnectionPhase: String {
         guard launchID == id, readGenerations["framework"] == reading, !Task.isCancelled else { return e }
         if e.succeeded { framework = e.data(as: FrameworkDescribe.self) ?? FrameworkDescribe() } else if report { show(e, args: ["framework", "describe"]) }
         return e
-    }
-    private func reloadHistory(_ host: String) {
-        guard feedsEnabled, !mock else { return }
-        let id = launchID
-        let reading = UUID(); readGenerations["history|" + host] = reading
-        Task {
-            let e = await cli.retrying(["history", "ls", "--limit", "200"], host: host) { self.launchID == id && self.readGenerations["history|" + host] == reading }
-            guard launchID == id, readGenerations["history|" + host] == reading, frames[host] != nil else { return }
-            guard e.succeeded, let records = e.data(as: HistoryList.self)?.records else { if CLIArgs.transientFailure(e) { historyUnits.removeValue(forKey: host) }; return }
-            frames[host]?.history = records
-            if let status = frames[host], status.reachable != false, status.error == nil { snapshots.save(host: host, status: status) }
-        }
     }
     func roster(_ host: String, fresh: Bool = false) async -> (ModelsList, ModelsDefaults) {
         let id = launchID
@@ -496,6 +485,7 @@ enum ConnectionPhase: String {
             if let timestamp { frameTimes[id] = timestamp }
             let reconnected = frames[id]?.reachable == false || frames[id]?.error != nil
             var visible = status
+            visible.history = pagedHistory(id, recent: status.history)
             if visible.history == nil, feedsEnabled, !mock {
                 visible.history = frames[id]?.history
                 let current = Set((visible.units ?? []).map { $0.unit_id ?? $0.displayName })
@@ -609,7 +599,7 @@ enum ConnectionPhase: String {
         if e.succeeded {
             if ["history", "close", "stop"].contains(args.first ?? "") {
                 let target = host ?? localConnectionHost
-                if historyUnits[target] != nil { reloadHistory(target) }
+                if historyUnits[target] != nil || historyPages.isLoaded(target) { reloadHistory(target) }
             }
             if args.first == "framework" { await reloadFramework() }
             if ["config", "models"].contains(args.first ?? "") { rosterCache.removeAll() }

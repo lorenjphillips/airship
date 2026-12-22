@@ -69,18 +69,35 @@ struct HostedUnit: Equatable, Identifiable {
 struct LaneHold: Equatable {
     let label: String
     let detail: String
+    var needsRestart = false
 
-    init?(_ unit: Unit, decisions: [Decision]) {
+    init?(_ unit: Unit, decisions: [Decision] = []) {
         guard unit.isSettledLane else { return nil }
+        if let held = unit.lane?["held"], let reason = held["reason"]?.string {
+            let message = held["message"]?.string ?? ""
+            switch reason {
+            case "interrupted": label = "Interrupted"
+            case "close_failed": label = "Could not close"
+            case "question": label = "Unanswered question"
+            case "unsaved_work": label = Self.unsaved(message)
+            default: label = "Needs attention"
+            }
+            detail = message.isEmpty ? label : message
+            needsRestart = ["interrupted", "close_failed"].contains(reason)
+            return
+        }
         let asked = decisions.first { ($0.status == nil || $0.status == "open") && $0.asker?.unit == unit.displayName }
         let left = unit.result?["blocked"].flatMap { $0.array ?? ($0.isNull || $0.string?.isEmpty == true ? [] : [$0]) }?.first
         if asked != nil || unit.blocked != nil || left != nil {
             label = "Unanswered question"
             detail = asked?.question ?? unit.blocked?.text ?? left.map { $0["question"]?.string ?? $0.string ?? $0.display } ?? label
         } else if let reason = unit.reason, reason.contains(" was kept") {
-            label = reason.contains("uncommitted") ? "Uncommitted changes" : reason.contains("unpushed") ? "Unpushed commits" : "Unsaved work"
+            label = Self.unsaved(reason)
             detail = reason
         } else { return nil }
+    }
+    private static func unsaved(_ reason: String) -> String {
+        reason.contains("uncommitted") ? "Uncommitted changes" : reason.contains("unpushed") ? "Unpushed commits" : "Unsaved work"
     }
 }
 

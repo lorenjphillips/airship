@@ -298,6 +298,18 @@ fn prune(transaction: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+fn saved(connection: &Connection, framework: &str, hook: &str, hook_id: &str) -> Result<Reply> {
+    let cached: Option<(String,String,u64,Option<String>)> = connection.query_row("SELECT state,cache,updated_at,failure FROM framework_state WHERE framework=?1 AND hook=?2 AND hook_id=?3",params![framework,hook,hook_id],|row|Ok((row.get(0)?,row.get(1)?,unsigned(row,2)?,row.get(3)?))).optional()?;
+    let (state, result, updated_at, failure) =
+        cached.unwrap_or_else(|| ("{}".into(), "{}".into(), 0, None));
+    Ok(Reply::Cached {
+        state: serde_json::from_str(&state)?,
+        result: serde_json::from_str(&result)?,
+        updated_at,
+        failure,
+    })
+}
+
 pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
         Request::Due {
@@ -340,17 +352,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             framework,
             hook,
             hook_id,
-        } => {
-            let cached: Option<(String,String,u64,Option<String>)> = connection.query_row("SELECT state,cache,updated_at,failure FROM framework_state WHERE framework=?1 AND hook=?2 AND hook_id=?3",params![framework,hook,hook_id],|row|Ok((row.get(0)?,row.get(1)?,unsigned(row,2)?,row.get(3)?))).optional()?;
-            let (state, result, updated_at, failure) =
-                cached.unwrap_or_else(|| ("{}".into(), "{}".into(), 0, None));
-            Ok(Reply::Cached {
-                state: serde_json::from_str(&state)?,
-                result: serde_json::from_str(&result)?,
-                updated_at,
-                failure,
-            })
-        }
+        } => saved(connection, &framework, &hook, &hook_id),
         request => {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let now = storage::update_floor(&tx, now)?;
@@ -426,11 +428,19 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                         [],
                         |row| unsigned(row, 0),
                     )?;
-                    if active >= 4 {
+                    let running: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM framework_jobs WHERE framework=?1 AND hook=?2 AND hook_id=?3 AND phase IN ('intent','running'))",
+                        params![intent.framework, intent.hook, intent.hook_id],
+                        |row| row.get(0),
+                    )?;
+                    if active >= 4 || running {
                         return Err(Error::StoreBusy);
                     }
                     tx.execute("INSERT INTO framework_jobs VALUES(?1,?2,?3,?4,?5,'intent',NULL,?6,?7,?8,?8)",params![intent.id,intent.framework,intent.hook,intent.hook_id,serde_json::to_string(&intent.scope)?,db(intent.policy_revision)?,db(intent.deadline)?,db(now)?])?;
                     event(&tx, &intent.id, "intent", now)?;
+                    let cached = saved(&tx, &intent.framework, &intent.hook, &intent.hook_id)?;
+                    tx.commit()?;
+                    return Ok(cached);
                 }
                 Request::Bind { job, mut root } => {
                     let (scope, revision, deadline): (String,u64,u64) = tx.query_row("SELECT scope,policy_revision,deadline FROM framework_jobs WHERE id=?1 AND phase='intent'",[&job],|row|Ok((row.get(0)?,unsigned(row,1)?,unsigned(row,2)?)))?;
