@@ -100,11 +100,34 @@ fn origin_commit(host: &mut impl Host, spec: &Value, name: &str) -> Result<Optio
         .ok_or_else(|| format!("{name} moved while it was fetched; retry the gate"))
 }
 
+fn default_ref(host: &mut impl Host, spec: &Value) -> Result<String> {
+    let named = text(&spec["repo"], "default_branch", "");
+    if !named.is_empty() {
+        return Ok(format!("refs/heads/{named}"));
+    }
+    let local = git(
+        host,
+        spec,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        false,
+    )?;
+    if let Some(branch) = local.strip_prefix("refs/remotes/origin/") {
+        return Ok(format!("refs/heads/{branch}"));
+    }
+    git(
+        host,
+        spec,
+        &["ls-remote", "--symref", "--", "origin", "HEAD"],
+        true,
+    )?
+    .lines()
+    .find_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD"))
+    .map(String::from)
+    .ok_or_else(|| "origin does not name a default branch".into())
+}
+
 pub(super) fn script_changed(host: &mut impl Host, spec: &Value) -> Result<bool> {
-    let name = format!(
-        "refs/heads/{}",
-        text(&spec["repo"], "default_branch", "main")
-    );
+    let name = default_ref(host, spec)?;
     let tip =
         origin_commit(host, spec, &name)?.ok_or_else(|| format!("{name} is not on origin"))?;
     let range = format!("{tip}...{}", text(spec, "base", "HEAD"));

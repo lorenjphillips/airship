@@ -28,9 +28,9 @@ When the ref adds, edits or removes the script relative to where it left the def
 chip. The gate still runs, and its status is unaffected. The value is null without a ref, with
 `gate.command` set, or when the default branch cannot be compared.
 
-Before a gate runs, each step that rebuilds its dependencies may take `gate.timeout_minutes`, but
-never less than 15 minutes. Other lanes keep the 15 minute bound. A framework's own
-`move.rehydrate` hook keeps its `timeout_s`.
+Before a gate runs, rebuilding its dependencies may take `gate.timeout_minutes` in total, but never
+less than 15 minutes. Other lanes keep the 15 minute bound. A framework's own `move.rehydrate` hook
+keeps its `timeout_s`.
 
 Finished lanes go to history by themselves. Use `airship lane reap <name>` to archive one at
 once, or omit the name to archive all eligible lanes on the selected host. Reap selects by name and closes by immutable ID.

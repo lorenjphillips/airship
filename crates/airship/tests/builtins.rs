@@ -728,6 +728,12 @@ fn gate_reports_a_ref_that_changes_its_own_script() -> Result<(), Box<dyn std::e
     script("exit 1")?;
     checkout.commit("advanced")?;
     checkout.git(&source, &["push", "origin", "main"])?;
+    checkout.git(
+        &source,
+        &["push", "origin", &format!("{changed}:refs/heads/trunk")],
+    )?;
+    let origin = checkout.host.root.join("origin");
+    checkout.git(&origin, &["symbolic-ref", "HEAD", "refs/heads/trunk"])?;
     let tested = checkout.host.root.join("tested");
     let path = tested.display().to_string();
     checkout.git(&source, &["worktree", "add", "--detach", &path, &original])?;
@@ -736,6 +742,8 @@ fn gate_reports_a_ref_that_changes_its_own_script() -> Result<(), Box<dyn std::e
         (&changed, "main", serde_json::json!(true)),
         (&removed, "main", serde_json::json!(true)),
         (&changed, "missing", serde_json::Value::Null),
+        (&changed, "", serde_json::json!(false)),
+        (&removed, "", serde_json::json!(true)),
     ]
     .into_iter()
     .enumerate()
