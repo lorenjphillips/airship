@@ -714,7 +714,7 @@ async fn stalled_watch_write_ends_after_one_frame_deadline() {
             entity_kind: "host".into(),
             entity_id: "studio".into(),
             revision: 1,
-            event_type: "refresh".into(),
+            event_type: "runtime.observed".into(),
             data: json!({"units":[]}),
         },
     )
