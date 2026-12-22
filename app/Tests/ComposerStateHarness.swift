@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 @MainActor private final class ComposerRunner: CLIRunner {
     nonisolated let path: String? = "/synthetic/airship"
@@ -15,6 +15,7 @@ import Foundation
 
 @main struct ComposerStateHarness {
     @MainActor static func main() async throws {
+        _ = NSApplication.shared; NSApp.setActivationPolicy(.prohibited)
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
         func settle(_ done: () -> Bool = { false }) async {
@@ -146,6 +147,50 @@ import Foundation
             check(runner.count("send") == 0 && store.chat.draft == "Kept during the move", "A move never sends")
             store.frames["box-a"]?.units = [root, child]
             check(store.chat.canSubmit(target, store: store), "Send returns when the move finishes")
+            store.shutdown()
+        }
+        do {
+            let (store, runner, target) = open([root, child], "planner")
+            store.chat.draft = "Kept after closing"
+            var replacement = child; replacement.unit_id = "u-replacement"
+            var moving = child; moving.move = MoveInfo(role: "source", to: "box-b", state: "active")
+            var stopped = child; stopped.activity = "stopped"
+            for (last, units) in [(child, [root]), (child, [root, replacement]), (moving, [root]), (stopped, [root])] {
+                store.frames["box-a"]?.units = [root, last]
+                store.openTerminal("box-a", "planner")
+                store.frames["box-a"]?.units = units
+                check(store.composerState(target) == .missing && store.composerActions(target) == [.retry, .openTerminal] && actionable(store, target), "A session gone from its host's list offers Retry and Open Terminal")
+                check(store.composerMessage(target, state: store.composerState(target)) == "This session is not listed on \(store.label("box-a")). Retry to check again.", "A session gone from its host's list explains itself")
+                check(store.canCompose(target) == (last.activity != "stopped") && !store.chat.canSubmit(target, store: store), "A missing session keeps its typing rule and blocks Send")
+            }
+            store.chat.send(target, store: store)
+            await settle()
+            check(runner.count("send") == 0 && store.chat.draft == "Kept after closing", "A missing session never sends and keeps the draft")
+            store.frames["box-a"]?.units = [root, child]
+            store.openTerminal("box-a", "planner")
+            check(store.composerState(target) == .ready && store.chat.canSubmit(target, store: store), "Send returns when the session is listed again")
+            store.shutdown()
+        }
+        do {
+            let store = AirshipStore(env: [:], runner: ComposerRunner(), preferences: prefs, feedsEnabled: true)
+            store.inventory = [InventoryHost(id: "box-a", local: true)]
+            store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [root, child])
+            store.openTerminal("box-a", "planner")
+            let target = store.terminal!
+            for phase in [ConnectionPhase.starting, .connecting, .reconnecting] {
+                store.connection = phase
+                check(store.composerState(target) == .connecting && store.canCompose(target) && !store.canSend(target) && actionable(store, target), "Startup says it is connecting before any failure")
+            }
+            store.feedState(false)
+            check(store.connection == .reconnecting && store.composerState(target) == .offline, "A dropped connection is offline")
+            store.connection = .connecting
+            store.frames["box-a"]?.reachable = false
+            check(store.composerState(target) == .offline, "An unreachable host is offline while connecting")
+            store.frames["box-a"]?.reachable = true
+            store.lastSeen["box-a"] = Date(); store.feedUp = true; store.connection = .connected
+            check(store.composerState(target) == .ready, "The notice clears once connected")
+            store.lastSeen["box-a"] = .distantPast
+            check(store.composerState(target) == .offline, "A stale host is offline")
             store.shutdown()
         }
         print("Composer state: \(checks) checks passed")

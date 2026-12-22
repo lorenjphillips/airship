@@ -2,7 +2,11 @@ import SwiftUI
 
 extension AirshipStore {
     func composerState(_ target: TermTarget) -> ComposerState {
-        ComposerState(unitForDisplay(target), reachable: canMutate(target.host))
+        let displayed = unitForDisplay(target), reachable = canMutate(target.host)
+        let state = ComposerState(displayed, reachable: reachable, connecting: isConnecting(target.host))
+        guard reachable, [.ready, .moving, .stopped].contains(state) else { return state }
+        guard let live = unit(target.host, target.target), live.unit_id == displayed?.unit_id else { return .missing }
+        return state
     }
 
     func composerMessage(_ target: TermTarget, state: ComposerState) -> String? {

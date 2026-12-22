@@ -14,13 +14,13 @@ enum ComposerAction: String, CaseIterable, Identifiable {
 }
 
 enum ComposerState: Equatable {
-    case ready, missing, lane, command, finished, stopped, offline, moving
+    case ready, missing, lane, command, finished, stopped, connecting, offline, moving
 
-    init(_ unit: Unit?, reachable: Bool) {
-        guard let unit else { self = .missing; return }
+    init(_ unit: Unit?, reachable: Bool, connecting: Bool = false) {
+        guard let unit else { self = connecting ? .connecting : .missing; return }
         if unit.isCommand || unit.isLane { self = unit.isFinished ? .finished : unit.isCommand ? .command : .lane }
         else if !unit.isTypeable { self = .stopped }
-        else { self = !reachable ? .offline : unit.isMoving ? .moving : .ready }
+        else { self = connecting ? .connecting : !reachable ? .offline : unit.isMoving ? .moving : .ready }
     }
 
     func message(host: String, destination: String) -> String? {
@@ -31,6 +31,7 @@ enum ComposerState: Equatable {
         case .command: return "Command running. There is no agent to message."
         case .finished: return "Finished. This run can't receive messages."
         case .stopped: return "Session stopped. Restart it to send a message."
+        case .connecting: return "Connecting to \(host). You can send when it connects."
         case .offline: return "Can't reach \(host). Your draft is kept."
         case .moving: return "Moving to \(destination). You can send when the move finishes."
         }
@@ -41,7 +42,7 @@ enum ComposerState: Equatable {
         case .ready: return []
         case .missing: return [.retry, .openTerminal]
         case .lane, .finished: return orchestrator ? [.messageOrchestrator, .openTerminal] : [.openTerminal]
-        case .command, .moving: return [.openTerminal]
+        case .command, .connecting, .moving: return [.openTerminal]
         case .stopped: return [.restart, .openTerminal]
         case .offline: return [.retry]
         }

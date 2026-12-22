@@ -84,6 +84,7 @@ import Foundation
         let stopped = unit("stopped", parent: "root", activity: "stopped")
         precondition(ComposerState(stopped, reachable: true) == .stopped)
         precondition(ComposerState(child, reachable: false) == .offline && ComposerState(nil, reachable: true) == .missing)
+        precondition(ComposerState(child, reachable: false, connecting: true) == .connecting && ComposerState(nil, reachable: false, connecting: true) == .connecting)
         let moving = try decoded(#"{"name":"planner","role":"orchestrator","runtime":"example","activity":"stopped","caps":{"oneshot":false},"move":{"role":"source","state":"active","from":"box-a","to":"box-b"}}"#)
         precondition(moving.isTypeable && moving.move?.to == "box-b" && ComposerState(moving, reachable: true) == .moving)
         var settled = moving
@@ -94,6 +95,7 @@ import Foundation
             (.command, "Command running. There is no agent to message.", [.openTerminal]),
             (.finished, "Finished. This run can't receive messages.", [.messageOrchestrator, .openTerminal]),
             (.stopped, "Session stopped. Restart it to send a message.", [.restart, .openTerminal]),
+            (.connecting, "Connecting to Box A. You can send when it connects.", [.openTerminal]),
             (.offline, "Can't reach Box A. Your draft is kept.", [.retry]),
             (.moving, "Moving to Box B. You can send when the move finishes.", [.openTerminal])]
         for (state, copy, actions) in expected {

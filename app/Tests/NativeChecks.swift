@@ -108,6 +108,7 @@ final class NativeChecks {
         try shortcuts()
         try permissions()
         try compilerOverlay()
+        try fullHarness(composerOnly: true)
     }
 
     func viewer() throws {
@@ -246,7 +247,7 @@ final class NativeChecks {
         try compile("notifications", sources: sources + [labels, app.appendingPathComponent("Tests/NotificationPersistenceHarness.swift").path], arguments: [work.appendingPathComponent("ledger.json").path])
     }
 
-    func fullHarness(rendering: Bool = false) throws {
+    func fullHarness(rendering: Bool = false, composerOnly: Bool = false) throws {
         let root = work.appendingPathComponent("full-harness"), sources = root.appendingPathComponent("Sources/Airship")
         try FileManager.default.createDirectory(at: sources.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: app.appendingPathComponent("Sources/Airship"), to: sources)
@@ -284,6 +285,8 @@ final class NativeChecks {
             }
             try text("Tests/RenderingHarness.swift").write(to: sources.appendingPathComponent("RenderingHarness.swift"), atomically: true, encoding: .utf8)
             try text("Tests/RenderStateHarness.swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent("RenderStateHarness.swift"), atomically: true, encoding: .utf8)
+        } else if composerOnly {
+            try text("Tests/ComposerStateHarness.swift").write(to: sources.appendingPathComponent("ComposerStateHarness.swift"), atomically: true, encoding: .utf8)
         } else {
             let markers = [
                 ("ConnectionStatus.swift", ".hairline(.bottom)", "connection banner"),
@@ -321,6 +324,12 @@ final class NativeChecks {
                 let result = try run([executable.path, work.appendingPathComponent(name + ".json").path], environment: environment, timeout: 300)
                 print(name + "\n" + result.out)
             }
+            return
+        }
+        if composerOnly {
+            let executable = URL(fileURLWithPath: binary).appendingPathComponent("Airship-" + work.pathExtension)
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: binary).appendingPathComponent("Airship"), to: executable)
+            print(try run([executable.path], environment: ["AIRSHIP_PREVIEW": "1"], timeout: 60).out.trimmingCharacters(in: .whitespacesAndNewlines))
             return
         }
         let fixture = work.appendingPathComponent("conversation-fixture-" + work.pathExtension)

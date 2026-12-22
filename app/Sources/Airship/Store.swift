@@ -420,6 +420,12 @@ enum ConnectionPhase: String {
         return connection == .connected && !isStale(host)
     }
 
+    func isConnecting(_ host: String) -> Bool {
+        let host = host == "local" ? localConnectionHost : host
+        guard active, !canMutate(host), frames[host]?.reachable != false, frames[host]?.error == nil else { return false }
+        return [.starting, .connecting].contains(connection) || connection == .reconnecting && feedFailures == 0
+    }
+
     @discardableResult func reloadInventory(report: Bool = true) async -> Envelope {
         let id = launchID
         let reading = UUID(); readGenerations["inventory"] = reading
