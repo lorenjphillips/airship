@@ -12,6 +12,7 @@
   "This changed before the update applied" when a record lands during the read. A `--session` read of a
   transcript over about 8 MB can still time out while it is first indexed; retrying continues from the part
   already indexed instead of starting over, even while the file grows.
+  Search and usage return partial results with a warning when a transcript is rewritten while it is indexed.
 - Tie lanes to the orchestrator that launched them. `stop` and `close` need `--with-lanes` when lanes are
   running. Stopping or closing an orchestrator closes all its lanes and leaves unsaved work on disk.
   A stop without the flag never stops a live lane on any host; lanes left running are listed in the result.
