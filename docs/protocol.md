@@ -134,7 +134,8 @@ line with `ok` is final and always last.
 - `status --watch` never ends on its own. Per host it sends `host` (a full `status.hosts[]`
   object, only when something changed), `host_beat` (nothing changed) or `host_error`
   (`{code, message, hint}`). Writing a line `refresh` to its stdin forces a full frame from
-  every host; EOF on stdin is ignored.
+  every host; EOF on stdin is ignored. A watcher that reads too slowly to keep up is disconnected
+  from the service; the CLI reconnects and prints a full `host` frame, never the frames it missed.
 
 Schema: `airship schema event`.
 
@@ -293,6 +294,9 @@ that controller remains in the inventory. A configured alias that fails is still
   latest verified cutoff, repository identity and nudge time for up to 256
   recently active owner IDs, including updates on ticks that send no message.
   It reuses a cutoff only while the repository identity still matches.
+- `tick.check` requests carry `sleeps`, a list of `[from, to]` Unix-second intervals the host spent
+  asleep since the service started (at most 256). Subtract them before comparing an age with an
+  idle or stall limit, as the default `idle` and `stall` checks do.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
@@ -961,6 +965,22 @@ oversized snapshot resyncs end with not_ready/store_busy, hint `airship status -
 no partial full-host frame or infinite retry. Hook interpreter failure is recorded as
 hook_interpreter_missing and follows each caller's framework isolation policy; it is not an
 unconditional exit-6 refusal of the outer command.
+
+Reliability rules:
+
+- A runtime process is its boot, process id, start time and owner together. Airship signals a
+  process only after confirming all four, and ignores a runtime session record written before the
+  process that now holds its id started.
+- Time asleep does not count towards idle and stall nudges, the restart delay, the silent-turn
+  limit, or move transport and handoff limits.
+- Reconnects to another host depend on why the last attempt failed. An unreachable network is
+  retried after 1, 2, 4, 8 and then every 15 seconds, slowing to once a minute after 40 failures.
+  A connection that opens but never answers is retried 3 times, then left alone for 5 minutes. A
+  refused certificate or SSH host key is not retried until the host is enrolled again.
+  `airship host check ID` ends the last two waits; waking from sleep ends every wait except a
+  refused certificate.
+- Each status watcher has its own bounded queue. On overflow the service drops the queue, sends
+  `resync_required` and closes the subscription without slowing other watchers.
 
 Queue messages may include `control_receipt` with `kind="clear"`, authenticated next `session_id` and next `conversation_revision`. Such a delivered row acknowledges its original accepted conversation-control operation while retaining its original `session_id` and `conversation_revision`; it has no `native_event_id`. Clients acknowledge that local control input without creating a transcript user event or applying it to another conversation's draft. Ordinary message receipts continue to identify native user events.
 

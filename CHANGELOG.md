@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Make the service safer around reused process ids, sleep and lost connections. Session records
+  left by an earlier process with the same id are ignored, time asleep no longer counts towards
+  idle, stall, restart and move limits, host reconnects follow the cause of the failure, and a slow
+  `status --watch` is disconnected and resynced from a snapshot instead of holding up the service.
 - Name why a gate failed: a timeout, a toolchain older than `rust-toolchain.toml`, or the command
   itself with its first error line. Gate output keeps stdout and stderr in order, and the limit is
   now `gate.timeout_minutes` (default 60) instead of a fixed 15 minutes.

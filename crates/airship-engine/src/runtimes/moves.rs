@@ -39,9 +39,9 @@ impl ReadAdapter {
                 .processes
                 .iter()
                 .filter_map(|process| {
-                    super::claude::session::pid_session_with_budget(
+                    super::claude::session::process_session_with_budget(
                         input.config,
-                        process.pid,
+                        process,
                         input.pane,
                         &mut budget,
                     )
@@ -94,18 +94,21 @@ impl ReadAdapter {
                 if !super::claude::session::valid_id(id) {
                     return Err(error("invalid exact session id"));
                 }
-                let mut pids: Vec<_> = input
+                let owned: Vec<_> = input
                     .processes
                     .iter()
-                    .filter(|process| {
-                        super::claude::session::pid_session(&config, process.pid, input.pane)
-                            .is_some_and(|record| record["sessionId"].as_str() == Some(id))
+                    .filter_map(|process| {
+                        let record =
+                            super::claude::session::process_session(&config, process, input.pane)?;
+                        Some((process.pid, record["sessionId"].as_str() == Some(id)))
                     })
-                    .map(|process| process.pid)
                     .collect();
-                if pids.is_empty() {
-                    pids.extend(input.processes.iter().map(|process| process.pid));
-                }
+                let exact = owned.iter().any(|(_, exact)| *exact);
+                let pids: Vec<_> = owned
+                    .iter()
+                    .filter(|(_, matches)| *matches || !exact)
+                    .map(|(pid, _)| *pid)
+                    .collect();
                 let selected =
                     super::claude::session::discover_session(&config, &pids, input.pane, Some(id));
                 if selected.as_deref() != Some(id) {
@@ -346,7 +349,7 @@ impl ReadAdapter {
         }
         if matches!(self, Self::Claude)
             && !input.processes.iter().any(|process| {
-                super::claude::session::pid_session(input.config, process.pid, input.pane)
+                super::claude::session::process_session(input.config, process, input.pane)
                     .is_some_and(|row| row["sessionId"] == expected)
             })
         {

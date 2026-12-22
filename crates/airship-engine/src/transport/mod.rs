@@ -5,6 +5,7 @@ pub mod inventory;
 pub mod move_scope;
 pub mod provider_input;
 pub mod rename;
+mod retry;
 pub mod ssh;
 mod trust;
 
@@ -20,6 +21,7 @@ use std::{fmt, io};
 #[derive(Debug)]
 pub enum Error {
     Authentication,
+    Certificate,
     Incompatible,
     Delegation,
     Generation,
@@ -54,6 +56,7 @@ impl fmt::Display for Error {
                 "incompatible service bridge version or required capabilities; upgrade peer service"
             }
             Self::Authentication => "service peer authentication failed",
+            Self::Certificate => "service peer certificate was refused",
             Self::Delegation => "delegation binding is invalid",
             Self::Generation => "delegation database generation changed",
             Self::Replay => "delegation sequence was replayed or reordered",

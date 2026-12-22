@@ -217,6 +217,9 @@ async fn check(
             id.into()
         }]
     };
+    if !id.is_empty() {
+        super::bridge::health::retry_now(service, id).await;
+    }
     let mut reports = serde_json::Map::new();
     for id in ids {
         if !config_host(service, &id)? {

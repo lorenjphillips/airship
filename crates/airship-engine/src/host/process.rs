@@ -1,4 +1,8 @@
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NativeStartIdentity {
@@ -12,6 +16,42 @@ pub struct ProcessIdentity {
     pub pid: u32,
     pub start: NativeStartIdentity,
     pub uid: u32,
+}
+
+const CLOCK_TOLERANCE: Duration = Duration::from_secs(60);
+
+impl ProcessIdentity {
+    fn started(&self) -> Option<SystemTime> {
+        let since_epoch = match self.start {
+            NativeStartIdentity::MacOs {
+                seconds,
+                microseconds,
+            } => Duration::from_secs(seconds) + Duration::from_micros(microseconds),
+            NativeStartIdentity::LinuxTicks(ticks) => {
+                boot_time()? + Duration::from_millis(ticks * 10)
+            }
+        };
+        UNIX_EPOCH.checked_add(since_epoch)
+    }
+
+    pub fn could_have_written(&self, modified: SystemTime) -> bool {
+        self.started()
+            .is_none_or(|started| modified + CLOCK_TOLERANCE >= started)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn boot_time() -> Option<Duration> {
+    std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("btime ")?.trim().parse().ok())
+        .map(Duration::from_secs)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn boot_time() -> Option<Duration> {
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -498,6 +538,23 @@ mod tests {
             None
         );
         Ok(())
+    }
+
+    #[test]
+    fn records_older_than_the_process_belong_to_an_earlier_owner_of_its_id() {
+        let process = ProcessIdentity {
+            boot_id: "fixture-boot".into(),
+            pid: 42,
+            start: NativeStartIdentity::MacOs {
+                seconds: 10_000,
+                microseconds: 500_000,
+            },
+            uid: 501,
+        };
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+        assert!(process.could_have_written(at(10_001)));
+        assert!(process.could_have_written(at(9_950)));
+        assert!(!process.could_have_written(at(9_900)));
     }
 
     #[test]

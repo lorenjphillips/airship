@@ -1,6 +1,7 @@
 use super::{
     AuthenticatedChannel, ChannelPool, Error, MultiplexedChannel, Result, ServiceIdentity,
     TrustStore,
+    retry::{Failure, Hold, Retry},
 };
 use airship_protocol::ipc::HostHome;
 use std::{
@@ -29,40 +30,9 @@ pub(crate) struct PeerBridges {
 
 struct PeerBridge {
     channel: Option<MultiplexedChannel>,
-    backoff: ReconnectBackoff,
+    retry: Retry,
     connected: tokio::time::Instant,
     failure: Option<String>,
-}
-
-struct ReconnectBackoff {
-    failures: u32,
-    next: tokio::time::Instant,
-}
-impl Default for ReconnectBackoff {
-    fn default() -> Self {
-        Self {
-            failures: 0,
-            next: tokio::time::Instant::now(),
-        }
-    }
-}
-impl ReconnectBackoff {
-    fn failed(&mut self) {
-        let mut random = [0; 8];
-        let _ = getrandom::fill(&mut random);
-        let jitter = Duration::from_millis(u64::from_le_bytes(random) % 251);
-        let delay = (Duration::from_secs(2u64.pow(self.failures.min(4))) + jitter)
-            .min(Duration::from_secs(15));
-        self.failures = self.failures.saturating_add(1);
-        self.next = tokio::time::Instant::now() + delay;
-    }
-
-    fn remaining(&self) -> Option<Duration> {
-        let remaining = self
-            .next
-            .saturating_duration_since(tokio::time::Instant::now());
-        (!remaining.is_zero()).then_some(remaining)
-    }
 }
 
 fn slept(
@@ -78,6 +48,7 @@ fn slept(
 
 fn unreachable(failure: Error, diagnostics: &Diagnostics) -> Error {
     match failure {
+        Error::Certificate => Error::Unreachable(failure.to_string()),
         Error::Authentication | Error::Deadline | Error::Io(_) | Error::Codec => {
             let cause = failure.to_string();
             let detail = diagnostics.last_line().unwrap_or(cause);
@@ -95,7 +66,18 @@ impl ChannelPool {
                 if let Some(channel) = bridge.channel.take() {
                     channel.close();
                 }
-                bridge.backoff = ReconnectBackoff::default();
+                bridge.retry.wake();
+            }
+        }
+    }
+
+    pub async fn retry_peer(&self, peer: &HostHome) {
+        let peers = self.peers.peers.lock().await;
+        for bulk in [false, true] {
+            if let Some(entry) = peers.get(&(peer.clone(), bulk))
+                && let Ok(mut bridge) = entry.try_lock()
+            {
+                bridge.retry.release();
             }
         }
     }
@@ -204,7 +186,7 @@ impl SshRoute {
                 .or_insert_with(|| {
                     Arc::new(Mutex::new(PeerBridge {
                         channel: None,
-                        backoff: ReconnectBackoff::default(),
+                        retry: Retry::default(),
                         connected: tokio::time::Instant::now(),
                         failure: None,
                     }))
@@ -222,23 +204,28 @@ impl SshRoute {
             }
             channel.close();
             if bridge.connected.elapsed() >= Duration::from_secs(30) {
-                bridge.backoff = ReconnectBackoff::default();
-            } else if bridge.backoff.failures == 0 {
-                bridge.backoff.failures = 1;
-            } else {
+                bridge.retry = Retry::default();
+            } else if bridge.retry.dropped_early(tokio::time::Instant::now()) {
                 bridge.failure = Some("connection dropped repeatedly".into());
-                bridge.backoff.failed();
             }
         }
-        if let Some(remaining) = bridge.backoff.remaining() {
-            return Err(Error::Unreachable(format!(
-                "{}; next attempt in {} s",
-                bridge.failure.as_deref().unwrap_or("connection failed"),
-                remaining.as_secs().max(1)
-            )));
+        let revision = trust.revision()?;
+        if let Some(hold) = bridge.retry.hold(revision, tokio::time::Instant::now()) {
+            let cause = bridge.failure.as_deref().unwrap_or("connection failed");
+            return Err(Error::Unreachable(match hold {
+                Hold::Wait(remaining) => {
+                    format!("{cause}; next attempt in {} s", remaining.as_secs().max(1))
+                }
+                Hold::Trust => format!(
+                    "{cause}; not retried until the host is enrolled again or `airship host check {}` runs",
+                    peer.host
+                ),
+            }));
         }
-        let failures = bridge.backoff.failures;
-        bridge.backoff.failed();
+        let mut retry = bridge.retry;
+        bridge
+            .retry
+            .failed(Failure::Dropped, revision, tokio::time::Instant::now());
         let diagnostics = Diagnostics::default();
         let result = async {
             let mut stream = self.spawn_in_home(Path::new(&peer.home))?;
@@ -257,17 +244,17 @@ impl SshRoute {
         match result {
             Ok(channel) => {
                 bridge.connected = tokio::time::Instant::now();
-                bridge.backoff = ReconnectBackoff {
-                    failures,
-                    next: bridge.connected,
-                };
+                retry.connected();
+                bridge.retry = retry;
                 bridge.failure = None;
                 bridge.channel = Some(channel.clone());
                 Ok(channel)
             }
             Err(failure) => {
-                bridge.backoff.failures = failures;
-                bridge.backoff.failed();
+                let diagnostic = diagnostics.last_line().unwrap_or_default();
+                let class = Failure::of(&failure, &diagnostic);
+                retry.failed(class, revision, tokio::time::Instant::now());
+                bridge.retry = retry;
                 let failure = unreachable(failure, &diagnostics);
                 bridge.failure = Some(match &failure {
                     Error::Unreachable(detail) => detail.clone(),
@@ -412,18 +399,6 @@ mod reconnect_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn reconnect_backoff_grows_and_is_bounded() {
-        let mut backoff = ReconnectBackoff::default();
-        for expected in [1000, 2000, 4000, 8000, 15000, 15000] {
-            let before = tokio::time::Instant::now();
-            backoff.failed();
-            let delay = backoff.next.saturating_duration_since(before);
-            assert!(delay >= Duration::from_millis(expected.min(14900)));
-            assert!(delay < Duration::from_millis(expected + 251));
-        }
-    }
-
     #[test]
     fn explicit_home_and_binary_are_independently_shell_quoted() -> Result<()> {
         let route = SshRoute {

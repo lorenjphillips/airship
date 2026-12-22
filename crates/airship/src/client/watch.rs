@@ -85,7 +85,7 @@ pub async fn watch(
     }
 }
 
-async fn watch_once(
+pub(super) async fn watch_once(
     home: &Path,
     invocation: &Invocation,
     interval: Duration,
@@ -138,6 +138,7 @@ async fn watch_once(
                 data,
                 ..
             } if routed => {
+                budget.completed();
                 if let Err(failure) = emit_remote(&entity_id, &event_type, data) {
                     if failure.kind() == io::ErrorKind::BrokenPipe {
                         return Ok(false);

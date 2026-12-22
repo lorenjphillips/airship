@@ -227,7 +227,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
             .as_u64()
             .unwrap_or(SystemClock.now());
         let window = source.report["transport"]["window"].as_u64().unwrap_or(600);
-        if SystemClock.now().saturating_sub(since) >= window
+        if airship_engine::awake::elapsed(since, SystemClock.now()) >= window
             && matches!(source.state, State::Frozen | State::Snapshotted)
         {
             let Reply::Record(restoring) = moves::request(
@@ -245,7 +245,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
             };
             return rollback_launch(service, &restoring).await;
         }
-        if SystemClock.now().saturating_sub(since) >= window
+        if airship_engine::awake::elapsed(since, SystemClock.now()) >= window
             && matches!(source.state, State::Leased | State::Quiescing)
         {
             return cancel_source(service, &source).await;
@@ -450,7 +450,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
                         .ok_or_else(|| error("internal", "handoff path missing"))?,
                 );
                 if handoff_stamp(path) == source.spec["handoff_before"] || !path.is_file() {
-                    if SystemClock.now().saturating_sub(source.created) > 300 {
+                    if airship_engine::awake::elapsed(source.created, SystemClock.now()) > 300 {
                         cancel_source(service, &source).await?;
                         cancel_destination(service, &destination).await?;
                         return Ok(());
