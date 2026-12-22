@@ -161,13 +161,7 @@ pub(super) async fn admit_move(
                     .join(&saved.name)
                     .join("handoff.md");
                 let (on_move, resume_note) = move_policy(service, &saved)?;
-                let display_title = airship_engine::titles::request(
-                    &service.writer,
-                    airship_engine::titles::Request::Export(saved.id.clone()),
-                )
-                .await
-                .map_err(storage_error)?;
-                let spec = json!({"display_title":display_title,"on_move":on_move,"resume_note":resume_note,"destination_session_id":destination_session,"strategy":strategy,"handoff_path":handoff_path,"handoff_before":handoff_stamp(&handoff_path),"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random,"session_runtime":held_step.as_ref().map(|step|step.runtime.as_str()).unwrap_or_else(|| if context.runtimes.contains_key(&saved.spec.runtime) { &saved.spec.runtime } else { context.runtimes.keys().next().map(String::as_str).unwrap_or(&saved.spec.runtime) }),"held_step":held_step,"home":service.home,"user_home":std::env::var("HOME").unwrap_or_default(),"orchestrator":saved.spec.role=="orchestrator","runner":saved.spec.runner.is_some() && !airship_engine::units::plain::is_plain(&saved.spec),"command":airship_engine::units::plain::is_plain(&saved.spec) || saved.spec.runner.is_none() && saved.spec.oneshot});
+                let spec = json!({"on_move":on_move,"resume_note":resume_note,"destination_session_id":destination_session,"strategy":strategy,"handoff_path":handoff_path,"handoff_before":handoff_stamp(&handoff_path),"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random,"session_runtime":held_step.as_ref().map(|step|step.runtime.as_str()).unwrap_or_else(|| if context.runtimes.contains_key(&saved.spec.runtime) { &saved.spec.runtime } else { context.runtimes.keys().next().map(String::as_str).unwrap_or(&saved.spec.runtime) }),"held_step":held_step,"home":service.home,"user_home":std::env::var("HOME").unwrap_or_default(),"orchestrator":saved.spec.role=="orchestrator","runner":saved.spec.runner.is_some() && !airship_engine::units::plain::is_plain(&saved.spec),"command":airship_engine::units::plain::is_plain(&saved.spec) || saved.spec.runner.is_none() && saved.spec.oneshot});
                 let create = moves::Create {
                     binding,
                     role: Role::Source,

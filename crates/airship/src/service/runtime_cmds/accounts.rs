@@ -212,7 +212,22 @@ pub(in crate::service) async fn launch_accounts(
     Ok(listed)
 }
 
-async fn rows(service: &Service, refresh: bool) -> Result<Vec<Value>, ErrorRecord> {
+fn merge_retained(
+    observed: &mut BTreeMap<String, Vec<Value>>,
+    retained: storage::Result<Value>,
+) -> bool {
+    let Ok(Value::Object(retained)) = retained else {
+        return false;
+    };
+    for (account, rows) in retained {
+        if let Value::Array(rows) = rows {
+            observed.entry(account).or_default().extend(rows);
+        }
+    }
+    true
+}
+
+async fn rows(service: &Service, refresh: bool) -> Result<(Vec<Value>, bool), ErrorRecord> {
     let adapters = adapters(service)?;
     let registry = registry(service, &adapters)?;
     let mut observed: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -235,18 +250,14 @@ async fn rows(service: &Service, refresh: bool) -> Result<Vec<Value>, ErrorRecor
                 .push(usage);
         }
     }
-    if let Ok(Value::Object(retained)) = airship_engine::sessions::request(
-        &service.writer,
-        airship_engine::sessions::Request::AccountUsage,
-    )
-    .await
-    {
-        for (account, rows) in retained {
-            if let Value::Array(rows) = rows {
-                observed.entry(account).or_default().extend(rows);
-            }
-        }
-    }
+    let complete = merge_retained(
+        &mut observed,
+        airship_engine::sessions::request(
+            &service.writer,
+            airship_engine::sessions::Request::AccountUsage,
+        )
+        .await,
+    );
     let now = now() as f64;
     let identities = gather(
         registry
@@ -314,7 +325,7 @@ async fn rows(service: &Service, refresh: bool) -> Result<Vec<Value>, ErrorRecor
             "exhausted_until": engine_accounts::exhausted_until(&usage, now).map(|until| until as i64),
         }));
     }
-    Ok(result)
+    Ok((result, complete))
 }
 
 async fn users(service: &Service, account: &Account) -> Result<Vec<String>, ErrorRecord> {
@@ -457,10 +468,8 @@ pub async fn accounts(
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
     if invocation.command == CommandId::AccountsLs {
-        return Ok((
-            json!({"accounts":rows(service, flag(invocation, "refresh")).await?}),
-            None,
-        ));
+        let (accounts, complete) = rows(service, flag(invocation, "refresh")).await?;
+        return Ok((json!({"accounts":accounts,"complete":complete}), None));
     }
     caller
         .require_verified()
@@ -534,9 +543,26 @@ pub async fn accounts(
     };
     registry.save(&service.home).map_err(failure)?;
     drop(guard);
-    let rows = rows(service, false).await?;
+    let (rows, complete) = rows(service, false).await?;
     Ok((
-        json!({"account":rows.iter().find(|row| row["id"] == account.id),"accounts":rows}),
+        json!({"account":rows.iter().find(|row| row["id"] == account.id),"accounts":rows,"complete":complete}),
         None,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_store_marks_the_reading_incomplete_and_keeps_live_windows() {
+        let live = json!({"windows":[{"id":"5h"}]});
+        let mut observed = BTreeMap::from([("stub:default".to_owned(), vec![live.clone()])]);
+        assert!(!merge_retained(
+            &mut observed,
+            Err(storage::Error::StoreBusy)
+        ));
+        assert_eq!(observed["stub:default"], [live]);
+        assert!(merge_retained(&mut observed, Ok(json!({}))));
+    }
 }

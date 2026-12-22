@@ -741,6 +741,20 @@ delegated configuration change saves on the controller without pushing: it retur
 those hosts in `stale`, and the controller's retry delivers them. Read-only callers cannot approve.
 
 
+### Accounts (`accounts ls`)
+
+`accounts ls [--host ID] [--refresh]` returns `{accounts:[...],complete}`. Rows contain `id`
+(`runtime:name`), `runtime`, `name`, nullable `home`, `default`, nullable `signed_in`, `email` and
+`plan`, `windows[]` and nullable `exhausted_until`. Window rows contain `id` (a short span such as
+`5h` or `7d`), nullable `used_percent`, `resets_at`, `window_minutes` and `observed_at`, plus
+`state` (`fresh|stale|unknown|reset_passed`). All times are epoch seconds. Stale means observed
+more than 15 minutes ago or over a minute in the future. A window past its reset reports zero
+percent and a null `resets_at`.
+
+`complete` is false when the store could not return retained readings in time. Missing windows then
+mean not read rather than no reading, so clients keep the windows they already show. An absent
+`complete` means true.
+
 ### Usage (`usage`, optional `status.hosts[].usage`)
 
 `usage [--host ID|all]` returns `{hosts:[{id,accounts,units,tokens,tokens_complete,scope,observed_at}]}`.
@@ -1130,6 +1144,10 @@ Reliability rules:
   host that refuses this host's certificate is retried every 5 minutes. A certificate or SSH host key
   this host refuses is not retried until the host is enrolled again. `airship host check ID` ends
   the last three waits; waking from sleep ends every wait except the last.
+- Caller verification only uses launch roots read at one units revision. While units keep changing,
+  the service reads again every 20 ms for up to two seconds, inside the client's five-second hello
+  limit, then refuses with a retryable `service_unavailable` whose `details.reason` is
+  `launch_ownership_changing`.
 - A retryable failure may carry `error.details.retry_after_s`, whole seconds. A waiting runner step
   retries no sooner than that, capped at 15 minutes. The wait counts towards the 10 minutes a runner
   waits for the service, so after a longer one it tries once more before it gives up. The limit on
