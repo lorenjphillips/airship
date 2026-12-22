@@ -368,6 +368,10 @@ that controller remains in the inventory. A configured alias that fails is still
   idle or stall limit, as the default `idle` and `stall` checks do.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
+- Reading a transcript keeps a rolling window of the latest events (at most 1,024 events and 4 MiB). A long
+  conversation is still fully read, so its length never sets `observation_complete: false` or holds its queue.
+- Compaction is not a turn. An idle conversation stays ready after it; one that compacts during a turn stays
+  `working` until that turn ends.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
 - In status and show, `caps.refresh` indicates whether the unit and adapter support Refresh Context. The input gate still applies. Immediate compaction uses normal synchronous delivery and keeps the current session. A handoff that would clear a conversation without a verified input boundary is unavailable. The service explains why in `caps_reason`, refuses both immediate and queued requests with `no_refresh_cap`, and skips automatic attempts.
 - `caps.auto` controls access to Auto Nudges independently of adapter refresh support. Clients reading older frames fall back to `caps.refresh`. The top-level `auto` field reports the current setting.

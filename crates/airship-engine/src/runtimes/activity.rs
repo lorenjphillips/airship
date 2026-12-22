@@ -18,17 +18,19 @@ impl Reader {
         let (adapter, ended) = match self {
             Self::Antigravity => return,
             Self::Claude { reader, .. } => {
-                if matches!(input.state["state"].as_str(), Some("compacting" | "ended"))
+                let updated = input.state["updated"].as_i64();
+                let since_hook =
+                    |at: Option<i64>| at.is_some_and(|at| updated.is_none_or(|hook| at >= hook));
+                let compacting = input.state["state"] == "compacting";
+                let compacted = compacting && since_hook(reader.parser.compacted);
+                if input.state["state"] == "ended"
+                    || compacting && !compacted
                     || !claude::screen::first_input_ready(input.frame)
                 {
                     return;
                 }
                 let ended = reader.parser.turn_active == Some(false)
-                    && reader.parser.turn_completed.is_some_and(|at| {
-                        input.state["updated"]
-                            .as_i64()
-                            .is_none_or(|updated| at >= updated)
-                    });
+                    && (compacted || since_hook(reader.parser.turn_completed));
                 (ReadAdapter::Claude, ended)
             }
             Self::Codex { reader, .. } => {
