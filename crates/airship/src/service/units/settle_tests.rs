@@ -1,4 +1,4 @@
-use super::completion_tests::{finish, launch, launch_with, quiet, transition};
+use super::completion_tests::{finish, launch, launch_with, quiet, transition, unit_dir};
 use super::start_tests::{Fixture, TestResult, failure, local, run};
 use super::*;
 use airship_engine::units::{Unit, lane};
@@ -242,8 +242,7 @@ fn a_lane_cut_off_by_a_reboot_stays_listed_until_it_is_resumed() -> TestResult {
                 .all(|row| row.1.is_empty() && !row.2.is_empty())
         );
 
-        let path = service.home.join("units").join("late");
-        std::fs::create_dir_all(&path)?;
+        let path = unit_dir(&service, "late")?;
         let result = json!({"launch_id":late.launch_id,"status":"done","summary":"PR #8"});
         std::fs::write(path.join("result.json"), result.to_string())?;
         assert_eq!(sweep(&service, 40).await?, ["late"]);

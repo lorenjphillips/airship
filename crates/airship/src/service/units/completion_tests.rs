@@ -317,10 +317,16 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
     })
 }
 
+pub(super) fn unit_dir(service: &Service, name: &str) -> TestResult<std::path::PathBuf> {
+    let dir = service.home.join("units").join(name);
+    let mut private = std::fs::DirBuilder::new();
+    private.recursive(true).mode(0o700).create(&dir)?;
+    Ok(dir)
+}
+
 pub(super) async fn finish(service: &Service, lane: &Unit, result: Value) -> TestResult {
     let mut caller = local(service.uid, &service.host, &lane.id, &lane.launch_id)?;
-    let dir = service.home.join("units").join(&lane.name);
-    std::fs::create_dir_all(&dir)?;
+    let dir = unit_dir(service, &lane.name)?;
     let path = dir.join("result.json");
     std::fs::write(&path, result.to_string())?;
     let command = Invocation {
@@ -663,9 +669,7 @@ fn an_interrupted_lane_keeps_its_published_result_and_resumes_only_without_one()
         let mut saved = Vec::new();
         for (name, pid) in lanes {
             let lane = launch(&service, name, Some(&owner.id), pid).await?;
-            let dir = service.home.join("units").join(name);
-            let mut private = std::fs::DirBuilder::new();
-            private.recursive(true).mode(0o700).create(&dir)?;
+            let dir = unit_dir(&service, name)?;
             std::fs::write(dir.join(INTERRUPTED), &lane.launch_id)?;
             let author = if name == "reported" {
                 lane.launch_id.as_str()
