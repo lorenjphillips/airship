@@ -561,7 +561,8 @@ impl Tui {
                         }
                         for (duration, busy) in [(self.paste_busy, true), (self.paste_torn, false)]
                         {
-                            if duration.is_zero() {
+                            let first = self.state["received"].as_u64().unwrap_or(0) == 0;
+                            if duration.is_zero() || (first && !busy) {
                                 continue;
                             }
                             self.render_busy = busy;
