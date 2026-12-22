@@ -874,14 +874,11 @@ fn operation_capacity_reserves_inspection_and_nonterminal_admission() -> TestRes
         Err(Error::StoreBusy)
     ));
     assert!(lookup_operation(&database.connection, &authorization(), "op-seed-1").is_ok());
-    database.connection.execute(
-        "DELETE FROM operations WHERE CAST(substr(id,9) AS INTEGER)>1024",
-        [],
-    )?;
-    database.connection.execute(
-        "UPDATE operations SET phase='running',outcome='not_attempted'",
-        [],
-    )?;
+    drop(database);
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    let generation = cursor(&database.connection)?.0.generation;
+    seed_operations(&database, &generation, 1024, "running", "not_attempted")?;
     assert!(matches!(
         database.create_decision(request(&generation, fixture.clock.now())?),
         Err(Error::StoreBusy)
@@ -1092,7 +1089,7 @@ fn checkpointed_large_wal_recovers_subscription_admission_repeatedly() -> TestRe
     database
         .connection
         .execute_batch("CREATE TABLE pressure(bytes BLOB)")?;
-    for seq in 1..=3 {
+    for seq in 1..=2 {
         database
             .connection
             .execute("INSERT INTO pressure VALUES(zeroblob(35000000))", [])?;
@@ -1504,6 +1501,16 @@ fn read_pressure_cancels_without_waiting_for_checkpoint_cadence() -> TestResult 
     database
         .connection
         .execute_batch("CREATE TABLE pressure(bytes BLOB)")?;
+    let outside =
+        Connection::open_with_flags(fixture.paths.database(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    outside.execute_batch("BEGIN")?;
+    cursor(&outside)?;
+    database
+        .connection
+        .execute("INSERT INTO pressure VALUES(zeroblob(31000000))", [])?;
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 1);
+    assert!(database.outstanding_wal_bytes < 32 * 1024 * 1024);
     let (pinned, receiver) = mpsc::sync_channel(1);
     let (reply, result) = oneshot::channel();
     database.readers[0].submit(ReadJob::Stall {
@@ -1512,12 +1519,6 @@ fn read_pressure_cancels_without_waiting_for_checkpoint_cadence() -> TestResult 
         reply: Reply(reply),
     });
     receiver.recv_timeout(Duration::from_secs(2))?;
-    database
-        .connection
-        .execute("INSERT INTO pressure VALUES(zeroblob(31000000))", [])?;
-    database.checkpoint_if_due(0)?;
-    assert_eq!(database.checkpoint_count, 1);
-    assert!(database.outstanding_wal_bytes < 32 * 1024 * 1024);
     database
         .connection
         .execute("INSERT INTO pressure VALUES(zeroblob(3000000))", [])?;

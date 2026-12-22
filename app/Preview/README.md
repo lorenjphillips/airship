@@ -88,7 +88,7 @@ Preview/render-all.sh --no-build --screens shortcuts,shortcuts-chat,palette-chat
 Tests/check.sh harnesses
 ```
 
-The standalone shortcut harness compiles the production catalog/chord matcher with UI counts read from their sources. It audits expanded digit ranges, active scope overlap, system/text reservations, menu equivalents, terminal pass-through, label length and intentional no-key reasons without XCTest or a window. `Tests/check.sh gui` additionally checks mock native menu keys and composer/history/terminal keyboard routing. Trace JSON includes draft, browsing, selected tool, mode and responder state for these checks.
+The shortcut harness runs the production catalog/chord matcher from the shared harness build. It audits expanded digit ranges, active scope overlap, system/text reservations, menu equivalents, terminal pass-through, label length and intentional no-key reasons without XCTest or a window. `Tests/check.sh gui` additionally checks mock native menu keys and composer/history/terminal keyboard routing. Trace JSON includes draft, browsing, selected tool, mode and responder state for these checks.
 
 The composer has no newline caption or reserved hint row; the Send tooltip carries Shift Return.
 Dialog choices use the shared choice-row component. `controls-states` includes primary/negative

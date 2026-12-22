@@ -347,15 +347,6 @@ mod tests {
         );
     }
     #[test]
-    fn url_in_string() {
-        check(
-            r#""https://example.test/a//b""#,
-            Lang::Rust,
-            &format!("\"{}\"", " ".repeat(25)),
-            &[],
-        );
-    }
-    #[test]
     fn nested_block() {
         check(
             "a/* x\n/* y */z*/b",

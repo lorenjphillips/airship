@@ -1,8 +1,6 @@
-mod support;
-
+use crate::support::Fixture;
 use serde_json::Value;
 use std::time::{Duration, Instant};
-use support::Fixture;
 
 fn activity(fixture: &Fixture) -> Option<String> {
     fixture.run(&["ls", "--all"])?["data"]["units"]
@@ -50,6 +48,7 @@ fn succeeded(step: &str, reply: Option<Value>) -> Result<(), Box<dyn std::error:
 }
 
 #[test]
+#[ignore = "slow service test, run by make check-full"]
 fn units_recover_after_their_terminal_server_dies() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::start("term", "20")?;
     if fixture.tmux(&["-V"]).is_none() {

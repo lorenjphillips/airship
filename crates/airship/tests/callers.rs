@@ -1,5 +1,4 @@
-mod support;
-
+use crate::support::Fixture;
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -7,7 +6,6 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use support::Fixture;
 
 const WORKERS: usize = 8;
 const CALLS: usize = 24;
@@ -84,6 +82,7 @@ fn refusal(label: &str, reply: Option<Value>) -> Option<String> {
 }
 
 #[test]
+#[ignore = "slow service test, run by make check-full"]
 fn local_callers_are_verified_under_concurrency_and_exiting_parents()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::start("callers", "250")?;

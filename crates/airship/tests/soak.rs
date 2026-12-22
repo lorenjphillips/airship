@@ -82,6 +82,7 @@ fn idle(fixture: &Fixture) -> bool {
 }
 
 #[test]
+#[ignore = "slow service test, run by make check-full"]
 fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = Fixture::start("idle", "250")?;
     if fixture.tmux(&["-V"]).is_none() {
@@ -132,6 +133,7 @@ fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn s
 }
 
 #[test]
+#[ignore = "slow service test, run by make check-full"]
 fn service_memory_and_job_count_stay_bounded_under_watch_load()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = Fixture::start("soak", "1")?;
