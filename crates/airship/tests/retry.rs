@@ -1,11 +1,9 @@
-mod support;
-
+use crate::support::Fixture;
 use serde_json::Value;
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use support::Fixture;
 
 const WORKERS: usize = 4;
 const CALLS: usize = 18;

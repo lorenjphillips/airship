@@ -729,6 +729,7 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
     }
     super::lane_run::decorate(service, unit, &mut value)?;
     value["queue"] = delivery::public_queue(service, unit).await?;
+    airship_engine::delivery::mark_held(&mut value, &projection);
     super::moves::decorate(service, unit, &mut value).await?;
     super::session_cmds::decorate(service, unit, &mut value).await?;
     units::decorate_capabilities(service, unit, &mut value);

@@ -54,6 +54,8 @@ impl ReceiptRead {
     }
 }
 
+const BYTES: u64 = 4 * 1024 * 1024;
+
 fn same_source(metadata: &Metadata, source: &Source, minimum: u64) -> bool {
     metadata.is_file()
         && metadata.dev() == source.device
@@ -225,6 +227,36 @@ impl ReadAdapter {
         }
     }
 
+    fn native_user(self, record: &Value) -> bool {
+        let payload = &record["payload"];
+        match self {
+            Self::Antigravity => true,
+            Self::Claude => record["type"] == "user" && record["isSidechain"] != true,
+            Self::Codex => {
+                payload["role"] == "user"
+                    || payload["type"] == "user_message"
+                    || payload["item"]["type"] == "UserMessage"
+            }
+        }
+    }
+
+    pub fn proves_no_user_input(self, source: &Source) -> io::Result<bool> {
+        let mut file = File::open(&source.path)?;
+        let length = file.metadata()?.len();
+        if length.saturating_sub(source.offset) > BYTES {
+            return Ok(false);
+        }
+        file.seek(SeekFrom::Start(source.offset))?;
+        for line in BufReader::new(file.take(BYTES)).split(b'\n') {
+            let record = serde_json::from_slice::<Value>(&line?);
+            if record.map_or(true, |record| self.native_user(&record)) {
+                return Ok(false);
+            }
+        }
+        let current = fs::metadata(&source.path)?;
+        Ok(same_source(&current, source, source.offset) && current.len() == length)
+    }
+
     pub fn receipt_events(self, source: &Source, session: &str) -> io::Result<ReceiptRead> {
         self.receipt_page(
             source,
@@ -248,7 +280,6 @@ impl ReadAdapter {
                 "Antigravity has no native delivery receipts",
             ));
         }
-        const BYTES: u64 = 4 * 1024 * 1024;
         const LINE: u64 = 512 * 1024;
         let mut file = File::open(&source.path)?;
         let metadata = file.metadata()?;
@@ -379,6 +410,35 @@ mod tests {
             "{}\n",
             json!({"type":"user","uuid":"native","sessionId":"session","message":{"content":text}})
         )
+    }
+    #[test]
+    fn unsent_proof_refuses_any_user_input_or_unreadable_source()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let row = |payload: Value| format!("{}\n", json!({"type":"event_msg","payload":payload}));
+        let image = json!({"type":"message","role":"user","content":[{"type":"input_image"}]});
+        let quiet = row(json!({"type":"token_count"}));
+        for (adapter, body, proven) in [
+            (ReadAdapter::Codex, String::new(), true),
+            (ReadAdapter::Codex, quiet.clone(), true),
+            (ReadAdapter::Codex, quiet.clone() + &row(image), false),
+            (
+                ReadAdapter::Codex,
+                row(json!({"type":"user_message"})),
+                false,
+            ),
+            (ReadAdapter::Codex, quiet + "{\"partial", false),
+            (ReadAdapter::Claude, user("typed"), false),
+            (ReadAdapter::Claude, " ".repeat(BYTES as usize + 1), false),
+        ] {
+            let mut source = source(&("earlier\n".to_owned() + &body))?;
+            source.offset = 8;
+            assert_eq!(adapter.proves_no_user_input(&source)?, proven, "{body:.80}");
+            source.inode += 1;
+            assert!(!adapter.proves_no_user_input(&source)?);
+            fs::remove_file(&source.path)?;
+            assert!(adapter.proves_no_user_input(&source).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn codex_0169_accepts_submission_and_rejects_context_with_extra_metadata() {

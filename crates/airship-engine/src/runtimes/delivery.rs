@@ -1,3 +1,4 @@
+use super::composer::{Composer, display_characters};
 use super::{Observation, ReadAdapter, claude, codex};
 use serde_json::Value;
 use std::{
@@ -12,11 +13,6 @@ pub enum InputRender {
     Ready(String),
     Pending(String),
     Mismatch,
-}
-
-pub(crate) struct Composer {
-    pub text: String,
-    pub cleared: String,
 }
 
 pub(crate) fn composer_region(
@@ -44,13 +40,11 @@ pub(crate) fn composer_region(
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    Some(Composer { text, cleared })
-}
-
-fn display_characters(text: &str) -> String {
-    text.chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
+    Some(Composer {
+        text,
+        cleared,
+        scrolled: None,
+    })
 }
 
 impl ReadAdapter {
@@ -178,7 +172,7 @@ impl ReadAdapter {
             Self::Codex => codex::screen::pasted_summary(composer.text.trim(), text),
         };
         let actual = display_characters(&composer.text);
-        if collapsed || actual == expected {
+        if collapsed || actual == expected || composer.shows_tail_of(text) {
             InputRender::Ready(composer.cleared)
         } else if expected.starts_with(&actual) {
             InputRender::Pending(composer.cleared)
@@ -189,7 +183,7 @@ impl ReadAdapter {
 
     pub(crate) fn composer_input(self, frame: &str) -> Option<Composer> {
         match self {
-            Self::Claude => claude::screen::composer_input(frame),
+            Self::Claude => claude::composer::composer_input(frame),
             Self::Codex => codex::screen::composer_input(frame),
             Self::Antigravity => None,
         }

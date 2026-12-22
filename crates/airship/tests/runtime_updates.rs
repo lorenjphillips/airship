@@ -1,11 +1,9 @@
-mod support;
-
+use crate::support::Fixture;
 use serde_json::Value;
 use std::{
     os::unix::fs::PermissionsExt,
     time::{Duration, Instant},
 };
-use support::Fixture;
 
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

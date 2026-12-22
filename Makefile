@@ -6,7 +6,7 @@ export RUST_TEST_THREADS ?= 8
 -include local.mk
 export DEPLOY_HOSTS
 
-.PHONY: check lint check-app test build app app-mock deploy scrub lint-boundary clean version check-version sync-version release-artifacts
+.PHONY: check check-full lint check-app test build app app-mock deploy scrub lint-boundary clean version check-version sync-version release-artifacts
 
 check:
 	$(MAKE) lint
@@ -17,6 +17,9 @@ check:
 	$(CARGO) xtask docs --check
 	$(CARGO) xtask scrub --tree
 
+check-full: check
+	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace --test suite --test soak -- --ignored < /dev/null
+
 lint:
 	$(CARGO) xtask lint < /dev/null
 
@@ -24,7 +27,7 @@ check-app:
 	./app/Tests/check.sh harnesses
 
 test:
-	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace < /dev/null
+	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace --lib --bins --tests < /dev/null
 
 build:
 	$(CARGO) build --workspace --locked

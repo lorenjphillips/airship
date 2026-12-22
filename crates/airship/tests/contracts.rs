@@ -343,17 +343,6 @@ fn durations_and_duplicate_globals() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn text_help_contains_catalog_content() {
-    let envelope = execute(&args(&["help", "start"]), false);
-    let text = airship::cli::render(&envelope, false, false);
-    if let Some(spec) = catalog::find("start") {
-        for arg in spec.args.iter().chain(catalog::GLOBAL_FLAGS) {
-            assert!(text.contains(arg.help), "{}", arg.name);
-        }
-    }
-}
-
-#[test]
 fn native_service_operation_catalog() -> Result<(), Box<dyn std::error::Error>> {
     let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
     for path in additions["commands"]

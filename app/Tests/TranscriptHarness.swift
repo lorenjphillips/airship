@@ -2,7 +2,6 @@ import Foundation
 import Observation
 import SwiftUI
 
-struct TermTarget: Equatable, Sendable { var host: String; var target: String; var title: String }
 final class PreparationHeartbeat: @unchecked Sendable {
     let started = DispatchSemaphore(value: 0)
     let heartbeat = DispatchSemaphore(value: 0)

@@ -121,6 +121,7 @@ extension QueuedMessage {
         guard available, let unit else { return "Session unavailable · showing saved queue" }
         if ahead > 0 { return ahead == 1 ? "Waits for the message ahead of it" : "Waits for \(ahead) messages ahead of it" }
         if unit.blocked?.kind == "limit" { return "Waits for the usage limit to reset" }
+        if unit.blocked?.kind == "input_held" { return "Held · submit or clear the text in Terminal" }
         if unit.blocked != nil { return "Waits for you to answer the agent" }
         switch unit.activity {
         case "needs_you", "asked": return "Waits for you to answer the agent"

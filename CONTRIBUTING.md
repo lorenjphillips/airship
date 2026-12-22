@@ -9,6 +9,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 AIRSHIP_TEST_NO_SERVICES=1 make check </dev/null
 ```
 
+Run focused tests for the crates you change while you work. `make check-full` adds the slow service
+tests, including the soak test; it runs after merges.
+
 Run it from a local session or a gate lane. Unit tests pass over plain SSH, but the integration
 tests that start a real service fail there: Airship never treats an SSH login as the operator.
 

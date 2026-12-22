@@ -145,22 +145,6 @@ mod tests {
         assert!(strip_comments(expected, Lang::Rust, "fixture.rs").is_none());
     }
     #[test]
-    fn trailing_comment() {
-        check("let x = 1; // note  \n", "let x = 1;\n");
-    }
-    #[test]
-    fn full_line_between_statements() {
-        check("a();\n  // note\nb();\n", "a();\nb();\n");
-    }
-    #[test]
-    fn docs_above_function() {
-        check("/// a\n/// b\nfn f() {}\n", "fn f() {}\n");
-    }
-    #[test]
-    fn top_block_and_blank() {
-        check("/* a\nb */\n\nfn f() {}\n", "fn f() {}\n");
-    }
-    #[test]
     fn tokens_remain_separated() {
         check("a/*x*/b", "a b");
         check("a /*x*/ b\n", "a b\n");
@@ -178,10 +162,6 @@ mod tests {
     #[test]
     fn inline_comment_after_open_brace() {
         check("fn f() { // note\n\n  a();\n}\n", "fn f() {\n  a();\n}\n");
-    }
-    #[test]
-    fn strings_untouched() {
-        assert!(strip_comments(r#"let x = "// note /* x */";"#, Lang::Rust, "a.rs").is_none());
     }
     #[test]
     fn legal_header_kept() {

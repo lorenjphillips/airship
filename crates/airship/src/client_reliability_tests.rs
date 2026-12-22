@@ -23,6 +23,13 @@ impl Drop for Fixture {
     }
 }
 
+fn paused() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+}
+
 fn hello() -> Message {
     Message::Hello {
         supported_minor: vec![0],
@@ -51,23 +58,21 @@ fn missing_socket_retains_connection_stage() -> TestResult {
 #[test]
 fn delayed_hello_completes_without_restarting_owner() -> TestResult {
     let fixture = Fixture::new()?;
-    runtime()
-        .map_err(|e| io::Error::other(e.message))?
-        .block_on(async {
-            let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
-            let server = async {
-                let (mut stream, _) = listener.accept().await?;
-                let _ = wire::receive(&mut stream).await?;
-                tokio::time::sleep(Duration::from_millis(2100)).await;
-                wire::send(&mut stream, hello()).await
-            };
-            let (served, connected) = tokio::join!(server, connect(&fixture.0));
-            served?;
-            let (_, generation, host) = connected.map_err(|e| io::Error::other(e.message))?;
-            assert_eq!(generation, "fixture-generation");
-            assert_eq!(host, "fixture-host");
-            Ok::<_, Box<dyn std::error::Error>>(())
-        })
+    paused()?.block_on(async {
+        let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
+        let server = async {
+            let (mut stream, _) = listener.accept().await?;
+            let _ = wire::receive(&mut stream).await?;
+            tokio::time::sleep(Duration::from_millis(2100)).await;
+            wire::send(&mut stream, hello()).await
+        };
+        let (served, connected) = tokio::join!(server, connect(&fixture.0));
+        served?;
+        let (_, generation, host) = connected.map_err(|e| io::Error::other(e.message))?;
+        assert_eq!(generation, "fixture-generation");
+        assert_eq!(host, "fixture-host");
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
 }
 
 #[test]
@@ -264,41 +269,37 @@ fn safe_read_reconnects_with_fresh_generation_after_disconnect() -> TestResult {
 #[test]
 fn uncertain_mutation_is_never_replayed() -> TestResult {
     let fixture = Fixture::new()?;
-    runtime()
-        .map_err(|e| io::Error::other(e.message))?
-        .block_on(async {
-            let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
-            let server = async {
-                let (mut stream, _) = listener.accept().await?;
-                let _ = wire::receive(&mut stream).await?;
-                wire::send(&mut stream, hello()).await?;
-                let Message::Request { invocation, .. } = wire::receive(&mut stream).await? else {
-                    return Err(io::Error::other("request"));
-                };
-                assert_eq!(invocation.command, CommandId::Send);
-                drop(stream);
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(500), listener.accept())
-                        .await
-                        .is_err()
-                );
-                Ok::<_, io::Error>(())
+    paused()?.block_on(async {
+        let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
+        let server = async {
+            let (mut stream, _) = listener.accept().await?;
+            let _ = wire::receive(&mut stream).await?;
+            wire::send(&mut stream, hello()).await?;
+            let Message::Request { invocation, .. } = wire::receive(&mut stream).await? else {
+                return Err(io::Error::other("request"));
             };
-            let invocation = Invocation {
-                command: CommandId::Send,
-                arguments: serde_json::from_value(
-                    json!({"target":"fixture","text":"exact answer"}),
-                )?,
-                options: Default::default(),
-            };
-            let (served, response) = tokio::join!(server, request_envelope(&fixture.0, invocation));
-            served?;
-            let failure = response.err().ok_or("unexpected success")?;
-            assert_eq!(failure.code, "operation_outcome_unknown");
-            assert_eq!(failure.details["stage"], "response");
-            assert!(failure.details["request_key"]["random"].is_string());
-            Ok::<_, Box<dyn std::error::Error>>(())
-        })
+            assert_eq!(invocation.command, CommandId::Send);
+            drop(stream);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(500), listener.accept())
+                    .await
+                    .is_err()
+            );
+            Ok::<_, io::Error>(())
+        };
+        let invocation = Invocation {
+            command: CommandId::Send,
+            arguments: serde_json::from_value(json!({"target":"fixture","text":"exact answer"}))?,
+            options: Default::default(),
+        };
+        let (served, response) = tokio::join!(server, request_envelope(&fixture.0, invocation));
+        served?;
+        let failure = response.err().ok_or("unexpected success")?;
+        assert_eq!(failure.code, "operation_outcome_unknown");
+        assert_eq!(failure.details["stage"], "response");
+        assert!(failure.details["request_key"]["random"].is_string());
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
 }
 
 #[test]
@@ -343,115 +344,109 @@ fn first_launch_returns_missing_registration_without_creating_a_home() -> TestRe
 #[test]
 fn conditional_writes_do_not_retry_after_a_lost_response() -> TestResult {
     let fixture = Fixture::new()?;
-    runtime()
-        .map_err(|e| io::Error::other(e.message))?
-        .block_on(async {
-            let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
-            for (command, arguments) in [
-                (CommandId::Doctor, json!({"canary":true})),
-                (CommandId::Doctor, json!({"repair":true})),
-                (CommandId::Doctor, json!({"live":true})),
-                (
-                    CommandId::Dialog,
-                    json!({"target":"fixture","choose":"exact answer"}),
-                ),
-                (
-                    CommandId::FrameworkSettings,
-                    json!({"key":"setting","value":"exact value"}),
-                ),
-            ] {
-                let invocation = Invocation {
-                    command,
-                    arguments: serde_json::from_value(arguments)?,
-                    options: Default::default(),
+    paused()?.block_on(async {
+        let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
+        for (command, arguments) in [
+            (CommandId::Doctor, json!({"canary":true})),
+            (CommandId::Doctor, json!({"repair":true})),
+            (CommandId::Doctor, json!({"live":true})),
+            (
+                CommandId::Dialog,
+                json!({"target":"fixture","choose":"exact answer"}),
+            ),
+            (
+                CommandId::FrameworkSettings,
+                json!({"key":"setting","value":"exact value"}),
+            ),
+        ] {
+            let invocation = Invocation {
+                command,
+                arguments: serde_json::from_value(arguments)?,
+                options: Default::default(),
+            };
+            assert!(!safe_read(&invocation));
+            let server = async {
+                let (mut stream, _) = listener.accept().await?;
+                let _ = wire::receive(&mut stream).await?;
+                wire::send(&mut stream, hello()).await?;
+                let Message::Request { invocation, .. } = wire::receive(&mut stream).await? else {
+                    return Err(io::Error::other("request"));
                 };
-                assert!(!safe_read(&invocation));
-                let server = async {
-                    let (mut stream, _) = listener.accept().await?;
-                    let _ = wire::receive(&mut stream).await?;
-                    wire::send(&mut stream, hello()).await?;
-                    let Message::Request { invocation, .. } = wire::receive(&mut stream).await?
-                    else {
-                        return Err(io::Error::other("request"));
-                    };
-                    assert_eq!(invocation.command, command);
-                    drop(stream);
-                    assert!(
-                        tokio::time::timeout(Duration::from_millis(350), listener.accept())
-                            .await
-                            .is_err()
-                    );
-                    Ok::<_, io::Error>(())
-                };
-                let (served, response) =
-                    tokio::join!(server, request_envelope(&fixture.0, invocation));
-                served?;
-                assert_eq!(
-                    response.err().ok_or("unexpected success")?.code,
-                    "operation_outcome_unknown"
+                assert_eq!(invocation.command, command);
+                drop(stream);
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(350), listener.accept())
+                        .await
+                        .is_err()
                 );
-            }
-            Ok::<_, Box<dyn std::error::Error>>(())
-        })
+                Ok::<_, io::Error>(())
+            };
+            let (served, response) = tokio::join!(server, request_envelope(&fixture.0, invocation));
+            served?;
+            assert_eq!(
+                response.err().ok_or("unexpected success")?.code,
+                "operation_outcome_unknown"
+            );
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
 }
 
 #[test]
 fn read_recovery_is_bounded_and_refuses_a_changed_host() -> TestResult {
     for changed_host in [false, true] {
         let fixture = Fixture::new()?;
-        runtime()
-            .map_err(|e| io::Error::other(e.message))?
-            .block_on(async {
-                let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
-                let server = async {
-                    for index in 0..if changed_host { 2 } else { 3 } {
-                        let (mut stream, _) = listener.accept().await?;
-                        let _ = wire::receive(&mut stream).await?;
-                        let mut greeting = hello();
-                        if changed_host
-                            && index == 1
-                            && let Message::Hello { host_id, .. } = &mut greeting
-                        {
-                            *host_id = "other-host".into();
-                        }
-                        wire::send(&mut stream, greeting).await?;
-                        let request = wire::receive(&mut stream).await;
-                        if changed_host && index == 1 {
-                            assert!(request.is_err());
-                        } else {
-                            assert!(matches!(request?, Message::Request { .. }));
-                        }
+        paused()?.block_on(async {
+            let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
+            let server = async {
+                for index in 0..if changed_host { 2 } else { 3 } {
+                    let (mut stream, _) = listener.accept().await?;
+                    let _ = wire::receive(&mut stream).await?;
+                    let mut greeting = hello();
+                    if changed_host
+                        && index == 1
+                        && let Message::Hello { host_id, .. } = &mut greeting
+                    {
+                        *host_id = "other-host".into();
                     }
-                    assert!(
-                        tokio::time::timeout(Duration::from_millis(350), listener.accept())
-                            .await
-                            .is_err()
-                    );
-                    Ok::<_, io::Error>(())
-                };
-                let invocation = Invocation {
-                    command: CommandId::Whoami,
-                    arguments: Default::default(),
-                    options: Default::default(),
-                };
-                let (served, response) = tokio::time::timeout(Duration::from_secs(3), async {
-                    tokio::join!(server, request_envelope(&fixture.0, invocation))
-                })
-                .await?;
-                served?;
-                let failure = response.err().ok_or("unexpected success")?;
-                assert_eq!(failure.code, "service_unavailable");
-                assert_eq!(
-                    failure.details["reason"],
-                    if changed_host {
-                        "host_mismatch"
+                    wire::send(&mut stream, greeting).await?;
+                    let request = wire::receive(&mut stream).await;
+                    if changed_host && index == 1 {
+                        assert!(request.is_err());
                     } else {
-                        "disconnected"
+                        assert!(matches!(request?, Message::Request { .. }));
                     }
+                }
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(350), listener.accept())
+                        .await
+                        .is_err()
                 );
-                assert_eq!(failure.details["retryable"], !changed_host);
-                Ok::<_, Box<dyn std::error::Error>>(())
-            })?;
+                Ok::<_, io::Error>(())
+            };
+            let invocation = Invocation {
+                command: CommandId::Whoami,
+                arguments: Default::default(),
+                options: Default::default(),
+            };
+            let (served, response) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(server, request_envelope(&fixture.0, invocation))
+            })
+            .await?;
+            served?;
+            let failure = response.err().ok_or("unexpected success")?;
+            assert_eq!(failure.code, "service_unavailable");
+            assert_eq!(
+                failure.details["reason"],
+                if changed_host {
+                    "host_mismatch"
+                } else {
+                    "disconnected"
+                }
+            );
+            assert_eq!(failure.details["retryable"], !changed_host);
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })?;
     }
     Ok(())
 }

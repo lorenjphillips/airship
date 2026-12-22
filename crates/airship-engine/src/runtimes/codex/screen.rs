@@ -1,7 +1,7 @@
 use super::RolloutState;
 use crate::runtimes::{
     Blocked, Observation,
-    delivery::Composer,
+    composer::Composer,
     dialog_identity::{layout_lines, stable},
 };
 use serde_json::Value;
@@ -145,7 +145,7 @@ pub fn input_draft(frame: &str) -> String {
     {
         return input.text.trim().into();
     }
-    for raw in visible(frame, true).lines().rev().take(25) {
+    for raw in visible(frame, true).lines().rev() {
         let s = raw.trim().trim_matches('│').trim();
         if let Some(draft) = pointer(s) {
             return if dialog && option(s).is_some() {
@@ -538,7 +538,7 @@ pub fn ready_reason(obs: &Observation, running: bool, state: &Value, recent: boo
     }
 }
 
-fn composer_prefix(line: &str) -> Option<(&str, &str)> {
+pub(super) fn composer_prefix(line: &str) -> Option<(&str, &str)> {
     let line = line.strip_prefix("│ ").unwrap_or(line);
     let marker = line
         .chars()
@@ -565,7 +565,7 @@ pub(crate) fn composer_input(frame: &str) -> Option<Composer> {
             if composer_prefix(next).is_some() {
                 let start = index + 1;
                 let end = start + rows[start..].iter().position(|row| row == rule)?;
-                if !status_footer(rows.get(end + 1)?, &rows[end + 2..]) {
+                if !super::composer::bordered_footer(rule, rows.get(end + 1)?, &rows[end + 2..]) {
                     return None;
                 }
                 return composer_body(rows, plain, start, end);
@@ -595,9 +595,9 @@ fn composer_body(
     start: usize,
     end: usize,
 ) -> Option<Composer> {
-    let (marker, first) = composer_prefix(rows[start])?;
-    rows[start] = first;
     plain[start] = composer_prefix(plain[start])?.1;
+    let (marker, first, scrolled) = super::composer::first_row(rows[start], plain[start])?;
+    rows[start] = first;
     let text = if plain[start..end].iter().all(|row| row.trim().is_empty()) {
         String::new()
     } else {
@@ -607,6 +607,7 @@ fn composer_body(
     Some(Composer {
         text,
         cleared: rows.join("\n") + "\n",
+        scrolled,
     })
 }
 
@@ -694,7 +695,7 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
     index > 0 && status_footer(first, &lines[index + 1..])
 }
 
-fn status_footer(first: &str, rest: &[&str]) -> bool {
+pub(super) fn status_footer(first: &str, rest: &[&str]) -> bool {
     if !first.starts_with("  ") {
         return false;
     }

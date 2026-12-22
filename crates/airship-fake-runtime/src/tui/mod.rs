@@ -61,6 +61,7 @@ pub struct Tui {
     collapse_paste: bool,
     paste_render_delay: Duration,
     columns: usize,
+    composer_rows: usize,
     render_prefix: Option<usize>,
     render_pending: bool,
     paste_busy: Duration,
@@ -560,7 +561,8 @@ impl Tui {
                         }
                         for (duration, busy) in [(self.paste_busy, true), (self.paste_torn, false)]
                         {
-                            if duration.is_zero() {
+                            let first = self.state["received"].as_u64().unwrap_or(0) == 0;
+                            if duration.is_zero() || (first && !busy) {
                                 continue;
                             }
                             self.render_busy = busy;
@@ -743,6 +745,10 @@ impl Tui {
                     return Err(io::Error::other("TUI input exceeds bound"));
                 }
                 pending.push(byte);
+                if !pasted {
+                    self.state["draft"] = json!(String::from_utf8_lossy(&pending));
+                    self.draw(output)?;
+                }
             }
             if !pasted {
                 self.state["draft"] = json!(String::from_utf8_lossy(&pending));

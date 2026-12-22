@@ -1,7 +1,5 @@
 import Foundation
 
-struct Activity { init?(rawValue: String) { return nil }; var title: String { "" } }
-
 @main struct DraftHarness {
     @MainActor static func pruning() throws {
         let name = "airship-draft-prune-" + UUID().uuidString

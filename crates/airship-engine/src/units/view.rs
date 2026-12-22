@@ -85,6 +85,7 @@ pub(crate) fn read(connection: &Connection) -> storage::Result<Snapshot> {
         let mut queue = serde_json::to_value(delivery::store::queue(connection, &unit.id)?)?;
         queue["unit"] = json!(unit.name);
         value["queue"] = queue;
+        delivery::mark_held(&mut value, &projection);
         let state = session_ops::state(connection, &unit.id)?;
         value["auto"] = json!(!state.disabled);
         if let Some(origin) = state.origin {
