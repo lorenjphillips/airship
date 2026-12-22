@@ -859,6 +859,61 @@ fn build_pr_uses_the_owner_name_and_commit_subject() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn a_lane_never_pushes_the_default_branch() -> Result<(), Box<dyn std::error::Error>> {
+    for (branch, head, refusal) in [
+        ("topic", "trunk", ""),
+        ("main", "trunk", ""),
+        ("trunk", "trunk", "refusing to push the default branch"),
+        ("topic", "", "cannot determine the default branch"),
+    ] {
+        let mut checkout = Checkout::new()?;
+        let source = checkout.source.clone();
+        let origin = checkout.host.root.join("origin");
+        let base = checkout.git(&source, &["rev-parse", "HEAD"])?;
+        checkout.git(&source, &["push", "origin", "main:trunk"])?;
+        if head.is_empty() {
+            checkout.git(&origin, &["update-ref", "--no-deref", "HEAD", &base])?;
+        } else {
+            let head = format!("refs/heads/{head}");
+            checkout.git(&origin, &["symbolic-ref", "HEAD", &head])?;
+        }
+        checkout.git(&source, &["checkout", "-B", branch])?;
+        checkout.commit("feature")?;
+        checkout.host.turn =
+            serde_json::json!({"ok":true,"data":{"exit":0,"last_message":"SUMMARY: Done"}})
+                .to_string();
+        checkout.host.calls.clear();
+        let unit = checkout.host.root.join("unit");
+        std::fs::create_dir(&unit)?;
+        std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+        let result = airship_framework_default::native::runner(
+            "default.build",
+            serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first","base":base,
+                "branch":branch,"ref":"7","cwd":source,"prompt_file":unit.join("prompt.md")}),
+            &unit,
+            &mut checkout.host,
+        )?;
+        let calls = &checkout.host.calls;
+        let pushed = calls.iter().any(|call| call[..2] == ["git", "push"]);
+        assert_eq!(pushed, refusal.is_empty(), "{branch}: {result}");
+        if refusal.is_empty() {
+            assert_eq!(result["status"], "done", "{branch}: {result}");
+            assert!(
+                calls
+                    .iter()
+                    .any(|call| call.windows(2).any(|pair| pair == ["--base", "trunk"])),
+                "{calls:?}"
+            );
+        } else {
+            assert_eq!(result["status"], "failed", "{branch}: {result}");
+            let summary = result["summary"].as_str().unwrap_or_default();
+            assert!(summary.contains(refusal), "{branch}: {result}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_failed_turn_keeps_its_work_and_runs_again_on_restart() -> Result<(), Box<dyn std::error::Error>>
 {
     let mut checkout = Checkout::new()?;

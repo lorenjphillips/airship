@@ -473,7 +473,7 @@ impl<H: Host> Runner<'_, H> {
         if branch.is_empty() {
             branch = self.git(&["branch", "--show-current"], true)?;
         }
-        let default = text(&self.spec["repo"], "default_branch", "main").to_owned();
+        let default = self.default_branch()?;
         if branch.is_empty() || branch.strip_prefix("refs/heads/").unwrap_or(&branch) == default {
             return Err("refusing to push the default branch or detached HEAD".into());
         }

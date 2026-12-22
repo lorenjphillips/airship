@@ -151,7 +151,7 @@ if [ "${1:-}" = --install ]; then
       cp -p "$binary" "$stage/airship.prev"
       mv -f "$stage/airship.prev" "$binary.prev"
     fi
-    [ -z "$restart" ] || : >"$pending"
+    : >"$pending"
     mv -f "$stage/airship" "$binary"
   elif [ "$skip_restart" = 1 ]; then
     [ ! -f "$pending" ] || result='unchanged (restart still pending)'
@@ -207,7 +207,7 @@ binary=${CARGO_TARGET_DIR:-target}/fast/airship
 if [ "${DEPLOY_DRY_RUN:-0}" = 1 ]; then
   printf '%s build --locked --profile fast -p airship --bin airship\n' "${CARGO:-cargo}"
   for host in local ${DEPLOY_HOSTS:-}; do
-    printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, /usr/bin/codesign --verify --strict the staged copy (macOS arm64), save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): require ~/Library/LaunchAgents/party.airship.service.plist before the mv, then /bin/launchctl enable and /bin/launchctl bootout gui/<uid>/party.airship.service, bootstrap gui/<uid> with that plist, which also starts it (macOS; a job loaded meanwhile with a new pid counts as registered once bootout succeeded or the job was seen absent; a fresh registration drops the launch constraint pinned to the previous binary; an exit in between attempts bootstrap once more, and an unchanged binary whose job is not loaded is registered again) or /usr/bin/systemctl --user restart airship.service (Linux); airship.restart-pending is kept beside the binary from before the mv until the new process is registered, and while it exists an unchanged binary is restarted; verify SHA256 and service status --json ready within %ss\n' \
+    printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, /usr/bin/codesign --verify --strict the staged copy (macOS arm64), save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): require ~/Library/LaunchAgents/party.airship.service.plist before the mv, then /bin/launchctl enable and /bin/launchctl bootout gui/<uid>/party.airship.service, bootstrap gui/<uid> with that plist, which also starts it (macOS; a job loaded meanwhile with a new pid counts as registered once bootout succeeded or the job was seen absent; a fresh registration drops the launch constraint pinned to the previous binary; an exit in between attempts bootstrap once more, and an unchanged binary whose job is not loaded is registered again) or /usr/bin/systemctl --user restart airship.service (Linux); airship.restart-pending is kept beside the binary from before the mv, also when the restart is disabled, until the new process is registered, and while it exists an unchanged binary is restarted; verify SHA256 and service status --json ready within %ss\n' \
       "$host" "$binary" "${AIRSHIP_HOME:-~/.airship}" "$skip_restart" "$no_services" "$timeout"
   done
   exit 0
