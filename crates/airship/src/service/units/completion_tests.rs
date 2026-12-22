@@ -766,3 +766,69 @@ fn an_interrupted_lane_keeps_its_published_result_and_resumes_only_without_one()
         Ok(())
     })
 }
+
+#[test]
+fn an_admitted_interrupt_is_refused_after_the_conversation_changes() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        launch(&service, "planner", None, 71).await?;
+        let bind = async |session: &str, evidence| -> TestResult {
+            let saved = snapshot(&service).await.map_err(failure)?;
+            let unit = saved.units.first().ok_or("missing unit")?;
+            let root = saved.launches.first().and_then(|row| row.root.clone());
+            let request = Request::BindSession {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                revision: unit.revision,
+                expected: unit.session_id.clone(),
+                session: session.into(),
+                runtime: unit.spec.runtime.clone(),
+                pane: unit.pane.clone().ok_or("missing pane")?,
+                root: root.ok_or("missing root")?,
+                evidence,
+            };
+            units::request(&service.writer, request).await?;
+            Ok(())
+        };
+        let started = units::SessionEvidence::StartingTranscript {
+            path: "/fixture/first.jsonl".into(),
+            device: 1,
+            inode: 2,
+        };
+        bind("first", started).await?;
+        let saved = snapshot(&service).await.map_err(failure)?;
+        let unit = saved.units.first().ok_or("missing unit")?;
+        let caller = local(service.uid, &service.host, "fixture", "launch")?;
+        let interrupt = outbox::Mutation {
+            authorization: Authorization::for_caller(&caller, false, None)?,
+            generation: service.generation.clone(),
+            key: RequestKey::generate(now())?,
+            action: outbox::Action::Control {
+                unit: unit.id.clone(),
+                conversation_revision: Some(unit.conversation_revision),
+                kind: "interrupt".into(),
+                choice: None,
+                fingerprint: Some("turn".into()),
+                launch: unit.launch_id.clone(),
+                session: unit.session_id.clone(),
+            },
+            dry_run: false,
+            answered_by: None,
+        };
+        let request = outbox::Request::Mutate(Box::new(interrupt));
+        let outbox::Reply::Accepted { operation, .. } =
+            outbox::request(&service.writer, request).await?
+        else {
+            return Err("interrupt was not admitted".into());
+        };
+        bind("second", units::SessionEvidence::ClearingHook).await?;
+        bind("first", units::SessionEvidence::ClearingHook).await?;
+        let refused = super::super::delivery::run_job(&service, &operation)
+            .await
+            .err()
+            .ok_or("stale interrupt ran")?;
+        assert_eq!(refused.message, live_conversation_changed().message);
+        Ok(())
+    })
+}
