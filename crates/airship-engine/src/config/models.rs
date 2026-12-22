@@ -295,32 +295,35 @@ impl Request<'_> {
                 } else {
                     &saved.effort_source
                 };
-                source.strip_prefix("tier:")
+                source
+                    .strip_prefix("tier:")
+                    .or_else(|| source.strip_prefix("tier-pin:"))
             })
+        });
+        let declared = tier.and_then(|tier| {
+            let value = self.framework_tier?.get(self.runtime)?.get(field)?;
+            Some((Some(value.as_str()?.into()), format!("tier:{tier}")))
         });
         if let Some(tier) = tier {
             for (path, source) in [
                 (
                     format!("hosts.{}.tiers.{tier}.{}.{field}", self.host, self.runtime),
-                    format!("tier:{tier}"),
+                    format!("tier-pin:{tier}"),
                 ),
                 (
                     format!("tiers.{tier}.{}.{field}", self.runtime),
-                    format!("tier:{tier}"),
+                    format!("tier-pin:{tier}"),
                 ),
             ] {
                 if let Some(value) = lookup(self.config, &path).and_then(Value::as_str) {
                     return (Some(value.into()), source);
                 }
             }
-            if let Some(value) = self
-                .framework_tier
-                .and_then(|tier| tier.get(self.runtime))
-                .and_then(|runtime| runtime.get(field))
-                .and_then(Value::as_str)
-            {
-                return (Some(value.into()), format!("tier:{tier}"));
-            }
+        }
+        if field != "model"
+            && let Some(declared) = declared
+        {
+            return declared;
         }
         for path in [
             format!(
@@ -342,7 +345,7 @@ impl Request<'_> {
                 return (Some(value.into()), source);
             }
         }
-        (None, "default".into())
+        declared.unwrap_or((None, "default".into()))
     }
 
     fn context(&self) -> Result<(Option<Limit>, Option<String>), ErrorRecord> {
@@ -474,6 +477,51 @@ mod tests {
         next_config["hosts"]["box-a"]["models"]["synthetic"]["lane"]["model"] = Value::Null;
         request.config = &next_config;
         assert_eq!(request.resolve()?.saved.model.as_deref(), Some("role"));
+        Ok(())
+    }
+
+    #[test]
+    fn operator_model_pins_win_over_the_framework_tier() -> Result<(), ErrorRecord> {
+        let framework = json!({"synthetic":{"model":"moving-alias","effort":"high"}});
+        let overrides = Overrides::default();
+        let efforts = vec!["low".into(), "high".into()];
+        for (config, model, source) in [
+            (json!({}), "moving-alias", "tier:sample"),
+            (
+                json!({"models":{"synthetic":{"default":{"model":"pin","effort":"low"}}}}),
+                "pin",
+                "config:models.synthetic.default",
+            ),
+            (
+                json!({"tiers":{"sample":{"synthetic":{"model":"tier-pin"}}}}),
+                "tier-pin",
+                "tier-pin:sample",
+            ),
+        ] {
+            let resolved = Request {
+                config: &config,
+                host: "box-a",
+                runtime: "synthetic",
+                role: "lane",
+                tier: Some("sample"),
+                framework_tier: Some(&framework),
+                overrides: &overrides,
+                saved: None,
+                moving: false,
+                policy: RuntimePolicy {
+                    efforts: &efforts,
+                    default_percent: None,
+                    window: None,
+                    window_source: "unknown",
+                    ceiling: None,
+                    roster: &[],
+                },
+            }
+            .resolve()?;
+            assert_eq!(resolved.saved.model.as_deref(), Some(model));
+            assert_eq!(resolved.saved.model_source, source);
+            assert_eq!(resolved.saved.effort.as_deref(), Some("high"));
+        }
         Ok(())
     }
 

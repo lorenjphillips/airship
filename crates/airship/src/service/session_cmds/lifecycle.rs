@@ -98,7 +98,9 @@ async fn start_saved(
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    spec.parent = units::lanes::caller_parent(service, caller).await?;
     let _guard = context.gate.lock().await;
+    super::super::runtime_cmds::launchable(&spec)?;
     spec.launch.unit = name.into();
     spec.launch.prompt = None;
     spec.launch.resume_id = Some(session.into());
@@ -255,26 +257,42 @@ pub(super) async fn reap(
         {
             continue;
         }
+        if let Some(reason) = units::lanes::unsaved(service, &unit, !dry_run).await? {
+            skipped.push(json!({"unit":target,"reason":reason}));
+            continue;
+        }
         if !dry_run {
-            let mut close = invocation.clone();
-            close.command = CommandId::Close;
-            close.arguments = json!({"target":unit.id})
-                .as_object()
-                .cloned()
-                .ok_or_else(|| error("internal", "close arguments unavailable"))?;
-            let child = airship_protocol::ipc::RequestKey {
-                random: session_key(&parent_key.random, &unit.id),
-                issued_at: parent_key.issued_at,
-            };
-            let (_, receipt) = units::dispatch(service, caller, &close, Some(child)).await?;
-            if let Some(operation) = receipt.and_then(|receipt| receipt.job) {
-                arm_unit_job(service, &operation).await?;
-                units::run_job(service, &operation).await?;
+            match close(service, caller, &unit, &parent_key).await {
+                Err(failure) if failure.code == "confirmation_required" => {
+                    skipped.push(json!({"unit":target,"reason":"lanes running"}));
+                    continue;
+                }
+                Err(failure) if failure.code != "unit_not_found" => return Err(failure),
+                _ => {}
             }
         }
         reaped.push(target);
     }
     Ok((json!({"reaped":reaped,"skipped":skipped}), None))
+}
+
+pub(super) async fn close(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    unit: &engine_units::Unit,
+    key: &airship_protocol::ipc::RequestKey,
+) -> Result<(), ErrorRecord> {
+    let close = units::lanes::targeting(CommandId::Close, &unit.id);
+    let child = airship_protocol::ipc::RequestKey {
+        random: session_key(&key.random, &unit.id),
+        issued_at: key.issued_at,
+    };
+    let (_, receipt) = units::dispatch(service, caller, &close, Some(child)).await?;
+    if let Some(operation) = receipt.and_then(|receipt| receipt.job) {
+        arm_unit_job(service, &operation).await?;
+        units::run_job(service, &operation).await?;
+    }
+    Ok(())
 }
 
 pub(super) fn session_key(parent: &str, unit: &str) -> String {
@@ -302,7 +320,7 @@ pub(super) async fn arm_unit_job(service: &Service, operation: &str) -> Result<(
     Ok(())
 }
 
-pub(super) fn service_caller(service: &Service) -> Result<VerifiedCaller, ErrorRecord> {
+pub(in crate::service) fn service_caller(service: &Service) -> Result<VerifiedCaller, ErrorRecord> {
     let current = NativeProcessInspector
         .inspect(std::process::id())
         .map_err(|e| error("caller_unverified", e.to_string()))?;

@@ -2,6 +2,7 @@ pub mod power;
 pub mod probe;
 pub mod proposals;
 pub mod ssh;
+pub mod versions;
 
 use airship_protocol::public::ErrorRecord;
 use serde::{Deserialize, Serialize};

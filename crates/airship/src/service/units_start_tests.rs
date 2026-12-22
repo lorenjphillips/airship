@@ -152,9 +152,10 @@ pub(in crate::service) fn invocation(root: &Path) -> Invocation {
     }
 }
 pub(in crate::service) async fn service(root: &Path) -> TestResult<Service> {
-    service_for(root, "destination").await
+    service_on(root, "destination").await
 }
-pub(in crate::service) async fn service_for(root: &Path, host: &str) -> TestResult<Service> {
+
+pub(in crate::service) async fn service_on(root: &Path, host: &str) -> TestResult<Service> {
     let uid = std::fs::metadata(root)?.uid();
     let paths = Paths::resolve(&root.join("service"), uid)?;
     let writer = Arc::new(Writer::open(
@@ -186,6 +187,7 @@ pub(in crate::service) async fn service_for(root: &Path, host: &str) -> TestResu
         framework: "none".into(),
         gate: Default::default(),
         move_input_gate: Default::default(),
+        lane_passes: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
         authority: Default::default(),

@@ -663,6 +663,21 @@
             "null"
           ]
         },
+        "queue_revision": {
+          "description": "Revision of an omitted queue; present only when queue is in fields_omitted. Read the queue again when it changes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "fields_omitted": {
+          "description": "Fields left out of this live unit to fit the status frame bound; absent when none were. Read an omitted queue with queue ls.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "last_message",
+              "queue"
+            ]
+          }
+        },
         "session_id": {
           "type": [
             "string",
@@ -742,6 +757,7 @@
         "auto": {
           "type": "boolean"
         },
+        "owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
         "parent": {
           "description": "Calling unit name at launch, or null for an external launch; preserved across host forwarding.",
           "type": [
@@ -1035,6 +1051,7 @@
     "data_ls": {
       "type": "object",
       "properties": {
+        "stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
         "units": {
           "type": "array",
           "items": {
@@ -1055,6 +1072,7 @@
     "data_lane_ls": {
       "type": "object",
       "properties": {
+        "stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
         "units": {
           "type": "array",
           "items": {

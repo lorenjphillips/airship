@@ -114,8 +114,7 @@ async fn probed(
         timeout_ms: 8000,
         byte_limit: 65536,
         terminal: false,
-        read_environment: Vec::new(),
-        input: None,
+        ..Default::default()
     };
     let output = airship_engine::host::probe::run(
         launcher.server.clone(),

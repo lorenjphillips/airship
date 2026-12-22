@@ -65,7 +65,7 @@ private struct HostTableRow: View {
     var body: some View {
         let id = host.id ?? ""
         let frame = store.frames[id]
-        let status: (String, Color) = frame?.reachable == false ? ("unreachable", P.badFg) : frame == nil || frame?.error != nil ? ("not reporting", P.text3) : store.isStale(id) ? ("stale", P.warnFg) : ("reporting", P.okFg)
+        let report = HostReport.of(id, store)
         HStack(spacing: Space.x8) {
             HStack(spacing: Space.x6) {
                 Text(store.label(id)).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
@@ -75,10 +75,10 @@ private struct HostTableRow: View {
             Text(host.ssh ?? "—").textStyle(host.ssh == nil ? .caption : .mono).foregroundStyle(host.ssh == nil ? P.text3 : P.text2).lineLimit(1).truncationMode(.middle).frame(width: HostColumns.ssh, alignment: .leading)
             PermissionBadge(host: id, permissions: store.permissions(id)) { store.sheet = .permissions(id) }.frame(width: HostColumns.permissions, alignment: .leading)
             HStack(spacing: Space.x6) {
-                if frame?.reachable == false || (frame != nil && store.isStale(id)) {
-                    Circle().stroke(status.1, style: StrokeStyle(lineWidth: 1.25, dash: [2, 2])).frame(width: 6, height: 6)
+                if report != .reporting && report != .silent {
+                    Circle().stroke(report.color, style: StrokeStyle(lineWidth: 1.25, dash: [2, 2])).frame(width: 6, height: 6)
                 } else { ADot(color: frame == nil ? P.text4 : P.okDot, size: 6) }
-                Text(status.0).textStyle(.caption).foregroundStyle(status.1).lineLimit(1)
+                Text(report.label).textStyle(.caption).foregroundStyle(report.color).lineLimit(1).help(report.detail ?? "")
             }.frame(width: HostColumns.status, alignment: .leading)
             Text(frame?.version ?? "—").textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).frame(width: HostColumns.version, alignment: .leading)
             AIconButton(.more, help: "More") { menuOpen.toggle() }

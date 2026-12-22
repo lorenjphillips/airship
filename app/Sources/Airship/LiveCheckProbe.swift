@@ -41,7 +41,7 @@ extension LiveCheck {
         probe.watch("store.endedTerminals") { _ = store.endedTerminals; _ = store.termGeneration }
         probe.watch("store.fileTransfers") { _ = store.fileTransfers; _ = store.fileDropHover }
         probe.watch("store.toast") { _ = store.toast?.message; _ = store.sheet?.id; _ = store.paletteOpen; _ = store.showNumbers }
-        probe.watch("store.misc") { _ = store.chatVisible; _ = store.takenOver; _ = store.pendingSession; _ = store.onboarding; _ = store.cliVersion; _ = store.doctorChecks.count; _ = store.evacuateOffer }
+        probe.watch("store.misc") { _ = store.chatVisible; _ = store.pendingSession; _ = store.onboarding; _ = store.cliVersion; _ = store.doctorChecks.count; _ = store.evacuateOffer }
         probe.watch("catalog") { _ = store.launchCatalog.snapshot; _ = store.launchCatalog.refreshing; _ = store.launchCatalog.revision; _ = store.launchCatalog.loadedAt }
         probe.watch("chat.rows") { _ = chat.history.revision; _ = chat.loading; _ = chat.ended; _ = chat.failure; _ = chat.unavailable }
         probe.watch("chat.inputs") { _ = chat.inputs; _ = chat.draft; _ = chat.draftAttachments; _ = chat.sendFailure; _ = chat.queue(nil) }

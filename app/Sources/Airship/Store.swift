@@ -138,7 +138,6 @@ enum ConnectionPhase: String {
         }
         sessionPreferences.set(saved, forKey: Self.terminalModesKey)
     }
-    var takenOver: Set<String> = []
     private var selectedUnit: (String, Unit)?
     func activityForDisplay(_ host: String, _ name: String) -> ActivityPresentation? { _ = unitKeys; return unitRows[host + "|" + name]?.activity }
     private var retainedUnits: [String: Unit] = [:]
@@ -148,16 +147,9 @@ enum ConnectionPhase: String {
         if let saved = cached?.unit_id, let currentID = current?.unit_id, saved != currentID { return cached }
         return current ?? cached
     }
-    func takeoverKey(_ target: TermTarget) -> String {
-        let unit = unitForDisplay(target)
-        return target.id + "|" + (unit?.takeoverIdentity ?? "unknown")
-    }
-    func canCompose(_ target: TermTarget) -> Bool {
-        guard let unit = unitForDisplay(target) else { return false }
-        return unit.allowsComposition(takenOver: takenOver.contains(takeoverKey(target)))
-    }
+    func canCompose(_ target: TermTarget) -> Bool { unitForDisplay(target)?.isTypeable == true }
     func canSend(_ target: TermTarget) -> Bool {
-        guard canMutate(target.host), let current = unit(target.host, target.target) else { return false }
+        guard canMutate(target.host), let current = unit(target.host, target.target), !current.isMoving else { return false }
         return current.unit_id == unitForDisplay(target)?.unit_id
     }
     var chatVisible = true { didSet { if oldValue != chatVisible { laneDetails.invalidate() } } }
@@ -405,7 +397,7 @@ enum ConnectionPhase: String {
             defer { recovering = false }
             guard launchID == id else { return }
             if let host, host != localConnectionHost {
-                let result = await cli.run(["status"], host: host)
+                let result = await cli.run(["status", "--all"], host: host)
                 guard launchID == id else { return }
                 if result.succeeded, let snapshot = result.data(as: StatusData.self) {
                     for status in snapshot.hosts ?? [] where status.id == host { apply(.host(id: host, status: status, ts: snapshot.ts)) }
@@ -426,6 +418,12 @@ enum ConnectionPhase: String {
         let host = host == "local" ? localConnectionHost : host
         if mock || !feedsEnabled { return frames[host]?.reachable != false }
         return connection == .connected && !isStale(host)
+    }
+
+    func isConnecting(_ host: String) -> Bool {
+        let host = host == "local" ? localConnectionHost : host
+        guard active, !canMutate(host), frames[host]?.reachable != false, frames[host]?.error == nil else { return false }
+        return [.starting, .connecting].contains(connection) || connection == .reconnecting && feedFailures == 0
     }
 
     @discardableResult func reloadInventory(report: Bool = true) async -> Envelope {
@@ -542,7 +540,7 @@ enum ConnectionPhase: String {
             if visible.reachable != false, visible.error == nil, visible.units != nil { releaseClosedTerminals(host: id, status: visible) }
             if let target = terminal, target.host == id, let queue = visible.units?.first(where: { $0.displayName == target.target && $0.unit_id == unitForDisplay(target)?.unit_id })?.queue {
                 chat.observeQueue(queue, target: target)
-            }
+            } else if let target = terminal, target.host == id { chat.readOmittedQueue(target, store: self) }
             feedState(true)
             if feedsEnabled, !launchCatalog.requested, visible.reachable != false { refreshLaunchCatalog() }
             if visible.reachable != false { connectionRecovered(id) }

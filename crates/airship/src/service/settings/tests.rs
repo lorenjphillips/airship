@@ -5,7 +5,7 @@ use crate::service::{
         dispatch,
         start_tests::{
             Fixture, TestResult, delegated, failure, invocation, request_key, run, service,
-            service_for,
+            service_on,
         },
     },
 };
@@ -493,7 +493,7 @@ impl Host {
         fs::create_dir_all(&bin)?;
         fs::write(bin.join("ssh"), format!("#!/bin/sh\n{ssh}\n"))?;
         fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o700))?;
-        let service = Arc::new(service_for(&root, host).await?);
+        let service = Arc::new(service_on(&root, host).await?);
         bridge::SEARCH_PATHS
             .lock()
             .map_err(|_| "search path registry poisoned")?

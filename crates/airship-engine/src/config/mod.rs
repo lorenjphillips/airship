@@ -391,6 +391,7 @@ fn unknown_warnings(raw: &Value) -> Vec<Warning> {
         "notify",
         "titles",
         "tick",
+        "lanes",
         "history",
         "tmux",
         "terminal",

@@ -20,7 +20,7 @@ use tokio::{
 
 const FRAME_LIMIT: usize = 128 * 1024;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub argv: Vec<String>,
@@ -33,6 +33,8 @@ pub struct Spec {
     pub read_environment: Vec<String>,
     #[serde(default)]
     pub input: Option<String>,
+    #[serde(default)]
+    pub keep_tail: bool,
 }
 impl Spec {
     pub fn validate(&self) -> io::Result<()> {
@@ -102,7 +104,7 @@ pub struct Helper {
     socket: PathBuf,
     received: usize,
     buffer: Vec<u8>,
-    limit: usize,
+    limit: Option<usize>,
     deadline: Instant,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
@@ -163,7 +165,7 @@ impl Helper {
                 socket,
                 received: 0,
                 buffer: Vec::new(),
-                limit: 1,
+                limit: Some(1),
                 deadline: Instant::now() + Duration::from_secs(5),
                 _permit: permit,
             }),
@@ -184,7 +186,7 @@ impl Helper {
     }
     pub async fn begin(&mut self, spec: &Spec) -> io::Result<()> {
         spec.validate()?;
-        self.limit = spec.byte_limit;
+        self.limit = (!spec.keep_tail).then_some(spec.byte_limit);
         self.deadline =
             Instant::now() + Duration::from_millis(spec.timeout_ms) + Duration::from_secs(2);
         send(&mut self.stream, spec).await
@@ -210,7 +212,7 @@ impl Helper {
                             .received
                             .saturating_add(stdout.len())
                             .saturating_add(stderr.len());
-                        if self.received > self.limit {
+                        if self.limit.is_some_and(|limit| self.received > limit) {
                             return Err(invalid());
                         }
                     }
@@ -282,8 +284,14 @@ pub async fn run(
         loop {
             match helper.next().await? {
                 Event::Output { stdout, stderr } => {
-                    output.stdout.extend(stdout);
-                    output.stderr.extend(stderr);
+                    for (kept, chunk) in
+                        [(&mut output.stdout, stdout), (&mut output.stderr, stderr)]
+                    {
+                        kept.extend(chunk);
+                        if spec.keep_tail {
+                            kept.drain(..kept.len().saturating_sub(spec.byte_limit));
+                        }
+                    }
                 }
                 Event::Complete { exit, timed_out } => {
                     if timed_out {
@@ -543,7 +551,7 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
         {
             if let Some(chunk) = chunk {
                 bytes = bytes.saturating_add(chunk.len());
-                if bytes > spec.byte_limit {
+                if !spec.keep_tail && bytes > spec.byte_limit {
                     break (None, true);
                 }
                 let event = if stdout {
@@ -608,8 +616,7 @@ mod tests {
             timeout_ms: 5000,
             byte_limit: 65536,
             terminal: false,
-            read_environment: Vec::new(),
-            input: None,
+            ..Default::default()
         };
         assert!(spec.validate().is_ok());
         spec.timeout_ms = 600001;

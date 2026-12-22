@@ -94,6 +94,7 @@ impl<'ast> Visit<'ast> for Check<'_> {
             "gate.every_merges",
             "gate.every_hours",
             "gate.host_tags",
+            "gate.timeout_minutes",
             "labels.owner_prefix",
             "labels.light",
             "tests.allow",

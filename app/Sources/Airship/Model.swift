@@ -310,7 +310,7 @@ struct MoveInfo: Codable, Equatable {
     var id: String?
     var role: String?
     var phase: String?
-    var peer: String?
+    var peer: String?; var to: String?
     var state: String?
     var outcome: String?
     var failed_phase: String?
@@ -330,7 +330,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var id: String?
     var name: String?; var host: String?
     var role: String?
-    var kind: String?
+    var kind: String?; var process_kind: String?
     var result: JSONValue?
     var caps: UnitCaps?
     var caps_reason: String?
@@ -343,7 +343,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var reason: String?
     var since: Double?
     var blocked: Blocked?
-    var last_message: String?
+    var last_message: String?; var fields_omitted: [String]?; var queue_revision: Int?
     var owns_worktree: Bool?
     var session_id: String?
     var model: String?

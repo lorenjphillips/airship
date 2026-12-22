@@ -1,5 +1,6 @@
 use super::*;
 use crate::operations::InspectionScope;
+mod cascade;
 mod conversation_cost;
 mod moving;
 mod trust;
@@ -286,7 +287,6 @@ fn live(connection: &mut Connection, name: &str) -> Result<Unit> {
         .next()
         .ok_or(Error::NotFound)
 }
-
 #[test]
 fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()> {
     let mut connection = database()?;

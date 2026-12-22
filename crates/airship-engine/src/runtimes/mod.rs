@@ -16,6 +16,7 @@ pub use delivery::InputRender;
 pub use dialog_identity::DIALOG_REVIEW_CHARS;
 pub mod move_trust;
 mod moves;
+mod permissions;
 mod projects;
 mod receipts;
 pub use receipts::{ReceiptEvent, ReceiptIssue, ReceiptRead};

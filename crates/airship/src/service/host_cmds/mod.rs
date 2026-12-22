@@ -5,11 +5,11 @@ use membership::approve;
 pub(super) use membership::check_removal_snapshot;
 use membership::config_host;
 pub(super) use membership::mesh;
-#[cfg(test)]
-use membership::mesh_failure;
 use membership::optional_controller_route;
 use membership::propose;
 pub(super) use membership::revalidate_mutation;
+#[cfg(test)]
+use membership::{mesh_failure, mesh_rows};
 mod deployment;
 use deployment::authorized_deployment;
 pub(crate) use deployment::bootstrap_input;
@@ -217,6 +217,9 @@ async fn check(
             id.into()
         }]
     };
+    if !id.is_empty() {
+        super::bridge::health::retry_now(service, id).await;
+    }
     let mut reports = serde_json::Map::new();
     for id in ids {
         if !config_host(service, &id)? {

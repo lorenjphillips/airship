@@ -71,7 +71,7 @@ impl ReadAdapter {
                 let config = self.config_home(&runtime_environment);
                 let found = match self {
                     Self::Antigravity => None,
-                    Self::Claude => claude::session::pid_session(&config, process.pid, pane)
+                    Self::Claude => claude::session::process_session(&config, &process, pane)
                         .and_then(|record| {
                             let recorded = PathBuf::from(record["cwd"].as_str()?);
                             if recorded.canonicalize().ok()? != cwd.canonicalize().ok()? {
@@ -186,7 +186,9 @@ impl ReadAdapter {
     pub fn observed_launch(self, argv: &[String]) -> Value {
         match self {
             Self::Antigravity => {
-                json!({"permission":if argv.iter().any(|arg|arg=="--dangerously-skip-permissions"){"unattended"}else{"ask"}})
+                let auto = argv.windows(2).any(|pair| pair == ["--mode", "auto"])
+                    || argv.iter().any(|arg| arg == "--mode=auto");
+                json!({"permission":if argv.iter().any(|arg|arg=="--dangerously-skip-permissions"){"unattended"}else if auto{"auto"}else{"ask"}})
             }
             Self::Claude => {
                 let value = |flag: &str| {

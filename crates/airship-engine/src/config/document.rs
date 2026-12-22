@@ -439,6 +439,7 @@ fn known_path(parts: &[&str]) -> bool {
             "notify",
             "titles",
             "tick",
+            "lanes",
             "history",
             "tmux",
             "terminal",

@@ -678,6 +678,7 @@ fn dispatch(
         | CommandId::RuntimesLs
         | CommandId::RuntimesSignInStatus
         | CommandId::RuntimesSignIn
+        | CommandId::RuntimesUpdate
         | CommandId::AccountsLs
         | CommandId::AccountsAdd
         | CommandId::AccountsDefault
@@ -939,29 +940,31 @@ pub fn validate_invocation(
         .ok_or_else(|| ErrorRecord::usage("unknown command"))?;
     let mut tokens = Vec::new();
     let mut trailing = Vec::new();
-    for key in invocation.arguments.keys() {
-        if !spec.args.iter().any(|arg| arg.name == key) {
-            return Err(ErrorRecord::usage("unknown command argument"));
-        }
+    let known = |key: &String| spec.args.iter().any(|arg| arg.name == key);
+    if !invocation.arguments.keys().all(known) {
+        return Err(ErrorRecord::usage("unknown command argument"));
     }
-    for key in invocation.options.keys() {
+    for (key, value) in &invocation.options {
         if !["dry_run", "host"].contains(&key.as_str())
-            && !(key == "client" && matches!(invocation.options[key].as_str(), Some("app" | "cli")))
+            && !(key == "client" && matches!(value.as_str(), Some("app" | "cli")))
             && !(matches!(invocation.command, CommandId::LaneRun | CommandId::Lane)
                 && key == "caller_cwd"
-                && invocation.options[key].as_str().is_some_and(|path| {
+                && value.as_str().is_some_and(|path| {
                     path.len() <= 4096
                         && (std::path::Path::new(path).is_absolute()
                             || path == "~"
                             || path.starts_with("~/"))
                         && !path.contains('\0')
                 }))
+            && !(invocation.command == CommandId::Lane
+                && key == "caller_name"
+                && value
+                    .as_str()
+                    .is_some_and(airship_engine::units::valid_name))
             && !(invocation.command == CommandId::Hook
-                && ((key == "stdin" && invocation.options[key].is_object())
+                && ((key == "stdin" && value.is_object())
                     || (["unit_hint", "launch_hint"].contains(&key.as_str())
-                        && invocation.options[key]
-                            .as_str()
-                            .is_some_and(|value| value.len() <= 128))))
+                        && value.as_str().is_some_and(|text| text.len() <= 128))))
         {
             return Err(ErrorRecord::usage("unknown invocation option"));
         }
@@ -1039,16 +1042,14 @@ pub fn validate_invocation(
     if let Some(client) = invocation.options.get("client") {
         checked.options.insert("client".into(), client.clone());
     }
-    if matches!(invocation.command, CommandId::LaneRun | CommandId::Lane)
-        && let Some(cwd) = invocation.options.get("caller_cwd")
-    {
-        checked.options.insert("caller_cwd".into(), cwd.clone());
-    }
-    if invocation.command == CommandId::Hook {
-        for key in ["stdin", "unit_hint", "launch_hint"] {
-            if let Some(value) = invocation.options.get(key) {
-                checked.options.insert(key.into(), value.clone());
-            }
+    let metadata: &[&str] = match invocation.command {
+        CommandId::LaneRun | CommandId::Lane => &["caller_cwd", "caller_name"],
+        CommandId::Hook => &["stdin", "unit_hint", "launch_hint"],
+        _ => &[],
+    };
+    for (key, value) in &invocation.options {
+        if metadata.contains(&key.as_str()) {
+            checked.options.insert(key.clone(), value.clone());
         }
     }
     Ok(checked)

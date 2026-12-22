@@ -68,22 +68,48 @@ import Foundation
             let staleOrchestrator = SessionIndicator(role: "orchestrator", activity: activity, stale: true)
             precondition(staleOrchestrator.logo && !staleOrchestrator.working)
         }
-        precondition(root.allowsComposition(takenOver: false))
-        precondition(!agent.allowsComposition(takenOver: false))
-        precondition(agent.allowsComposition(takenOver: true))
-        precondition(!lane.allowsComposition(takenOver: true))
-        precondition(!unit("completed", role: "lane", activity: "done").allowsComposition(takenOver: true))
-        precondition(!unit("stopped", parent: "root", activity: "stopped").allowsComposition(takenOver: true))
-        precondition(!unit("orphan", parent: "missing").allowsComposition(takenOver: false))
-        var next = agent; next.session_id = "session-b"
-        precondition(next.takeoverIdentity != agent.takeoverIdentity)
-        next = agent; next.started = 100
-        precondition(next.takeoverIdentity != agent.takeoverIdentity)
+        func decoded(_ json: String) throws -> Unit { try JSONDecoder().decode(Unit.self, from: Data(json.utf8)) }
+        let child = try decoded(#"{"name":"planner","role":"orchestrator","process_kind":"session","runtime":"example","parent":"box-a:u-root","activity":"working","caps":{"inbox":true,"oneshot":false}}"#)
+        precondition(child.isTypeable && ComposerState(child, reachable: true) == .ready)
+        let closedInbox = try decoded(#"{"name":"worker","role":"agent","runtime":"example","parent":"u-root","activity":"idle","caps":{"inbox":false,"oneshot":false}}"#)
+        precondition(ComposerState(closedInbox, reachable: true) == .ready)
+        let oneshot = try decoded(#"{"name":"build","role":"agent","runtime":"example","activity":"working","caps":{"oneshot":true}}"#)
+        precondition(oneshot.isLane && ComposerState(oneshot, reachable: true) == .lane)
+        precondition(root.isTypeable && agent.isTypeable && unit("orphan", parent: "missing").isTypeable)
+        precondition(ComposerState(unit("build", role: "lane"), reachable: true) == .lane)
+        precondition(ComposerState(lane, reachable: true) == .command)
+        let serviceCommand = try decoded(#"{"name":"server","role":"agent","process_kind":"command","runtime":null,"activity":"working","caps":{"oneshot":false}}"#)
+        precondition(ComposerState(serviceCommand, reachable: true) == .command)
+        precondition(ComposerState(unit("built", role: "lane", activity: "done"), reachable: true) == .finished)
+        let stopped = unit("stopped", parent: "root", activity: "stopped")
+        precondition(ComposerState(stopped, reachable: true) == .stopped)
+        precondition(ComposerState(child, reachable: false) == .offline && ComposerState(nil, reachable: true) == .missing)
+        precondition(ComposerState(child, reachable: false, connecting: true) == .connecting && ComposerState(nil, reachable: false, connecting: true) == .connecting)
+        let moving = try decoded(#"{"name":"planner","role":"orchestrator","runtime":"example","activity":"stopped","caps":{"oneshot":false},"move":{"role":"source","state":"active","from":"box-a","to":"box-b"}}"#)
+        precondition(moving.isTypeable && moving.move?.to == "box-b" && ComposerState(moving, reachable: true) == .moving)
+        var settled = moving
+        settled.move?.state = "rolled_back"
+        precondition(ComposerState(settled, reachable: true) == .stopped)
+        let expected: [(ComposerState, String, [ComposerAction])] = [
+            (.lane, "Lane running. It works from its brief and can't receive messages.", [.messageOrchestrator, .openTerminal]),
+            (.command, "Command running. There is no agent to message.", [.openTerminal]),
+            (.finished, "Finished. This run can't receive messages.", [.messageOrchestrator, .openTerminal]),
+            (.stopped, "Session stopped. Restart it to send a message.", [.restart, .openTerminal]),
+            (.connecting, "Connecting to Box A. You can send when it connects.", [.openTerminal]),
+            (.offline, "Can't reach Box A. Your draft is kept.", [.retry]),
+            (.moving, "Moving to Box B. You can send when the move finishes.", [.openTerminal])]
+        for (state, copy, actions) in expected {
+            precondition(state.message(host: "Box A", destination: "Box B") == copy)
+            precondition(state.actions(orchestrator: true) == actions)
+            precondition(state.actions(orchestrator: false) == actions.filter { $0 != .messageOrchestrator })
+        }
+        precondition(ComposerState.ready.message(host: "Box A", destination: "Box B") == nil && ComposerState.ready.actions(orchestrator: true).isEmpty)
+        precondition(ComposerState.missing.actions(orchestrator: false) == [.retry, .openTerminal])
         var resultOnly = unit("result", role: "lane")
         resultOnly.result = .object(["status": .string("blocked")])
-        precondition(resultOnly.isFinished && !resultOnly.allowsComposition(takenOver: true))
-        let old = try JSONDecoder().decode(Unit.self, from: Data(#"{"name":"old","runtime":"example"}"#.utf8))
-        precondition(!old.isCommand && !old.isProgrammatic)
+        precondition(resultOnly.isFinished && ComposerState(resultOnly, reachable: true) == .finished)
+        let old = try decoded(#"{"name":"old","runtime":"example"}"#)
+        precondition(!old.isCommand && !old.isLane && old.isTypeable)
         let notes: JSONValue = .object(["blocked": .array([.object(["question": .string("Need review"), "recommend": .string("Wait")])]),
                                              "assumed": .array([.string("Use current defaults")]), "denied": .array([.string("deploy")])])
         let exec: JSONValue = .object(["agent": .object(["last_message": .string("Finished work\nBLOCKED: Need review — recommend: Wait\nASSUMED(Keep API stable)"), "denied": .array([.string("deploy")])])])

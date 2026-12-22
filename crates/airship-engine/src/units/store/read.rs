@@ -125,7 +125,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
         launches.push(launch);
     }
     let history = history(connection, 1000)?;
-    let mut statement = connection.prepare("SELECT operation,unit,command,launch,spec,phase FROM unit_jobs ORDER BY operation LIMIT 10001")?;
+    let mut statement = connection.prepare("SELECT operation,unit,command,launch,spec,phase,CASE WHEN command IN ('stop','close') AND phase NOT IN ('finished','cancelled') THEN COALESCE((SELECT json_extract(CAST(o.payload AS TEXT),'$[1].arguments.with_lanes') FROM operations o WHERE o.id=operation),0) ELSE 0 END FROM unit_jobs ORDER BY operation LIMIT 10001")?;
     let mut jobs = Vec::new();
     let mut job_bytes = 0;
     for row in statement.query_map([], |row| {
@@ -136,9 +136,10 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
             row.get::<_, String>(5)?,
+            row.get::<_, bool>(6)?,
         ))
     })? {
-        let (operation, unit, command, launch, spec, phase) = row?;
+        let (operation, unit, command, launch, spec, phase, with_lanes) = row?;
         job_bytes += spec.len();
         if jobs.len() >= 10000 || job_bytes > 16 * 1024 * 1024 {
             return Err(Error::StoreBusy);
@@ -150,6 +151,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
             launch,
             spec: serde_json::from_str(&spec)?,
             phase,
+            with_lanes,
         });
     }
     Ok(Snapshot {

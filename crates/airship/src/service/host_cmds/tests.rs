@@ -265,3 +265,60 @@ fn mesh_keeps_health_findings_separate_from_reachability() -> Result<(), ErrorRe
     assert!(answered(envelope).is_ok());
     Ok(())
 }
+
+#[test]
+fn mesh_keeps_answered_hosts_and_versions_when_one_host_stalls() -> io::Result<()> {
+    let ids = ["box-a", "box-b", "box-c"].map(String::from);
+    let checks = |version: &str| {
+        vec![Check::new("runtime.synthetic", Level::Pass, "installed").detail(version)]
+    };
+    let report = Report::new(checks("1.9.0"), false)
+        .value()
+        .map_err(|failure| io::Error::other(failure.message))?;
+    let stalled = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let ask = |host: &str, request: Invocation| {
+        let stalls = host == "box-c";
+        let peer = request.arguments.get("id").cloned();
+        let (report, stalled) = (report.clone(), stalled.clone());
+        async move {
+            if stalls {
+                stalled.wait().await;
+                return Err(error("timeout", "synthetic stall"));
+            }
+            match peer.as_ref().and_then(Value::as_str) {
+                None => {
+                    stalled.wait().await;
+                    Ok(Envelope::success("doctor", "box-b", report))
+                }
+                Some("box-a") => Ok(Envelope::success(
+                    "host check",
+                    "box-b",
+                    json!({"hosts":{"box-a":report}}),
+                )),
+                Some(_) => Ok(Envelope::success(
+                    "host check",
+                    "box-b",
+                    json!({"hosts":{}}),
+                )),
+            }
+        }
+    };
+    let rows = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?
+        .block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                mesh_rows("box-a", &ids, &checks("1.10.0"), ask),
+            )
+            .await
+        })?;
+    let level = |id: &str| rows.iter().find(|row| row.id == id).map(|row| &row.level);
+    assert_eq!(level("mesh.box-a.box-b"), Some(&Level::Pass));
+    assert_eq!(level("mesh.box-b.box-a"), Some(&Level::Pass));
+    assert_eq!(level("mesh.box-b.box-c.check"), Some(&Level::Fail));
+    assert_eq!(level("mesh.box-a.box-c.check"), Some(&Level::Fail));
+    assert_eq!(level("mesh.runtime.synthetic.box-a"), Some(&Level::Pass));
+    assert_eq!(level("mesh.runtime.synthetic.box-b"), Some(&Level::Warn));
+    Ok(())
+}

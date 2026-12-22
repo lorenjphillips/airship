@@ -106,6 +106,7 @@ pub(in crate::service) async fn completion_input(
     let mut page = units
         .iter()
         .filter(|u| u.closed.is_none() && u.spec.role == "lane" && u.spec.runner.is_some())
+        .filter(|u| u.phase != "stop_intent")
         .filter_map(|lane| Some((lane, owners.get(lane.spec.parent.as_deref()?)?)))
         .skip(*cursor)
         .take(129)
@@ -235,7 +236,7 @@ pub(in crate::service) async fn framework_hook(
     let framework_identity = framework.identity.clone();
     let settings = framework.values.clone();
     tokio::task::spawn_blocking(move || {
-        super::super::framework::dispatch(&writer,&context,super::super::framework::Hook {entry:&entry,hook:&hook,id:&id,job_id:format!("helper-{}",engine_units::new_launch_id().map_err(storage_error)?),request:json!({"api":1,"hook":hook,"id":id,"now":now(),"dry_run":false,"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"identity":framework_identity},"settings":settings,"input":input}),scope:identity::CallbackScope {framework_label:label,served:None},restrictions:identity::Restrictions {read_only:true,..Default::default()},timeout:Duration::from_secs(timeout.clamp(1,300)),cancelled}).map(super::super::framework::Outcome::value)
+        super::super::framework::dispatch(&writer,&context,super::super::framework::Hook {entry:&entry,hook:&hook,id:&id,job_id:format!("helper-{}",engine_units::new_launch_id().map_err(storage_error)?),request:json!({"api":1,"hook":hook,"id":id,"now":now(),"sleeps":airship_engine::awake::intervals(),"dry_run":false,"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"identity":framework_identity},"settings":settings,"input":input}),scope:identity::CallbackScope {framework_label:label,served:None},restrictions:identity::Restrictions {read_only:true,..Default::default()},timeout:Duration::from_secs(timeout.clamp(1,300)),cancelled}).map(super::super::framework::Outcome::value)
     }).await.map_err(|_|error("internal","framework tick worker failed"))?
 }
 

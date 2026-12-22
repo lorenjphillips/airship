@@ -57,6 +57,8 @@ macro_rules! command {
     };
 }
 
+#[path = "catalog_data/runtimes.rs"]
+mod runtimes;
 #[path = "catalog_data/tiers.rs"]
 mod tiers;
 #[path = "catalog_data/titles.rs"]
@@ -838,26 +840,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         output_schema: Some("sign-in"),
         exits: &[0, 7],
     },
-    command! {
-        RuntimesSignIn, ["runtimes", "sign-in"], "models", Write, Remote,
-        "Start or repeat native account sign-in on a host, or update its active attempt";
-        args: &[
-            arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
-            arg!(
-                "attempt", ["--attempt"], String,
-                "attempt returned by sign-in; required with --code or --cancel", metavar: Some("ID"),
-            ),
-            arg!(
-                "code", ["--code"], String, "browser return code; sent only to the native login process",
-                metavar: Some("CODE"), group: Some("operation"),
-            ),
-            arg!("cancel", ["--cancel"], Bool, "cancel the specified attempt", group: Some("operation")),
-        ],
-        dry_run: true,
-        agent_safe: false,
-        output_schema: Some("sign-in"),
-        exits: &[0, 4, 5, 6, 7],
-    },
+    runtimes::SIGN_IN,
+    runtimes::UPDATE,
     command! {
         AccountsLs, ["accounts", "ls"], "models", Read, Remote,
         "Runtime accounts on a host with identity, plan, usage windows and limits";
@@ -1199,6 +1183,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         Status, ["status"], "read", Read, Fanout,
         "Full view of every host";
         args: &[
+            titles::ALL,
             arg!("brief", ["--brief"], Bool, "only capacity and metrics (no screen captures)"),
             arg!("no_history", ["--no-history"], Bool, "omit closed-unit history rows and report history_count (read rows with history ls)"),
             arg!("watch", ["--watch"], Bool, "stream status events until killed"),
@@ -1215,11 +1200,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         Ls, ["ls"], "read", Read, Fanout,
         "Flat unit list across hosts";
         args: &[
+            titles::ALL,
             arg!("role", ["--role"], Enum, "only this role", choices: Some(&["orchestrator", "lane", "agent"])),
-            arg!(
-                "parent", ["--parent"], String, "only units launched by this unit",
-                dynamic_choices: Some("units"), metavar: Some("UNIT"),
-            ),
+            arg!("parent", ["--parent"], String, "only units launched by this unit", dynamic_choices: Some("units"), metavar: Some("UNIT")),
             arg!("other", ["--other"], Bool, "include panes airship doesn't manage"),
             arg!("dead", ["--dead"], Bool, "only dead and stopped units"),
         ],
@@ -1758,6 +1741,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     command! {
         LaneLs, ["lane", "ls"], "lanes", Read, Fanout,
         "List lanes (= ls --role lane)";
+        args: &[titles::ALL],
         defaults: &[
             ("role", DefaultValue::String("lane")),
             ("parent", DefaultValue::None),
@@ -1773,6 +1757,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Stop a lane (= stop)";
         args: &[
             arg!("target", [], Target, "[host:]name", required: true, dynamic_choices: Some("units")),
+            titles::WITH_LANES,
         ],
         dry_run: true,
         exits: &[0, 4, 5, 6, 7, 9],

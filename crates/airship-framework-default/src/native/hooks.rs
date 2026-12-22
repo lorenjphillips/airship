@@ -71,16 +71,16 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
         });
     } else if matches!(role, "review" | "resolve") {
         let pr = forge::call(host, "pr-get", &spec, json!({"ref":reference}))?;
+        if role == "resolve" && pr["isCrossRepository"] == true {
+            return Ok(json!({"refuse":{"code":"fork_pr",
+                "message":format!("PR #{reference} comes from a fork, so its branch cannot be updated from here"),
+                "hint":"Ask the PR author to make the change, or move it to a branch in this repository."}}));
+        }
         let branch = pr["headRefName"].as_str().ok_or("headRefName")?;
         result["vars"] = json!({"title":text(&pr,"title",&reference),"branch":branch,"base":text(&pr,"baseRefName","main")});
         let fetch = forge::call(host, "pr-fetch-refspec", &spec, json!({"ref":reference}))?;
         result["cwd"] = json!({"base":"FETCH_HEAD","fetch":[fetch["refspec"]],"compare":result["vars"]["base"]});
         if role == "resolve" {
-            let branch = if pr["isCrossRepository"] == true {
-                format!("airship/pr-{}", string(&pr["number"]))
-            } else {
-                branch.to_owned()
-            };
             result["cwd"]["branch"] = json!(branch);
             result["cwd"]["detach"] = json!(false);
             result["affinity"] = json!({"worktree_branch":branch});
@@ -112,6 +112,19 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
             return Ok(
                 json!({"refuse":{"code":"bad_prs","message":"--prs needs comma-separated PR numbers"}}),
             );
+        }
+        if truth(&data["ref"]) {
+            match gates::commit(
+                host,
+                &spec,
+                reference.trim(),
+                data["caller"]["delegated"] == true,
+            ) {
+                Ok(commit) => result["cwd"] = json!({"base":commit,"detach":true}),
+                Err(message) => {
+                    return Ok(json!({"refuse":{"code":"bad_ref","message":message}}));
+                }
+            }
         }
         result["needs"] =
             json!({"host_tags":settings.get("gate.host_tags").cloned().unwrap_or(json!([]))});
@@ -281,6 +294,14 @@ fn status(request: &Value, host: &mut impl Host) -> Result<Value> {
     }
     Ok(json!({"units":output,"host":{"chips":[],"data":{}}}))
 }
+fn awake_since(request: &Value, since: f64, now: f64) -> f64 {
+    let asleep: f64 = rows(&request["sleeps"])
+        .iter()
+        .filter_map(|interval| Some((interval[0].as_f64()?, interval[1].as_f64()?)))
+        .map(|(from, to)| (to.min(now) - from.max(since)).max(0.0))
+        .sum();
+    now - since - asleep
+}
 fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
     let data = &request["input"];
     let settings = &request["settings"];
@@ -395,7 +416,8 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                     number("tick.idle_minutes", 45.0)
                 };
                 unit["activity"] == "idle"
-                    && now - unit["since"].as_f64().unwrap_or(now) >= minutes * 60.0
+                    && awake_since(request, unit["since"].as_f64().unwrap_or(now), now)
+                        >= minutes * 60.0
             } else {
                 let spec = json!({"cwd":unit["dir"].as_str().or_else(||unit["cwd"].as_str()),"repo":unit.get("repo").cloned().unwrap_or(json!({}))});
                 let prefix = text(settings, "labels.owner_prefix", "airship:");
@@ -436,7 +458,9 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                         .map(|p| time::timestamp(&p["mergedAt"]))
                         .reduce(f64::max)
                         .unwrap_or(unit["started"].as_f64().unwrap_or(now));
-                    truth(&opened) && now - last >= number("tick.stall_hours", 2.0) * 3600.0
+                    truth(&opened)
+                        && awake_since(request, last, now)
+                            >= number("tick.stall_hours", 2.0) * 3600.0
                 } else {
                     false
                 }

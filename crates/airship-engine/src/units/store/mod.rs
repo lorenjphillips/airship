@@ -11,6 +11,7 @@ use crate::operations::{hash, random_hex};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use storage::{Error, Result, db, optional_unsigned, unsigned};
 
+mod cascade;
 mod schema;
 pub use schema::SCHEMA;
 
@@ -160,6 +161,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         return Err(Error::StoreBusy);
     }
     let mut rows = units(&transaction)?;
+    cascade::admit(&rows, &request)?;
     let prior = rows
         .iter()
         .find(|unit| unit.name == request.name && unit.closed.is_none())
@@ -277,8 +279,6 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         if let Some(spec) = &request.spec {
             job_spec = *spec.clone();
         }
-    }
-    if request.command == "restart" {
         job_spec.launch.resume_id = if super::conversation::read(
             &transaction,
             &unit.id,
@@ -331,6 +331,10 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             "INSERT INTO unit_launches(id,unit_id,phase,created_at,operation_id) VALUES(?1,?2,'intent',?3,?4)",
             params![unit.launch_id, unit.id, db(now)?,operation_id],
         )?;
+        transaction.execute(
+            "INSERT INTO unit_launch_specs VALUES(?1,?2)",
+            params![unit.launch_id, serde_json::to_string(&unit.spec)?],
+        )?;
         super::conversation::begin(&transaction, &unit)?;
         if thread {
             let spec = &unit.spec;
@@ -365,12 +369,6 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         transaction.execute(
             "UPDATE units SET phase=?1,revision=?2,operation_id=?3,diagnostic=NULL WHERE id=?4",
             params![unit.phase, db(unit.revision)?, operation_id, unit.id],
-        )?;
-    }
-    if matches!(request.command.as_str(), "start" | "adopt") {
-        transaction.execute(
-            "INSERT INTO unit_launch_specs VALUES(?1,?2)",
-            params![unit.launch_id, serde_json::to_string(&unit.spec)?],
         )?;
     }
     if request.command == "start"
@@ -411,6 +409,9 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
     if let Request::Runner(request) = request {
         return super::steps::apply(connection, *request, now)
             .map(|step| Reply::Runner(step.map(Box::new)));
+    }
+    if let Request::Cascade { operation, reap } = request {
+        return cascade::apply(connection, &operation, &reap, now);
     }
     if matches!(request, Request::VerificationRoots) {
         return Ok(Reply::VerificationRoots(verification_roots(connection)?));
@@ -1090,8 +1091,6 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             }
             if matches!(phase.as_str(), "stopped" | "closed") {
                 archive(&transaction, &saved, now)?;
-            }
-            if matches!(phase.as_str(), "stopped" | "closed") {
                 transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1 AND NOT EXISTS(SELECT 1 FROM unit_jobs WHERE operation=?2 AND command='restart' AND phase<>'finished')",params![unit,operation])?;
             }
             transaction.execute(
@@ -1150,6 +1149,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         }
         Request::Conversation { .. }
         | Request::Capacity
+        | Request::Cascade { .. }
         | Request::Session(_)
         | Request::Runner(_)
         | Request::Begin(_)

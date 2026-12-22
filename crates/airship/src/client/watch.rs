@@ -85,7 +85,7 @@ pub async fn watch(
     }
 }
 
-async fn watch_once(
+pub(super) async fn watch_once(
     home: &Path,
     invocation: &Invocation,
     interval: Duration,
@@ -118,8 +118,9 @@ async fn watch_once(
     let mut heartbeat = None;
     let mut snapshot = Value::Null;
     let mut last = Value::Null;
+    let mut presented = false;
     loop {
-        let Some(message) = next_message(
+        let next = next_message(
             &mut reader,
             &mut stream,
             refresh,
@@ -127,9 +128,15 @@ async fn watch_once(
             &mut heartbeat,
             &host,
         )
-        .await?
-        else {
-            return Ok(false);
+        .await;
+        let message = match next {
+            Ok(Some(message)) => message,
+            Ok(None) => return Ok(false),
+            Err(failure) if presented && failure.code == unavailable().code => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                return Ok(true);
+            }
+            Err(failure) => return Err(failure),
         };
         let data = match message {
             Message::Event {
@@ -138,12 +145,14 @@ async fn watch_once(
                 data,
                 ..
             } if routed => {
+                budget.completed();
                 if let Err(failure) = emit_remote(&entity_id, &event_type, data) {
                     if failure.kind() == io::ErrorKind::BrokenPipe {
                         return Ok(false);
                     }
                     return Err(error("internal", failure.to_string()));
                 }
+                presented = true;
                 continue;
             }
             Message::SnapshotBegin { .. } => {
@@ -179,6 +188,7 @@ async fn watch_once(
             return Err(error("internal", failure.to_string()));
         }
         last = data;
+        presented = true;
 
         if !routed && heartbeat.is_none() {
             heartbeat = Some(watch_heartbeat(interval));

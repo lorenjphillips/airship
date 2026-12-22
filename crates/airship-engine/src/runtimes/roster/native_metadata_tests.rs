@@ -15,6 +15,13 @@ fn native_metadata_uses_explicit_model_fields_and_version_scoped_cache()
         Some("1.2.3".into())
     );
     assert!(native_version(b"unknown native output", b"").is_none());
+    for help in [
+        "Usage of agy:\n  --ratio  Sampling ratio (default 0.5)\n",
+        "--ratio VALUE (default 0.5)\n",
+    ] {
+        assert!(native_version(help.as_bytes(), b"").is_none());
+        assert!(native_version(b"", help.as_bytes()).is_none());
+    }
     let connection = rusqlite::Connection::open_in_memory()?;
     connection.execute_batch(CACHE_SCHEMA)?;
     cache(
@@ -77,4 +84,59 @@ fn help_metadata_reads_effort_levels_from_wrapped_help() {
         json!(["low", "medium", "high"])
     );
     assert_eq!(help_metadata(b"  --model <model>\n")["efforts"], json!([]));
+}
+#[test]
+fn help_aliases_are_read_from_wrapped_model_help() {
+    let wrapped = b"  --model <model>   Model for the session. Use an alias (e.g.\n                    'large', or 'small') or a\n                    model's full name.\n  --name <name>     Like 'other'\n";
+    assert_eq!(parse_help_models(wrapped), ["large", "small"]);
+}
+#[test]
+fn offered_models_replace_help_aliases_and_hide_observed_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "airship-roster-{}",
+        crate::operations::random_hex(8)?
+    ));
+    std::fs::create_dir_all(root.join("projects/sample"))?;
+    std::fs::write(
+        root.join("projects/sample/a.jsonl"),
+        "{\"message\":{\"model\":\"synthetic-old\"}}\n",
+    )?;
+    let environment = BTreeMap::from([
+        ("HOME".into(), root.display().to_string()),
+        ("CLAUDE_CONFIG_DIR".into(), root.display().to_string()),
+    ]);
+    let help = json!({"models":["stale-alias"],"efforts":["low"]});
+    let native = json!([{"value":"large","resolvedModel":"synthetic-new"}]);
+    let adapter = super::super::ReadAdapter::Claude;
+    let rows = |native: Option<&Value>| {
+        load_native(adapter, &environment, &help, native).map(|roster| {
+            roster
+                .models
+                .into_iter()
+                .map(|model| (model.id, model.hidden))
+                .collect::<Vec<_>>()
+        })
+    };
+    let offered = rows(Some(&native));
+    let fallback = rows(None);
+    std::fs::remove_dir_all(&root)?;
+    let expected = |rows: &[(&str, bool)]| {
+        rows.iter()
+            .map(|(id, hidden)| ((*id).to_owned(), *hidden))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        offered.map_err(|failure| failure.message)?,
+        expected(&[
+            ("large", false),
+            ("synthetic-new", false),
+            ("synthetic-old", true)
+        ])
+    );
+    assert_eq!(
+        fallback.map_err(|failure| failure.message)?,
+        expected(&[("stale-alias", false), ("synthetic-old", false)])
+    );
+    Ok(())
 }

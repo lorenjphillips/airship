@@ -2,6 +2,8 @@ mod lifecycle;
 pub(crate) use lifecycle::admit_run;
 #[cfg(test)]
 use lifecycle::drain;
+#[cfg(test)]
+pub(crate) use lifecycle::overloaded;
 pub use lifecycle::run;
 pub(super) use lifecycle::run_inner;
 mod connection;
@@ -60,12 +62,13 @@ use crate::async_util::{
     Either::{Left, Right},
     race,
 };
+use crate::inspector::NativeProcessInspector;
 use crate::wire;
 use airship_engine::{
     config::Config,
     decisions::{Asker, CreateDecision, Decision, DecisionInput, DecisionLimits},
     events::{Cursor as EngineCursor, Frame},
-    host::process::{NativeProcessInspector, ProcessInspector},
+    host::process::ProcessInspector,
     identity::{self, ManagedRoot, ManagedRoots, PeerCredentials, Principal, VerifiedCaller},
     operations::{Authorization, Operation, RequestKey},
     paths::Paths,

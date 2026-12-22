@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use support::Fixture;
 
 fn activity(fixture: &Fixture) -> Option<String> {
-    fixture.run(&["ls"])?["data"]["units"]
+    fixture.run(&["ls", "--all"])?["data"]["units"]
         .as_array()?
         .iter()
         .find(|unit| unit["name"] == "probe")?["activity"]
@@ -40,12 +40,12 @@ fn hosted(fixture: &Fixture) -> bool {
         })
 }
 
-fn succeeded(reply: Option<Value>) -> Result<(), Box<dyn std::error::Error>> {
-    let reply = reply.ok_or("command produced no envelope")?;
+fn succeeded(step: &str, reply: Option<Value>) -> Result<(), Box<dyn std::error::Error>> {
+    let reply = reply.ok_or_else(|| format!("{step}: command produced no envelope"))?;
     if reply["ok"] == true {
         Ok(())
     } else {
-        Err(reply["error"].to_string().into())
+        Err(format!("{step}: {}", reply["error"]).into())
     }
 }
 
@@ -62,7 +62,7 @@ fn units_recover_after_their_terminal_server_dies() -> Result<(), Box<dyn std::e
     );
     let work = fixture.root.join("work");
     let work = work.to_str().ok_or("temporary path is not text")?;
-    succeeded(fixture.run(&[
+    let start = [
         "start",
         "probe",
         "--runtime",
@@ -70,23 +70,30 @@ fn units_recover_after_their_terminal_server_dies() -> Result<(), Box<dyn std::e
         "--cwd",
         work,
         "--idle",
-    ]))?;
+    ];
+    succeeded("first start", fixture.run(&start))?;
     wait_for(&fixture, |activity| activity == "idle")?;
     assert!(hosted(&fixture));
 
     fixture.tmux(&["kill-server"]).ok_or("tmux unavailable")?;
     wait_for(&fixture, |activity| activity == "stopped")?;
-    succeeded(fixture.run(&["restart", "probe"]))?;
+    succeeded(
+        "restart after the loss was observed",
+        fixture.run(&["restart", "probe"]),
+    )?;
     wait_for(&fixture, |activity| activity == "idle")?;
     assert!(hosted(&fixture));
 
     fixture.tmux(&["kill-server"]).ok_or("tmux unavailable")?;
-    succeeded(fixture.run(&["restart", "probe"]))?;
+    succeeded(
+        "restart before the loss was observed",
+        fixture.run(&["restart", "probe"]),
+    )?;
     wait_for(&fixture, |activity| activity == "idle")?;
     assert!(hosted(&fixture));
 
     fixture.tmux(&["kill-server"]).ok_or("tmux unavailable")?;
-    succeeded(fixture.run(&["stop", "probe"]))?;
+    succeeded("stop after the loss", fixture.run(&["stop", "probe"]))?;
     assert_eq!(
         wait_for(&fixture, |activity| activity == "stopped")?,
         "stopped"
