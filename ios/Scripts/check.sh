@@ -27,7 +27,7 @@ cd "$root"
 run "$profile" swiftc -parse-as-library Scripts/CheckProject.swift -o "$work/check-project"
 run "$profile" "$work/check-project"
 usertemp=$(CDPATH= cd -- "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" && pwd -P)
-build_profile="$profile(allow file-write* (regex #\"^$usertemp/TemporaryItems/NSIRD_(swift-build|swift-package|swift-driver|swiftc)_[A-Za-z0-9]+(/.*)?$\"))"
+build_profile="$profile(allow file-write* (regex #\"^$usertemp/TemporaryItems/NSIRD_(swift-build|swift-package|swift-driver|swiftc)_[A-Za-z0-9]+(/.*)?$\") (regex #\"^$usertemp/(swbuild[.]tmp|TemporaryDirectory)[.][A-Za-z0-9]+(/.*)?$\"))"
 run "$build_profile" swift build --jobs 2 --scratch-path "$work/build" --cache-path "$work/cache" --config-path "$work/config" --security-path "$work/security" --disable-sandbox --product AirshipMobileChecks
 run "$profile" "$work/build/debug/AirshipMobileChecks"
 run "$profile" swiftc -frontend -parse App/*.swift

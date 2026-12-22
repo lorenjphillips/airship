@@ -11,7 +11,7 @@ public struct ChatTurn: Identifiable, Equatable, Sendable {
     public let isTruncated: Bool
     public let blocks: [ChatBlock]
 
-    public init(_ event: TranscriptEvent) {
+    public init(_ event: TranscriptEvent, whole: Bool = false) {
         id = event.id
         copyText = event.text ?? ""
         isTruncated = event.truncated == true
@@ -20,7 +20,7 @@ public struct ChatTurn: Identifiable, Equatable, Sendable {
         case "assistant": kind = .agent
         case "thinking": kind = .thinking
         case "notice": kind = .notice
-        case "tool": kind = .tool(ChatTool(event.tool))
+        case "tool": kind = .tool(ChatTool(event.tool, whole: whole))
         default: kind = .unknown(event.kind)
         }
 
@@ -44,33 +44,37 @@ public struct ChatTool: Equatable, Sendable {
     public let name: String?
     public let phase: Phase
     public let status: String?
-    public let input: String?
-    public let output: String?
+    public let input: ChatCode?
+    public let output: ChatCode?
     public let exit: Int?
     public let diff: ChatCode?
 
-    init(_ tool: TranscriptTool?) {
+    init(_ tool: TranscriptTool?, whole: Bool = false) {
         name = tool?.name
         title = [tool?.title, name].compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) } ?? "Tool call"
         status = tool?.status
-        output = tool?.result?.text
+        func excerpt(_ text: String?, language: String? = nil) -> ChatCode? {
+            guard let text, !text.isEmpty else { return nil }
+            return ChatCode(text, language: language, shortened: !whole)
+        }
+        output = excerpt(tool?.result?.text)
         exit = tool?.result?.exit
-        diff = tool?.result?.diff.map { ChatCode($0, language: "diff") }
+        diff = excerpt(tool?.result?.diff, language: "diff")
         if status == "error" || (exit ?? 0) != 0 {
             phase = .error
         } else if status == "running" {
             phase = .request
-        } else if status == "ok" || (status == nil && (output != nil || exit != nil)) {
+        } else if status == "ok" || (status == nil && (tool?.result?.text != nil || exit != nil)) {
             phase = .result
         } else {
             phase = .unknown
         }
         switch tool?.input {
-        case .string(let text): input = text
+        case .string(let text): input = excerpt(text)
         case .some(let value):
             let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            input = (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) }
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            input = excerpt((try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) })
         case nil: input = nil
         }
     }
@@ -127,17 +131,33 @@ public struct ChatCode: Equatable, Sendable {
 
     public let language: String?
     public let copyText: String
+    public let displayText: String
+    public var isShortened: Bool { displayText.utf8.count < copyText.utf8.count }
     public let isClosed: Bool
     public let diffLines: [DiffLine]?
 
-    init(_ text: String, language: String?, isClosed: Bool = true) {
+    init(_ text: String, language: String?, isClosed: Bool = true, shortened: Bool = false) {
         copyText = text
+        displayText = shortened ? Self.excerpt(text) : text
         self.language = language
         self.isClosed = isClosed
-        if ["diff", "patch"].contains(language?.lowercased() ?? ""), let lines = ChatMarkdown.lines(text) {
+        if ["diff", "patch"].contains(language?.lowercased() ?? ""), let lines = ChatMarkdown.lines(displayText) {
             diffLines = lines.map(DiffLine.init)
         } else {
             diffLines = nil
         }
+    }
+
+    static func excerpt(_ text: String) -> String {
+        var bytes = 0, breaks = 0
+        var end = text.startIndex
+        while end < text.endIndex, breaks < 200 {
+            let character = text[end]
+            bytes += character.utf8.count
+            guard bytes <= 16 * 1024 else { break }
+            if character.isNewline { breaks += 1 }
+            end = text.index(after: end)
+        }
+        return String(text[..<end])
     }
 }
