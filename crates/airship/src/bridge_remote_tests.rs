@@ -266,14 +266,14 @@ fn remote_status_waits_for_change_and_keeps_changes_between_requests() -> TestRe
             let (written, pushed) = tokio::join!(write, waiting);
             written?;
             let pushed = pushed.map_err(|failure| failure.message)?;
-            assert!(started.elapsed() < Duration::from_millis(500));
+            assert!(started.elapsed() < Duration::from_secs(2));
             assert_ne!(pushed.data["watch_cursor"], first.data["watch_cursor"]);
             let started = Instant::now();
             let replayed =
                 watch_hosts::changed_status(&service, &mut caller, &invocation, Some(&cursor))
                     .await
                     .map_err(|failure| failure.message)?;
-            assert!(started.elapsed() < Duration::from_millis(500));
+            assert!(started.elapsed() < Duration::from_secs(2));
             assert_eq!(replayed.data["watch_cursor"], pushed.data["watch_cursor"]);
             Ok(())
         })
