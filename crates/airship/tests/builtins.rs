@@ -589,6 +589,42 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
         );
         assert_eq!(resolved["cwd"]["detach"], true);
     }
+    let object = checkout.host.root.join("numeric");
+    std::fs::write(
+        &object,
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Fixture <fixture@example.invalid> 1000000000 +0000\ncommitter Fixture <fixture@example.invalid> 1000000000 +0000\n\nAdd 92\n",
+    )?;
+    let numeric = checkout.git(
+        &source,
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            &object.display().to_string(),
+        ],
+    )?;
+    assert_eq!(numeric, "8701094110cc5ed9869a14e77a3a59f6817d5a73");
+    for (reference, delegated, expected) in [
+        ("8701094", false, Some(&numeric)),
+        ("8701094110", false, Some(&numeric)),
+        ("8701094110", true, None),
+        ("870109", false, None),
+        ("#8701094110", false, None),
+    ] {
+        let resolved = checkout.resolve(reference, delegated)?;
+        assert_eq!(
+            resolved["cwd"]["base"].as_str(),
+            expected.map(String::as_str),
+            "{reference}: {resolved}"
+        );
+    }
+    checkout.git(
+        &source,
+        &["push", "origin", "topic~1:refs/pull/8701094/head"],
+    )?;
+    let resolved = checkout.resolve("8701094", false)?;
+    assert_eq!(resolved["cwd"]["base"], *pushed, "{resolved}");
     checkout.git(&source, &["branch", "local-only"])?;
     checkout.git(
         &source,
