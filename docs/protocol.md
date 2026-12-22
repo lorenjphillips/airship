@@ -924,6 +924,10 @@ paste, so text left before a conversation's first turn, when there may be no tra
 Airship never clears the box, and any other text (a person's draft, a collapsed paste, unaccounted
 hidden rows) stays put. Once the earlier input is no longer `delivering`, the hold reports
 `blocked.kind: "input_held"`; its text does not guess who wrote what is in the box.
+A hold needs a screen read made after the latest submitted message was confirmed. If that read still
+shows the message itself, the hold waits up to 10 seconds for the turn to start, then is reported.
+A runtime hook keeps the last draft read for the same launch and session; only a screen read or a
+submitted prompt replaces it. The notice never decides delivery, which reads the live screen first.
 A runtime's suggested prompt counts as empty.
 Airship continues checking for evidence, including after restart and after another send, and changes the entry to `delivered` when it arrives. Unknown input is never replayed.
 The error describes the uncertainty in plain words and retains the underlying reason in details.

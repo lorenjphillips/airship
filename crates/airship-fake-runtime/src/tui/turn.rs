@@ -189,6 +189,10 @@ impl Tui {
             self.delayed_start = false;
             self.hook("SessionStart", json!({"source":"startup"}))?;
         }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while self.directory.join("hold-prompt-hook").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         self.hook("UserPromptSubmit", json!({"prompt":prompt}))?;
         if self.emulation == Emulation::Codex {
             self.event("event_msg", json!({"type":"task_started"}))?;

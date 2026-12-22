@@ -181,6 +181,11 @@ impl ReadAdapter {
         }
     }
 
+    pub fn echoes(self, frame: &str, message: &crate::delivery::Message) -> bool {
+        let text = self.attachment_text(&message.text, &message.attachments);
+        matches!(self.input_render(frame, &text), InputRender::Ready(_))
+    }
+
     pub(crate) fn composer_input(self, frame: &str) -> Option<Composer> {
         match self {
             Self::Claude => claude::composer::composer_input(frame),

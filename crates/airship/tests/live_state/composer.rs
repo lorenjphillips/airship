@@ -117,6 +117,72 @@ fn typed_draft_is_untouched_and_the_hold_is_visible() -> TestResult {
     Ok(())
 }
 
+fn listed(fixture: &Fixture) -> TestResult<Value> {
+    let status = fixture.run(&["status"]).ok_or("status")?;
+    Ok(status["data"]["hosts"][0]["units"][0].clone())
+}
+
+fn late_hook(fixture: &Fixture, row: &Value, event: &str) -> TestResult {
+    let payload = serde_json::json!({
+        "hook_event_name": event, "session_id": row["session_id"],
+        "transcript_path": row["transcript"], "notification_type": "idle_prompt",
+    });
+    std::fs::write(fixture.root.join("payload.json"), payload.to_string())?;
+    let done = fixture.root.join("late-done");
+    let script = format!(
+        "'{}' hook claude {event} < '{}'\n: > '{}'\n",
+        env!("CARGO_BIN_EXE_airship"),
+        fixture.root.join("payload.json").display(),
+        done.display()
+    );
+    std::fs::write(fixture.root.join("late.tmp"), script)?;
+    std::fs::rename(
+        fixture.root.join("late.tmp"),
+        fixture.root.join("late-hook"),
+    )?;
+    let start = Instant::now();
+    while !done.exists() {
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("late hook was not delivered".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(std::fs::remove_file(done)?)
+}
+
+#[test]
+fn hold_starts_after_the_submitted_prompt_leaves_the_box_and_survives_late_hooks() -> TestResult {
+    let watch = "while cd $AIRSHIP_HOME/..; do if mv late-hook running; then . ./running; fi; sleep 0.05; done";
+    let (fixture, _) = conversation_with_prompt(
+        "late",
+        "claude",
+        "--composer-rows 4",
+        &format!("@spawn /bin/sh -c '{watch}'"),
+    )?;
+    let gate = fixture.root.join("home/units/probe/hold-prompt-hook");
+    std::fs::write(&gate, "")?;
+    let prompt = format!("@draft {}", long_text());
+    send(&fixture, &prompt)?;
+    send(&fixture, "Second message")?;
+    until(&fixture, |row| reached(row, &prompt, "delivered"))?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        for row in [unit(&fixture), listed(&fixture)?] {
+            assert_ne!(row["blocked"]["kind"], "input_held", "{row}");
+        }
+    }
+    std::fs::remove_file(gate)?;
+    let held = until(&fixture, |row| row["blocked"]["kind"] == "input_held")?;
+    for event in ["Notification", "Stop"] {
+        late_hook(&fixture, &held, event)?;
+        for row in [unit(&fixture), listed(&fixture)?] {
+            assert_eq!(row["blocked"], held["blocked"], "{event}: {row}");
+        }
+    }
+    assert_eq!(received(&fixture).len(), 2);
+    Ok(())
+}
+
 fn screen(fixture: &Fixture) -> TestResult<String> {
     let screen = fixture.tmux(&["capture-pane", "-p"]).ok_or("capture")?;
     Ok(String::from_utf8(screen.stdout)?)
