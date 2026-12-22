@@ -86,8 +86,8 @@ fn drafts_and_dialogs_hold_messages_during_a_turn() -> TestResult {
         signal(&fixture, "dialog")?;
         until(&fixture, |_| stub(&fixture)["status"] == "waiting")?;
         waits(&fixture, "dialog_open")?;
-        let keys = fixture.root.join("home/units/probe/stub-dialog-keys.jsonl");
-        assert!(!keys.exists());
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(stub(&fixture)["status"], "waiting");
         fixture.tmux(&["send-keys", "Enter"]).ok_or("answer")?;
         until(&fixture, |_| stub(&fixture)["status"] == "busy")?;
         fixture
@@ -125,5 +125,24 @@ fn an_interrupt_never_sends_a_held_message_twice() -> TestResult {
         })?;
         assert_eq!(received(&fixture)[2..], ["First", "Second"]);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "waits out the one minute stall limit"]
+fn an_idle_session_that_takes_no_message_is_reported_until_it_does() -> TestResult {
+    let (fixture, _) = conversation_with_prompt("stall", "claude", "", "Review notes")?;
+    let partial = fixture.root.join("home/units/probe/prepaste-source");
+    std::fs::write(&partial, "")?;
+    until(&fixture, |_| stub(&fixture)["prepaste_source"] == true)?;
+    send(&fixture, "First")?;
+    std::thread::sleep(Duration::from_secs(62));
+    let row = until(&fixture, |row| {
+        row["queue"]["messages"][1]["error"]["code"] == "delivery_stalled"
+    })?;
+    assert_eq!(row["queue"]["waiting"]["fault"], true, "{row}");
+    std::fs::remove_file(partial)?;
+    let row = until(&fixture, |row| reached(row, "First", "delivered"))?;
+    assert!(row["queue"]["messages"][1]["error"].is_null(), "{row}");
     Ok(())
 }

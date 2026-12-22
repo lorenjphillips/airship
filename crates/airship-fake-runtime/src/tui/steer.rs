@@ -1,13 +1,8 @@
 use super::*;
 
 impl Tui {
-    fn taken(&self, marker: &str, event: &str) -> io::Result<bool> {
-        let path = self.directory.join(format!("{marker}-{event}"));
-        let found = path.is_file();
-        if found {
-            fs::remove_file(path)?;
-        }
-        Ok(found)
+    fn taken(&self, marker: &str, event: &str) -> bool {
+        fs::remove_file(self.directory.join(format!("{marker}-{event}"))).is_ok()
     }
 
     fn read_held(&mut self, held: &mut Vec<String>) -> io::Result<()> {
@@ -47,10 +42,10 @@ impl Tui {
             if Instant::now() >= deadline {
                 return Err(io::Error::other("work release deadline"));
             }
-            if self.taken(marker, "step")? {
+            if self.taken(marker, "step") {
                 self.read_held(&mut held)?;
             }
-            if self.taken(marker, "dialog")? {
+            if self.taken(marker, "dialog") {
                 self.dialog = Some("permission".into());
                 self.selected = 1;
                 self.state["status"] = json!("waiting");
@@ -58,7 +53,7 @@ impl Tui {
                 self.hook("Notification", json!({"notification_type":"permission_prompt","message":"Waiting for permission"}))?;
                 self.draw(output)?;
             }
-            if self.taken(marker, "end")? {
+            if self.taken(marker, "end") {
                 break;
             }
             let byte = match input.recv_timeout(Duration::from_millis(30)) {
@@ -78,8 +73,6 @@ impl Tui {
                     escape.clear();
                 }
             } else if self.dialog.is_some() {
-                let keys = json!({"key":byte});
-                append(&self.directory.join("stub-dialog-keys.jsonl"), &keys)?;
                 if matches!(byte, b'\r' | b'\n') {
                     self.dialog = None;
                     self.state["status"] = json!("busy");
