@@ -28,10 +28,12 @@ public struct SessionReview: Identifiable, Equatable, Sendable {
     public let action: SessionAction
     public let source: ConversationReference
     let original: UnitStatus
+    public let lanes: Int
     let expires = ContinuousClock.now + .seconds(300)
     public var title: String { original.title ?? "" }
     public var impact: String {
-        let interrupt = original.phase == "stopped" ? "" : "This interrupts work and may lose unsaved progress. "
+        var interrupt = original.phase == "stopped" ? "" : "This interrupts work and may lose unsaved progress. "
+        if stopsLanes { interrupt += "This also stops \(lanes) running \(lanes == 1 ? "lane" : "lanes"). " }
         switch action {
         case .title: return "Change only the conversation title. Use 1–120 characters on one line."
         case .automatic: return "Remove the manual title and let Airship choose one."
@@ -42,6 +44,8 @@ public struct SessionReview: Identifiable, Equatable, Sendable {
             return interrupt + "Remove this session from the list and archive it in history. Resume may be unavailable." + cleanup
         }
     }
+
+    private var stopsLanes: Bool { lanes > 0 && (action == .stop || action == .close) }
 
     func fields(_ text: String) -> [String: String]? {
         guard let launch = source.launchID, let revision = source.revision else { return nil }
@@ -57,6 +61,7 @@ public struct SessionReview: Identifiable, Equatable, Sendable {
         default:
             body["confirm"] = action.rawValue
             body["expected_phase"] = original.phase
+            if stopsLanes { body["with_lanes"] = "yes" }
         }
         return body
     }
@@ -160,9 +165,23 @@ extension MobileStore {
     public func reviewSession(_ action: SessionAction, for source: ConversationReference) -> SessionReview? {
         guard conversation(for: source.target) == source, sessionActions(for: source.target).contains(action),
               let current = unit(source.target), current.displayName == source.target.unit else { return nil }
-        let review = SessionReview(action: action, source: source, original: current)
+        let review = SessionReview(action: action, source: source, original: current, lanes: runningLanes(of: current))
         sessionReview = review
         return review
+    }
+
+    private func runningLanes(of owner: UnitStatus) -> Int {
+        let lanes = hosts.flatMap { $0.units ?? [] }.filter { $0.role == "lane" }
+        var owners = Set([owner.unit_id].compactMap { $0 }), seen = 0
+        func owned() -> [UnitStatus] {
+            lanes.filter { lane in lane.parent?.split(separator: ":").last.map { owners.contains(String($0)) } == true }
+        }
+        while owners.count > seen {
+            seen = owners.count
+            let nested = owned().compactMap(\.unit_id)
+            owners.formUnion(nested)
+        }
+        return owned().filter { $0.phase != "stopped" }.count
     }
 
     public func cancelSession(_ review: SessionReview) {
@@ -175,7 +194,8 @@ extension MobileStore {
 
     public func sessionReviewIsCurrent(_ review: SessionReview) -> Bool {
         let target = review.source.target
-        return sessionReview == review && review.matches(unit(target)) && conversation(for: target) == review.source
+        guard let current = unit(target), runningLanes(of: current) <= review.lanes else { return false }
+        return sessionReview == review && review.matches(current) && conversation(for: target) == review.source
             && sessionActions(for: target).contains(review.action)
     }
 

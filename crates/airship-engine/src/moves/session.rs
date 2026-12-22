@@ -313,7 +313,12 @@ fn live_record(reference: &SessionRef) -> Result<bool> {
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(error)?;
         if value["pid"].as_u64() == Some(u64::from(pid))
             && value["sessionId"].as_str() == reference.id.as_deref()
-            && NativeProcessInspector.inspect(pid).is_ok()
+            && let Ok(process) = NativeProcessInspector.inspect_metadata(pid)
+            && process.identity.could_have_written(
+                path.metadata()
+                    .and_then(|file| file.modified())
+                    .map_err(error)?,
+            )
         {
             return Ok(true);
         }

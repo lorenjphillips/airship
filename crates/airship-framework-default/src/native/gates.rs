@@ -252,6 +252,19 @@ mod tests {
     }
 
     #[test]
+    fn idle_nudges_wait_for_time_awake() -> Result<()> {
+        let mut forge = Forge(vec![]);
+        let mut request = json!({
+            "hook":"tick.check","id":"idle","now":40000,"sleeps":[[2000,39000]],
+            "input":{"units":[{"name":"planner","role":"orchestrator","unit_id":"u-one","activity":"idle","since":1000}]}
+        });
+        assert_eq!(tick(&mut request, &mut forge)?, json!([]));
+        request["sleeps"] = json!([]);
+        assert_eq!(tick(&mut request, &mut forge)?[0]["unit"], "planner");
+        Ok(())
+    }
+
+    #[test]
     fn gate_due_counts_each_pr_once_across_id_and_legacy_name_labels() -> Result<()> {
         let mut forge = Forge(vec![
             ("team:u-one", 1, 9000),

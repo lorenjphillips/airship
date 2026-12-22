@@ -71,7 +71,7 @@ impl ReadAdapter {
                 let config = self.config_home(&runtime_environment);
                 let found = match self {
                     Self::Antigravity => None,
-                    Self::Claude => claude::session::pid_session(&config, process.pid, pane)
+                    Self::Claude => claude::session::process_session(&config, &process, pane)
                         .and_then(|record| {
                             let recorded = PathBuf::from(record["cwd"].as_str()?);
                             if recorded.canonicalize().ok()? != cwd.canonicalize().ok()? {

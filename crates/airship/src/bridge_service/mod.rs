@@ -106,7 +106,7 @@ fn search_path(_home: &Path) -> std::ffi::OsString {
 }
 
 #[cfg(test)]
-static SEARCH_PATHS: std::sync::Mutex<BTreeMap<PathBuf, PathBuf>> =
+pub(super) static SEARCH_PATHS: std::sync::Mutex<BTreeMap<PathBuf, PathBuf>> =
     std::sync::Mutex::new(BTreeMap::new());
 
 #[cfg(test)]
@@ -336,7 +336,7 @@ pub(super) async fn forward_with_context(
     };
     let policy_revision = framework::policy(service).await?;
     if matches!(caller.principal(), Principal::Unit { .. })
-        && matches!(invocation.command, CommandId::Start | CommandId::Lane)
+        && units::lanes::records_owner(invocation.command)
     {
         let mut served = units::served_unit(service, caller)
             .await?

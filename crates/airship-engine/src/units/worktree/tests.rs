@@ -211,8 +211,8 @@ fn closed_resolve_keeps_only_branches_with_unpushed_commits() -> Result {
         fixture.run(Path::new(&spec.cwd), &["rev-parse", "HEAD"])?,
         local
     );
-    assert!(cleanup(&fixture.paths, &spec)?.is_some());
-    assert!(!Path::new(&spec.cwd).exists());
+    assert!(cleanup(&fixture.paths, &spec)?.is_some_and(|kept| kept.contains("unpushed")));
+    assert!(Path::new(&spec.cwd).exists());
     assert_eq!(
         fixture.run(&fixture.source, &["rev-parse", "topic"])?,
         local
@@ -388,7 +388,8 @@ fn role_workspaces_start_on_fresh_default_and_reuse_only_free_branches() -> Resu
     let local = fixture.commit_in(Path::new(&first.cwd), "local work")?;
     assert!(cleanup(&fixture.paths, &first)?.is_some());
     assert_eq!(cleanup(&fixture.paths, &second)?, None);
-    assert!(!Path::new(&first.cwd).exists() && !Path::new(&second.cwd).exists());
+    assert!(Path::new(&first.cwd).exists() && !Path::new(&second.cwd).exists());
+    fixture.run(&fixture.source, &["worktree", "remove", &first.cwd])?;
     assert!(
         fixture
             .run(&fixture.source, &["branch", "--list", "airship/build-b"])?

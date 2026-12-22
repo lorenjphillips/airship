@@ -11,6 +11,7 @@ pub(super) use jobs::execute_job;
 pub use jobs::run_job;
 use jobs::runnable;
 use jobs::unused_native_session;
+pub(super) mod lanes;
 mod reconciliation;
 pub use reconciliation::reconcile;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub struct Context {
     pub framework: String,
     pub gate: Arc<tokio::sync::Mutex<()>>,
     pub move_input_gate: Arc<tokio::sync::Mutex<()>>,
+    pub lane_passes: lanes::Passes,
     reconciled: std::sync::Mutex<reconciliation::Pace>,
     audit: Arc<std::sync::Mutex<super::audit::Stable>>,
     pub(super) authority: tokio::sync::Mutex<Option<(u64, Vec<ManagedRoot>)>>,
@@ -70,6 +72,12 @@ fn unit_error(failure: storage::Error) -> ErrorRecord {
             error("no_capacity", "host has no available reservation")
         }
         storage::Error::InvalidRequest("pending_settings") => pending_settings_restart(),
+        storage::Error::InvalidRequest("lanes_running") => {
+            error("confirmation_required", "repeat with --with-lanes")
+        }
+        storage::Error::InvalidRequest("owner_stopping") => {
+            error("busy", "the launching unit is stopping")
+        }
         storage::Error::InvalidRequest("conversation_unbound") => error(
             "busy",
             "the assigned conversation has no verified native transcript to resume; the current launch and queued input are preserved",
@@ -249,6 +257,7 @@ pub fn initialize(
         observers: Default::default(),
         gate: Arc::new(tokio::sync::Mutex::new(())),
         move_input_gate: Default::default(),
+        lane_passes: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
         authority: Default::default(),
@@ -601,3 +610,6 @@ mod launch_tests;
 
 #[cfg(test)]
 mod completion_tests;
+
+#[cfg(test)]
+mod lanes_tests;

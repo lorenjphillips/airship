@@ -947,6 +947,7 @@
             "$ref": "#/$defs/history"
           }
         },
+        "stopped": {"type": "array", "description": "Counts of stopped units per host, owner and role; units[] leaves them out unless --all is given.", "items": {"type": "object", "properties": {"host": {"type": "string"}, "owner": {"type": "string"}, "role": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}, "required": ["host", "owner", "role", "count"]}},
         "stopped_omitted": {
           "description": "Older stopped units left out of units[] to fit the frame bound; absent when none were.",
           "type": "integer",
@@ -1337,6 +1338,7 @@
         "auto": {
           "type": "boolean"
         },
+        "owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
         "parent": {
           "description": "Calling unit name at launch, or null for an external launch; preserved across host forwarding.",
           "type": [

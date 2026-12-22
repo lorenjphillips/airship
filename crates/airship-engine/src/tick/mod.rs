@@ -7,6 +7,7 @@ pub struct Policy {
     pub restart_after: u64,
     pub max_restarts: usize,
     pub restart_window: u64,
+    pub elapsed: fn(u64, u64) -> u64,
 }
 impl Default for Policy {
     fn default() -> Self {
@@ -14,6 +15,7 @@ impl Default for Policy {
             restart_after: 1800,
             max_restarts: 3,
             restart_window: 21600,
+            elapsed: crate::awake::elapsed,
         }
     }
 }
@@ -72,7 +74,7 @@ pub fn plan(
         next.restart_giveup = true;
         return (Action::Giveup, next);
     }
-    if now < seen.saturating_add(policy.restart_after) {
+    if (policy.elapsed)(seen, now) < policy.restart_after {
         return (Action::Waiting, next);
     }
     if !matches!(unit.phase.as_str(), "live" | "stopped") {
@@ -99,6 +101,7 @@ mod tests {
             restart_after: 10,
             max_restarts: 1,
             restart_window: 100,
+            elapsed: |since, now| now.saturating_sub(since),
         };
         let (action, state) = plan(&unit, &State::default(), true, false, 10, false, policy);
         assert_eq!(action, Action::Waiting);
@@ -135,6 +138,26 @@ mod tests {
         assert_eq!(
             plan(&unit, &State::default(), true, false, 100, true, policy).0,
             Action::Stopped
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn restart_delay_excludes_time_asleep() -> Result<(), serde_json::Error> {
+        let unit = unit()?;
+        let policy = Policy {
+            restart_after: 1800,
+            elapsed: |since, now| now.saturating_sub(since).saturating_sub(28800),
+            ..Policy::default()
+        };
+        let (_, exited) = plan(&unit, &State::default(), true, false, 1000, false, policy);
+        assert_eq!(
+            plan(&unit, &exited, true, false, 30000, false, policy).0,
+            Action::Waiting
+        );
+        assert_eq!(
+            plan(&unit, &exited, true, false, 31600, false, policy).0,
+            Action::Restart
         );
         Ok(())
     }

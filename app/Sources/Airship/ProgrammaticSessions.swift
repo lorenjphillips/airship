@@ -1,14 +1,52 @@
 import Foundation
 
 extension Unit {
-    var isCommand: Bool { kind == "command" || (roleName == "lane" && runtime?.isEmpty != false) }
+    var isCommand: Bool { [kind, process_kind].contains("command") || (roleName == "lane" && runtime?.isEmpty != false) }
     var isFinished: Bool { ["done", "failed", "stopped"].contains(activity ?? "") || result?.object?.isEmpty == false }
-    var isProgrammatic: Bool { roleName == "lane" || parent?.isEmpty == false || kind == "runner" }
-    var takeoverIdentity: String { (session_id ?? "unknown") + "|" + (started.map { String($0) } ?? "unknown") }
-    func allowsComposition(takenOver: Bool) -> Bool {
-        !isFinished && !isCommand && (!needsTakeover || takenOver)
+    var isLane: Bool { caps?.oneshot ?? (roleName == "lane") }
+    var isMoving: Bool { activity == "moving" || move.map { !["done", "rolled_back"].contains($0.state ?? "active") } == true }
+    var isTypeable: Bool { !isLane && !isCommand && (!isFinished || isMoving) }
+}
+
+enum ComposerAction: String, CaseIterable, Identifiable {
+    case messageOrchestrator = "Message Orchestrator", restart = "Restart", retry = "Retry", openTerminal = "Open Terminal"
+    var id: String { rawValue }
+}
+
+enum ComposerState: Equatable {
+    case ready, missing, lane, command, finished, stopped, connecting, offline, moving
+
+    init(_ unit: Unit?, reachable: Bool, connecting: Bool = false) {
+        guard let unit else { self = connecting ? .connecting : .missing; return }
+        if unit.isCommand || unit.isLane { self = unit.isFinished ? .finished : unit.isCommand ? .command : .lane }
+        else if !unit.isTypeable { self = .stopped }
+        else { self = connecting ? .connecting : !reachable ? .offline : unit.isMoving ? .moving : .ready }
     }
-    var needsTakeover: Bool { isProgrammatic && !isCommand && !isFinished }
+
+    func message(host: String, destination: String) -> String? {
+        switch self {
+        case .ready: return nil
+        case .missing: return "This session is not listed on \(host). Retry to check again."
+        case .lane: return "Lane running. It works from its brief and can't receive messages."
+        case .command: return "Command running. There is no agent to message."
+        case .finished: return "Finished. This run can't receive messages."
+        case .stopped: return "Session stopped. Restart it to send a message."
+        case .connecting: return "Connecting to \(host). You can send when it connects."
+        case .offline: return "Can't reach \(host). Your draft is kept."
+        case .moving: return "Moving to \(destination). You can send when the move finishes."
+        }
+    }
+
+    func actions(orchestrator: Bool) -> [ComposerAction] {
+        switch self {
+        case .ready: return []
+        case .missing: return [.retry, .openTerminal]
+        case .lane, .finished: return orchestrator ? [.messageOrchestrator, .openTerminal] : [.openTerminal]
+        case .command, .connecting, .moving: return [.openTerminal]
+        case .stopped: return [.restart, .openTerminal]
+        case .offline: return [.retry]
+        }
+    }
 }
 
 struct SessionTree {

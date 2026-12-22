@@ -5,6 +5,18 @@
 - Deliver long messages to idle sessions. Text that scrolls inside the input box is submitted,
   suggested prompts count as an empty box, and nothing is pasted onto leftover text. A queue held
   by text in the box says why, and what to do, in status and the apps.
+- Tie lanes to the orchestrator that launched them. `stop` and `close` need `--with-lanes` when lanes are
+  running. Closing an orchestrator, or a sweep after it is gone, closes its finished lanes and keeps unsaved work.
+  A stop without the flag never stops a live lane on any host; lanes left running are listed in the result.
+  The iPhone app shows how many lanes will stop before you confirm.
+- `ls` and `status` count stopped units per owner; `--all` lists them. `lanes.max_depth` limits lane nesting.
+- Make the service safer around reused process ids, sleep and lost connections. Session records
+  left by an earlier process with the same id are ignored, time asleep no longer counts towards
+  idle, stall, restart and move limits, host reconnects follow the cause of the failure, and a slow
+  `status --watch` is disconnected and resynced from a snapshot instead of holding up the service.
+- Show friendly names for new Claude threads again. A generated unit name such as
+  `project-1a2b3c` is no longer passed to Claude as the session name, so Claude titles the thread
+  itself, and existing threads fall back to their first message. Names you choose still show.
 - Keep up with new models and runtime releases. Default tiers use Claude's moving aliases unless
   you pin a model, and the model list comes from the runtime itself. `airship runtimes update
   [--host all]` updates runtime CLIs that no unit is using and reports old and new versions.

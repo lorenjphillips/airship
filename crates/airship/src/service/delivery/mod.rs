@@ -560,6 +560,7 @@ pub(super) async fn status_units(
         Some(view) => units::public_shared_view(service, view).await?,
         None => units::public_view(service, units::view(service).await?).await?,
     };
+    data["stopped"] = super::public::count_stopped(&units);
     data["units"] = json!(units);
     data["history"] = json!(history);
     Ok(())

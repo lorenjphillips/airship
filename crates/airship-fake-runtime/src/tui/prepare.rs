@@ -4,6 +4,7 @@ impl Tui {
     pub fn prepare(args: &[String], directory: PathBuf) -> io::Result<Self> {
         let mut emulation = Emulation::Stub;
         let mut session = None;
+        let mut name = None;
         let mut settings = Value::Null;
         let mut cwd = std::env::current_dir()?.canonicalize()?;
         let mut initial = None;
@@ -127,6 +128,7 @@ impl Tui {
                 "--crash-before-input" => crash_before_input = true,
                 "--hold-receipt" => hold_receipt = true,
                 "--receipt-case" => receipt_case = Some(value()?.clone()),
+                "-n" => name = Some(value()?.clone()),
                 "--session-id" => session = Some(value()?.clone()),
                 "--resume" | "resume" => {
                     session = Some(value()?.clone());
@@ -144,7 +146,6 @@ impl Tui {
                 | "--append-system-prompt-file"
                 | "--add-dir"
                 | "--plugin-dir"
-                | "-n"
                 | "-s"
                 | "--sandbox"
                 | "-a"
@@ -277,6 +278,7 @@ impl Tui {
             directory,
             transcript,
             session,
+            name,
             cwd,
             emulation,
             settings,

@@ -16,6 +16,7 @@
   "decisions":{"max_open":5,"max_open_external":20,"keep_days":90},
   "notify":{"desktop":"auto","command":null,"command_level":"normal"},
   "tick":{"every_minutes":10,"fast_seconds":60,"restart_after_minutes":30,"max_restarts":3},
+  "lanes":{"max_depth":1},
   "titles":{"mode":"local"},
   "history":{"keep":60},
   "terminal":{"backend":"tmux","units":{}},

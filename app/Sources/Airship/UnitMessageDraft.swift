@@ -39,6 +39,11 @@ import Observation
             failure = .local("unreachable", "Host is not ready for messages", hint: "Reconnect the host and inspect its current state before sending. Your draft is preserved.")
             return
         }
+        let latest = store.unit(host, unit.displayName) ?? unit
+        guard latest.isTypeable, !latest.isMoving else {
+            failure = .local("not_ready", "Message was not sent", hint: store.composerMessage(target, state: ComposerState(latest, reachable: true)))
+            return
+        }
         busy = true; sendingText = submitted
         defer { busy = false; sendingText = nil }
         let queue: MessageQueue?

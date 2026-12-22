@@ -40,6 +40,90 @@ fn complete_watch_frame_uses_one_write_and_preserves_jsonl()
     Ok(())
 }
 
+#[tokio::test]
+async fn overflowed_or_disconnected_watch_reconnects_for_a_snapshot()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = std::env::temp_dir().join(format!(
+        "as-watch-{}",
+        airship_engine::operations::random_hex(6)?
+    ));
+    std::fs::create_dir_all(home.join("run"))?;
+    let listener = tokio::net::UnixListener::bind(home.join("run/service.sock"))?;
+    let server = async {
+        let mut cursors = Vec::new();
+        for step in 0..4 {
+            let (mut stream, _) = listener.accept().await?;
+            let _ = wire::receive(&mut stream).await?;
+            let hello = Message::Hello {
+                supported_minor: vec![0],
+                host_id: "host-fixture".into(),
+                generation: "generation-fixture".into(),
+                capabilities: vec![],
+                limits: json!({}),
+            };
+            wire::send(&mut stream, hello).await?;
+            let Message::Subscribe { id, cursor, .. } = wire::receive(&mut stream).await? else {
+                return Err(io::Error::other("expected subscription"));
+            };
+            cursors.push(cursor);
+            if step == 2 {
+                let event = Message::Event {
+                    id,
+                    cursor: airship_protocol::ipc::Cursor {
+                        generation: "generation-fixture".into(),
+                        seq: 0,
+                    },
+                    entity_kind: "host".into(),
+                    entity_id: "host-fixture".into(),
+                    revision: 0,
+                    event_type: "host_beat".into(),
+                    data: Value::Null,
+                };
+                wire::send(&mut stream, event).await?;
+                continue;
+            }
+            if step == 3 {
+                continue;
+            }
+            let resync = Message::ResyncRequired {
+                id,
+                reason: "subscriber fell behind".into(),
+                earliest_cursor: airship_protocol::ipc::Cursor {
+                    generation: "generation-fixture".into(),
+                    seq: 9,
+                },
+            };
+            wire::send(&mut stream, resync).await?;
+        }
+        Ok::<_, io::Error>(cursors)
+    };
+    let invocation = Invocation {
+        command: CommandId::Status,
+        arguments: Default::default(),
+        options: serde_json::from_value(json!({"host":"all"}))?,
+    };
+    let client = async {
+        let (_refresh, mut refresh) = tokio::sync::mpsc::channel(1);
+        let mut budget = ResyncBudget::default();
+        let mut open = true;
+        for step in 0..4 {
+            let again = watch::watch_once(
+                &home,
+                &invocation,
+                Duration::from_secs(5),
+                &mut budget,
+                &mut refresh,
+                &mut open,
+            );
+            assert_eq!(again.await.is_ok_and(|again| again), step < 3);
+        }
+    };
+    let (cursors, ()) = tokio::join!(server, client);
+    std::fs::remove_dir_all(&home)?;
+    assert_eq!(cursors?, [None, None, None, None]);
+    Ok(())
+}
+
 async fn move_wait_fixture(
     home: &Path,
     finish_after: Duration,

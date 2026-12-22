@@ -350,7 +350,8 @@
         "conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},
         "expected_session":{"type":"string","minLength":1,"maxLength":256},
         "expected_phase":{"enum":["live"]},
-        "confirm":{"const":"stop"}
+        "confirm":{"const":"stop"},
+        "with_lanes":{"const":"yes"}
       }
     },
     "request_session_close": {
@@ -362,7 +363,8 @@
         "conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},
         "expected_session":{"type":"string","minLength":1,"maxLength":256},
         "expected_phase":{"enum":["live","stopped"]},
-        "confirm":{"const":"close"}
+        "confirm":{"const":"close"},
+        "with_lanes":{"const":"yes"}
       }
     },
     "feature_group": {

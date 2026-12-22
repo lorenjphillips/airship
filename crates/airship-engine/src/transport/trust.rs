@@ -192,6 +192,10 @@ impl TrustStore {
         Ok(())
     }
 
+    pub(crate) fn revision(&self) -> Result<u64> {
+        Ok(self.0.read().map_err(|_| Error::Revoked)?.revision)
+    }
+
     pub(crate) fn peers(&self) -> Result<Vec<HostHome>> {
         Ok(self
             .0

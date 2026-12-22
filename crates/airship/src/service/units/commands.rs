@@ -46,13 +46,21 @@ pub async fn dispatch(
                 }) {
                     observed.push(super::super::observations::public_unit(service, unit).await?);
                 }
-                json!({"units": observed, "other": []})
+                let mut data = json!({"stopped":super::super::public::count_stopped(&observed),"units":observed,"other":[]});
+                if !flag(invocation, "all") && !flag(invocation, "dead") {
+                    super::super::public::hide_stopped(&mut data);
+                }
+                data
             }
             CommandId::Show => {
                 let name = target(service, text(invocation, "target"))?;
                 let unit = units::resolve_target(&snapshot.units, name)
                     .filter(|unit| unit.closed.is_none())
-                    .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+                    .ok_or_else(|| {
+                        let mut missing = error("unit_not_found", "unit was not found");
+                        missing.details = units::lineage::closed_record(&snapshot.units, name);
+                        missing
+                    })?;
                 let mut observed = super::super::observations::public_unit(service, unit).await?;
                 if observed["process_kind"] == "runner"
                     && let Some(result) = super::super::runners::completion(service, unit).await?
@@ -199,6 +207,7 @@ pub async fn dispatch(
     )
     .await
     .map_err(unit_error)?;
+    let lanes = super::lanes::preview(service, invocation).await?;
     let mut workspace = None;
     let mut resolved_name = None;
     let mut brief = None;
@@ -212,10 +221,7 @@ pub async fn dispatch(
         let invocation = invocation.clone();
         let parent_name = caller_name(service, caller, &invocation).await?;
         let served = served_unit(service, caller).await?;
-        let parent = served.as_ref().map(|unit| match &unit.origin_host {
-            Some(origin) if origin != &service.host => format!("{origin}:{}", unit.unit_id),
-            _ => unit.unit_id.clone(),
-        });
+        let parent = super::lanes::caller_parent(service, caller).await?;
         let authority = ResolverAuthority {
             delegated: matches!(
                 caller.verification_evidence(),
@@ -254,6 +260,9 @@ pub async fn dispatch(
     } else {
         None
     };
+    if let Some(spec) = &spec {
+        super::lanes::admit_depth(service, caller, spec).await?;
+    }
     let start_name = (command == "start").then(|| {
         option(invocation, "name")
             .or(resolved_name)
@@ -501,10 +510,13 @@ pub async fn dispatch(
             operation_id,
             result,
         } => Ok((result, Some(receipt(service, operation_id).await?))),
-        Reply::Validated => Ok((
-            json!({"dry_run":true,"validated":true,"command":command}),
-            None,
-        )),
+        Reply::Validated => {
+            let mut plan = json!({"dry_run":true,"validated":true,"command":command});
+            for (key, value) in lanes.as_object().into_iter().flatten() {
+                plan[key] = value.clone();
+            }
+            Ok((plan, None))
+        }
         Reply::Accepted { unit, .. } => {
             let mut receipt = receipt(service, unit.operation_id.clone()).await?;
             receipt.job = Some(unit.operation_id.clone());
