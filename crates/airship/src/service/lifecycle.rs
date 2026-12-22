@@ -26,10 +26,12 @@ impl Admission {
             return Ok(());
         }
         let permit = self.turns.clone().try_acquire_owned().map_err(|_| {
-            error(
+            let mut failure = error(
                 "busy",
                 format!("{TURNS} runner turns are already open on this host; retry when one ends"),
-            )
+            );
+            failure.details = json!({"retryable":true});
+            failure
         })?;
         self.turn = Some(permit);
         self.control = None;

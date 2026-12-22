@@ -452,10 +452,26 @@ fn a_runner_waits_for_the_service_and_never_repeats_a_delivered_turn()
     assert!(result.is_ok_and(|envelope| envelope.ok));
     assert_eq!(again, [true, true, false]);
     assert!(!marked);
-    assert!(lost.is_err_and(|failure| failure.code == "service_unavailable"));
+    assert!(
+        lost.is_err_and(|failure| failure.code == "service_unavailable"
+            && failure.details["reason"] == service::INTERRUPTED)
+    );
     assert!(waited >= RESTART_WAIT && waited < RESTART_WAIT + Duration::from_secs(5));
     assert_eq!(marker?, "launch-fixture");
     Ok(())
+}
+
+#[test]
+fn a_connection_closed_by_a_stopping_service_is_retryable() {
+    for kind in [
+        io::ErrorKind::NotConnected,
+        io::ErrorKind::ConnectionAborted,
+        io::ErrorKind::ConnectionReset,
+    ] {
+        let failure = connection_io("peer", kind.into());
+        assert_eq!(failure.details["reason"], "disconnected");
+        assert_eq!(failure.details["retryable"], true);
+    }
 }
 
 #[test]

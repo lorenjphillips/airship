@@ -67,7 +67,7 @@ pub(in crate::service) async fn health(
                     && pane.launch == unit.launch_id
                     && !pane.dead
             });
-        let (action, next) =
+        let (mut action, mut next) =
             airship_engine::tick::plan(&unit, &original, dead, moving, now(), fast, policy);
         let target = format!("{}:{}", unit.host, unit.name);
         actions.push(json!({"unit":target,"step":"health","result":action,"dry_run":dry_run}));
@@ -81,6 +81,18 @@ pub(in crate::service) async fn health(
                 );
             }
             continue;
+        }
+        if runners::interrupted(service, &unit).await? {
+            match runners::record_published(service, &unit).await {
+                Ok(true) => continue,
+                Ok(false) if original.disabled => {}
+                Ok(false) => {
+                    (action, next) = airship_engine::tick::resume(&unit, next, now(), policy);
+                    actions.push(json!({"unit":target,"step":"resume","result":action}));
+                }
+                Err(failure) => actions
+                    .push(json!({"unit":target,"step":"finish","result":"failed","error":failure})),
+            }
         }
         if serde_json::to_value(&original).map_err(|e| error("internal", e.to_string()))?
             != serde_json::to_value(&next).map_err(|e| error("internal", e.to_string()))?
@@ -149,8 +161,7 @@ pub(in crate::service) async fn health(
                 }
             }
         }
-        if (action == airship_engine::tick::Action::Restart
-            || !original.disabled && interrupted(service, &unit).await?)
+        if action == airship_engine::tick::Action::Restart
             && let Err(error) = Box::pin(restart(service, &target)).await
         {
             actions.push(json!({"unit":target,"step":"restart","result":"failed","error":error}));
@@ -197,19 +208,6 @@ async fn restart(service: &Service, target: &str) -> Result<(), ErrorRecord> {
         units::run_job(service, &operation).await?;
     }
     Ok(())
-}
-
-async fn interrupted(service: &Service, unit: &engine_units::Unit) -> Result<bool, ErrorRecord> {
-    let marker = service
-        .home
-        .join("units")
-        .join(&unit.name)
-        .join(INTERRUPTED);
-    Ok(unit.phase == "stopped"
-        && unit.spec.runner.is_some()
-        && !engine_units::plain::is_plain(&unit.spec)
-        && std::fs::read_to_string(marker).is_ok_and(|launch| launch == unit.launch_id)
-        && runners::completion(service, unit).await?.is_none())
 }
 
 pub(in crate::service) async fn notification_status(

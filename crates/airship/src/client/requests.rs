@@ -214,7 +214,7 @@ pub(super) async fn outlast_restart(
         if lost.get_or_insert(attempt).elapsed() >= RESTART_WAIT {
             std::fs::write(runner.directory.join(service::INTERRUPTED), &runner.launch)
                 .map_err(|failure| error("internal", failure.to_string()))?;
-            return Err(connection_failure("reconnect", "timeout", true));
+            return Err(connection_failure("reconnect", service::INTERRUPTED, true));
         }
         tokio::time::sleep(pause).await;
         pause = (pause * 2).min(Duration::from_secs(2));

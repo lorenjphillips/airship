@@ -125,6 +125,7 @@ pub(in crate::service) async fn execute_job(
     let stops = matches!(job.command.as_str(), "stop" | "close");
     let mut lanes = Value::Null;
     if stops {
+        super::super::runners::forget_interruption(service, &unit)?;
         lanes = super::lanes::stop(service, operation, &unit).await?;
     }
     if job.phase == "ready" {

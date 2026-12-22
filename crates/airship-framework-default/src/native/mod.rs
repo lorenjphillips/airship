@@ -134,7 +134,7 @@ fn execute(host: &mut impl Host, spec: &Value, argv: &[&str], check: bool) -> Re
 }
 fn service_lost(output: &Output) -> bool {
     serde_json::from_str::<Value>(&output.stdout)
-        .is_ok_and(|reply| reply["error"]["code"] == "service_unavailable")
+        .is_ok_and(|reply| reply["error"]["details"]["reason"] == "interrupted")
 }
 fn git(host: &mut impl Host, spec: &Value, args: &[&str], check: bool) -> Result<String> {
     let mut argv = vec!["git"];

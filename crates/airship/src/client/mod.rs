@@ -81,6 +81,8 @@ fn connection_io(stage: &str, failure: io::Error) -> ErrorRecord {
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => ("timeout", true),
         io::ErrorKind::UnexpectedEof
         | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::NotConnected
         | io::ErrorKind::BrokenPipe => ("disconnected", true),
         _ => ("invalid_transport", false),
     };
