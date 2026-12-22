@@ -255,12 +255,14 @@ struct NewThreadPane: View {
 
     @ViewBuilder private func failureView(_ failure: Envelope) -> some View {
         let slow = ["timeout", "operation_outcome_unknown"].contains(failure.code ?? "")
+        let lane = draft.requestedLane != nil
         VStack(alignment: .leading, spacing: Space.x8) {
             ErrorBlock(message: slow ? "Still starting…" : failure.error?.message ?? "Could not start",
-                       hint: slow ? "Retry is safe: it returns the same thread if it already started." : hint(failure),
+                       hint: slow ? lane ? "The lane may have started. Look for it in the sidebar before you retry; Retry can start another one."
+                           : "Retry is safe: it returns the same thread if it already started." : hint(failure),
                        command: "airship " + Shell.join(CLIArgs.full(draft.command, host: nil)))
             HStack(spacing: Space.x8) {
-                AButton("Retry", kind: .secondary, size: .sm, help: "Retry with the same request; never starts a second thread") { store.retryLaunch(draft) }
+                AButton("Retry", kind: .secondary, size: .sm, help: lane ? "Start the lane again with the same request" : "Retry with the same request; never starts a second thread") { store.retryLaunch(draft) }
                     .disabled(!store.canRetry(draft))
                 if !draft.pendingText.isEmpty {
                     AButton("Edit", kind: .quiet, size: .sm) {
@@ -277,7 +279,7 @@ struct NewThreadPane: View {
                 if failure.code == "invalid_value", draft.pendingText.isEmpty {
                     AButton("Choose folder…", kind: .quiet, size: .sm) { NotificationCenter.default.post(name: .airshipSessionChip, object: ComposerChipKey.place.rawValue) }
                 }
-                if let blocked = store.threadBlock(draft.target.host), blocked != failure.error?.message { NewThreadNote(text: blocked, warns: true) }
+                if !lane || store.machineRemoved(draft.target.host), let blocked = store.threadBlock(draft.target.host), blocked != failure.error?.message { NewThreadNote(text: blocked, warns: true) }
             }
         }
     }

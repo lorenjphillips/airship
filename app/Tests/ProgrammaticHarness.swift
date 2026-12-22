@@ -150,6 +150,11 @@ import Foundation
         precondition(ComposerState(closedInbox, reachable: true) == .ready)
         let oneshot = try decoded(#"{"name":"build","role":"agent","runtime":"example","activity":"working","caps":{"oneshot":true}}"#)
         precondition(oneshot.isLane && ComposerState(oneshot, reachable: true) == .lane)
+        for (kind, activity, state) in [("runner", "working", ComposerState.lane), ("runner", "done", .finished), ("session", "working", .ready), ("session", "idle", .ready),
+                                        ("session", "done", .finished), ("session", "stopped", .finished), ("command", "working", .command)] {
+            let started = try decoded(#"{"name":"build","role":"lane","process_kind":"\#(kind)","runtime":"example","activity":"\#(activity)","caps":{"oneshot":true}}"#)
+            precondition(ComposerState(started, reachable: true) == state && started.isTypeable == (state == .ready), kind + " lane " + activity)
+        }
         precondition(root.isTypeable && agent.isTypeable && unit("orphan", parent: "missing").isTypeable)
         precondition(ComposerState(unit("build", role: "lane"), reachable: true) == .lane)
         precondition(ComposerState(lane, reachable: true) == .command)
