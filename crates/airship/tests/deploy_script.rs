@@ -84,6 +84,11 @@ case "$1" in
     printf '\tstate = running\n\tpid = %s\n' "$(cat "$state/loaded")"
     ;;
   bootout)
+    if [ -e "$state/respawn" ]; then
+      rm -f "$state/respawn"
+      printf 150 >"$state/loaded"
+      exit 5
+    fi
     if [ -e "$state/stuck" ]; then
       printf 'Boot-out failed: synthetic\n' >&2
       exit 5
@@ -103,6 +108,7 @@ case "$1" in
     [ ! -e "$state/deny" ] || exit 5
     [ ! -e "$state/loaded" ] || exit 5
     printf 200 >"$state/loaded"
+    [ ! -e "$state/idle" ] || : >"$state/loaded"
     [ ! -e "$state/race" ] || exit 5
     ;;
   kickstart) exit 113 ;;
@@ -159,6 +165,20 @@ impl Launchd {
         let calls = fs::read_to_string(self.state.join("calls"))?;
         fs::remove_file(self.state.join("calls"))?;
         Ok(calls.lines().map(str::to_owned).collect())
+    }
+
+    fn pending(&self) -> bool {
+        self.installed.with_extension("restart-pending").exists()
+    }
+
+    fn deploy(&self, source: &str, digest: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let output = self.command(source, digest, "5").output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
     }
 
     fn loaded(&self) -> bool {
@@ -288,9 +308,10 @@ fn restart_registers_the_service_again() -> Outcome {
     );
     assert_eq!(
         launchd.calls()?,
-        ["print", "enable", "bootout", "bootstrap"]
+        ["print", "enable", "bootout", "bootstrap", "print"]
     );
     assert!(launchd.loaded());
+    assert!(!launchd.pending());
 
     let output = launchd.command(&first, &first_digest, "5").output()?;
     assert_eq!(
@@ -346,6 +367,7 @@ fn failed_registration_is_repaired_by_the_next_deploy() -> Outcome {
     );
     assert_eq!(fs::read(&launchd.installed)?, fs::read(&first)?);
     assert!(!launchd.loaded());
+    assert!(launchd.pending());
     launchd.calls()?;
 
     fs::remove_file(launchd.state.join("deny"))?;
@@ -357,13 +379,18 @@ fn failed_registration_is_repaired_by_the_next_deploy() -> Outcome {
     );
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        format!("unchanged (service registered again); sha256={first_digest}; ready\n")
-    );
-    assert_eq!(
-        launchd.calls()?,
-        ["print", "print", "enable", "bootout", "bootstrap"]
+        format!("unchanged (service restarted); sha256={first_digest}; ready\n")
     );
     assert!(launchd.loaded());
+    assert!(!launchd.pending());
+
+    fs::remove_file(launchd.state.join("loaded"))?;
+    assert_eq!(
+        launchd.deploy(&first, &first_digest)?,
+        format!("unchanged (service registered again); sha256={first_digest}; ready\n")
+    );
+    assert!(launchd.loaded());
+    assert!(!launchd.pending());
     fs::remove_dir_all(&launchd.root)?;
     Ok(())
 }
@@ -382,9 +409,10 @@ fn a_job_loaded_by_someone_else_counts_as_registered() -> Outcome {
     );
     assert_eq!(
         launchd.calls()?,
-        ["print", "enable", "bootout", "bootstrap", "print"]
+        ["print", "enable", "bootout", "bootstrap", "print", "print"]
     );
     assert!(launchd.loaded());
+    assert!(!launchd.pending());
     fs::remove_dir_all(&launchd.root)?;
     Ok(())
 }
@@ -405,7 +433,118 @@ fn a_previous_service_that_never_stops_is_reported() -> Outcome {
         assert!(stderr.contains(expected), "{stderr}");
     }
     assert!(!stderr.contains("left unregistered"), "{stderr}");
+    assert!(launchd.pending());
+
+    let output = launchd.command("", &first_digest, "1").output()?;
+    assert!(!output.status.success());
+    assert!(launchd.pending());
+
+    let mut skipped = launchd.command(&first, &first_digest, "5");
+    let output = skipped.env_remove("DEPLOY_TEST_LAUNCHCTL").output()?;
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!("unchanged (restart still pending); sha256={first_digest}; ready\n")
+    );
+    assert!(launchd.pending());
+
+    fs::remove_file(launchd.state.join("stuck"))?;
+    assert_eq!(
+        launchd.deploy("", &first_digest)?,
+        format!("unchanged (service restarted); sha256={first_digest}; ready\n")
+    );
+    assert_eq!(fs::read_to_string(launchd.state.join("loaded"))?, "200");
+    assert!(!launchd.pending());
+    assert_eq!(
+        launchd.deploy("", &first_digest)?,
+        format!("unchanged; sha256={first_digest}; ready\n")
+    );
     fs::remove_dir_all(&launchd.root)?;
+    Ok(())
+}
+
+#[test]
+fn a_respawn_under_the_old_registration_is_not_a_restart() -> Outcome {
+    let launchd = Launchd::new("respawn", true)?;
+    let (first, first_digest) = candidate(&launchd.root, "first", true)?;
+    fs::write(launchd.state.join("respawn"), "")?;
+
+    launchd.deploy(&first, &first_digest)?;
+    assert_eq!(fs::read_to_string(launchd.state.join("loaded"))?, "200");
+    assert!(!launchd.pending());
+
+    fs::write(launchd.state.join("respawn"), "")?;
+    fs::write(launchd.state.join("stuck"), "")?;
+    let (second, second_digest) = candidate(&launchd.root, "second", true)?;
+    let output = launchd.command(&second, &second_digest, "2").output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("The previous service (pid 150) is still running after 2s."),
+        "{stderr}"
+    );
+    assert!(launchd.pending());
+    fs::remove_dir_all(&launchd.root)?;
+    Ok(())
+}
+
+#[test]
+fn a_registration_without_a_process_stays_pending() -> Outcome {
+    let launchd = Launchd::new("idle", true)?;
+    let (first, first_digest) = candidate(&launchd.root, "first", true)?;
+    fs::write(launchd.state.join("idle"), "")?;
+
+    let output = launchd.command(&first, &first_digest, "1").output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("Service was registered but has no running process after 1s."),
+        "{stderr}"
+    );
+    assert!(launchd.pending());
+    fs::remove_dir_all(&launchd.root)?;
+    Ok(())
+}
+
+#[test]
+fn failed_systemd_restart_is_retried_by_the_next_deploy() -> Outcome {
+    let root = scratch("systemd")?;
+    let home = root.join("home");
+    let pending = home.join("bin/airship.restart-pending");
+    let home = home.to_str().ok_or("temporary path is not text")?;
+    let (first, digest) = candidate(&root, "first", true)?;
+    let systemctl = root.join("systemctl");
+    fs::write(
+        &systemctl,
+        "#!/bin/sh\nstate=$(dirname \"$0\")\nprintf '%s\\n' \"$*\" >>\"$state/calls\"\n[ ! -e \"$state/deny\" ]\n",
+    )?;
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755))?;
+    let systemctl = systemctl.to_str().ok_or("temporary path is not text")?;
+    let run = || {
+        deploy(
+            &["--install", &first, &digest, home, "0", "5", "1"],
+            &[("DEPLOY_TEST_SYSTEMCTL", systemctl)],
+        )
+    };
+
+    fs::write(root.join("deny"), "")?;
+    assert!(!run()?.status.success());
+    assert!(pending.exists());
+
+    fs::remove_file(root.join("deny"))?;
+    for expected in ["unchanged (service restarted)", "unchanged"] {
+        let output = run()?;
+        assert_eq!(
+            String::from_utf8(output.stdout)?,
+            format!("{expected}; sha256={digest}; ready\n")
+        );
+        assert!(!pending.exists());
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("calls"))?,
+        "--user restart airship.service\n".repeat(2)
+    );
+    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -437,6 +576,12 @@ fn interrupted_registration_is_restored_on_exit() -> Outcome {
     );
     assert!(launchd.loaded());
     assert_eq!(String::from_utf8(output.stderr)?, "");
+    assert!(launchd.pending());
+    assert_eq!(
+        launchd.deploy(&first, &first_digest)?,
+        format!("unchanged (service restarted); sha256={first_digest}; ready\n")
+    );
+    assert!(!launchd.pending());
     fs::remove_dir_all(&launchd.root)?;
     Ok(())
 }
