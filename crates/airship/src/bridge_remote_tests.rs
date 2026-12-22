@@ -343,7 +343,11 @@ fn remote_lane_commands_forward_home_relative_cwd() -> TestResult {
                 let invocation = Invocation {
                     command,
                     arguments: serde_json::from_value(arguments)?,
-                    options: serde_json::from_value(json!({"host":"box-b","caller_cwd":project}))?,
+                    options: serde_json::from_value(if command == CommandId::Lane {
+                        json!({"host":"box-b","caller_cwd":project,"caller_name":"forged"})
+                    } else {
+                        json!({"host":"box-b","caller_cwd":project})
+                    })?,
                 };
                 let mut caller = caller(&service)?;
                 let key = airship_engine::operations::RequestKey::generate(now())?;
@@ -368,6 +372,7 @@ fn remote_lane_commands_forward_home_relative_cwd() -> TestResult {
                     .ok_or("missing forwarded invocation")?;
                 assert_eq!(forwarded.command, command);
                 assert_eq!(forwarded.options["caller_cwd"], "~/work/sample project");
+                assert!(!forwarded.options.contains_key("caller_name"));
             }
             Ok(())
         }))

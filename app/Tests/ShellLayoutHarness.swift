@@ -76,6 +76,13 @@ import SwiftUI
         await settle(window, 0.5)
 
         var failures: [String] = [], samples = 0
+        func renderedTerminal(in root: NSView) -> AirshipGhosttyView? {
+            guard let target = store.terminal, store.showsTerminal(target),
+                  let view = store.terminals.peek(target.id)?.view,
+                  view.window === window, view.isDescendant(of: root),
+                  !view.isHiddenOrHasHiddenAncestor, !view.bounds.isEmpty else { return nil }
+            return view
+        }
         func inside(_ view: NSView, _ label: String, _ stage: String) {
             let frame = view.convert(view.bounds, to: host)
             let bounds = host.bounds.insetBy(dx: -1, dy: -1)
@@ -108,13 +115,22 @@ import SwiftUI
                     show(detail, store: store)
                     connect(failed, store: store)
                     let deadline = Date().addingTimeInterval(3)
-                    func shown() -> Bool { (detail == .newThread) == (store.terminal == nil) && (detail == .terminal || !views(PromptTextView.self, in: host).isEmpty) }
+                    func shown() -> Bool {
+                        if detail == .terminal { return renderedTerminal(in: host) != nil }
+                        return (detail == .newThread) == (store.terminal == nil) && !views(PromptTextView.self, in: host).isEmpty
+                    }
                     while !shown() && Date() < deadline {
                         if (detail == .newThread) != (store.terminal == nil) { show(detail, store: store) }
                         await settle(window)
                     }
                     await settle(window)
-                    if !shown() { failures.append("\(detail.rawValue): detail state did not open") }
+                    guard shown() else {
+                        failures.append("\(detail.rawValue): detail state did not open")
+                        continue
+                    }
+                    if detail == .chat {
+                        precondition(renderedTerminal(in: host) == nil, "Chat selection cannot satisfy terminal readiness")
+                    }
                     let minimum = window.contentMinSize
                     for size in [NSSize(width: 1180, height: 760), minimum, NSSize(width: 900, height: 600), NSSize(width: 1600, height: 1000)] {
                         window.setContentSize(size)
@@ -129,7 +145,13 @@ import SwiftUI
                         if failed { checkBanner(in: split.arrangedSubviews[1], stage) }
                         if let sidebar = views(NSTableView.self, in: split.arrangedSubviews[0]).first?.enclosingScrollView { inside(sidebar, "sidebar list", stage) }
                         else { failures.append(stage + ": missing sidebar list") }
-                        if detail != .terminal {
+                        if detail == .terminal {
+                            guard let terminal = renderedTerminal(in: split.arrangedSubviews[1]) else {
+                                failures.append(stage + ": missing rendered terminal in detail column")
+                                continue
+                            }
+                            inside(terminal, "terminal", stage)
+                        } else {
                             if let prompt = views(PromptTextView.self, in: split.arrangedSubviews[1]).first { inside(prompt.enclosingScrollView ?? prompt, "composer", stage) }
                             else { failures.append(stage + ": missing composer") }
                         }

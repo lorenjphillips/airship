@@ -101,6 +101,7 @@ pub fn empty_host(host: &str, decisions: Vec<Value>, brief: bool) -> Value {
 }
 
 const STATUS_BYTES: usize = 256 * 1024;
+const OMIT_STEP: usize = 16;
 
 fn encoded_len(value: &Value) -> Result<usize, ErrorRecord> {
     serde_json::to_vec(value)
@@ -116,6 +117,10 @@ fn stopped(unit: &Value) -> bool {
         || !unit["finished"].is_null())
 }
 
+fn reapable(unit: &Value) -> bool {
+    unit["role"] == "lane" && unit["caps"]["restart"] != true
+}
+
 fn ended_at(unit: &Value) -> f64 {
     ["finished", "since", "started"]
         .iter()
@@ -124,24 +129,34 @@ fn ended_at(unit: &Value) -> f64 {
 }
 
 fn omit_stopped(data: &mut Value, excess: usize) -> Result<(), ErrorRecord> {
-    let already = data["stopped_omitted"].as_u64().unwrap_or(0);
+    let already = data["stopped_omitted"]
+        .as_u64()
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0);
     let Some(units) = data["units"].as_array_mut() else {
         return Ok(());
     };
     let mut oldest: Vec<usize> = (0..units.len())
         .filter(|index| stopped(&units[*index]))
         .collect();
-    oldest.sort_by(|a, b| ended_at(&units[*a]).total_cmp(&ended_at(&units[*b])));
+    oldest.sort_by(|a, b| {
+        let (a, b) = (&units[*a], &units[*b]);
+        reapable(b)
+            .cmp(&reapable(a))
+            .then(ended_at(a).total_cmp(&ended_at(b)))
+    });
     let target = excess + format!(",\"stopped_omitted\":{}", u64::MAX).len();
     let mut freed = 0;
-    let mut omitted = BTreeSet::new();
-    for index in oldest {
+    let mut needed = 0;
+    for index in &oldest {
         if freed >= target {
             break;
         }
-        freed += encoded_len(&units[index])? + 1;
-        omitted.insert(index);
+        freed += encoded_len(&units[*index])? + 1;
+        needed += 1;
     }
+    let count = (already + needed).next_multiple_of(OMIT_STEP) - already;
+    let omitted: BTreeSet<usize> = oldest.into_iter().take(count).collect();
     if omitted.is_empty() {
         return Ok(());
     }
@@ -150,7 +165,7 @@ fn omit_stopped(data: &mut Value, excess: usize) -> Result<(), ErrorRecord> {
         index += 1;
         !omitted.contains(&(index - 1))
     });
-    data["stopped_omitted"] = json!(already + omitted.len() as u64);
+    data["stopped_omitted"] = json!(already + omitted.len());
     Ok(())
 }
 
@@ -159,22 +174,39 @@ fn trim_live(data: &mut Value, excess: usize) -> Result<(), ErrorRecord> {
         return Ok(());
     };
     let mut fields = Vec::new();
+    let marker = r#","fields_omitted":[]"#.len();
     for (index, unit) in units.iter().enumerate() {
-        for field in ["queue", "last_message"] {
+        for (order, field) in ["last_message", "queue"].into_iter().enumerate() {
             if let Some(value) = unit.get(field) {
-                fields.push((encoded_len(value)?, index, field));
+                let revision = value.get("revision").map_or(Ok(0), encoded_len)?;
+                let kept = if revision > 0 {
+                    marker + r#","queue_revision":"#.len() + revision
+                } else {
+                    marker
+                };
+                let saved = encoded_len(value)?.saturating_sub(kept);
+                if saved > 0 {
+                    fields.push((order, std::cmp::Reverse(saved), index, field));
+                }
             }
         }
     }
-    fields.sort_by_key(|field| std::cmp::Reverse(field.0));
+    fields.sort_unstable();
     let mut freed = 0;
-    for (size, index, field) in fields {
+    for (_, std::cmp::Reverse(saved), index, field) in fields {
         if freed >= excess {
             break;
         }
         if let Some(unit) = units[index].as_object_mut() {
-            unit.remove(field);
-            freed += size;
+            let removed = unit.remove(field);
+            if let Some(revision) = removed.as_ref().and_then(|value| value.get("revision")) {
+                unit.insert("queue_revision".into(), revision.clone());
+            }
+            let omitted = unit.entry("fields_omitted").or_insert_with(|| json!([]));
+            if let Some(omitted) = omitted.as_array_mut() {
+                omitted.push(json!(field));
+            }
+            freed += saved;
         }
     }
     Ok(())

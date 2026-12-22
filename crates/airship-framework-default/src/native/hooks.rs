@@ -71,16 +71,16 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
         });
     } else if matches!(role, "review" | "resolve") {
         let pr = forge::call(host, "pr-get", &spec, json!({"ref":reference}))?;
+        if role == "resolve" && pr["isCrossRepository"] == true {
+            return Ok(json!({"refuse":{"code":"fork_pr",
+                "message":format!("PR #{reference} comes from a fork, so its branch cannot be updated from here"),
+                "hint":"Ask the PR author to make the change, or move it to a branch in this repository."}}));
+        }
         let branch = pr["headRefName"].as_str().ok_or("headRefName")?;
         result["vars"] = json!({"title":text(&pr,"title",&reference),"branch":branch,"base":text(&pr,"baseRefName","main")});
         let fetch = forge::call(host, "pr-fetch-refspec", &spec, json!({"ref":reference}))?;
         result["cwd"] = json!({"base":"FETCH_HEAD","fetch":[fetch["refspec"]],"compare":result["vars"]["base"]});
         if role == "resolve" {
-            let branch = if pr["isCrossRepository"] == true {
-                format!("airship/pr-{}", string(&pr["number"]))
-            } else {
-                branch.to_owned()
-            };
             result["cwd"]["branch"] = json!(branch);
             result["cwd"]["detach"] = json!(false);
             result["affinity"] = json!({"worktree_branch":branch});
@@ -112,6 +112,19 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
             return Ok(
                 json!({"refuse":{"code":"bad_prs","message":"--prs needs comma-separated PR numbers"}}),
             );
+        }
+        if truth(&data["ref"]) {
+            match gates::commit(
+                host,
+                &spec,
+                reference.trim(),
+                data["caller"]["delegated"] == true,
+            ) {
+                Ok(commit) => result["cwd"] = json!({"base":commit,"detach":true}),
+                Err(message) => {
+                    return Ok(json!({"refuse":{"code":"bad_ref","message":message}}));
+                }
+            }
         }
         result["needs"] =
             json!({"host_tags":settings.get("gate.host_tags").cloned().unwrap_or(json!([]))});

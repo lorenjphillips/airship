@@ -215,12 +215,33 @@ fn default_branch(executable: &Path, source: &Path) -> storage::Result<String> {
         .ok_or(invalid("worktree_default_base"))
 }
 
-fn private_refs(path: &Path) -> [String; 2] {
+const PRIVATE_REFS: &str = "refs/airship/workspaces/";
+const PRIVATE_REF_SECONDS: u64 = 3600;
+
+fn private_refs(path: &Path, now: u64) -> [String; 2] {
     let hash = crate::operations::hash(path.as_os_str().as_encoded_bytes());
     [
-        format!("refs/airship/workspaces/{hash}"),
-        format!("refs/airship/workspaces/{hash}-base"),
+        format!("{PRIVATE_REFS}{now}-{hash}"),
+        format!("{PRIVATE_REFS}{now}-{hash}-base"),
     ]
+}
+
+fn sweep_private_refs(executable: &Path, source: &Path, now: u64) -> storage::Result<()> {
+    let names = git(
+        executable,
+        source,
+        &["for-each-ref", "--format=%(refname)", PRIVATE_REFS],
+    )?;
+    for name in names.lines() {
+        let started = name
+            .strip_prefix(PRIVATE_REFS)
+            .and_then(|name| name.split('-').next())
+            .and_then(|started| started.parse::<u64>().ok());
+        if started.is_none_or(|started| started.saturating_add(PRIVATE_REF_SECONDS) < now) {
+            let _ = git(executable, source, &["update-ref", "-d", name]);
+        }
+    }
+    Ok(())
 }
 
 struct PrivateRefs<'a> {
@@ -261,10 +282,12 @@ pub fn fetch(
         &location.source,
         &["check-ref-format", reference],
     )?;
+    let now = storage::Clock::now(&storage::SystemClock);
+    let _ = sweep_private_refs(executable, &location.source, now);
     let refs = PrivateRefs {
         git: executable,
         source: &location.source,
-        names: private_refs(&location.path),
+        names: private_refs(&location.path, now),
     };
     let mut refspecs = vec![format!("+{reference}:{}", refs.names[0])];
     if let Some(compare) = &request.compare {
@@ -607,9 +630,6 @@ pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<Option<String>> {
     let Some(intent) = spec.worktree.as_ref().filter(|intent| intent.disposable) else {
         return Ok(None);
     };
-    for name in private_refs(&intent.path) {
-        let _ = git(&intent.git, &intent.source, &["update-ref", "-d", &name]);
-    }
     let path = intent.path.to_str().ok_or(invalid("worktree_path"))?;
     if fs::symlink_metadata(&intent.path).is_ok() {
         prepare(paths, spec)?;

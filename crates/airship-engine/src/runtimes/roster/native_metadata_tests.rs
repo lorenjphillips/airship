@@ -15,6 +15,13 @@ fn native_metadata_uses_explicit_model_fields_and_version_scoped_cache()
         Some("1.2.3".into())
     );
     assert!(native_version(b"unknown native output", b"").is_none());
+    for help in [
+        "Usage of agy:\n  --ratio  Sampling ratio (default 0.5)\n",
+        "--ratio VALUE (default 0.5)\n",
+    ] {
+        assert!(native_version(help.as_bytes(), b"").is_none());
+        assert!(native_version(b"", help.as_bytes()).is_none());
+    }
     let connection = rusqlite::Connection::open_in_memory()?;
     connection.execute_batch(CACHE_SCHEMA)?;
     cache(

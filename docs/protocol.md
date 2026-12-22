@@ -269,9 +269,9 @@ that controller remains in the inventory. A configured alias that fails is still
   delivery operation and cannot trigger a second wake for that launch. The pass
   continues with other owners and maintenance even if delivery is unconfirmed.
 - The default `gate-due` check queries the last 24 hours of merges under both
-  ownership labels. The build runner appends the orchestrator's stable unit
-  ID to `labels.owner_prefix`. Operators and older builds may use its name
-  with the same prefix. Each distinct label gets one query for up to 300 PRs.
+  ownership labels. The build runner appends the name its orchestrator had at
+  launch to `labels.owner_prefix`. Older builds used the stable unit ID with
+  the same prefix. Merges labelled before a rename are not counted. Each distinct label gets one query for up to 300 PRs.
   A PR number counts once even when it carries both labels.
 - A successful main gate covers only merges **strictly before** the second
   when Git began fetching the default branch. The worktree intent saves that
@@ -348,7 +348,7 @@ the schema in `output_schema`.
 
 | Command | Schema | `data` |
 |---|---|---|
-| `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. Frames carry absolute timestamps only (`framework.updated_at`, never an age), so an unchanged host repeats exactly and a watch emits `host_beat`. `--no-history` replaces `history[]` with `history_count`; read the rows with `history ls`. A host frame is at most 256 KiB: stopped units are left out oldest first and counted in `stopped_omitted` (`ls` lists them all, `lane reap` clears finished lanes), then the largest `queue` and `last_message` fields of live units are dropped; a frame that still does not fit is an answered `store_busy` error. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
+| `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. Frames carry absolute timestamps only (`framework.updated_at`, never an age), so an unchanged host repeats exactly and a watch emits `host_beat`. `--no-history` replaces `history[]` with `history_count`; read the rows with `history ls`. A host frame is at most 256 KiB: stopped units are left out and counted in `stopped_omitted`, finished lanes that `lane reap` can clear first, then other roles and restartable units, oldest first within each. The count is rounded up to a multiple of 16 so small changes keep the same units (`ls` lists them all). Then live units lose their largest `last_message` fields and after those their largest `queue` fields, named in the unit's `fields_omitted`; an omitted queue is unknown, not empty, so read it with `queue ls`. The unit keeps the queue's revision in `queue_revision`, so a queue change still changes the frame: read again when it passes the revision you hold; a frame that still does not fit is an answered `store_busy` error. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
 | `ls`, `lane ls` | `unit` | `{units:[unit], other:[other]}` |
 | `show` | `unit` | `{unit, spec, decisions[], exec, result, paths, history[], exit?, finished?}` |
 | `transcript` | `transcript` | `{unit, host, runtime, session_id, events[], before, cursor}` (§8.1) |

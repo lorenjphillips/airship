@@ -733,26 +733,3 @@ pub fn limit(data: &Value, account: &str, now: f64) -> Option<Value> {
 #[cfg(test)]
 #[path = "accounts_tests.rs"]
 mod tests;
-
-pub fn status_args(adapter: ReadAdapter) -> &'static [&'static str] {
-    match adapter {
-        ReadAdapter::Antigravity => &["--help"],
-        ReadAdapter::Claude => &["auth", "status", "--json"],
-        ReadAdapter::Codex => &["login", "status"],
-    }
-}
-
-pub(super) fn trust_config(adapter: ReadAdapter, env: &BTreeMap<String, String>) -> PathBuf {
-    match adapter {
-        ReadAdapter::Antigravity => adapter
-            .config_home(env)
-            .join("antigravity-cli/settings.json"),
-        ReadAdapter::Claude => env
-            .get("CLAUDE_CONFIG_DIR")
-            .map(|path| Path::new(path).join(".claude.json"))
-            .unwrap_or_else(|| {
-                Path::new(env.get("HOME").map(String::as_str).unwrap_or("")).join(".claude.json")
-            }),
-        ReadAdapter::Codex => adapter.config_home(env).join("config.toml"),
-    }
-}

@@ -343,7 +343,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var reason: String?
     var since: Double?
     var blocked: Blocked?
-    var last_message: String?
+    var last_message: String?; var fields_omitted: [String]?; var queue_revision: Int?
     var owns_worktree: Bool?
     var session_id: String?
     var model: String?

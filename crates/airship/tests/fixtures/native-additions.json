@@ -485,6 +485,21 @@
       }
     },
     "status": {
+      "/$defs/unit/properties/queue_revision": {
+        "description": "Revision of an omitted queue; present only when queue is in fields_omitted. Read the queue again when it changes.",
+        "type": "integer",
+        "minimum": 0
+      },
+      "/$defs/unit/properties/fields_omitted": {
+        "description": "Fields left out of this live unit to fit the status frame bound; absent when none were. Read an omitted queue with queue ls.",
+        "type": "array",
+        "items": {
+          "enum": [
+            "last_message",
+            "queue"
+          ]
+        }
+      },
       "/$defs/caps/properties/auto": {"type":"boolean"},
       "/$defs/status_host/properties/framework/properties/updated_at": {
         "type": "integer",
@@ -597,6 +612,21 @@
       }
     },
     "unit": {
+      "/$defs/unit/properties/queue_revision": {
+        "description": "Revision of an omitted queue; present only when queue is in fields_omitted. Read the queue again when it changes.",
+        "type": "integer",
+        "minimum": 0
+      },
+      "/$defs/unit/properties/fields_omitted": {
+        "description": "Fields left out of this live unit to fit the status frame bound; absent when none were. Read an omitted queue with queue ls.",
+        "type": "array",
+        "items": {
+          "enum": [
+            "last_message",
+            "queue"
+          ]
+        }
+      },
       "/$defs/caps/properties/auto": {"type":"boolean"},
       "/$defs/unit/properties/wait_reason": {
         "type": [

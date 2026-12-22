@@ -404,3 +404,528 @@ esac"#;
     fs::remove_dir_all(root)?;
     result
 }
+
+struct Commands {
+    root: std::path::PathBuf,
+    turn: String,
+    turns: Vec<Vec<String>>,
+    calls: Vec<Vec<String>>,
+    before_lease: Vec<String>,
+}
+
+impl airship_framework_default::native::Host for Commands {
+    fn run(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<airship_framework_default::native::Output, String> {
+        self.calls.push(argv.to_vec());
+        if argv.iter().any(|arg| arg.starts_with("--force-with-lease")) {
+            let first = std::mem::take(&mut self.before_lease);
+            if !first.is_empty() && self.run(&first, cwd)?.code != 0 {
+                return Err("racing push failed".into());
+            }
+        }
+        let reply = |stdout: &str| {
+            Ok(airship_framework_default::native::Output {
+                code: 0,
+                stdout: stdout.into(),
+                stderr: String::new(),
+            })
+        };
+        match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["gh", "pr", "view", ..] => {
+                return reply(r#"{"number":7,"title":"Synthetic","headRefName":"topic"}"#);
+            }
+            ["gh", "issue", "view", ..] => {
+                return reply(r#"{"number":7,"title":"Issue wording"}"#);
+            }
+            ["gh", "pr", "list", ..] => return reply("[]"),
+            ["gh", "pr", "create", ..] => {
+                return reply("https://example.invalid/project/pull/9");
+            }
+            ["gh", ..] | ["/fixture/airship", "_rehydrate", ..] => return reply(""),
+            _ => {}
+        }
+        let output = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(cwd.unwrap_or(&self.root))
+            .env_clear()
+            .env("HOME", &self.root)
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("AIRSHIP_TEST_NO_SERVICES", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|failure| failure.to_string())?;
+        Ok(airship_framework_default::native::Output {
+            code: output.status.code().unwrap_or(1),
+            stdout: String::from_utf8_lossy(&output.stdout).into(),
+            stderr: String::from_utf8_lossy(&output.stderr).into(),
+        })
+    }
+    fn turn(
+        &mut self,
+        argv: &[String],
+        _: Option<&Path>,
+    ) -> Result<airship_framework_default::native::Output, String> {
+        self.turns.push(argv.to_vec());
+        Ok(airship_framework_default::native::Output {
+            code: 0,
+            stdout: self.turn.clone(),
+            stderr: String::new(),
+        })
+    }
+    fn airship_bin(&self) -> &Path {
+        Path::new("/fixture/airship")
+    }
+    fn framework_dir(&self) -> &Path {
+        Path::new("/fixture/default")
+    }
+    fn warning(&mut self, _: &str) {}
+}
+
+struct Checkout {
+    host: Commands,
+    source: std::path::PathBuf,
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.host.root);
+    }
+}
+
+impl Checkout {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(airship_engine::units::new_launch_id()?);
+        std::fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
+        let mut checkout = Self {
+            source: root.join("source"),
+            host: Commands {
+                root,
+                turn: String::new(),
+                turns: vec![],
+                calls: vec![],
+                before_lease: vec![],
+            },
+        };
+        std::fs::write(
+            checkout.host.root.join(".gitconfig"),
+            "[user]\nname = Fixture\nemail = fixture@example.invalid\n[init]\ndefaultBranch = main\n",
+        )?;
+        std::fs::create_dir(&checkout.source)?;
+        let root = checkout.host.root.clone();
+        checkout.git(&root, &["init", "--bare", "origin"])?;
+        let origin = root.join("origin").display().to_string();
+        let source = checkout.source.clone();
+        checkout.git(&source, &["init"])?;
+        checkout.git(&source, &["remote", "add", "origin", &origin])?;
+        checkout.commit("base")?;
+        checkout.git(&source, &["push", "origin", "main"])?;
+        Ok(checkout)
+    }
+    fn git(&mut self, cwd: &Path, args: &[&str]) -> Result<String, String> {
+        use airship_framework_default::native::Host;
+        let argv = std::iter::once("git")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let output = self.host.run(&argv, Some(cwd))?;
+        if output.code == 0 {
+            Ok(output.stdout.trim().to_owned())
+        } else {
+            Err(format!("{args:?}: {}", output.stderr))
+        }
+    }
+    fn commit(&mut self, name: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let source = self.source.clone();
+        std::fs::write(source.join(name), name)?;
+        self.git(&source, &["add", "-A"])?;
+        self.git(&source, &["commit", "-m", &format!("Add {name}")])?;
+        Ok(self.git(&source, &["rev-parse", "HEAD"])?)
+    }
+    fn resolve(&mut self, reference: &str, delegated: bool) -> Result<serde_json::Value, String> {
+        airship_framework_default::native::hook(
+            "default.roles",
+            &serde_json::json!({"hook":"role.resolve","settings":{},"input":{"role":"gate",
+                "ref":reference,"flags":{},"caller":{"cwd":self.source,"delegated":delegated}}}),
+            &mut self.host,
+        )
+        .map(|reply| reply["result"].clone())
+    }
+}
+
+#[test]
+fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error::Error>> {
+    let mut checkout = Checkout::new()?;
+    let source = checkout.source.clone();
+    let main = checkout.git(&source, &["rev-parse", "HEAD"])?;
+    checkout.git(&source, &["checkout", "-b", "topic"])?;
+    let pushed = checkout.commit("pushed")?;
+    checkout.git(
+        &source,
+        &["push", "origin", "topic", "topic:refs/pull/7/head"],
+    )?;
+    checkout.git(&source, &["push", "origin", "topic:remote-only"])?;
+    let local = checkout.commit("local")?;
+    for (reference, expected) in [
+        ("HEAD", &local),
+        ("HEAD~1", &pushed),
+        ("topic", &local),
+        ("origin/topic", &pushed),
+        ("remote-only", &pushed),
+        ("main", &main),
+        ("7", &pushed),
+        ("#7", &pushed),
+        (pushed.as_str(), &pushed),
+        (&pushed[..10], &pushed),
+    ] {
+        let resolved = checkout.resolve(reference, false)?;
+        assert_eq!(
+            resolved["cwd"]["base"], **expected,
+            "{reference}: {resolved}"
+        );
+        assert_eq!(resolved["cwd"]["detach"], true);
+    }
+    checkout.git(&source, &["branch", "local-only"])?;
+    checkout.git(
+        &source,
+        &["update-ref", "refs/remotes/origin/deleted", &pushed],
+    )?;
+    for reference in ["topic", "origin/topic", "7", &pushed] {
+        let resolved = checkout.resolve(reference, true)?;
+        assert_eq!(resolved["cwd"]["base"], *pushed, "{reference}: {resolved}");
+    }
+    for reference in [
+        "HEAD",
+        "head",
+        "@",
+        "topic~1",
+        "FETCH_HEAD",
+        "local-only",
+        "origin/deleted",
+        &pushed[..10],
+    ] {
+        let resolved = checkout.resolve(reference, true)?;
+        assert_eq!(
+            resolved["refuse"]["code"], "bad_ref",
+            "{reference}: {resolved}"
+        );
+    }
+    checkout.git(&source, &["checkout", "-B", "diverged", &main])?;
+    checkout.commit("first")?;
+    checkout.git(&source, &["push", "origin", "diverged"])?;
+    checkout.git(&source, &["reset", "--hard", &main])?;
+    checkout.commit("second")?;
+    let unknown = "f".repeat(40);
+    for reference in [
+        "missing",
+        "origin/deleted",
+        "9",
+        "diverged",
+        &unknown,
+        "--help",
+        "main topic",
+        "a..b",
+    ] {
+        let resolved = checkout.resolve(reference, false)?;
+        assert_eq!(
+            resolved["refuse"]["code"], "bad_ref",
+            "{reference}: {resolved}"
+        );
+        assert!(resolved["cwd"].is_null());
+    }
+    assert!(checkout.resolve("", false)?["cwd"].is_null());
+
+    let tested = checkout.host.root.join("tested");
+    let path = tested.display().to_string();
+    checkout.git(&source, &["worktree", "add", "--detach", &path, &pushed])?;
+    let unit = checkout.host.root.join("unit");
+    std::fs::create_dir(&unit)?;
+    let result = airship_framework_default::native::runner(
+        "default.gate",
+        serde_json::json!({"unit":"gate","unit_id":"u-gate","launch_id":"first","base":pushed,
+            "ref":"topic","cwd":tested,"flags":{},
+            "settings":{"gate.command":"test -f pushed && ! test -f local"}}),
+        &unit,
+        &mut checkout.host,
+    )?;
+    assert_eq!(result["status"], "done", "{result}");
+    assert_eq!(result["data"]["head"], pushed);
+    assert_eq!(result["data"]["ref"], "topic");
+    assert_eq!(
+        result["summary"],
+        format!("gate passed for topic at {}", &pushed[..10])
+    );
+    Ok(())
+}
+
+#[test]
+fn runtime_failures_fail_every_agent_lane() -> Result<(), Box<dyn std::error::Error>> {
+    let mut checkout = Checkout::new()?;
+    let main = checkout.git(&checkout.source.clone(), &["rev-parse", "HEAD"])?;
+    for (message, summary) in [
+        (
+            "Synthetic sign-in expired\nprivate detail",
+            "Synthetic sign-in expired",
+        ),
+        (
+            r#"{"error":{"code":"model_not_found","message":"Synthetic model is unavailable"}}"#,
+            "Synthetic model is unavailable",
+        ),
+    ] {
+        checkout.host.turn =
+            serde_json::json!({"ok":true,"data":{"exit":1,"last_message":message}}).to_string();
+        for role in ["build", "review", "resolve"] {
+            let unit = checkout
+                .host
+                .root
+                .join(airship_engine::units::new_launch_id()?);
+            std::fs::create_dir(&unit)?;
+            std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+            checkout.host.calls.clear();
+            let result = airship_framework_default::native::runner(
+                &format!("default.{role}"),
+                serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first",
+                    "base":main,"branch":"topic","ref":"7","cwd":checkout.source,
+                    "prompt_file":unit.join("prompt.md")}),
+                &unit,
+                &mut checkout.host,
+            )?;
+            assert_eq!(result["status"], "failed", "{role}: {result}");
+            assert_eq!(
+                result["summary"],
+                format!("Agent runtime failed (exit 1): {summary}")
+            );
+            assert!(!checkout.host.calls.iter().any(|call| {
+                call.iter()
+                    .any(|arg| ["comment", "push", "create"].contains(&arg.as_str()))
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn build_pr_uses_the_owner_name_and_commit_subject() -> Result<(), Box<dyn std::error::Error>> {
+    let mut checkout = Checkout::new()?;
+    let source = checkout.source.clone();
+    let main = checkout.git(&source, &["rev-parse", "HEAD"])?;
+    checkout.git(&source, &["fetch", "origin"])?;
+    checkout.git(&source, &["checkout", "-b", "topic"])?;
+    checkout.commit("feature")?;
+    checkout.commit("cleanup")?;
+    checkout.host.turn =
+        serde_json::json!({"ok":true,"data":{"exit":0,"last_message":"SUMMARY: Done"}}).to_string();
+    let unit = checkout.host.root.join("unit");
+    std::fs::create_dir(&unit)?;
+    std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+    let result = airship_framework_default::native::runner(
+        "default.build",
+        serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first","base":main,
+            "branch":"topic","ref":"7","cwd":source,"prompt_file":unit.join("prompt.md"),
+            "parent":"origin:u-owner","parent_name":"planner"}),
+        &unit,
+        &mut checkout.host,
+    )?;
+    assert_eq!(result["status"], "done", "{result}");
+    let create = checkout
+        .host
+        .calls
+        .iter()
+        .find(|call| call.starts_with(&["gh", "pr", "create"].map(String::from)))
+        .ok_or("missing PR creation")?;
+    let value = |flag: &str| {
+        create
+            .windows(2)
+            .find(|pair| pair[0] == flag)
+            .map(|pair| pair[1].as_str())
+    };
+    assert_eq!(value("--title"), Some("Add feature (#7)"));
+    assert_eq!(value("--label"), Some("airship:planner"));
+    Ok(())
+}
+
+#[test]
+fn a_failed_turn_keeps_its_work_and_runs_again_on_restart() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut checkout = Checkout::new()?;
+    let source = checkout.source.clone();
+    let main = checkout.git(&source, &["rev-parse", "HEAD"])?;
+    checkout.git(&source, &["checkout", "-b", "topic"])?;
+    std::fs::write(source.join("partial"), "partial")?;
+    let unit = checkout.host.root.join("unit");
+    std::fs::create_dir(&unit)?;
+    std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+    let mut spec = serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first",
+        "base":main,"branch":"topic","ref":"7","cwd":source,"prompt_file":unit.join("prompt.md")});
+    checkout.host.turn =
+        serde_json::json!({"ok":true,"data":{"exit":1,"last_message":"Synthetic limit"}})
+            .to_string();
+    std::fs::write(
+        unit.join("exec.json"),
+        r#"{"agent":{"exit":1,"last_message":"Synthetic limit"}}"#,
+    )?;
+    let failed = airship_framework_default::native::runner(
+        "default.build",
+        spec.clone(),
+        &unit,
+        &mut checkout.host,
+    )?;
+    assert_eq!(
+        failed["summary"],
+        "Agent runtime failed (exit 1): Synthetic limit. Unpushed work is committed on topic"
+    );
+    assert!(
+        checkout
+            .git(&source, &["status", "--porcelain"])?
+            .is_empty()
+    );
+    assert!(!checkout.host.turns[0].contains(&"--again".into()));
+
+    spec["resume"] = serde_json::json!(true);
+    spec["launch_id"] = serde_json::json!("second");
+    checkout.host.turn =
+        serde_json::json!({"ok":true,"data":{"last_message":"SUMMARY: Done"}}).to_string();
+    std::fs::write(unit.join("last-message.md"), "SUMMARY: Done")?;
+    let recorded = unit.join("exec.json");
+    let resumed = airship_framework_default::native::runner(
+        "default.build",
+        spec,
+        &unit,
+        &mut Recovering {
+            host: &mut checkout.host,
+            recorded,
+        },
+    )?;
+    assert!(checkout.host.turns[1].contains(&"--again".into()));
+    assert_eq!(resumed["status"], "done", "{resumed}");
+    Ok(())
+}
+
+struct Recovering<'a> {
+    host: &'a mut Commands,
+    recorded: std::path::PathBuf,
+}
+
+impl airship_framework_default::native::Host for Recovering<'_> {
+    fn run(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<airship_framework_default::native::Output, String> {
+        self.host.run(argv, cwd)
+    }
+    fn turn(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<airship_framework_default::native::Output, String> {
+        std::fs::write(&self.recorded, r#"{"agent":{"exit":0}}"#)
+            .map_err(|failure| failure.to_string())?;
+        self.host.turn(argv, cwd)
+    }
+    fn airship_bin(&self) -> &Path {
+        self.host.airship_bin()
+    }
+    fn framework_dir(&self) -> &Path {
+        self.host.framework_dir()
+    }
+    fn warning(&mut self, message: &str) {
+        self.host.warning(message);
+    }
+}
+
+#[test]
+fn resolve_push_survives_a_rebase_and_never_leaves_one_half_done()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (scenario, status, reason) in [
+        ("rebased", "done", ""),
+        ("rebased-moved", "failed", "nothing was pushed"),
+        ("rebased-raced", "failed", "nothing was pushed"),
+        ("conflicting", "failed", "nothing was pushed"),
+        ("unfinished", "failed", "unfinished"),
+    ] {
+        let mut checkout = Checkout::new()?;
+        let source = checkout.source.clone();
+        let rewrite = scenario.starts_with("rebased");
+        checkout.git(&source, &["checkout", "-b", "topic"])?;
+        if scenario == "unfinished" {
+            std::fs::write(source.join("clash"), "ours")?;
+        }
+        checkout.commit("feature")?;
+        let head = checkout.commit("last")?;
+        checkout.git(&source, &["push", "origin", "topic"])?;
+        checkout.git(&source, &["checkout", "main"])?;
+        if scenario == "unfinished" {
+            std::fs::write(source.join("clash"), "theirs")?;
+        }
+        checkout.commit("newer-main")?;
+        checkout.git(&source, &["push", "origin", "main"])?;
+        checkout.git(&source, &["checkout", "-b", "other", &head])?;
+        std::fs::write(source.join("shared"), "theirs")?;
+        checkout.commit("other")?;
+        if matches!(scenario, "rebased-moved" | "conflicting") {
+            checkout.git(&source, &["push", "origin", "other:topic"])?;
+        } else if scenario == "rebased-raced" {
+            checkout.host.before_lease = ["git", "push", "origin", "other:topic"]
+                .map(String::from)
+                .to_vec();
+        }
+        checkout.git(&source, &["checkout", "topic"])?;
+        if rewrite {
+            checkout.git(&source, &["rebase", "main"])?;
+        }
+        let fixed = if scenario == "unfinished" {
+            assert!(checkout.git(&source, &["rebase", "main"]).is_err());
+            checkout.git(&source, &["rev-parse", "HEAD"])?
+        } else {
+            std::fs::write(source.join("shared"), "ours")?;
+            checkout.commit("fix")?
+        };
+        checkout.host.turn =
+            serde_json::json!({"ok":true,"data":{"last_message":"RESOLUTION: fixed"}}).to_string();
+        let unit = checkout.host.root.join("unit");
+        std::fs::create_dir(&unit)?;
+        std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+        let result = airship_framework_default::native::runner(
+            "default.resolve",
+            serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first",
+                "base":head,"branch":"topic","ref":"7","cwd":source,
+                "worktree":{"head":head},"prompt_file":unit.join("prompt.md")}),
+            &unit,
+            &mut checkout.host,
+        )?;
+        assert_eq!(result["status"], status, "{scenario}: {result}");
+        assert!(
+            result["summary"]
+                .as_str()
+                .is_some_and(|summary| summary.contains(reason)),
+            "{scenario}: {result}"
+        );
+        let expected = match scenario {
+            "rebased" => fixed.clone(),
+            "unfinished" => head.clone(),
+            _ => checkout.git(&source, &["rev-parse", "other"])?,
+        };
+        let remote = checkout.git(&source, &["ls-remote", "origin", "refs/heads/topic"])?;
+        assert!(remote.starts_with(&expected), "{scenario}: {remote}");
+        assert_eq!(checkout.git(&source, &["rev-parse", "HEAD"])?, fixed);
+        assert_eq!(
+            source.join(".git/rebase-merge").exists(),
+            scenario == "unfinished",
+            "{scenario}"
+        );
+        assert_eq!(
+            checkout.git(&source, &["branch", "--show-current"])?,
+            if scenario == "unfinished" {
+                ""
+            } else {
+                "topic"
+            }
+        );
+    }
+    Ok(())
+}

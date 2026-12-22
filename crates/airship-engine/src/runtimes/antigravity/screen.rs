@@ -1,7 +1,7 @@
-use crate::runtimes::{Observation, ReadBudget, ReadInput, ReadTurn};
+use crate::runtimes::{Observation, ReadInput, ReadTurn};
 
-pub fn observe(input: &ReadInput<'_>, budget: &mut ReadBudget) -> ReadTurn {
-    let session_id = super::session::selected(input, budget);
+pub fn observe(input: &ReadInput<'_>) -> ReadTurn {
+    let session_id = super::session::selected(input);
     let transcript = session_id
         .as_deref()
         .and_then(|id| super::session::path(input.config, id))
