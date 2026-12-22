@@ -53,6 +53,7 @@ public final class MobileStore {
     public internal(set) var folders = FolderBrowser()
     let transcripts: TranscriptReader
     @ObservationIgnored private(set) var prefersTimeline = false
+    @ObservationIgnored private var leaveSelection: (@MainActor () -> Void)?
     public private(set) var capabilities: Set<MobileCapability> = []
     var commandIndex: CommandIndex?
     public internal(set) var interruptReview: InterruptReview?
@@ -277,8 +278,11 @@ public final class MobileStore {
         if let ticket = beginSelection(target, owner: owner, timeline: timeline) { await reads.wait(for: ticket) }
     }
 
-    func beginSelection(_ target: UnitReference, owner: UUID, timeline: Bool) -> Reads.Ticket? {
+    func beginSelection(_ target: UnitReference, owner: UUID, timeline: Bool,
+                        leaving: (@MainActor () -> Void)? = nil) -> Reads.Ticket? {
         guard isEstablished, isForeground, !Task.isCancelled else { return nil }
+        if selectedOutputOwner != owner { leaveSelection?() }
+        leaveSelection = leaving
         if let old = selectedUnit, old != target || prefersTimeline != timeline { cancelOutput(old) }
         if let takeover, takeover.target != target { self.takeover = nil }
         prefersTimeline = timeline
@@ -290,6 +294,7 @@ public final class MobileStore {
     public func unselectUnit(_ target: UnitReference, owner: UUID) {
         if selectedUnit == target, selectedOutputOwner == owner {
             takeover = nil
+            leaveSelection = nil
             transcripts.activate(nil)
             invalidateComposer(reset: true)
             selectedUnit = nil
@@ -420,6 +425,7 @@ public final class MobileStore {
         client = nil
         isRefreshing = false
         mutationRefreshPending = false
+        transcripts.interrupt()
         reads.cancelAll(in: directory)
         invalidateReports()
         staleOutputs = Set(outputs.keys)
@@ -540,6 +546,7 @@ public final class MobileStore {
             notices += result.warnings.compactMap(\.message)
             if let partial = result.partial { notices.append(partial.message ?? "Some hosts are unavailable.") }
         case .failure(let issue):
+            transcripts.interrupt()
             reads.cancelAll(in: directory)
             invalidateReports()
             staleOutputs = Set(outputs.keys)

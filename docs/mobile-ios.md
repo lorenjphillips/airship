@@ -547,7 +547,9 @@ In demo, open **Search experience**, expand **Thinking** and **Edit garden filte
 then choose **Show full message**. Copy the code or use **Copy last reply** in
 the session menu to copy the original Markdown. The latter requires a complete
 assistant message and no pending updates. If a full read fails, the preview stays
-visible with **Retry full message**.
+visible with **Retry full message**. An unavailable reply, a dropped
+host or backgrounding mid-read counts as a failure. Replacing a read with another
+one does not.
 
 Type a draft, scroll up and tap **Earlier messages**. The first visible message
 anchors the page. Send a message while browsing to see a pending update. Scroll
@@ -566,7 +568,15 @@ to keep loaded history. A reset or a gap in live updates requires a fresh tail.
 Jump to latest explicitly fetches a fresh tail. If eviction or an expired earlier
 cursor leaves a gap, Core requests a 40-event window centered on the first
 retained event, typically adding about 20 older events. If the index cannot find
-that event, Core keeps the current window and reports the error.
+that event, Core keeps the current window and reports the error. A connection
+failure keeps **Earlier messages** available for another try.
+
+The reading anchor is saved when scrolling stops or the view closes, not for each
+row that passes. Opening another detail saves it first, and stopping at the bottom
+saves it when the host is unavailable. The detail keeps up to 128 prepared turns, prepares a turn again
+only when its event or text limit changes and drops them all when it closes. An edit
+that only changes Unicode normalization keeps the prepared turn.
+
 Up to four inactive timelines share an 8 MiB memory budget.
 Changing the conversation revision discards the previous window. Disconnect clears
 all windows.
@@ -605,7 +615,10 @@ Copy from `ChatTurn.copyText` or `ChatCode.copyText`. Fenced and indented code
 keep the original indentation and line endings, including inside list items.
 Fence lines are excluded from the code text.
 Tool requests can already include a diff. Tool output stays literal, and structured
-input is displayed as JSON with sorted keys.
+input is displayed as indented JSON with sorted keys. Tool input, output and diffs
+show at most the first 200 lines or 16 KiB, whichever comes first. **Show all**
+lifts the limit for that event, as does **Show full message** or a find match past
+the limit. Copy always takes all the loaded text.
 
 Inline formatting retains only text styles and absolute HTTPS links without
 credentials. Images contribute their alt text. Preparation loads no resources.

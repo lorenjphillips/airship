@@ -89,6 +89,8 @@ final class TimelineTests {
         try expectEqual(timeline.events.first?.id, "4600")
         try expectEqual(timeline.events.last?.id, "4999")
         try expectEqual(timeline.earlier, .around("4600"))
+        try expectNil(timeline.recover(from: .around("4600"), issue: MobileError(.offline, "Offline")))
+        try expectEqual(timeline.earlier, .around("4600"))
         timeline.browse(at: "4601")
         try timeline.apply(page([.init(id: "4599"), .init(id: "4600"), .init(id: "4601")]), for: .around("4600"))
         try expectEqual(timeline.events.first?.id, "4599")
@@ -187,6 +189,72 @@ final class TimelineTests {
         try expectFalse(store.timeline.browsing)
         try expectEqual(store.timeline.pendingCount, 0)
         try expectEqual(store.timeline.refresh, .after("final"))
+    }
+
+    func testReplacedFullRead() async throws {
+        let gate = GatedTransport()
+        await gate.hold("transcript")
+        let transport = RecordingTransport { request in
+            switch request.url?.lastPathComponent {
+            case "status": return reply(request, payload: snapshot(), groups: #"["transcript"]"#)
+            case "transcript":
+                let query = request.url?.query ?? ""
+                if query.contains("full=a") { return try await gate.data(for: request) }
+                if query.contains("full=b") {
+                    return reply(request, payload: history(#"{"id":"b","text":"whole","truncated":false}"#))
+                }
+                return reply(request, payload: history(#"{"id":"a","truncated":true},{"id":"b","truncated":true}"#,
+                                                       fields: #","cursor":"now""#))
+            default: return statusReply(request)
+            }
+        }
+        let store = await connect(transport)
+        defer { store.disconnect() }
+        await store.selectUnit(target, owner: UUID(), timeline: true)
+        let first = Task { await store.loadFullMessage("a") }
+        await gate.waitFor("transcript")
+        await store.loadFullMessage("b")
+        await first.value
+        try expectEqual(store.timeline.events.last?.text, "whole")
+        try expectEqual(store.timeline.failedFull, [])
+        try expectNil(store.timelineError)
+        try await gate.release("transcript", payload: history(#"{"id":"a","truncated":true}"#))
+    }
+
+    func testInterruptedFullRead() async throws {
+        let gate = GatedTransport()
+        let reachable = LockedBox(true), missing = LockedBox(true)
+        let transport = RecordingTransport { request in
+            switch request.url?.lastPathComponent {
+            case "status":
+                let hosts = reachable.get() ? snapshot() : #"{"hosts":[{"id":"workshop","reachable":false}]}"#
+                return reply(request, payload: hosts, groups: #"["transcript"]"#)
+            case "transcript":
+                guard request.url?.query?.contains("full=a") == true else {
+                    return reply(request, payload: history(#"{"id":"a","truncated":true}"#, fields: #","cursor":"now""#))
+                }
+                if missing.get() { return reply(request, payload: history("", fields: #","reason":"transcript_missing""#)) }
+                return try await gate.data(for: request)
+            default: return statusReply(request)
+            }
+        }
+        let store = await connect(transport)
+        defer { store.disconnect() }
+        await store.selectUnit(target, owner: UUID(), timeline: true)
+        await store.loadFullMessage("a")
+        try expectEqual(store.timeline.reason, "transcript_missing")
+        try expectEqual(store.timeline.failedFull, ["a"])
+        await store.jumpToLatest()
+        try expectEqual(store.timeline.failedFull, [])
+        missing.set(false)
+        await gate.hold("transcript")
+        let read = Task { await store.loadFullMessage("a") }
+        await gate.waitFor("transcript")
+        reachable.set(false)
+        await store.refresh()
+        await read.value
+        try expectEqual(store.timeline.failedFull, ["a"])
+        try await gate.release("transcript", payload: history(#"{"id":"a","truncated":true}"#))
     }
 
     func testRecovery() async throws {

@@ -200,7 +200,10 @@ final class SearchTests {
         let detail = SessionDetailState(store: store, target: target)
         detail.open()
         try await eventually { !detail.loading }
-        detail.revealMatch("thought")
+        let thought = try require(detail.timeline?.events.first { $0.id == "thought" })
+        var find = MessageFind()
+        find.update(try require(thought.text), events: [thought], lines: nil)
+        detail.revealMatch(try require(find.current))
         try expectTrue(store.timeline.expanded.contains("thought"))
         let conversation = try require(store.conversation(for: target))
         store.setDraft("keep this", for: .send(conversation))

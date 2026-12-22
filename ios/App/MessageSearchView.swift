@@ -64,9 +64,9 @@ struct MessageFindBar: View {
         }
         .onChange(of: settled) { _, query in update(query) }
         .onChange(of: find.current) { _, match in
-            guard let id = match?.id else { return }
-            detail.revealMatch(id)
-            position.scrollTo(id: id, anchor: .top)
+            guard let match else { return }
+            detail.revealMatch(match)
+            position.scrollTo(id: match.id, anchor: .top)
         }
         .onChange(of: events, initial: true) { _, _ in update(find.query) }
         .onChange(of: lines) { _, _ in update(find.query) }

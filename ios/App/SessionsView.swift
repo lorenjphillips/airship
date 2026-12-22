@@ -125,7 +125,7 @@ struct SessionsView: View {
         } detail: {
             NavigationStack {
                 if let selection { SessionDetail(store: store, target: selection).id(selection) }
-                else { ContentUnavailableView("Choose a session", systemImage: "text.bubble", description: Text("Recent output and messages appear here.")) }
+                else { ContentUnavailableView("Choose a session", systemImage: "text.bubble", description: Text("Chat and messages appear here.")) }
             }
         }
         .navigationSplitViewStyle(.balanced)

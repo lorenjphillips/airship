@@ -11,6 +11,8 @@ public final class SessionDetailState {
     private var scrolling = false
     private var firstVisible: String?
     private var atBottom = true
+    private var turns: [String: (event: TranscriptEvent, whole: Bool, turn: ChatTurn)] = [:]
+    private var turnOrder: [String] = []
 
     public init(store: MobileStore, target: UnitReference) {
         self.store = store
@@ -33,7 +35,19 @@ public final class SessionDetailState {
 
     public var position: Position? {
         guard let timeline, !timeline.events.isEmpty else { return nil }
-        return timeline.anchor.map(Position.message) ?? .latest
+        guard let anchor = timeline.anchor else { return .latest }
+        if scrolling, let id = firstVisible, timeline.events.contains(where: { $0.id == id }) { return .message(id) }
+        return .message(anchor)
+    }
+
+    public func turn(for event: TranscriptEvent, whole: Bool = false) -> ChatTurn {
+        if let prepared = turns[event.id], prepared.whole == whole, prepared.event == event { return prepared.turn }
+        let turn = ChatTurn(event, whole: whole)
+        if turns.updateValue((event, whole, turn), forKey: event.id) == nil {
+            turnOrder.append(event.id)
+            if turnOrder.count > 128 { turns[turnOrder.removeFirst()] = nil }
+        }
+        return turn
     }
 
     public var latestLabel: String? {
@@ -48,15 +62,22 @@ public final class SessionDetailState {
         return text
     }
 
-    public func open() { _ = store.beginSelection(target, owner: owner, timeline: prefersChat) }
+    public func open() {
+        _ = store.beginSelection(target, owner: owner, timeline: prefersChat) { [weak self] in self?.commitAnchor() }
+    }
+
     public func close() {
+        commitAnchor()
         scrolling = false
         firstVisible = nil
+        turns = [:]
+        turnOrder = []
         store.unselectUnit(target, owner: owner)
     }
 
     public func switchMode() {
         guard selected, supportsChat else { return }
+        commitAnchor()
         prefersChat = timeline == nil
         open()
     }
@@ -81,14 +102,18 @@ public final class SessionDetailState {
     public func beginScroll() { scrolling = true }
 
     private func trackAnchor() {
-        guard scrolling, !atBottom, let timeline, let id = firstVisible ?? timeline.events.first?.id,
+        if timeline?.browsing == false { commitAnchor() }
+    }
+
+    private func commitAnchor() {
+        guard scrolling, let timeline, !atBottom || timeline.browsing, let id = firstVisible ?? timeline.events.first?.id,
               timeline.anchor != id else { return }
         store.browseTimeline(at: id)
     }
 
     public func endScroll() async {
         guard scrolling else { return }
-        trackAnchor()
+        commitAnchor()
         scrolling = false
         if atBottom, available, timeline?.browsing == true { await store.resumeLive() }
     }
@@ -108,10 +133,17 @@ public final class SessionDetailState {
         await store.loadFullMessage(id)
     }
 
-    public func revealMatch(_ id: String) {
-        guard let timeline else { return }
+    public func revealMatch(_ match: MessageFind.Match) {
+        let id = match.id
+        guard let timeline, let event = timeline.events.first(where: { $0.id == id }) else { return }
         store.browseTimeline(at: id)
         if !timeline.expanded.contains(id) { toggle(id) }
+        if match.passesExcerpt(of: event) { showAll(id) }
+    }
+
+    public func showAll(_ id: String) {
+        guard timeline != nil else { return }
+        store.transcripts.timeline.showAll(id)
     }
 
     public func toggle(_ id: String) {

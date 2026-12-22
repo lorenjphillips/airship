@@ -194,18 +194,32 @@ struct ChatTests {
         let request = try card(event)
         try expectEqual(request.title, "future-tool")
         try expectEqual(request.phase, .request)
-        try expectEqual(request.input, #"{"a":"λ","z":[true,3]}"#)
+        let input = try JSONDecoder().decode(ToolValue.self, from: Data(try require(request.input).copyText.utf8))
+        try expectEqual(input, .object(["a": .string("λ"), "z": .array([.bool(true), .number(3)])]))
         try expectEqual(request.diff?.copyText, "-a\n+b")
         try expectEqual(request.diff?.diffLines?.map(\.tone), [.deletion, .addition])
         event.tool?.status = "ok"
         event.tool?.result?.text = "  *literal*\r\n"
         try expectEqual(try card(event).phase, .result)
-        try expectEqual(try card(event).output, "  *literal*\r\n")
+        try expectEqual(try card(event).output?.copyText, "  *literal*\r\n")
         event.tool?.result?.exit = 7
         try expectEqual(try card(event).phase, .error)
         event.tool = TranscriptTool(input: .string("\tinput\n"), status: "error")
         try expectEqual(try card(event).phase, .error)
-        try expectEqual(try card(event).input, "\tinput\n")
+        try expectEqual(try card(event).input?.copyText, "\tinput\n")
+        let lines = String(repeating: "+λ\n", count: 5000), wide = String(repeating: "🪐", count: 100_000)
+        event.tool = TranscriptTool(input: .string("short"), status: "ok", result: .init(text: wide, diff: lines))
+        let large = try card(event)
+        try expectEqual(large.input?.isShortened, false)
+        let output = try require(large.output), diff = try require(large.diff)
+        for (code, source) in [(output, wide), (diff, lines)] {
+            try expectEqual(code.copyText, source)
+            try expectTrue(code.isShortened && !code.displayText.isEmpty && source.hasPrefix(code.displayText))
+            try expectTrue(code.displayText.utf8.count <= 16 * 1024)
+        }
+        try expectEqual(diff.diffLines?.count, 200)
+        event.tool = TranscriptTool(result: .init(text: ""))
+        try expectEqual(try card(event).phase, .result)
         event.tool = nil
         try expectEqual(try card(event).title, "Tool call")
         try expectEqual(try card(event).phase, .unknown)

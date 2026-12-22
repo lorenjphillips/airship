@@ -4,7 +4,19 @@ public struct MessageFind {
     public struct Match: Equatable {
         public let id: String
         public let excerpt: AttributedString
-        fileprivate let offset: Int
+        fileprivate let range: NSRange
+
+        func passesExcerpt(of event: TranscriptEvent) -> Bool {
+            let tool = event.tool
+            var start = [event.text, tool?.title ?? tool?.name].compactMap { $0 }.reduce(0) { $0 + $1.utf16.count + 1 }
+            for text in [tool?.result?.text, tool?.result?.diff].compactMap({ $0 }) {
+                let end = start + text.utf16.count
+                let hidden = start + ChatCode.excerpt(text).utf16.count
+                if NSMaxRange(range) > hidden, range.location < end { return true }
+                start = end + 1
+            }
+            return false
+        }
     }
 
     private var scanned: [TranscriptEvent]?
@@ -44,7 +56,7 @@ public struct MessageFind {
             }
         }
         if skip == 0, let previous {
-            index = matches.firstIndex { $0.id == previous.id && $0.offset == previous.offset } ?? 0
+            index = matches.firstIndex { $0.id == previous.id && $0.range.location == previous.range.location } ?? 0
         }
     }
 
@@ -68,7 +80,7 @@ public struct MessageFind {
             match.inlinePresentationIntent = .stronglyEmphasized
             excerpt += match
             excerpt += AttributedString(source.substring(with: NSRange(location: offset, length: end - offset)))
-            matches.append(Match(id: id, excerpt: excerpt, offset: range.location))
+            matches.append(Match(id: id, excerpt: excerpt, range: range))
         }
     }
 }
