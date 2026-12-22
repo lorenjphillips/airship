@@ -63,20 +63,21 @@ fn long_text() -> String {
 
 #[test]
 fn leftover_paste_is_submitted_once_before_the_next_message() -> TestResult {
-    let (fixture, _) = conversation_with_prompt(
-        "leftover",
-        "claude",
-        "--composer-rows 4 --paste-torn-ms 1500",
-        "Review notes",
-    )?;
-    let first = long_text();
-    send(&fixture, &first)?;
-    until(&fixture, |row| reached(row, &first, "delivery_unknown"))?;
-    send(&fixture, "Second message")?;
-    until(&fixture, |row| {
-        reached(row, &first, "delivered") && reached(row, "Second message", "delivered")
-    })?;
-    assert_eq!(received(&fixture)[1..], [first, "Second message".into()]);
+    for (runtime, first) in [("claude", long_text()), ("codex", "continue".into())] {
+        let (fixture, _) = conversation_with_prompt(
+            &format!("leftover-{runtime}"),
+            runtime,
+            "--composer-rows 4 --paste-torn-ms 1500",
+            "Review notes",
+        )?;
+        send(&fixture, &first)?;
+        until(&fixture, |row| reached(row, &first, "delivery_unknown"))?;
+        send(&fixture, "Second message")?;
+        until(&fixture, |row| {
+            reached(row, &first, "delivered") && reached(row, "Second message", "delivered")
+        })?;
+        assert_eq!(received(&fixture)[1..], [first, "Second message".into()]);
+    }
     Ok(())
 }
 
