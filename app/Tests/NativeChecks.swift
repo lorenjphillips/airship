@@ -14,6 +14,8 @@ final class NativeChecks {
     let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     let work: URL
     private var sequence = 0
+    private var built: URL?
+    private let lock = NSLock()
 
     init(work: URL) { self.work = work }
 
@@ -31,8 +33,8 @@ final class NativeChecks {
 
     @discardableResult
     func run(_ arguments: [String], environment: [String: String] = [:], timeout: TimeInterval = 120, directory: URL? = nil) throws -> CheckOutput {
-        sequence += 1
-        let stdout = work.appendingPathComponent("stdout-\(sequence)"), stderr = work.appendingPathComponent("stderr-\(sequence)")
+        let number = lock.withLock { sequence += 1; return sequence }
+        let stdout = work.appendingPathComponent("stdout-\(number)"), stderr = work.appendingPathComponent("stderr-\(number)")
         try Data().write(to: stdout)
         try Data().write(to: stderr)
         let out = try FileHandle(forWritingTo: stdout), err = try FileHandle(forWritingTo: stderr)
@@ -75,59 +77,48 @@ final class NativeChecks {
         print(result.out.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    static let regressions = ["ViewerIntegrationHarness", "RenderStateHarness", "AppDataHarness", "TranscriptRecoveryHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "ComposerStateHarness", "ShellLayoutHarness"]
+    static let shared = ["ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness"]
+
+    func concurrently(_ jobs: [() throws -> Void]) throws {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        let lock = NSLock()
+        var failures: [String] = []
+        for job in jobs {
+            queue.addOperation {
+                do { try job() } catch { lock.withLock { failures.append(String(describing: error)) } }
+            }
+        }
+        queue.waitUntilAllOperationsAreFinished()
+        try require(failures.isEmpty, failures.joined(separator: "\n"))
+    }
+
     func harnesses() throws {
-        let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
-        func sources(_ names: [String]) -> [String] { (names + (names.contains("Model") ? ["ConversationBinding"] : [])).map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path } }
-        func harness(_ name: String) -> String { app.appendingPathComponent("Tests/" + name + ".swift").path }
-        let protocolSources = sources(["Model", "CLI", "Feed", "CLIInstall"])
-        try compile("protocol", sources: protocolSources + sources(["ModelDisplay"]) + [labels, harness("ProtocolHarness")], arguments: [work.path])
-        let signIn = try write("RuntimeSignInModel.swift", "import Foundation\nimport Observation\n" + slice(text("Sources/Airship/RuntimeSignIn.swift"), from: "struct RuntimeSignInState:", to: "@MainActor extension AirshipStore"))
-        let setupRows = try write("SetupRows.swift", slice(text("Sources/Airship/Onboarding.swift"), from: "enum SetupRowState", to: "struct SetupFailure"))
-        try compile("runtime-sign-in", sources: protocolSources + sources(["ModelDisplay"]) + [labels, signIn, setupRows, harness("RuntimeSignInHarness")])
-        try compile("title-compatibility", sources: protocolSources + [labels, harness("TitleCompatibilityHarness")])
-        try compile("installer", sources: protocolSources + [labels, harness("CLIInstallHarness")])
-        try compile("host-names", sources: protocolSources + sources(["HostNames"]) + [labels, harness("HostNamesHarness")])
-        try transcript()
-        try drafts()
-        try compile("queue", sources: sources(["Model", "QueueChange"]) + [labels, harness("QueueHarness")])
-        let indicator = try write("SessionIndicator.swift", slice(text("Sources/Airship/Activity.swift"), from: "struct SessionIndicator {", to: "struct StatusGlyph:"))
-        try compile("programmatic", sources: sources(["Model", "ProgrammaticSessions", "HistoryGroups"]) + [labels, indicator, harness("ProgrammaticHarness")])
-        try compile("composer", sources: sources(["ComposerCommand"]) + [harness("ComposerCommandsHarness")])
-        let completion = try write("FolderCompletion.swift", "import Foundation\nimport Observation\n" + slice(text("Sources/Airship/ProjectFinder.swift"), from: "@MainActor @Observable final class FolderCompletion", to: "struct ProjectFinder: View"))
-        try compile("launch", sources: protocolSources + sources(["ModelDisplay", "ProjectFolders", "FuzzyMatch", "LaunchOptions", "LaunchTarget", "ProjectIndex", "NewThreadSuggestions", "ComposerRows", "DesignSystem/FinderState", "TierEditing"]) + [labels, completion, harness("LaunchHarness"), harness("TierHarness")], arguments: [work.appendingPathComponent("launch-options.json").path])
-        try compile("usage", sources: protocolSources + sources(["ModelDisplay", "ProjectFolders", "FuzzyMatch", "LaunchOptions", "LaunchTarget", "ProjectIndex", "UsageModel"]) + [labels, harness("UsageHarness")], arguments: [app.appendingPathComponent("Fixtures/accounts-ls.json").path])
-        try compile("terminal-wheel", sources: sources(["TerminalWheel"]) + [harness("TerminalWheelHarness")])
-        try compile("terminal-gate", sources: sources(["TerminalGate"]) + [harness("TerminalGateHarness")])
-        let spacing = try write("Space.swift", "import Foundation\n" + slice(text("Sources/Airship/DesignSystem/Tokens.swift"), from: "enum Space {", to: "enum Radius {"))
-        try compile("zoom", sources: sources(["DesignSystem/Zoom"]) + [spacing, harness("ZoomHarness")])
-        try compile("notifications", sources: sources(["Model", "Notifier"]) + [labels, harness("NotificationPersistenceHarness")], arguments: [work.appendingPathComponent("ledger.json").path])
-        try compile("icons", sources: sources(["DesignSystem/AppIconAssets", "DesignSystem/AppIconManager"]) + [harness("IconHarness")])
-        try viewer()
-        try explorer()
-        try moves()
-        try shortcuts()
-        try permissions()
-        try compilerOverlay()
-        try fullHarness(composerOnly: true)
+        try concurrently([{ _ = try self.buildApp() }, notifications, permissions, compilerOverlay])
+        try shared(Self.shared + ["ComposerStateHarness"])
     }
 
-    func viewer() throws {
-        let names = ["ViewerProvider", "ViewerStore", "ViewerMarkdown", "Markdown", "FileWatchBroker", "ExplorerWatcher"]
-        try compile("viewer", sources: names.map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path } + [app.appendingPathComponent("Tests/ViewerHarness.swift").path])
-        try viewerPDF()
-    }
-
-    func viewerPDF() throws {
-        let names = ["ViewerProvider", "ViewerMarkdown", "Markdown"]
-        try compile("viewer-pdf", sources: names.map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path } + [app.appendingPathComponent("Tests/ViewerPDFHarness.swift").path], arguments: [work.appendingPathComponent("viewer-pdf").path])
-    }
-
-    func explorer() throws {
-        let loader = try slice(text("Sources/Airship/Explorer.swift"), from: "@MainActor @Observable\nfinal class ExplorerListings", to: "enum DropPaths")
-        let explorer = try write("ExplorerListings.swift", "import Foundation\nimport Observation\n" + loader)
-        let fixture = work.appendingPathComponent("explorer-fixture")
-        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
-        try compile("explorer", sources: [explorer, app.appendingPathComponent("Sources/Airship/ExplorerWatcher.swift").path, app.appendingPathComponent("Sources/Airship/FileWatchBroker.swift").path, app.appendingPathComponent("Tests/ExplorerListingHarness.swift").path], arguments: [fixture.path])
+    func shared(_ names: [String]) throws {
+        let binary = try buildApp()
+        let executable = binary.deletingLastPathComponent().appendingPathComponent("Airship-" + work.pathExtension)
+        try FileManager.default.copyItem(at: binary, to: executable)
+        defer { try? FileManager.default.removeItem(at: executable) }
+        let explorer = work.appendingPathComponent("explorer-fixture")
+        try FileManager.default.createDirectory(at: explorer, withIntermediateDirectories: true)
+        let arguments = ["ProtocolHarness": work.path,
+                         "TranscriptHarness": app.appendingPathComponent("Fixtures/transcript-5000.json").path,
+                         "LaunchHarness": work.appendingPathComponent("launch-options.json").path,
+                         "UsageHarness": app.appendingPathComponent("Fixtures/accounts-ls.json").path,
+                         "ViewerPDFHarness": work.appendingPathComponent("viewer-pdf").path,
+                         "ExplorerListingHarness": explorer.path]
+        try concurrently(names.map { name in {
+            var environment = ["AIRSHIP_HARNESS": name]
+            if Self.regressions.contains(name) { environment["AIRSHIP_PREVIEW"] = "1" }
+            let started = Date()
+            let result = try self.run([executable.path] + [arguments[name]].compactMap { $0 }, environment: environment)
+            print(name + String(format: " (%.1f s): ", Date().timeIntervalSince(started)) + result.out.trimmingCharacters(in: .whitespacesAndNewlines))
+        } })
     }
 
     func titleCompatibility() throws {
@@ -144,31 +135,6 @@ final class NativeChecks {
         }
         try compile("old-app-title-compatibility", sources: sources + [labels, app.appendingPathComponent("Tests/TitleCompatibilityHarness.swift").path], extra: ["-D", "OLD_APP"])
         print("Old app protocol revision: " + revision)
-    }
-
-    func moves() throws {
-        func scratch(_ name: String, _ content: String) throws -> String {
-            let path = work.appendingPathComponent(name)
-            try content.write(to: path, atomically: false, encoding: .utf8)
-            return path.path
-        }
-        let labels = try scratch("MoveActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
-        let moveState = try scratch("MoveState.swift", "import Foundation\n" + slice(text("Sources/Airship/Moves.swift"), from: "struct MoveSource:", to: "enum MovePhase"))
-        try compile("moves", sources: [app.appendingPathComponent("Sources/Airship/Model.swift").path, app.appendingPathComponent("Sources/Airship/ConversationBinding.swift").path, labels, moveState, app.appendingPathComponent("Tests/MoveHarness.swift").path])
-    }
-
-    func shortcuts() throws {
-        let settings = try text("Sources/Airship/SettingsView.swift")
-        let tokens = try text("Sources/Airship/DesignSystem/Tokens.swift")
-        func match(_ pattern: String, _ text: String) throws -> String {
-            let regex = try NSRegularExpression(pattern: pattern)
-            guard let result = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let range = Range(result.range(at: 1), in: text) else { throw CheckFailure(description: "Metadata pattern missing") }
-            return String(text[range])
-        }
-        let panes = try match(#"static let panes = (\[[^\n]+\])"#, settings)
-        let limit = try match(#"enum ASegmentedLimit\s*\{\s*static let max = (\d+)"#, tokens)
-        let metadata = try write("ShortcutMetadata.swift", "enum SettingsView { static let panes = \(panes) }\nenum ASegmentedLimit { static let max = \(limit) }\nenum KeyCap { static func help(_ text: String, _ key: String?) -> String { text } }\n")
-        try compile("shortcuts", sources: [app.appendingPathComponent("Sources/Airship/Shortcuts.swift").path, metadata, app.appendingPathComponent("Tests/ShortcutHarness.swift").path])
     }
 
     func permissions() throws {
@@ -229,26 +195,15 @@ final class NativeChecks {
         }
     }
 
-    func drafts() throws {
-        try compile("drafts", sources: ["Sources/Airship/Model.swift", "Sources/Airship/ConversationBinding.swift", "Sources/Airship/ConversationDrafts.swift", "Sources/Airship/DesignSystem/AttachmentLabels.swift", "Tests/DraftHarness.swift"].map { app.appendingPathComponent($0).path })
-    }
-
-    func transcript() throws {
-        let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
-        let sources = ["Model", "ConversationBinding", "CLI", "Feed", "CLIInstall", "Transcript", "Markdown", "ChatHistory", "ChatScroll"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
-        let harnesses = ["TranscriptHarness", "ChatScrollHarness"].map { app.appendingPathComponent("Tests/" + $0 + ".swift").path }
-        let recovery = try write("StreamRecovery.swift", "import Foundation\n" + slice(text("Sources/Airship/ThreadActions.swift"), from: "@MainActor final class StreamRecovery", to: "extension ChatSession"))
-        try compile("transcript", sources: sources + [labels, recovery] + harnesses, arguments: [app.appendingPathComponent("Fixtures/transcript-5000.json").path])
-    }
-
     func notifications() throws {
         let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
         let sources = ["Model", "ConversationBinding", "Notifier"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
         try compile("notifications", sources: sources + [labels, app.appendingPathComponent("Tests/NotificationPersistenceHarness.swift").path], arguments: [work.appendingPathComponent("ledger.json").path])
     }
 
-    func fullHarness(rendering: Bool = false, composerOnly: Bool = false) throws {
-        let root = work.appendingPathComponent("full-harness"), sources = root.appendingPathComponent("Sources/Airship")
+    func buildApp(rendering: Bool = false) throws -> URL {
+        if let built { return built }
+        let root = work.appendingPathComponent("stage"), sources = root.appendingPathComponent("Sources/Airship")
         try FileManager.default.createDirectory(at: sources.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: app.appendingPathComponent("Sources/Airship"), to: sources)
         try FileManager.default.copyItem(at: app.appendingPathComponent("Resources"), to: root.appendingPathComponent("Resources"))
@@ -285,8 +240,6 @@ final class NativeChecks {
             }
             try text("Tests/RenderingHarness.swift").write(to: sources.appendingPathComponent("RenderingHarness.swift"), atomically: true, encoding: .utf8)
             try text("Tests/RenderStateHarness.swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent("RenderStateHarness.swift"), atomically: true, encoding: .utf8)
-        } else if composerOnly {
-            try text("Tests/ComposerStateHarness.swift").write(to: sources.appendingPathComponent("ComposerStateHarness.swift"), atomically: true, encoding: .utf8)
         } else {
             let markers = [
                 ("ConnectionStatus.swift", ".hairline(.bottom)", "connection banner"),
@@ -300,20 +253,50 @@ final class NativeChecks {
                 source.insert(contentsOf: ".background(ShellLayoutHarness.Probe(label: \"\(label)\"))", at: match.upperBound)
                 try source.write(to: url, atomically: true, encoding: .utf8)
             }
-            for name in ["ViewerIntegrationHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "ComposerStateHarness", "TranscriptRecoveryHarness", "AppDataHarness", "RenderStateHarness", "ShellLayoutHarness"] {
-                try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
+            let names = Self.regressions + Self.shared
+            for name in names + ["ChatScrollHarness", "TierHarness"] {
+                let source = try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").replacingOccurrences(of: "@main\nstruct", with: "struct")
+                try source.write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
             }
-            try "@main struct RegressionHarness { @MainActor static func main() async throws { try await ViewerIntegrationHarness.main(); try await RenderStateHarness.main(); try await AppDataHarness.main(); try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main(); try await ComposerStateHarness.main(); try await ShellLayoutHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
+            let cases = names.map { "case \"\($0)\": try await \($0).main()" }.joined(separator: "\n")
+            let runner = """
+            import Foundation
+            @main struct RegressionHarness {
+                @MainActor static func main() async throws {
+                    let requested = ProcessInfo.processInfo.environment["AIRSHIP_HARNESS"]
+                    for name in requested.map({ [$0] }) ?? \(Self.regressions) {
+                        switch name {
+                        \(cases)
+                        default: fatalError("Unknown harness " + name)
+                        }
+                    }
+                }
+            }
+            """
+            try runner.write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
         }
-        let package = try text("Package.swift")
-        guard let end = package.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }
-        try (String(package[..<end.lowerBound]) + "    ]\n)\n").write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        let manifest = try text("Package.swift")
+        guard let end = manifest.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }
+        try (String(manifest[..<end.lowerBound]) + "    ]\n)\n").write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
         try FileManager.default.copyItem(at: app.appendingPathComponent("Package.resolved"), to: root.appendingPathComponent("Package.resolved"))
-        try run(["swift", "build", "--jobs", "2", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path], timeout: 600)
-        let binary = try run(["swift", "build", "--show-bin-path", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let shared = ProcessInfo.processInfo.environment["AIRSHIP_CHECK_BUILD"] else { throw CheckFailure(description: "Use Tests/check.sh for the shared build") }
+        let package = URL(fileURLWithPath: shared).appendingPathComponent(rendering ? "rendering" : "harnesses")
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        try run(["rsync", "-rlc", "--delete", "--exclude", "/build", root.path + "/", package.path + "/"])
+        let options = ["--jobs", "4", "-Xswiftc", "-O", "-Xswiftc", "-assert-config", "-Xswiftc", "Debug", "--disable-sandbox", "--cache-path", shared + "/cache", "--package-path", package.path, "--scratch-path", package.path + "/build"]
+        try run(["swift", "build"] + options, timeout: 600)
+        let binary = try run(["swift", "build", "--show-bin-path"] + options).out.trimmingCharacters(in: .whitespacesAndNewlines)
+        let result = URL(fileURLWithPath: binary).appendingPathComponent("Airship")
+        built = result
+        return result
+    }
+
+    func fullHarness(rendering: Bool = false) throws {
+        let binary = try buildApp(rendering: rendering)
+        let executable = binary.deletingLastPathComponent().appendingPathComponent("Airship-" + work.pathExtension)
+        try FileManager.default.copyItem(at: binary, to: executable)
+        defer { try? FileManager.default.removeItem(at: executable) }
         if rendering {
-            let executable = URL(fileURLWithPath: binary).appendingPathComponent("Airship-" + work.pathExtension)
-            try FileManager.default.copyItem(at: URL(fileURLWithPath: binary).appendingPathComponent("Airship"), to: executable)
             let fixture = work.appendingPathComponent("switch-fixture")
             try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/SwitchTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
             let configurations: [(String, [String: String])] = ProcessInfo.processInfo.environment["AIRSHIP_RENDER_MATRIX"] == "1"
@@ -326,16 +309,8 @@ final class NativeChecks {
             }
             return
         }
-        if composerOnly {
-            let executable = URL(fileURLWithPath: binary).appendingPathComponent("Airship-" + work.pathExtension)
-            try FileManager.default.copyItem(at: URL(fileURLWithPath: binary).appendingPathComponent("Airship"), to: executable)
-            print(try run([executable.path], environment: ["AIRSHIP_PREVIEW": "1"], timeout: 60).out.trimmingCharacters(in: .whitespacesAndNewlines))
-            return
-        }
         let fixture = work.appendingPathComponent("conversation-fixture-" + work.pathExtension)
         try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/ConversationTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
-        let executable = URL(fileURLWithPath: binary).appendingPathComponent("Airship-" + work.pathExtension)
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: binary).appendingPathComponent("Airship"), to: executable)
         let result = try run([executable.path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
         print(result.out)
     }
@@ -353,15 +328,15 @@ struct NativeChecksMain {
         let mode = CommandLine.arguments.dropFirst(2).first ?? "harnesses"
         switch mode {
         case "notifications": try checks.notifications()
-        case "viewer": try checks.viewer()
-        case "viewer-pdf": try checks.viewerPDF()
+        case "viewer": try checks.shared(["ViewerHarness", "ViewerPDFHarness"])
+        case "viewer-pdf": try checks.shared(["ViewerPDFHarness"])
         case "harnesses": try checks.harnesses()
         case "title-compatibility": try checks.titleCompatibility()
-        case "explorer": try checks.explorer()
-        case "drafts": try checks.drafts()
-        case "transcript": try checks.transcript()
+        case "explorer": try checks.shared(["ExplorerListingHarness"])
+        case "drafts": try checks.shared(["DraftHarness"])
+        case "transcript": try checks.shared(["TranscriptHarness"])
         case "overlay": try checks.compilerOverlay()
-        case "moves": try checks.moves()
+        case "moves": try checks.shared(["MoveHarness"])
         case "full": try checks.fullHarness()
         case "rendering": try checks.fullHarness(rendering: true)
         case "gui": try checks.previews()

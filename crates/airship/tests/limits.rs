@@ -1,11 +1,9 @@
-mod support;
-
+use crate::support::Fixture;
 use serde_json::Value;
 use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use support::Fixture;
 
 fn unit(fixture: &Fixture) -> Option<Value> {
     fixture.run(&["ls"])?["data"]["units"]

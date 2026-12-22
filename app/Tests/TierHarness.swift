@@ -3,7 +3,7 @@ import Foundation
 extension LaunchHarness {
     @MainActor static func checkTiers() async throws {
         let cli = LaunchRunner()
-        let fixtures = MockCLI(fixtures: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures"))
+        let fixtures = MockCLI(fixtures: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures"))
         for args in [["tiers", "ls"], ["config", "get"], ["role", "ls"], ["framework", "show", "--render", "orchestrator"]] {
             precondition(CLIArgs.isRead(args))
             cli.responses[CLIArgs.command(args)] = await fixtures.run(args)

@@ -13,4 +13,6 @@ Rust 1.99.1, edition 2024; production code lives in `crates/`. Preserve native S
 - Never touch live services, runtime homes, existing sockets or installed apps in tests. Use synthetic runtimes, disposable homes and explicit private sockets; propagate `AIRSHIP_TEST_NO_SERVICES=1` and close stdin.
 - Keep `docs/cli.md` generated with `cargo xtask docs --write`. Follow [app/AGENTS.md](app/AGENTS.md) for Mac app changes.
 
-Validate locally with `make check`; `make check-app` runs the app harnesses. Loop with `cargo check -p <crate>` and focused tests. The soak test in `crates/airship/tests/soak.rs` fails on leaked jobs, memory growth or idle CPU. Keep tests fast and focused on behavior.
+Loop with `cargo check -p <crate>`. Before merge run `make lint`, clippy and the focused tests for the changed crates, plus `make check-app` for app changes. After merge run `make check-full`: it is `make check` plus the slow service tests, including `crates/airship/tests/soak.rs`, which fails on leaked jobs, memory growth or idle CPU.
+
+Add a test only for behavior that can break, and prefer extending one to adding an overlap. Never assert private details, copy text or a table's own contents. Keep coverage of data loss, delivery, security, moves and past bugs. Use a paused clock instead of real sleeps. Service tests are modules of `crates/airship/tests/suite.rs`; mark one that takes over five seconds `#[ignore]` so only `make check-full` runs it. App harnesses share one build in `app/.build/checks`; list a new one in `app/Tests/NativeChecks.swift`.

@@ -1,0 +1,26 @@
+mod support;
+
+#[path = "builtins.rs"]
+mod builtins;
+#[path = "callers.rs"]
+mod callers;
+#[path = "contracts.rs"]
+mod contracts;
+#[path = "deploy_script.rs"]
+mod deploy_script;
+#[path = "dialog_resize.rs"]
+mod dialog_resize;
+#[path = "frameworks.rs"]
+mod frameworks;
+#[path = "limits.rs"]
+mod limits;
+#[path = "retry.rs"]
+mod retry;
+#[path = "runtime_updates.rs"]
+mod runtime_updates;
+#[path = "schema_contracts.rs"]
+mod schema_contracts;
+#[path = "terminal_loss.rs"]
+mod terminal_loss;
+#[path = "titles.rs"]
+mod titles;

@@ -1,3 +1,5 @@
+mod tree;
+
 use fancy_regex::Regex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -498,7 +500,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
             }
             "--tree" => {
                 selected = true;
-                for path in paths(&git(
+                let files = paths(&git(
                     &root,
                     &[
                         "ls-files",
@@ -507,13 +509,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
                         "--others",
                         "--exclude-standard",
                     ],
-                )?)? {
-                    junk(&path, &mut hits);
-                    let file = root.join(&path);
-                    if file.is_file() && !file.is_symlink() {
-                        rules.blob(&path, &fs::read(file)?, &mut hits, 0)?;
-                    }
-                }
+                )?)?;
+                hits.extend(tree::scan(&rules, &root, &files)?);
             }
             "--staged" => {
                 selected = true;
@@ -658,7 +655,7 @@ fn commits(
 mod tests {
     use super::*;
 
-    fn rules() -> io::Result<Rules> {
+    pub(super) fn rules() -> io::Result<Rules> {
         let mut rules = Rules::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("data/scrub"))?;
         rules.deny.salt = "synthetic:".into();
         rules.deny.entries = [
