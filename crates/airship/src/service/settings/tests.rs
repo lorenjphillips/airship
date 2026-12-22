@@ -564,7 +564,7 @@ impl Drop for Host {
     }
 }
 
-fn fleet(home: &Path, peers: &[&str]) -> TestResult {
+fn peer_hosts(home: &Path, peers: &[&str]) -> TestResult {
     let mut hosts = json!({"box-a":{"ssh":"box-a"}});
     for peer in peers {
         hosts[*peer] = json!({"ssh":peer});
@@ -585,7 +585,7 @@ fn a_worker_forwards_proposals_and_approval_pushes_back_to_it() -> TestResult {
         worker.trust(&controller).await?;
         controller.listen(&root.join("a"))?;
         worker.listen(&root.join("b"))?;
-        fleet(&controller.service.home, &["box-b"])?;
+        peer_hosts(&controller.service.home, &["box-b"])?;
         let published = Document::load(&controller.service.home)
             .and_then(|document| document.host_document("box-b", 1, "", &controller.service.home))
             .map_err(failure)?;
@@ -666,7 +666,7 @@ fn an_approval_push_stops_at_its_limit_without_delaying_untried_hosts() -> TestR
             controller.trust(&peer).await?;
         }
         let service = &controller.service;
-        fleet(&service.home, &["box-b", "box-c"])?;
+        peer_hosts(&service.home, &["box-b", "box-c"])?;
         let (mut remote, _origin, _destination) =
             delegated(root, false, Default::default()).await?;
         let own = settings::service_caller(service).await.map_err(failure)?;
