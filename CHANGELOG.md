@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Submit long messages in named Claude sessions. A message that scrolled the input box was typed but not
+  submitted, and the next one was added to it. Nothing is pasted unless the box is recognized as empty, and
+  `queue ls`, `show` and `status` report text left in an idle session's box, also when delivery is unconfirmed.
 - Deliver queued messages while Claude or Codex is working, once each and in order. `queue ls`, `show` and
   `status` say why a message waits, and report a fault when an idle session has not taken one for a minute.
 - Approving a setting change no longer reports updated hosts as pending when a later host's push fails to record.

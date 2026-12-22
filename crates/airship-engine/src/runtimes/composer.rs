@@ -65,6 +65,10 @@ fn wrapped_rows(text: &str, columns: usize) -> usize {
 }
 
 impl ReadAdapter {
+    pub fn shows_input_box(self, frame: &str) -> bool {
+        self.composer_input(frame).is_some()
+    }
+
     pub fn composer_holds_only(self, frame: &str, text: &str) -> bool {
         matches!(self.input_render(frame, text), InputRender::Ready(_))
             && self

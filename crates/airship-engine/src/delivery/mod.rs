@@ -147,29 +147,28 @@ pub fn record_screen(data: &mut Value, submitted: Option<&Message>, echoed: bool
 }
 
 pub fn mark_held(value: &mut Value, projection: &crate::observations::Projection) {
-    waiting::note_input(value, &projection.data);
-    let draft = projection.data["observation"]["draft"].as_str();
+    let queue = serde_json::from_value::<Queue>(value["queue"].clone()).ok();
+    let submitted = queue.as_ref().and_then(Queue::last_submitted);
+    let follows = screen_follows(&projection.data, submitted);
+    waiting::note_input(value, &projection.data, follows);
     let rows = value["queue"]["messages"].as_array();
     let rows = rows.map_or(&[][..], Vec::as_slice);
     let ready = matches!(value["activity"].as_str(), Some("idle" | "asked"))
         && value["blocked"].is_null()
         && !rows.iter().any(|row| row["status"] == "delivering");
-    let Some(waiting) = rows.iter().find(|row| row["status"] == "pending") else {
+    if !ready || value["queue"]["waiting"]["unsubmitted"] != true {
+        return;
+    }
+    let pending = rows.iter().find(|row| row["status"] == "pending");
+    let Some(row) = pending.or_else(|| waiting::unconfirmed(value)) else {
         return;
     };
-    if draft.is_none_or(|draft| draft.trim().is_empty()) || !ready {
-        return;
-    }
-    let queue = serde_json::from_value::<Queue>(value["queue"].clone()).ok();
-    let submitted = queue.as_ref().and_then(Queue::last_submitted);
-    if !screen_follows(&projection.data, submitted) {
-        return;
-    }
-    let text = json!(
-        "Queued messages are held: the input box contains text that Airship can't confirm. It may be an earlier message that was typed but not submitted. Read it in Terminal, then submit or clear it."
-    );
-    let id = waiting["id"].as_str().unwrap_or_default();
-    value["blocked"] = json!({"kind": "input_held", "text": text, "options": [], "source": "queue", "fingerprint": format!("input:{id}"), "since": waiting["created"]});
+    let subject = pending.map_or("The", |_| "Queued messages are held: the");
+    let text = json!(format!(
+        "{subject} input box contains text that Airship can't confirm. It may be an earlier message that was typed but not submitted. Read it in Terminal, then submit or clear it."
+    ));
+    let id = row["id"].as_str().unwrap_or_default();
+    value["blocked"] = json!({"kind": "input_held", "text": text, "options": [], "source": "queue", "fingerprint": format!("input:{id}"), "since": row["created"]});
     value["activity"] = json!("needs_you");
     value["reason"] = text.clone();
     value["wait_reason"] = text;

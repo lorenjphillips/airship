@@ -5,10 +5,15 @@ fn words(prefix: &str, count: usize) -> Vec<String> {
 }
 
 fn claude(hidden: usize, rows: &[String]) -> String {
+    named(hidden, rows, " synth-probe ─")
+}
+
+fn named(hidden: usize, rows: &[String], name: &str) -> String {
     let rule = "─".repeat(100);
     let label = format!("─── ↑ {hidden} more ");
+    let width = 100usize.saturating_sub(name.chars().count());
     format!(
-        "\x1b[48;5;236m❯ \x1b[38;5;231mearlier prompt\x1b[0m\n⏺ Done\n{label:─<100}\n  {}\x1b[7m \x1b[0m\n\x1b[38;5;244m{rule}\x1b[39m\n  ⏵⏵ auto mode on (shift+tab to cycle)\n",
+        "\x1b[48;5;236m❯ \x1b[38;5;231mearlier prompt\x1b[0m\n⏺ Done\n{label:─<width$}{name}\n  {}\x1b[7m \x1b[0m\n\x1b[38;5;244m{rule}\x1b[39m\n  ⏵⏵ auto mode on (shift+tab to cycle)\n",
         rows.join("\n  ")
     )
 }
@@ -19,6 +24,10 @@ fn scrolled_composer_is_read_without_its_marker() {
     let words = words("alpha", 200);
     let rows: Vec<_> = words.chunks(10).map(|row| row.join(" ")).collect();
     let text = rows.join(" ");
+    let filled = format!(" {}… ─", "long-name-".repeat(8));
+    for name in ["", filled.as_str()] {
+        assert!(adapter.composer_holds_only(&named(5, &rows[5..], name), &text));
+    }
     let frame = claude(5, &rows[5..]);
     assert!(
         matches!(adapter.input_render(&frame, &text), InputRender::Ready(clean)
@@ -84,6 +93,7 @@ fn scrolled_box_with_an_unknown_lower_border_is_occupied() {
     for changed in [
         frame.replace(&rule, &format!("{:─<100}", "─── ↓ 2 more ")),
         frame.replace(&rule, "unknown border"),
+        frame.replace("↑ 3 more", "↑ several rows"),
     ] {
         let current = &changed[changed.find("─── ↑").unwrap_or_default()..];
         for screen in [changed.as_str(), current] {
@@ -100,6 +110,17 @@ fn scrolled_box_with_an_unknown_lower_border_is_occupied() {
         "─── ↑ 3 more "
     );
     assert_eq!(claude::screen::input_draft(&past), "");
+}
+
+#[test]
+fn a_box_without_a_known_prompt_is_not_shown_as_empty() {
+    let rule = "─".repeat(40);
+    let shows = |row: &str| {
+        let frame = format!("⏺ Done\n{rule}\n{row}\n{rule}\n  ! for shell mode\n");
+        ReadAdapter::Claude.shows_input_box(&frame)
+    };
+    assert!(shows("❯\u{a0}"));
+    assert!(!shows("! ls"));
 }
 
 #[test]

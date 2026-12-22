@@ -525,7 +525,9 @@ fn input_gate(
         delivery::ready(running, &unit.phase, complete, observation)
     }
     .to_owned();
-    if reason.is_empty() && !adapter.ready(observation, &projection.data) {
+    if reason.is_empty()
+        && !(adapter.ready(observation, &projection.data) && adapter.shows_input_box(frame))
+    {
         reason = "busy".into();
     }
     let bound = unit.session_id.is_some()
