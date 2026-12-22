@@ -1,4 +1,5 @@
 mod checkpoint;
+mod gate_run;
 mod pr_body;
 mod summary;
 mod work;
@@ -653,46 +654,47 @@ impl<H: Host> Runner<'_, H> {
             Ok(json!({"output":r.execute(&[&bin,"_rehydrate",&dir,"--json"],true)?.stdout}))
         })?;
         let command = self.gate_command()?;
-        let result = self.step("run", |r| {
-            let output = r.host.run(&command, cwd(&r.spec))?;
-            let combined = format!("{}{}", output.stdout, output.stderr);
-            let start = combined.ceil_char_boundary(combined.len().saturating_sub(16 * 1024));
-            let lines = combined[start..].lines().collect::<Vec<_>>();
-            Ok(json!({"exit":output.code,"tail":&lines[lines.len().saturating_sub(40)..]}))
-        })?;
-        let failed = result["exit"] != 0;
-        let first_bad = if failed && prs.len() > 1 {
+        let result = match self.state["steps"].get("run") {
+            Some(result) => gate_run::restore(result.clone())?,
+            None => {
+                let result = gate_run::run(self, &command)?;
+                if result["infrastructure"] == true {
+                    result
+                } else {
+                    self.checkpoint("run", result)?
+                }
+            }
+        };
+        let bisect = if result["failure"] == "command" && prs.len() > 1 {
             self.step("bisect", |r| {
                 let (mut good, mut bad) = (0, prs.len());
-                while bad - good > 1 {
+                let mut timed_out = false;
+                while bad - good > 1 && !timed_out {
                     let middle = (good + bad) / 2;
                     r.merge_prefix(&prs[..middle], &base, false)?;
-                    if r.host.run(&command, cwd(&r.spec))?.code != 0 {
-                        bad = middle;
-                    } else {
-                        good = middle;
+                    match gate_run::execute(r, &command)?.0 {
+                        Some(0) => good = middle,
+                        Some(_) => bad = middle,
+                        None => timed_out = true,
                     }
                 }
                 r.git(&["checkout", "--detach", text(&setup, "head", "")], true)?;
-                Ok(prs[bad - 1].clone())
+                Ok(if timed_out {
+                    json!(gate_run::BISECT_TIMED_OUT)
+                } else {
+                    prs[bad - 1].clone()
+                })
             })?
         } else {
             Value::Null
         };
-        let summary = if failed { "gate failed" } else { "gate passed" };
-        let reference = text(&self.spec, "ref", "").to_owned();
-        let summary = if reference.is_empty() {
-            summary.to_owned()
-        } else {
-            let head = text(&setup, "head", "");
-            format!(
-                "{summary} for {reference} at {}",
-                head.get(..10).unwrap_or(head)
-            )
-        };
-        Ok(
-            json!({"status":if failed {"failed"} else {"done"},"summary":summary,"chips":[{"text":summary,"tone":if failed {"bad"} else {"ok"}}],"data":{"command":command,"tail":result["tail"],"first_bad_pr":first_bad,"ref":reference,"base":base,"head":setup["head"]}}),
-        )
+        Ok(gate_run::report(
+            &self.spec,
+            &command,
+            &result,
+            &bisect,
+            &setup["head"],
+        ))
     }
 }
 fn notes(message: &str, diff: &str, denied: &Value) -> (Vec<Value>, Vec<String>, String) {

@@ -1,8 +1,6 @@
+use crate::inspector::NativeProcessInspector;
 use crate::service::{admit_run, error, storage_error};
-use airship_engine::{
-    host::process::{NativeProcessInspector, ProcessInspector},
-    migrate,
-};
+use airship_engine::{host::process::ProcessInspector, migrate};
 use airship_protocol::{CommandId, ipc::Invocation, public::ErrorRecord};
 use serde_json::{Value, json};
 use std::path::Path;

@@ -12,6 +12,16 @@ of case. The walk never follows links and stops at device boundaries, 64 directo
 or one million entries. Linux also rejects same-device bind mounts with `openat2`.
 A cleanup error warns and preserves the lane result.
 
+A gate result names what went wrong in `data.failure`: `command`, `timeout` or `toolchain`.
+The summary carries the first error line, `data.first_error` up to ten lines from there, and
+`data.tail` the last 40 lines with stdout and stderr in the order they were written. A run
+stops after `gate.timeout_minutes` (default 60). A `toolchain` failure needs both a
+`requires rustc` line in the output and a host `rustc` older than the numbered channel in
+`rust-toolchain.toml`; any other failure is the command's. Placement does not probe compilers;
+use `gate.host_tags` to keep gates off a host. Timeout and toolchain failures set
+`data.infrastructure`, skip the PR bisect and run again on resume. When a bisect run times out,
+`data.bisect` is `timed out` and `data.first_bad_pr` is null.
+
 Use `airship lane reap <name>` to archive one finished lane or omit the name to archive
 all eligible lanes on the selected host. Reap selects by name and closes by immutable ID.
 
