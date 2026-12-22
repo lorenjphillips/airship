@@ -745,6 +745,10 @@ impl Tui {
                     return Err(io::Error::other("TUI input exceeds bound"));
                 }
                 pending.push(byte);
+                if !pasted {
+                    self.state["draft"] = json!(String::from_utf8_lossy(&pending));
+                    self.draw(output)?;
+                }
             }
             if !pasted {
                 self.state["draft"] = json!(String::from_utf8_lossy(&pending));
