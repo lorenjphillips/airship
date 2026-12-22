@@ -410,22 +410,22 @@ pub(super) async fn dispatch(
     if flag(invocation, "live") && !flag(invocation, "canary") {
         return Err(error("bad_args", "--live requires --canary"));
     }
-    let mut canary = if flag(invocation, "canary") {
+    let canary = if flag(invocation, "canary") {
         canaries(service, caller, flag(invocation, "live")).await?
     } else {
         Vec::new()
     };
-    let mut repaired = if flag(invocation, "repair") {
+    let repaired = if flag(invocation, "repair") {
         external(caller)?;
         repair(service, caller).await?
     } else {
         Vec::new()
     };
+    let started = tokio::time::Instant::now();
     let mut rows = local(service).await?;
-    rows.append(&mut repaired);
-    rows.append(&mut canary);
+    rows.extend(repaired.into_iter().chain(canary));
     if flag(invocation, "mesh") {
-        rows.extend(super::host_cmds::mesh(service, caller, &rows).await?);
+        rows.extend(super::host_cmds::mesh(service, caller, &rows, started).await?);
     }
     Ok((Report::new(rows, flag(invocation, "strict")).value()?, None))
 }

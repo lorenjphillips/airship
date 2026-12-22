@@ -56,71 +56,150 @@ pub(in crate::service) fn check_removal_snapshot(
     Err(failure)
 }
 
+const MESH_DEADLINE: Duration = Duration::from_secs(25);
+const HOST_DEADLINE: Duration = Duration::from_secs(8);
+const PEER_DEADLINE: Duration = Duration::from_secs(12);
+
 pub(in crate::service) async fn mesh(
     service: &Service,
-    caller: &mut VerifiedCaller,
+    caller: &VerifiedCaller,
     local: &[Check],
+    started: tokio::time::Instant,
 ) -> Result<Vec<Check>, ErrorRecord> {
     let ids = Config::load(&service.home)?.hosts;
-    let mut rows = Vec::new();
-    let mut versions = airship_engine::doctor::versions::Versions::default();
-    versions.collect(&service.host, local);
-    for host in ids.iter().filter(|host| *host != &service.host) {
-        let route = format!("mesh.{}.{host}", service.host);
-        match remote(service, caller, host, invocation(CommandId::Doctor))
-            .await
-            .and_then(answered)
-        {
-            Ok(report) => {
-                rows.push(
-                    Check::new(&route, Level::Pass, format!("{} → {host}", service.host))
-                        .detail("Peer is reachable"),
-                );
-                if let Ok(report) = serde_json::from_value::<Report>(report.clone()) {
-                    versions.collect(host, &report.checks);
+    let peer = caller
+        .evidence()
+        .map(|evidence| evidence.peer)
+        .map_err(|e| error(e.code(), e.to_string()));
+    let (peer, principal, restrictions) = (&peer, caller.principal(), caller.restrictions());
+    let until = started + MESH_DEADLINE;
+    Ok(
+        mesh_rows(&service.host, &ids, local, |host, request| async move {
+            let limit = if request.command == CommandId::Doctor {
+                HOST_DEADLINE
+            } else {
+                PEER_DEADLINE
+            };
+            let answer = Box::pin(async {
+                let mut caller = identity::verify_local_with_helpers(
+                    peer.clone()?,
+                    &NativeProcessInspector,
+                    &scope(&service.host, service.uid, &service.current_roots().await?),
+                    &framework::roots(service).await?,
+                )
+                .map_err(|e| error(e.code(), e.to_string()))?;
+                if caller.principal() != principal {
+                    return Err(error("caller_unverified", "mesh caller changed"));
                 }
-                append_report(&mut rows, &route, report)?;
-            }
-            Err(failure) => {
-                mesh_failure(&mut rows, &route, failure);
-                continue;
-            }
-        }
-        for peer in ids.iter().filter(|peer| *peer != host) {
-            let route = format!("mesh.{host}.{peer}");
-            let mut request = invocation(CommandId::HostCheck);
-            request.arguments.insert("id".into(), json!(peer));
-            let result = remote(service, caller, host, request)
-                .await
-                .and_then(|envelope| {
-                    if let Some(report) = envelope.data["hosts"].get(peer) {
-                        return Ok(report.clone());
-                    }
-                    Err(envelope.error.unwrap_or_else(|| {
-                        error(
-                            "delegation_invalid",
-                            "peer omitted the requested host report",
-                        )
-                    }))
+                caller.narrow(&identity::CallerHints {
+                    restrictions: restrictions.clone(),
+                    ..Default::default()
                 });
-            match result {
-                Ok(report) if report.get("error").is_none() => {
-                    rows.push(
-                        Check::new(&route, Level::Pass, route.clone()).detail("Peer is reachable"),
-                    );
-                    append_report(&mut rows, &route, report)?;
+                remote(service, &mut caller, host, request).await
+            });
+            tokio::time::timeout_at(until.min(tokio::time::Instant::now() + limit), answer)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(error(
+                        "timeout",
+                        format!("{host} did not answer before the mesh deadline"),
+                    ))
+                })
+        })
+        .await,
+    )
+}
+
+pub(super) async fn mesh_rows<'a, F, A>(
+    origin: &str,
+    ids: &'a [String],
+    local: &[Check],
+    ask: F,
+) -> Vec<Check>
+where
+    F: Fn(&'a str, Invocation) -> A,
+    A: std::future::Future<Output = Result<Envelope, ErrorRecord>>,
+{
+    let ask = &ask;
+    let hosts = ids.iter().filter(|host| *host != origin);
+    let answers = runtime_cmds::gather(
+        hosts
+            .map(|host| async move {
+                let mut rows = Vec::new();
+                let route = format!("mesh.{origin}.{host}");
+                let report = ask(host, invocation(CommandId::Doctor))
+                    .await
+                    .and_then(answered);
+                let title = format!("{origin} → {host}");
+                let Some(checks) = reached(&mut rows, &route, title, report) else {
+                    return (host, rows, Vec::new());
+                };
+                let peers = ids.iter().filter(|peer| *peer != host);
+                let reports = runtime_cmds::gather(
+                    peers
+                        .map(|peer| async move {
+                            let mut request = invocation(CommandId::HostCheck);
+                            request.arguments.insert("id".into(), json!(peer));
+                            let report = ask(host, request)
+                                .await
+                                .and_then(|envelope| peer_report(envelope, peer));
+                            (format!("mesh.{host}.{peer}"), report)
+                        })
+                        .collect(),
+                )
+                .await;
+                for (route, report) in reports {
+                    reached(&mut rows, &route, route.clone(), report);
                 }
-                Ok(report) => {
-                    let failure = serde_json::from_value(report["error"].clone())
-                        .map_err(|_| error("delegation_invalid", "invalid peer health error"))?;
-                    mesh_failure(&mut rows, &route, failure);
-                }
-                Err(failure) => mesh_failure(&mut rows, &route, failure),
-            }
-        }
+                (host, rows, checks)
+            })
+            .collect(),
+    )
+    .await;
+    let mut versions = airship_engine::doctor::versions::Versions::default();
+    versions.collect(origin, local);
+    let mut rows = Vec::new();
+    for (host, found, checks) in answers {
+        rows.extend(found);
+        versions.collect(host, &checks);
     }
     rows.extend(versions.rows());
-    Ok(rows)
+    rows
+}
+
+fn peer_report(envelope: Envelope, peer: &str) -> Result<Value, ErrorRecord> {
+    let Some(report) = envelope.data["hosts"].get(peer) else {
+        return Err(envelope.error.unwrap_or_else(|| {
+            error(
+                "delegation_invalid",
+                "peer omitted the requested host report",
+            )
+        }));
+    };
+    match report.get("error") {
+        None => Ok(report.clone()),
+        Some(failure) => Err(serde_json::from_value(failure.clone())
+            .unwrap_or_else(|_| error("delegation_invalid", "invalid peer health error"))),
+    }
+}
+
+fn reached(
+    rows: &mut Vec<Check>,
+    route: &str,
+    title: String,
+    report: Result<Value, ErrorRecord>,
+) -> Option<Vec<Check>> {
+    let mut found = vec![Check::new(route, Level::Pass, title).detail("Peer is reachable")];
+    match report.and_then(|report| append_report(&mut found, route, report)) {
+        Ok(checks) => {
+            rows.append(&mut found);
+            Some(checks)
+        }
+        Err(failure) => {
+            mesh_failure(rows, route, failure);
+            None
+        }
+    }
 }
 
 pub(super) fn mesh_failure(rows: &mut Vec<Check>, route: &str, failure: ErrorRecord) {
@@ -151,12 +230,13 @@ pub(super) fn append_report(
     rows: &mut Vec<Check>,
     route: &str,
     report: Value,
-) -> Result<(), ErrorRecord> {
+) -> Result<Vec<Check>, ErrorRecord> {
     let report: Report = serde_json::from_value(report)
         .map_err(|_| error("delegation_invalid", "invalid peer health report"))?;
     for mut check in report
         .checks
-        .into_iter()
+        .iter()
+        .cloned()
         .filter(|check| matches!(check.level, Level::Warn | Level::Wait | Level::Fail))
     {
         check.id = format!("{route}.{}", check.id);
@@ -164,7 +244,7 @@ pub(super) fn append_report(
         check.area = "mesh".into();
         rows.push(check);
     }
-    Ok(())
+    Ok(report.checks)
 }
 
 pub(in crate::service) async fn revalidate_mutation(

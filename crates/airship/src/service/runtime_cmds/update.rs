@@ -1,6 +1,85 @@
 use super::*;
+use std::collections::BTreeSet;
 
 static UPDATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static BLOCKED: std::sync::LazyLock<tokio::sync::watch::Sender<BTreeSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+struct Block(String);
+impl Block {
+    fn new(runtime: &str) -> Self {
+        BLOCKED.send_modify(|blocked| {
+            blocked.insert(runtime.into());
+        });
+        Self(runtime.into())
+    }
+}
+impl Drop for Block {
+    fn drop(&mut self) {
+        BLOCKED.send_modify(|blocked| {
+            blocked.remove(&self.0);
+        });
+    }
+}
+
+pub(in crate::service) fn launchable(
+    spec: &airship_engine::units::Spec,
+) -> Result<(), ErrorRecord> {
+    if BLOCKED.borrow().contains(&spec.runtime) && !airship_engine::units::plain::is_plain(spec) {
+        return Err(error(
+            "busy",
+            format!(
+                "{} is being updated on this host; retry when the update finishes",
+                spec.runtime
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::service) async fn released(
+    service: &Service,
+    runtime: &str,
+) -> Result<(), ErrorRecord> {
+    let mut blocked = BLOCKED.subscribe();
+    let mut shutdown = service.stop.subscribe();
+    tokio::select! {
+        _ = blocked.wait_for(|blocked| !blocked.contains(runtime)) => Ok(()),
+        _ = shutdown.changed() => Err(error("service_unavailable", "service stopped")),
+    }
+}
+
+async fn users(service: &Service, runtime: &str) -> Result<Vec<String>, ErrorRecord> {
+    use airship_engine::units::{plain::is_plain, steps};
+    let snapshot = units::snapshot(service).await?;
+    let mut users = Vec::new();
+    for unit in snapshot.units.iter().filter(|unit| unit.closed.is_none()) {
+        let starting = snapshot.jobs.iter().any(|job| {
+            job.unit == unit.id
+                && matches!(job.command.as_str(), "start" | "restart")
+                && !matches!(job.phase.as_str(), "finished" | "cancelled")
+        });
+        if unit.phase == "stopped" && !starting {
+            continue;
+        }
+        let direct = unit.spec.runtime == runtime && !is_plain(&unit.spec);
+        if direct
+            || unit.spec.runner.is_some()
+                && steps::request(
+                    &service.writer,
+                    steps::Request::Current {
+                        unit: unit.id.clone(),
+                    },
+                )
+                .await
+                .map_err(storage_error)?
+                .is_some_and(|step| step.runtime == runtime)
+        {
+            users.push(unit.name.clone());
+        }
+    }
+    Ok(users)
+}
 
 fn reason(output: &airship_engine::host::probe::Output) -> String {
     let bytes = if output.stderr.is_empty() {
@@ -39,8 +118,21 @@ async fn update_runtime(
     let before = runtime_tools(service, runtime, adapter, true).await?;
     let previous = before["version"].clone();
     let mut row = json!({"host":service.host,"runtime":runtime,"previous":previous,
-        "version":previous,"state":"not_installed","error":null});
+        "version":previous,"state":"not_installed","units":[],"error":null,"warning":null});
     if before["installed"] != true {
+        return Ok(row);
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
+    let gate = context.gate.lock().await;
+    let block = (!dry_run).then(|| Block::new(runtime));
+    let users = users(service, runtime).await?;
+    drop(gate);
+    if !users.is_empty() {
+        row["state"] = json!("in_use");
+        row["units"] = json!(users);
         return Ok(row);
     }
     if dry_run {
@@ -52,10 +144,22 @@ async fn update_runtime(
         Ok(output) => Some(reason(&output)),
         Err(_) => Some("the updater did not finish; its outcome is unknown".into()),
     };
-    let after = super::probes::runtime_roster(service, runtime, adapter, true).await;
-    row["version"] = after.map_or(Value::Null, |(tools, _)| tools["version"].clone());
+    let after = runtime_tools(service, runtime, adapter, true).await;
+    drop(block);
+    row["version"] = after
+        .as_ref()
+        .map_or(Value::Null, |tools| tools["version"].clone());
     row["state"] = json!(state(&row["previous"], &row["version"], failure.is_some()));
     row["error"] = json!(failure);
+    let refreshed = match after {
+        Ok(tools) => super::probes::load_roster(service, runtime, adapter, tools)
+            .await
+            .map(|_| ()),
+        Err(failure) => Err(failure),
+    };
+    if let Err(failure) = refreshed {
+        row["warning"] = json!(format!("model list not refreshed: {}", failure.message));
+    }
     Ok(row)
 }
 
@@ -112,13 +216,13 @@ pub async fn update(
         .map(|(result, (name, _, _))| {
             result.unwrap_or_else(|failure| {
                 json!({"host":service.host,"runtime":name,"previous":null,"version":null,
-                    "state":"failed","error":failure.message})
+                    "state":"failed","units":[],"error":failure.message,"warning":null})
             })
         })
         .collect();
     let failed: Vec<_> = rows
         .iter()
-        .filter(|row| row["state"] == "failed")
+        .filter(|row| row["state"] == "failed" || !dry_run && row["state"] == "in_use")
         .filter_map(|row| row["runtime"].as_str())
         .collect();
     if failed.is_empty() {
@@ -126,7 +230,7 @@ pub async fn update(
     }
     let mut failure = error(
         "partial",
-        format!("runtime updates failed: {}", failed.join(", ")),
+        format!("runtimes not updated: {}", failed.join(", ")),
     );
     failure.details = json!({"report":{"updates":rows}});
     Err(failure)

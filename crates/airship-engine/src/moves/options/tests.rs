@@ -368,21 +368,21 @@ fn path_mapping_respects_component_boundaries() {
 #[test]
 fn framework_tier_alias_survives_a_move_unless_the_destination_pins_a_model()
 -> Result<(), Box<dyn std::error::Error>> {
-    for (config, model) in [
-        (serde_json::json!({}), "moving-alias"),
-        (
-            serde_json::json!({"models":{"codex":{"default":{"model":"destination-pin"}}}}),
-            "destination-pin",
-        ),
+    let pinned = serde_json::json!({"models":{"codex":{"default":{"model":"destination-pin"}}}});
+    let source_pin = serde_json::json!({"hosts":{"box-a":{"tiers":{"balanced":{"codex":{"model":"moving-alias"}}}}}});
+    for (config, source, model) in [
+        (Value::Null, "tier:balanced", Some("moving-alias")),
+        (pinned, "tier:balanced", Some("destination-pin")),
+        (source_pin, "tier-pin:balanced", None),
     ] {
         let mut spec = spec()?;
         spec.runtime = "codex".into();
         spec.tier = Some("balanced".into());
         spec.model = Some("moving-alias".into());
         spec.launch.model = spec.model.clone();
-        spec.inputs.model_source = Some("tier:balanced".into());
+        spec.inputs.model_source = Some(source.into());
         apply(&config, "box-b", &mut spec, &Value::Null).map_err(|failure| failure.message)?;
-        assert_eq!(spec.launch.model.as_deref(), Some(model));
+        assert_eq!(spec.launch.model.as_deref(), model);
     }
     Ok(())
 }

@@ -62,7 +62,7 @@ pub(super) async fn native_environment(
         .into_iter()
         .map(String::from)
         .collect(),
-        input: None,
+        ..Default::default()
     };
     let output = airship_engine::host::probe::run(
         launcher.server.clone(),
@@ -186,6 +186,16 @@ pub(super) async fn runtime_roster(
             return Ok((tools, roster));
         }
     }
+    load_roster(service, runtime, adapter, tools).await
+}
+pub(super) async fn load_roster(
+    service: &Service,
+    runtime: &str,
+    adapter: ReadAdapter,
+    mut tools: Value,
+) -> Result<(Value, Roster), ErrorRecord> {
+    let version = tools["version"].as_str().unwrap_or_default().to_owned();
+    let key = format!("models:{runtime}");
     if tools["installed"] == false {
         return Ok((tools, Roster::default()));
     }

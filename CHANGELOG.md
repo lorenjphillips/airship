@@ -4,7 +4,7 @@
 
 - Keep up with new models and runtime releases. Default tiers use Claude's moving aliases unless
   you pin a model, and the model list comes from the runtime itself. `airship runtimes update
-  [--host all]` updates runtime CLIs and reports old and new versions. `airship doctor --mesh`
+  [--host all]` updates runtime CLIs that no unit is using and reports old and new versions. `airship doctor --mesh`
   reports each host's runtime versions and warns about hosts that are behind.
 - Rename a thread at any time. `airship title` and the app's Rename no longer fail while a launch
   or turn is in flight: the edit is fenced on the conversation instead of the unit revision, an

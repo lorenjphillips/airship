@@ -289,7 +289,9 @@ impl Request<'_> {
                 } else {
                     &saved.effort_source
                 };
-                source.strip_prefix("tier:")
+                source
+                    .strip_prefix("tier:")
+                    .or_else(|| source.strip_prefix("tier-pin:"))
             })
         });
         let declared = tier.and_then(|tier| {
@@ -300,11 +302,11 @@ impl Request<'_> {
             for (path, source) in [
                 (
                     format!("hosts.{}.tiers.{tier}.{}.{field}", self.host, self.runtime),
-                    format!("tier:{tier}"),
+                    format!("tier-pin:{tier}"),
                 ),
                 (
                     format!("tiers.{tier}.{}.{field}", self.runtime),
-                    format!("tier:{tier}"),
+                    format!("tier-pin:{tier}"),
                 ),
             ] {
                 if let Some(value) = lookup(self.config, &path).and_then(Value::as_str) {
@@ -487,7 +489,7 @@ mod tests {
             (
                 json!({"tiers":{"sample":{"synthetic":{"model":"tier-pin"}}}}),
                 "tier-pin",
-                "tier:sample",
+                "tier-pin:sample",
             ),
         ] {
             let resolved = Request {

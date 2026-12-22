@@ -22,6 +22,7 @@ use probes::runtime_tools;
 pub(super) use probes::saved_roster;
 mod update;
 pub use update::update;
+pub(super) use update::{launchable, released};
 mod sign_in;
 pub use sign_in::sign_in;
 mod accounts;
@@ -180,5 +181,6 @@ pub(super) fn probe_spec(
         input: (kind == "roster")
             .then(|| roster::roster_input(adapter))
             .flatten(),
+        keep_tail: kind == "update",
     }
 }

@@ -95,8 +95,7 @@ impl SignInJob {
                 .clamp(1, 600000),
             byte_limit: 65536,
             terminal: true,
-            read_environment: Vec::new(),
-            input: None,
+            ..Default::default()
         };
         let outcome = async {
             helper
@@ -168,8 +167,7 @@ impl SignInJob {
                 timeout_ms: 8000,
                 byte_limit: 65536,
                 terminal: false,
-                read_environment: Vec::new(),
-                input: None,
+                ..Default::default()
             };
             let signed_in = airship_engine::host::probe::run(
                 self.server.clone(),

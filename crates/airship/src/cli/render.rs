@@ -158,8 +158,19 @@ fn runtime_update(row: &Value) -> String {
         "current" => format!("{} (already current)", text("version")),
         "not_installed" => "not installed".into(),
         "would_update" => format!("{} (would update)", text("previous")),
+        "in_use" => {
+            let units = row["units"].as_array().into_iter().flatten();
+            let units: Vec<_> = units.filter_map(Value::as_str).collect();
+            format!("{} (in use by {})", text("version"), units.join(", "))
+        }
         "failed" => format!("{} (failed: {})", text("version"), text("error")),
         _ => "updater finished; version unknown".into(),
     };
-    format!("{}  {}  {state}", text("host"), text("runtime"))
+    let warning = row["warning"].as_str().map(|text| format!("; {text}"));
+    format!(
+        "{}  {}  {state}{}",
+        text("host"),
+        text("runtime"),
+        warning.unwrap_or_default()
+    )
 }

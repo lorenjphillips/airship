@@ -850,8 +850,7 @@ async fn validate_runtime(
                     timeout_ms: 5000,
                     byte_limit: 65536,
                     terminal: false,
-                    read_environment: Vec::new(),
-                    input: None,
+                    ..Default::default()
                 };
                 let result = airship_engine::host::probe::run(
                     context.launcher.server.clone(),
