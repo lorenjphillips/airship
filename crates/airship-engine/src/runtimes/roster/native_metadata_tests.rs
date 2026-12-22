@@ -85,3 +85,58 @@ fn help_metadata_reads_effort_levels_from_wrapped_help() {
     );
     assert_eq!(help_metadata(b"  --model <model>\n")["efforts"], json!([]));
 }
+#[test]
+fn help_aliases_are_read_from_wrapped_model_help() {
+    let wrapped = b"  --model <model>   Model for the session. Use an alias (e.g.\n                    'large', or 'small') or a\n                    model's full name.\n  --name <name>     Like 'other'\n";
+    assert_eq!(parse_help_models(wrapped), ["large", "small"]);
+}
+#[test]
+fn offered_models_replace_help_aliases_and_hide_observed_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "airship-roster-{}",
+        crate::operations::random_hex(8)?
+    ));
+    std::fs::create_dir_all(root.join("projects/sample"))?;
+    std::fs::write(
+        root.join("projects/sample/a.jsonl"),
+        "{\"message\":{\"model\":\"synthetic-old\"}}\n",
+    )?;
+    let environment = BTreeMap::from([
+        ("HOME".into(), root.display().to_string()),
+        ("CLAUDE_CONFIG_DIR".into(), root.display().to_string()),
+    ]);
+    let help = json!({"models":["stale-alias"],"efforts":["low"]});
+    let native = json!([{"value":"large","resolvedModel":"synthetic-new"}]);
+    let adapter = super::super::ReadAdapter::Claude;
+    let rows = |native: Option<&Value>| {
+        load_native(adapter, &environment, &help, native).map(|roster| {
+            roster
+                .models
+                .into_iter()
+                .map(|model| (model.id, model.hidden))
+                .collect::<Vec<_>>()
+        })
+    };
+    let offered = rows(Some(&native));
+    let fallback = rows(None);
+    std::fs::remove_dir_all(&root)?;
+    let expected = |rows: &[(&str, bool)]| {
+        rows.iter()
+            .map(|(id, hidden)| ((*id).to_owned(), *hidden))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        offered.map_err(|failure| failure.message)?,
+        expected(&[
+            ("large", false),
+            ("synthetic-new", false),
+            ("synthetic-old", true)
+        ])
+    );
+    assert_eq!(
+        fallback.map_err(|failure| failure.message)?,
+        expected(&[("stale-alias", false), ("synthetic-old", false)])
+    );
+    Ok(())
+}

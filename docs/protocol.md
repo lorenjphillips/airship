@@ -366,6 +366,7 @@ the schema in `output_schema`.
 | `server status` | `host` | the host `tmux` object |
 | `config get` / `validate`, `repo ls`, `framework settings` | `config` | see the schema |
 | `runtimes ls`, `models ls` | `models` | see the schema |
+| `runtimes update` | none | `{updates:[{host, runtime, previous, version, state, units, error, warning}]}`; see [Runtime updates](#runtime-updates) |
 | `models defaults` | `models-defaults` | `{host, role_runtimes, runtimes:{<rt>:{<role>:{model, effort, ctx_window, ctx_limit, sources}}}}` |
 | `tiers ls` | `tiers` | `{default, order[], role_tiers, tiers:[{name, use, effort, model, options[], source}]}` |
 | `role ls` | `roles` | `{roles:[role]}` |
@@ -425,6 +426,36 @@ The launch records the effective choice for both sessions and runners. A move pr
 the selected model, effort and provider (including the runtime's own provider) unless
 explicitly overridden. Fields resolved from an option have source `tier-option:NAME`.
 The destination checks provider compatibility and its own key before accepting the move.
+
+A framework tier may name a model per runtime. The default framework names only Claude's
+moving aliases, so Claude Code resolves the newest model at each launch; other runtimes keep
+their own default. A framework tier model is the last fallback: `--model`, tier options,
+`tiers.NAME.RUNTIME.model` and `models.RUNTIME.*.model` pins all win over it, and it is not
+sent to custom providers. It does take the place of the model in the runtime's own settings.
+A move keeps the alias unless the destination has a pin. A model pinned in `tiers` or `hosts`
+settings has source `tier-pin:NAME` and does not follow the unit to another host.
+
+`models ls` and `launch-options` list what the runtime offers now. For Claude this comes from
+its startup handshake: aliases first, then the models they resolve to. Models seen only in old
+transcripts are marked `hidden`. If the handshake fails, the aliases in `--help` and observed
+models are listed instead.
+
+### Runtime updates
+
+`runtimes update [RUNTIME] [--host ID|all]` runs each installed runtime's own updater and is
+operator-only. `state` is `updated`, `current`, `failed`, `in_use`, `not_installed`, `unknown` (no
+version could be read) or `would_update` (`--dry-run`). A runtime that a live, starting or
+restarting unit or a headless turn uses is never updated: its row is `in_use` and `units` names
+them, also in a dry run. Stop those units and run the update again. While an updater runs, new
+launches, restarts and resumes of that runtime on that host return `busy`; moves retry and
+headless turns wait. A `failed` or `in_use` runtime returns `partial` and keeps every row.
+`warning` reports a model list that could not be refreshed after the update. A host runs one
+update at a time (`busy`), and an interrupted update is never retried automatically.
+
+`doctor --mesh` adds one `mesh.runtime.RUNTIME.HOST` row per reported version. It warns when a
+host is behind, or differs from, the newest version installed on any reachable host. Hosts are
+checked at the same time; one that does not answer in time becomes a failed row and the others
+are still reported and compared.
 
 ## 8.1 Structured transcripts
 
@@ -999,6 +1030,12 @@ Codex thread name; Airship reads them from the transcript it already follows and
 one. Other runtimes support local names from the launch prompt or observed input. Unsupported
 or absent native metadata leaves
 the last known title in place; explicit native clears restore the next candidate.
+
+A unit name ending in `-` and 6, 8, 12 or 32 lowercase hex digits, at least one of them numeric,
+is treated as a generated identifier, never an automatic title. A chosen name of that shape, such
+as one ending in a date, is treated the same way; set a manual title to show it.
+Claude launches with its unit name only when that name was chosen, because a named
+session stops generating its own title; a generated name reported as a title is ignored.
 
 Historical backfill uses an indexed, durable progress queue with bounded reads, five-second
 spacing, and hourly retries for unavailable files. Transcript updates requeue work immediately;

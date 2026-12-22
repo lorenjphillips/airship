@@ -1,7 +1,7 @@
 mod backfill;
 mod derive;
 mod work;
-pub use derive::{candidate, phrase};
+pub use derive::{candidate, phrase, placeholder};
 pub use work::{Request, request};
 
 use crate::storage::{self, Result};
@@ -75,7 +75,7 @@ pub(crate) fn read(db: &Connection, unit: &str, key: &str) -> Result<Value> {
         .zip(["manual", "runtime", "generated", "local"])
         .find_map(|(title, source)| {
             title
-                .filter(|_| enabled || source == "manual")
+                .filter(|title| source == "manual" || enabled && !placeholder(title))
                 .map(|title| (title, source))
         });
     Ok(match selected {

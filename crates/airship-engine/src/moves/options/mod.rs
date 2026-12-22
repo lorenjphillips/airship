@@ -125,13 +125,15 @@ pub fn apply_with_roster(
                 "max".into(),
             ]
         });
+    let tier_model = (provider_id.is_none() && saved.model_source.starts_with("tier:"))
+        .then(|| serde_json::json!({spec.runtime.clone():{"model":saved.model}}));
     let mut request = models::Request {
         config,
         host,
         runtime: &spec.runtime,
         role: &spec.role,
         tier: spec.tier.as_deref(),
-        framework_tier: None,
+        framework_tier: tier_model.as_ref(),
         overrides: &overrides,
         saved: Some(&saved),
         moving: true,

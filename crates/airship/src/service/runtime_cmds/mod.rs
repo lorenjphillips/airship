@@ -20,6 +20,9 @@ use probes::runtime_cache;
 pub use probes::runtime_reads;
 use probes::runtime_tools;
 pub(super) use probes::saved_roster;
+mod update;
+pub use update::update;
+pub(super) use update::{launchable, released};
 mod sign_in;
 pub use sign_in::sign_in;
 mod accounts;
@@ -162,7 +165,12 @@ pub(super) fn probe_spec(
         argv,
         cwd: cwd.to_owned(),
         environment: adapter.login_environment(),
-        timeout_ms: if kind == "status" { 8000 } else { 5000 },
+        timeout_ms: match kind {
+            "status" => 8000,
+            "roster" => 12000,
+            "update" => 240_000,
+            _ => 5000,
+        },
         byte_limit: if kind == "roster" {
             2 * 1024 * 1024
         } else {
@@ -170,6 +178,9 @@ pub(super) fn probe_spec(
         },
         terminal: false,
         read_environment: Vec::new(),
-        input: None,
+        input: (kind == "roster")
+            .then(|| roster::roster_input(adapter))
+            .flatten(),
+        keep_tail: kind == "update",
     }
 }

@@ -61,6 +61,7 @@ pub async fn unit_commands(service: &Service, invocation: &Invocation) -> Dispat
             byte_limit: 2 * 1024 * 1024,
             terminal: false,
             read_environment: Vec::new(),
+            keep_tail: false,
             input: Some(input),
         };
         let output = airship_engine::host::probe::run(
