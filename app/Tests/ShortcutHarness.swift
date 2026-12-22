@@ -1,7 +1,7 @@
 import AppKit
 
 @main struct ShortcutHarness {
-    static func main() {
+    @MainActor static func main() {
         var checks = 0
         func check(_ condition: Bool, _ message: String) {
             checks += 1
@@ -26,7 +26,7 @@ import AppKit
             for c in sc.chord!.expanded {
                 check(!Shortcuts.reservedSystem.contains(c), "system: \(sc.id) \(c)")
                 if [.chat, .list, .rows, .needsYou, .terminal, .explorer].contains(sc.scope) {
-                    check(!global.contains(c), "global collision: \(sc.id) \(c)")
+                    check(!global.contains(c) || sc.id == .explorerReveal, "global collision: \(sc.id) \(c)")
                 }
                 if sc.scope == .global { check(!Shortcuts.textEditing.contains(c), "text editing: \(sc.id) \(c)") }
             }
@@ -43,6 +43,21 @@ import AppKit
             check(sc.scope == .global && sc.chord!.mods.contains(.command), "terminal scope: \(id)")
             check(!Shortcuts.textEditing.contains(sc.chord!), "terminal text key: \(id)")
         }
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"]), shell = ShellState.shared
+        store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "worker")])
+        shell.selection = .unit(host: "box-a", name: "worker")
+        shell.mainWindowIsKey = true
+        for focus in [false, true] {
+            shell.fieldFocused = focus
+            check(ShellActions.enabled(.rename, store), "rename works from the list and the composer")
+        }
+        shell.explorerFocused = true
+        check(!ShellActions.enabled(.rename, store), "rename yields its key to Reveal in Finder")
+        shell.explorerFocused = false; shell.mainWindowIsKey = false
+        check(!ShellActions.enabled(.rename, store), "rename needs the main window")
+        shell.mainWindowIsKey = true; store.paletteOpen = true
+        check(!ShellActions.enabled(.rename, store), "rename waits for the palette to close")
+        store.shutdown()
         for id in Shortcuts.chatCommands {
             check(!Shortcuts.terminalAppActions.contains(id), "chat steals terminal: \(id)")
         }

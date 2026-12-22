@@ -115,7 +115,10 @@ struct RuntimeAccount: Codable, Equatable, Identifiable, Sendable {
     var identity: String { [email, plan?.capitalized].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
 }
 
-struct AccountsData: Codable, Sendable { var accounts: [RuntimeAccount]? }
+struct AccountsData: Codable, Sendable {
+    var accounts: [RuntimeAccount]?
+    var complete: Bool?
+}
 
 enum AccountID {
     static func name(_ id: String) -> String {
@@ -154,6 +157,20 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
         projects = fresh + kept
     }
 
+    mutating func merge(accounts fresh: AccountsData, host: String) {
+        guard var rows = fresh.accounts else { return }
+        if fresh.complete == false {
+            for index in rows.indices {
+                guard let kept = account(host: host, id: rows[index].id ?? "") else { continue }
+                let windows = rows[index].windows ?? []
+                rows[index].windows = windows + (kept.windows ?? []).filter { old in !windows.contains { $0.id == old.id } }
+                rows[index].exhausted_until = rows[index].exhausted_until ?? (windows.isEmpty ? kept.exhausted_until : nil)
+                rows[index].plan = rows[index].plan ?? kept.plan
+            }
+        }
+        accounts[host] = rows
+    }
+
     func host(_ id: String) -> LaunchHost? { hosts.first { $0.host == id } }
     func accounts(host: String, runtime: String) -> [RuntimeAccount] { (accounts[host] ?? []).filter { $0.runtime == runtime } }
     func account(host: String, id: String) -> RuntimeAccount? { (accounts[host] ?? []).first { $0.id == id } }
@@ -167,6 +184,9 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
     private(set) var revision = 0
     @ObservationIgnored private let cache: URL?
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var accountReads: [String: (started: Date, task: Task<Envelope, Never>)] = [:]
+    @ObservationIgnored private var accountsReadAt: [String: Date] = [:]
+    @ObservationIgnored private var accountsChangedAt = Date.distantPast
     @ObservationIgnored private var indexCache: (revision: Int, labels: [String: String], index: ProjectIndex)?
 
     init(cache: URL?) {
@@ -201,21 +221,45 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
         return index
     }
 
+    @discardableResult
+    func readAccounts(runner: any CLIRunner, host: String, since: Date) async -> Envelope? {
+        while true {
+            let since = max(since, accountsChangedAt)
+            if let read = accountsReadAt[host], read >= since { return nil }
+            guard let running = accountReads[host] else { break }
+            let result = await running.task.value
+            if running.started >= since { return result }
+        }
+        let started = Date()
+        let read = Task { [weak self] in
+            let result = await runner.run(["accounts", "ls"], host: host, timeout: 8)
+            guard let self, !Task.isCancelled else { return result }
+            self.accountReads[host] = nil
+            if let fresh = result.data(as: AccountsData.self), fresh.accounts != nil {
+                self.accountsReadAt[host] = started
+                var next = self.snapshot
+                next.merge(accounts: fresh, host: host)
+                self.replace(next)
+            }
+            return result
+        }
+        accountReads[host] = (started, read)
+        return await read.value
+    }
+
     func refresh(runner: any CLIRunner, inventory: [String], force: Bool = false) {
         if let loadedAt, !force, Date().timeIntervalSince(loadedAt) < 20 { return }
         guard task == nil else { return }
         requested = true
         refreshing = true
+        let since = force ? Date() : Date().addingTimeInterval(-20)
         task = Task { [weak self] in
             async let optionsRead = runner.run(["launch-options", "--host", "all"], host: nil, timeout: 12)
             async let projectsRead = runner.run(["projects", "--host", "all"], host: nil, timeout: 20)
             let (options, projects) = await (optionsRead, projectsRead)
             guard let self, !Task.isCancelled else { return }
-            var next = self.snapshot
-            if let rows = options.data(as: LaunchOptionsData.self)?.hosts, !rows.isEmpty {
-                next.merge(hosts: rows)
-            } else if !options.succeeded {
-                var rows: [LaunchHost] = []
+            var rows = options.data(as: LaunchOptionsData.self)?.hosts ?? []
+            if rows.isEmpty, !options.succeeded {
                 for host in inventory {
                     async let models = runner.run(["models", "ls", "--all"], host: host, timeout: 12)
                     async let defaults = runner.run(["models", "defaults"], host: host, timeout: 12)
@@ -223,30 +267,39 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
                     if let row = Self.legacyHost(host, roster: roster.data(as: ModelsList.self) ?? ModelsList(), defaults: chosen.data(as: ModelsDefaults.self) ?? ModelsDefaults()) { rows.append(row) }
                     else { rows.append(LaunchHost(host: host, reachable: self.snapshot.host(host)?.reachable)) }
                 }
-                if !rows.isEmpty { next.merge(hosts: rows) }
             }
-            if let rows = projects.data(as: ProjectsData.self)?.projects {
-                let failed = Set((projects.error?.details?["hosts"]?.object ?? [:]).keys)
-                let listed = Set(rows.compactMap(\.host))
-                let known = Set(next.hosts.compactMap(\.host)).union(listed)
-                next.merge(projects: rows, answered: projects.succeeded ? known : failed.isEmpty ? listed : known.subtracting(failed))
-            }
-            let reachable = next.hosts.filter(\.isReachable).compactMap(\.host)
-            await withTaskGroup(of: (String, [RuntimeAccount]?).self) { group in
-                for host in reachable {
-                    group.addTask { (host, (await runner.run(["accounts", "ls"], host: host, timeout: 8)).data(as: AccountsData.self)?.accounts) }
+            let answered = rows
+            @MainActor func merged() -> LaunchSnapshot {
+                var next = self.snapshot
+                if !answered.isEmpty { next.merge(hosts: answered) }
+                if let rows = projects.data(as: ProjectsData.self)?.projects {
+                    let failed = Set((projects.error?.details?["hosts"]?.object ?? [:]).keys)
+                    let listed = Set(rows.compactMap(\.host))
+                    let known = Set(next.hosts.compactMap(\.host)).union(listed)
+                    next.merge(projects: rows, answered: projects.succeeded ? known : failed.isEmpty ? listed : known.subtracting(failed))
                 }
-                for await (host, rows) in group { if let rows { next.accounts[host] = rows } }
+                return next
+            }
+            let reachable = merged().hosts.filter(\.isReachable).compactMap(\.host)
+            await withTaskGroup(of: Void.self) { group in
+                for host in reachable { group.addTask { await self.readAccounts(runner: runner, host: host, since: since) } }
             }
             guard !Task.isCancelled else { return }
+            let next = merged()
             self.replace(next)
             self.loadedAt = Date(); self.refreshing = false; self.task = nil
         }
     }
 
-    func invalidate() { cancel(); loadedAt = nil }
+    func invalidate() { stop(); loadedAt = nil; accountsChangedAt = Date() }
 
-    func cancel() { task?.cancel(); task = nil; refreshing = false }
+    func cancel() {
+        stop()
+        accountReads.values.forEach { $0.task.cancel() }
+        accountReads = [:]
+    }
+
+    private func stop() { task?.cancel(); task = nil; refreshing = false }
 
     func settle() async { await task?.value }
 

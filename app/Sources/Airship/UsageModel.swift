@@ -55,13 +55,6 @@ struct PlanWindow: Equatable, Identifiable {
         used = window.used_percent; resetsAt = window.resets_at; observedAt = window.observed_at; state = window.state
     }
 
-    init(_ window: UsageWindow, index: Int) {
-        id = "\(index)|" + (window.id ?? "")
-        label = UsageFormat.window(minutes: window.window_minutes, id: nil)
-        used = window.used_percent ?? window.reported_used_percent
-        resetsAt = window.resets_at; observedAt = window.observed_at; state = window.state ?? window.freshness
-    }
-
     func phase(at now: Double) -> Phase {
         if state == "reset_passed" || resetsAt.map({ $0 <= now }) == true { return .reset }
         guard let used, used.isFinite, (0...100).contains(used) else { return .unknown }
@@ -152,15 +145,6 @@ enum UsageSummary {
         }
     }
 
-    static func accounts(_ usage: [HostUsage]) -> [PlanAccount] {
-        usage.flatMap { host in
-            (host.accounts ?? []).enumerated().map { index, row in
-                PlanAccount(id: (host.id ?? "") + "|\(index)", host: host.id ?? "", runtime: row.runtime ?? "", name: row.account ?? "default", plan: UsageFormat.plan(row.plan),
-                            windows: (row.windows ?? []).enumerated().map { PlanWindow($1, index: $0) })
-            }
-        }
-    }
-
     static func peak(_ accounts: [PlanAccount], at now: Double) -> Double? {
         accounts.filter { $0.signedIn != false }.compactMap { $0.peak(at: now) }.max()
     }
@@ -225,17 +209,13 @@ struct UsagePulse: Equatable {
                 continue
             }
             reading.insert(host)
+            let since = force ? Date() : Date().addingTimeInterval(-floor)
             tasks[key] = Task { [weak self] in
-                let result = await runner.run(["accounts", "ls"], host: host, timeout: 8)
+                let result = await catalog.readAccounts(runner: runner, host: host, since: since)
                 guard let self, !Task.isCancelled else { return }
                 self.reading.remove(host)
                 self.tasks["accounts|" + host] = nil
-                if let rows = result.data(as: AccountsData.self)?.accounts {
-                    var next = catalog.snapshot
-                    next.accounts[host] = rows
-                    catalog.replace(next)
-                    self.failures[host] = nil
-                } else { self.failures[host] = result }
+                self.failures[host] = result.flatMap { $0.data(as: AccountsData.self)?.accounts == nil ? $0 : nil }
             }
         }
     }
@@ -260,6 +240,7 @@ struct UsagePulse: Equatable {
 
     func cancel() {
         (Array(tasks.values) + Array(later.values)).forEach { $0.cancel() }
+        tasks.keys.forEach { readAt[$0] = nil }
         tasks = [:]; later = [:]; reading = []; machineReading = []
     }
 
