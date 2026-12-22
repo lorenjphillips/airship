@@ -141,7 +141,8 @@ fn unflagged_stop_spares_live_lanes_on_a_host_that_was_silent_when_checked() -> 
         pair.connect().await?;
         tokio::time::sleep(Duration::from_millis(1400)).await;
         let result = run_job(&pair.origin, &job).await.map_err(failure)?;
-        assert_eq!(result["left_lanes"][0]["unit"], "peer:far", "{result}");
+        let left = json!([{"unit":"peer:far","reason":lanes::RUNNING}]);
+        assert_eq!(result["left_lanes"], left, "{result}");
         assert!(result["stopped_lanes"].is_null());
         assert_eq!(phase(&pair.origin, "planner").await?, "stopped");
         assert_eq!(phase(&pair.peer, "far").await?, "live");

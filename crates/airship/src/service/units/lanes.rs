@@ -5,7 +5,7 @@ use units::{Unit, lineage};
 const HOST_WAIT: Duration = Duration::from_secs(3);
 const STOP_WAIT: Duration = Duration::from_secs(20);
 const PASSES: usize = 8;
-const RUNNING: &str = "Still running: this stop was accepted without --with-lanes.";
+pub(super) const RUNNING: &str = "Still running: this stop was accepted without --with-lanes.";
 
 type Remote = (Vec<(String, String, String)>, Vec<String>);
 type Outcome = Result<Value, ErrorRecord>;
