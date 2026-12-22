@@ -737,6 +737,20 @@ delegated configuration change saves on the controller without pushing: it retur
 those hosts in `stale`, and the controller's retry delivers them. Read-only callers cannot approve.
 
 
+### Accounts (`accounts ls`)
+
+`accounts ls [--host ID] [--refresh]` returns `{accounts:[...],complete}`. Rows contain `id`
+(`runtime:name`), `runtime`, `name`, nullable `home`, `default`, nullable `signed_in`, `email` and
+`plan`, `windows[]` and nullable `exhausted_until`. Window rows contain `id` (a short span such as
+`5h` or `7d`), nullable `used_percent`, `resets_at`, `window_minutes` and `observed_at`, plus
+`state` (`fresh|stale|unknown|reset_passed`). All times are epoch seconds. Stale means observed
+more than 15 minutes ago or over a minute in the future. A window past its reset reports zero
+percent and a null `resets_at`.
+
+`complete` is false when the store could not return retained readings in time. Missing windows then
+mean not read rather than no reading, so clients keep the windows they already show. An absent
+`complete` means true.
+
 ### Usage (`usage`, optional `status.hosts[].usage`)
 
 `usage [--host ID|all]` returns `{hosts:[{id,accounts,units,tokens,tokens_complete,scope,observed_at}]}`.

@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 pub enum Request {
     Backfill,
     Read(String),
-    Export(String),
     Mode(String),
     Claim(Vec<String>),
     Valid {
@@ -30,9 +29,6 @@ pub async fn request(writer: &storage::Writer, request: Request) -> Result<Value
 }
 
 pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Value> {
-    if let Request::Export(unit) = request {
-        return super::export(db, &unit);
-    }
     if let Request::Read(unit) = request {
         return read(db, &unit, &key(db, &unit)?);
     }
@@ -43,7 +39,7 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<V
     let tx = db.transaction()?;
     let mut changed = None;
     let value = match request {
-        Request::Read(_) | Request::Export(_) => {
+        Request::Read(_) => {
             return Err(storage::Error::InvalidRequest("title read"));
         }
         Request::Backfill => {

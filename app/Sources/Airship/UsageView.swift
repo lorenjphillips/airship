@@ -90,20 +90,15 @@ struct UsagePopover: View {
     var refresh: (() -> Void)? = nil
     var manage: (() -> Void)? = nil
     var expand: (() -> Void)? = nil
-    @State private var machinesOpen = false
+    @State private var machinesOpen: Bool
 
     init(accounts: [PlanAccount], labels: [String: String] = [:], reading: Bool = false, failures: [UsageFailure] = [], machineHosts: [String] = [],
          machines: [String: HostUsage] = [:], machineReading: Set<String> = [], machineFailures: [UsageFailure] = [],
-         refresh: (() -> Void)? = nil, manage: (() -> Void)? = nil, expand: (() -> Void)? = nil) {
+         machinesOpen: Bool = false, refresh: (() -> Void)? = nil, manage: (() -> Void)? = nil, expand: (() -> Void)? = nil) {
         self.accounts = accounts; self.labels = labels; self.reading = reading; self.failures = failures; self.machineHosts = machineHosts
         self.machines = machines; self.machineReading = machineReading; self.machineFailures = machineFailures
         self.refresh = refresh; self.manage = manage; self.expand = expand
-    }
-
-    init(hosts: [HostUsage]) {
-        self.init(accounts: UsageSummary.accounts(hosts), machineHosts: hosts.compactMap(\.id),
-                  machines: Dictionary(hosts.compactMap { host in host.id.map { ($0, host) } }, uniquingKeysWith: { first, _ in first }))
-        _machinesOpen = State(initialValue: true)
+        _machinesOpen = State(initialValue: machinesOpen)
     }
 
     private var grouped: [(host: String, rows: [PlanAccount])] {
