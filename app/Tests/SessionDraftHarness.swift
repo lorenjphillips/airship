@@ -148,6 +148,12 @@ import Foundation
         runner.startFailure = .local("timeout", "The CLI timed out")
         await store.launchDraft(restored)
         check(restored.failure?.code == "timeout" && restored.opened == nil && restored.pendingLabel == "Start unconfirmed", "A slow start stays retryable without claiming failure")
+        let relaunched = AirshipStore(env: [:], runner: runner, preferences: prefs).savedDraft()
+        check(relaunched?.requestID == restored.requestID && relaunched?.attempted == restored.attempted && relaunched?.text == restored.text, "Quitting after an unconfirmed start keeps the request it already sent")
+        store.closeTerminal(); store.beginNew()
+        let recovered = store.pendingSession!
+        check(recovered !== restored && recovered.requestID == restored.requestID && recovered.attempted == restored.attempted, "A reopened unconfirmed draft retries the same request")
+        store.pendingSession = restored
         runner.startFailure = nil
         let beforeStart = runner.calls.count
         await store.launchDraft(restored)
@@ -238,6 +244,38 @@ import Foundation
         let rotated = runner.calls.last { $0.first == "start" }
         check(option(rotated, "--request-id") != secondID && option(rotated, "--request-id") != firstID && option(rotated, "--prompt") == "Second wording" && option(rotated, "--model") == "alpha-small"
               && store.unitForDisplay(edited.opened!)?.unit_id == "unit-" + edited.requestID, "Changed options start the edited request instead of returning the earlier session")
+
+        store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew()
+        let unsure = store.pendingSession!
+        unsure.text = "/plan one"
+        runner.startFailure = .local("timeout", "The CLI timed out")
+        await store.launchDraft(unsure)
+        let idleID = unsure.requestID
+        store.closeTerminal(); store.beginNew()
+        let retried = store.pendingSession!
+        await store.launchDraft(retried)
+        check(retried !== unsure && retried.requestID == idleID, "An unchanged idle start repeats its request after the draft is reopened")
+        retried.text = "/plan two"
+        await store.launchDraft(retried)
+        let retexted = retried.requestID
+        retried.attach([URL(fileURLWithPath: "/synthetic/plan.md")])
+        await store.launchDraft(retried)
+        let refiled = retried.requestID
+        await store.launchDraft(retried, terminal: true)
+        check(Set([idleID, retexted, refiled, retried.requestID]).count == 4, "Changed text, files or terminal choice make an idle start a new request")
+        retried.attachments = []
+        runner.startFailure = nil; runner.holdStart = true
+        let running = Task { await store.launchDraft(retried) }
+        for _ in 0..<200 where runner.heldStart == nil { await Task.yield() }
+        store.closeTerminal(); store.beginNew()
+        let copy = store.pendingSession!
+        check(copy !== retried && copy.requestID == retried.requestID, "A draft reopened during its start keeps the running request")
+        runner.holdStart = false
+        runner.heldStart?.resume(); runner.heldStart = nil
+        await running.value
+        store.saveNewDraft(copy)
+        check(retried.opened != nil && copy.opened == nil && copy.requestID != retried.requestID && copy.attempted == nil && store.savedDraft()?.requestID == nil, "A start that succeeds releases its request from the reopened draft")
+        store.pendingSession = nil; prefs.removeObject(forKey: AirshipStore.draftKey)
 
         let notes = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("session-draft-notes-" + UUID().uuidString + ".md")
         try Data("synthetic notes".utf8).write(to: notes)

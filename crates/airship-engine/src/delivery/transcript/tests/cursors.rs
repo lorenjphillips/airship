@@ -101,26 +101,91 @@ fn rewrite_and_growth_after_validation_retry_with_current_events() -> Result<()>
 }
 
 #[test]
-fn a_growing_transcript_is_read_once_it_settles_and_retries_are_bounded() -> Result<()> {
-    for (writes, settles) in [(5, true), (usize::MAX, false)] {
+fn a_transcript_that_grows_during_every_read_still_yields_a_followable_page() -> Result<()> {
+    for delta in [None, Some(false), Some(true)] {
         let fixture = Fixture::new()?;
-        fixture.append(&[user(0, "first")])?;
-        let mut attempts = 0;
-        let snapshot = read(&fixture.path(), SESSION, Window::Tail(20), |_| {
-            attempts += 1;
-            if attempts <= writes {
-                assert!(fixture.append(&[user(attempts, "more")]).is_ok());
-            }
+        fixture.append(&[user(0, "header"), user(1, "old")])?;
+        let initial = fixture.read(Window::Tail(10))?;
+        let token = initial.cursor.as_deref().ok_or(Error::NotFound)?;
+        fixture.append(&[user(2, "next")])?;
+        let window = match delta {
+            None => Window::Tail(100),
+            Some(false) => Window::After(token, 100),
+            Some(true) => Window::Follow(token, 100),
+        };
+        let mut next = 3;
+        let snapshot = read(&fixture.path(), SESSION, window, |_| {
+            let record = user(next, &format!("grown-{next}"));
+            assert!(fixture.append(&[record]).is_ok());
+            next += 1;
             (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
-        });
-        if settles {
-            assert_eq!(attempts, 6);
-            assert_eq!(snapshot?.events.len(), 6);
-        } else {
-            assert!(matches!(snapshot, Err(Error::RevisionChanged)));
-            assert!(attempts <= GROWING.len() + 1);
-        }
+        })?;
+        assert!(!snapshot.reset);
+        let cursor = snapshot.cursor.clone().ok_or(Error::NotFound)?;
+        fixture.append(&[user(99, "later")])?;
+        let rest = fixture.read(Window::Follow(&cursor, 100))?;
+        assert!(!rest.reset);
+        let mut seen = texts(&snapshot.page());
+        seen.extend(texts(&rest.page()));
+        let expected = ["header", "old", "next", "grown-3", "grown-4", "later"];
+        assert_eq!(seen, expected[if delta.is_some() { 2 } else { 0 }..]);
     }
+    Ok(())
+}
+
+#[test]
+fn growth_never_hides_history_rewritten_during_the_read() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.append(&[user(0, "header"), user(1, "old")])?;
+    let initial = fixture.read(Window::Tail(10))?;
+    let token = initial.cursor.as_deref().ok_or(Error::NotFound)?;
+    fixture.append(&[user(2, "next")])?;
+    let mut attempts = 0;
+    let result = read(&fixture.path(), SESSION, Window::Follow(token, 10), |_| {
+        attempts += 1;
+        if attempts == 2 {
+            let text = std::fs::read_to_string(fixture.path()).unwrap_or_default();
+            assert!(std::fs::write(fixture.path(), text.replace("old", "new")).is_ok());
+        }
+        assert!(fixture.append(&[user(2 + attempts, "grown")]).is_ok());
+        (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
+    });
+    assert_eq!(attempts, 2);
+    assert!(matches!(result, Err(Error::RevisionChanged)));
+    let current = fixture.read(Window::Follow(token, 10))?;
+    assert!(current.reset);
+    assert_eq!(
+        texts(&current.page()),
+        ["header", "new", "next", "grown", "grown"]
+    );
+    Ok(())
+}
+
+#[test]
+fn scanned_bytes_are_compared_with_the_file_after_parsing() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.append(&[user(0, "header"), user(1, "old")])?;
+    let file = File::open(fixture.path())?;
+    let parse = || {
+        let range = Range {
+            start: 0,
+            emit: 0,
+            limit: u64::MAX,
+            stop: u64::MAX,
+            only: None,
+            batch: None,
+        };
+        let parser = ReadAdapter::Claude.index_parser(SESSION, Vec::new());
+        scan(&file, SESSION, range, (parser, None))
+    };
+    let intact = |scan: Scan| cursor::unchanged(&file, scan.start, scan.end, scan.seen);
+    let before = parse()?;
+    fixture.append(&[user(2, "next")])?;
+    assert!(intact(before)?);
+    let before = parse()?;
+    let text = std::fs::read_to_string(fixture.path())?;
+    std::fs::write(fixture.path(), text.replace("old", "new"))?;
+    assert!(!intact(before)?);
     Ok(())
 }
 
@@ -138,6 +203,7 @@ fn idle_partial_record_skips_history_reads_until_completion() -> Result<()> {
         Window::Tail(10),
         &mut |_| (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None),
         SystemTime::now() + Duration::from_secs(3),
+        false,
     )?;
     let mut file = File::open(fixture.path())?;
     let metadata = file.metadata()?;

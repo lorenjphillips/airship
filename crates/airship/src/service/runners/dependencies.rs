@@ -79,7 +79,7 @@ pub(super) async fn dependency(
     if step
         .execution
         .as_ref()
-        .is_none_or(|execution| execution.stopped)
+        .is_none_or(|execution| execution.stopped || execution.pending())
     {
         stage(service, unit, &step, command_plan(unit, directory, argv)?).await?;
     }

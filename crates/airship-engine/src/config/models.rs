@@ -91,6 +91,12 @@ impl Limit {
     }
 }
 
+pub(super) fn valid_percent(value: &Value) -> bool {
+    value
+        .as_f64()
+        .is_some_and(|percent| Limit::percent(percent).is_ok())
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Saved {
     pub model: Option<String>,

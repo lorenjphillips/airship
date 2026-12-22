@@ -53,7 +53,7 @@ struct MoveSheet: View {
                     ASegmented([ASegment("idle", "At next idle"), ASegment("now", "Now")], selection: Binding(get: { state.when }, set: { state.when = $0; invalidate() }), size: .sm)
                 }
                 AFormRow("Permissions on \(store.label(to))") {
-                    PermissionBadge(host: to, permissions: store.permissions(to)) { permissionsOpen = true }
+                    PermissionBadge(host: to, permissions: store.permissions(to), note: store.permissionNote(to)) { permissionsOpen = true }
                 }
                 if let perms = state.report?.plan?.permissions, perms.source != perms.dest {
                     let src = PermissionMode(rawValue: perms.source ?? ""), dst = PermissionMode(rawValue: perms.dest ?? "")

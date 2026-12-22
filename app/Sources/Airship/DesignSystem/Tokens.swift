@@ -113,16 +113,19 @@ enum P {
         _ = state.revision
         let light = state.resolved(dark: false), dark = state.resolved(dark: true)
         let token = token(name)
-        let increasedSystem = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || EnvironmentValues.previewContrast
         return NSColor(name: nil) { appearance in
             let theme = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
             let alpha = name == "selection" ? 1 : theme.isDark ? token.darkAlpha : token.lightAlpha
-            let high = appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua, .darkAqua, .aqua])
-            let increased = increasedSystem || high == .accessibilityHighContrastDarkAqua || high == .accessibilityHighContrastAqua
-            let value = increased && ["border", "borderStrong", "pillBorder"].contains(name)
+            let value = increasesContrast(appearance) && ["border", "borderStrong", "pillBorder"].contains(name)
                 ? AppTheme.mix(theme.chrome["surface"]!, theme.chrome["text"]!, 0.55) : theme.chrome[name]!
             return ns(value).withAlphaComponent(alpha)
         }
+    }
+
+    static func increasesContrast(_ appearance: NSAppearance) -> Bool {
+        let high = appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua, .darkAqua, .aqua])
+        return NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || EnvironmentValues.previewContrast
+            || high == .accessibilityHighContrastDarkAqua || high == .accessibilityHighContrastAqua
     }
 
     static func ns(_ v: UInt32) -> NSColor {

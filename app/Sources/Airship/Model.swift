@@ -240,7 +240,7 @@ struct HostStatus: Codable, Equatable {
     var framework: FrameworkStatus?
     var roster_at: Double?
     var config_stale: Bool?
-    var truncated: Bool?; var stopped_omitted: Int?
+    var truncated: Bool?
     var error: BriefError?
 }
 
@@ -361,7 +361,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var permissions: UnitPermissions?
     var pending: JSONValue?
     var auto: Bool?
-    var parent: String?
+    var parent: String?; var owner: String?; var phase: String?
     var dir: String?
     var started: Double?
     var framework: UnitFramework?
@@ -471,6 +471,7 @@ struct HistoryEntry: Codable, Equatable, Identifiable {
     var id: String?
     var host: String?
     var name: String?; var role: String?
+    var unit_id: String?; var owner: String?; var owner_title: String?
     var runtime: String?
     var cwd: String?
     var session_id: String?

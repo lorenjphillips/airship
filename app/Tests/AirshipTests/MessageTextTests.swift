@@ -56,4 +56,183 @@ import AppKit
         view.show(MessageRender.markdown(MarkdownDocument.parse(plain), source: plain))
         XCTAssertNil(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil))
     }
+
+    private func rendered(_ source: String) -> NSAttributedString {
+        MessageRender.markdown(MarkdownDocument.parse(source), source: source)
+    }
+
+    private func shown(_ source: String, width: CGFloat = 420) -> MessageTextView {
+        let view = MessageTextView.make()
+        view.show(rendered(source))
+        view.frame = NSRect(x: 0, y: 0, width: width, height: view.height(for: width))
+        view.layoutSubtreeIfNeeded()
+        return view
+    }
+
+    private func codeRuns(_ text: NSAttributedString) -> [(text: String, info: CodeBlockInfo)] {
+        var runs: [(String, CodeBlockInfo)] = []
+        text.enumerateAttribute(.airshipCode, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if let info = value as? CodeBlockInfo { runs.append(((text.string as NSString).substring(with: range), info)) }
+        }
+        return runs
+    }
+
+    func testCodeRunIsHeaderThenTextThenTerminator() {
+        let runs = codeRuns(rendered("Intro\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n\nOutro"))
+        XCTAssertEqual(runs.map(\.text), ["\nlet a = 1\n\nlet b = 2\n"])
+        XCTAssertEqual(runs.first?.info.text, "let a = 1\n\nlet b = 2")
+        XCTAssertEqual(runs.first?.info.language, "swift")
+    }
+
+    func testTrailingNewlinesAreTrimmedButEmptyFencesStay() {
+        XCTAssertEqual(rendered("Intro\n\n").string, "Intro")
+        XCTAssertEqual(codeRuns(rendered("```\nalpha\n```")).map(\.text), ["\nalpha"])
+        XCTAssertEqual(codeRuns(rendered("```\nalpha\n\n")).map(\.text), ["\nalpha"])
+        for source in ["Intro\n\n```swift\n", "Intro\n\n```\n```", "```sh", "```\nalpha\n```\n\n```\n```"] {
+            XCTAssertEqual(codeRuns(rendered(source)).last?.text, "\n\n", source)
+        }
+    }
+
+    func testTrailingEmptyFenceFillsTheMessageHeight() throws {
+        let view = shown("Intro\n\n```swift\n")
+        let block = try XCTUnwrap(view.codeViews.first)
+        XCTAssertEqual(block.frame.height, CodeStyle.top("swift") + CodeStyle.edge + CodeStyle.line, accuracy: 1)
+        XCTAssertEqual(block.frame.maxY, view.frame.height, accuracy: 1)
+    }
+
+    func testInlineCodeChipStopsBeforeTheParagraphEnd() {
+        let text = rendered("Run `make`\n\nNext")
+        let code = (text.string as NSString).range(of: "make")
+        XCTAssertNotNil(text.attribute(.airshipChip, at: NSMaxRange(code) - 1, effectiveRange: nil))
+        XCTAssertNil(text.attribute(.airshipChip, at: NSMaxRange(code), effectiveRange: nil))
+    }
+
+    func testFindCountsFenceLanguageLikeTheSource() throws {
+        let source = "json\n\n```json\n{ json }\n```\n\njson"
+        let view = shown(source)
+        let block = try XCTUnwrap(view.codeViews.first)
+        let storage = try XCTUnwrap(view.textStorage), outer = try XCTUnwrap(view.layoutManager), inner = try XCTUnwrap(block.text.layoutManager)
+        let hits = FindText.ranges(storage.string, "json")
+        XCTAssertEqual(FindText.ranges(source, "json").count, hits.count + 1)
+        func active(_ value: Any?) -> Bool { value as? Int == NSUnderlineStyle.double.rawValue }
+        for ordinal in 0..<4 {
+            view.highlight("json", active: ordinal)
+            let marks = [
+                active(outer.temporaryAttribute(.underlineStyle, atCharacterIndex: hits[0].location, effectiveRange: nil)),
+                active(block.label.attributedStringValue.attribute(.underlineStyle, at: 0, effectiveRange: nil)),
+                active(inner.temporaryAttribute(.underlineStyle, atCharacterIndex: 2, effectiveRange: nil)),
+                active(outer.temporaryAttribute(.underlineStyle, atCharacterIndex: hits[2].location, effectiveRange: nil))
+            ]
+            XCTAssertEqual(marks, (0..<4).map { $0 == ordinal }, "hit \(ordinal)")
+        }
+        view.highlight("", active: nil)
+        XCTAssertNil(block.label.attributedStringValue.attribute(.underlineStyle, at: 0, effectiveRange: nil))
+        XCTAssertNil(inner.temporaryAttribute(.underlineStyle, atCharacterIndex: 2, effectiveRange: nil))
+    }
+
+    func testActiveMatchScrollsIntoViewSideways() throws {
+        let line = "start " + String(repeating: "x", count: 300) + " needle " + String(repeating: "y", count: 100)
+        let view = shown("```\n\(line)\n```\n\nstart needle")
+        let block = try XCTUnwrap(view.codeViews.first)
+        let layout = try XCTUnwrap(block.text.layoutManager), container = try XCTUnwrap(block.text.textContainer)
+        let hit = layout.boundingRect(forGlyphRange: (line as NSString).range(of: "needle"), in: container).offsetBy(dx: CodeStyle.side, dy: 0)
+        XCTAssertGreaterThan(hit.minX, block.scroll.documentVisibleRect.maxX)
+        view.highlight("needle", active: 1)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(block.scroll.documentVisibleRect.minX, 0)
+        view.highlight("needle", active: 0)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(block.scroll.documentVisibleRect.minX, hit.minX)
+        XCTAssertGreaterThanOrEqual(block.scroll.documentVisibleRect.maxX, hit.maxX)
+        block.scroll.contentView.scroll(to: .zero)
+        view.show(rendered("```\n\(line) more\n```\n\nstart needle"))
+        view.highlight("needle", active: 0)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(block.scroll.documentVisibleRect.minX, 0)
+        view.highlight("start", active: 0)
+        view.highlight("needle", active: 0)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(block.scroll.documentVisibleRect.minX, 0)
+    }
+
+    private func pixels(_ view: NSView) throws -> [NSColor] {
+        let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: image)
+        return (0..<image.pixelsHigh).compactMap { image.colorAt(x: image.pixelsWide - 4, y: $0) }
+    }
+
+    func testOuterSelectionShowsThroughCodeBlocks() throws {
+        let view = shown("Intro\n\n```swift\nfirst\nsecond\n```\n\nOutro")
+        let text = try XCTUnwrap(view.codeViews.first).text
+        let clear = try pixels(text)
+        view.selectAll(nil)
+        XCTAssertEqual(text.mirrored, NSRange(location: 0, length: 12))
+        let selected = try pixels(text)
+        XCTAssertEqual(clear.count, selected.count)
+        let changed = zip(clear, selected).filter { $0 != $1 }.count
+        XCTAssertGreaterThan(changed, clear.count * 3 / 4)
+        let second = (view.string as NSString).range(of: "second")
+        view.setSelectedRange(NSRange(location: second.location, length: view.string.utf16.count - second.location))
+        XCTAssertEqual(text.mirrored, NSRange(location: 6, length: 6))
+        view.setSelectedRange(NSRange(location: 0, length: 3))
+        XCTAssertEqual(text.mirrored.length, 0)
+        XCTAssertEqual(try pixels(text), clear)
+    }
+
+    func testCopyButtonsAreAccessibleChildren() {
+        let view = shown("```\none\n```\n\n```\ntwo\n```")
+        let labels = (view.accessibilityChildren() ?? []).compactMap { ($0 as? NSAccessibilityProtocol)?.accessibilityLabel() }
+        XCTAssertEqual(labels, ["Copy code", "Copy code"])
+        view.show(rendered("Plain"))
+        XCTAssertEqual(view.accessibilityChildren()?.count ?? 0, 0)
+    }
+
+    func testCodeBlockGainsABorderInHighContrast() {
+        let block = CodeBlockView(frame: NSRect(x: 0, y: 0, width: 200, height: 60))
+        block.outline(increasedContrast: true)
+        XCTAssertEqual(block.layer?.borderWidth, 1)
+        block.outline(increasedContrast: false)
+        XCTAssertEqual(block.layer?.borderWidth, 0)
+        block.updateLayer()
+        XCTAssertEqual(block.layer?.borderWidth, P.increasesContrast(block.effectiveAppearance) ? 1 : 0)
+    }
+
+    private final class WheelProbe: NSResponder {
+        var received: [NSEvent] = []
+        override func scrollWheel(with event: NSEvent) { received.append(event) }
+    }
+
+    private func wheel(_ dx: Int32, _ dy: Int32, phase: Int64 = 0, momentum: Int64 = 0) throws -> NSEvent {
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0))
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+        return try XCTUnwrap(NSEvent(cgEvent: event))
+    }
+
+    func testScrollGestureKeepsItsFirstDirection() throws {
+        let view = shown("```\n" + String(repeating: "x", count: 400) + "\n```")
+        let scroll = try XCTUnwrap(view.codeViews.first).scroll
+        let owner = scroll.nextResponder, probe = WheelProbe()
+        scroll.nextResponder = probe
+        defer { scroll.nextResponder = owner }
+        func forwarded(_ events: [NSEvent]) -> Int {
+            probe.received = []
+            for event in events { scroll.scrollWheel(with: event) }
+            return probe.received.count
+        }
+        let began: Int64 = 1, changed: Int64 = 2, ended: Int64 = 4, resting: Int64 = 128
+        XCTAssertEqual(forwarded([
+            try wheel(0, 0, phase: resting), try wheel(0, 0, phase: began), try wheel(-9, 1, phase: changed), try wheel(-1, 6, phase: changed),
+            try wheel(0, 0, phase: ended), try wheel(-3, 0, momentum: 1), try wheel(0, 0, momentum: 3)
+        ]), 0)
+        let vertical = [
+            try wheel(0, 0, phase: began), try wheel(1, 9, phase: changed), try wheel(8, 1, phase: changed),
+            try wheel(0, 0, phase: ended), try wheel(2, 1, momentum: 1), try wheel(0, 0, momentum: 3)
+        ]
+        XCTAssertEqual(forwarded(vertical), vertical.count)
+        XCTAssertEqual(probe.received.first?.phase, .began)
+        XCTAssertEqual(forwarded([try wheel(-9, 0, phase: began), try wheel(0, 0, phase: ended)]), 0)
+        XCTAssertEqual(forwarded([try wheel(0, 5), try wheel(5, 0)]), 1)
+    }
 }

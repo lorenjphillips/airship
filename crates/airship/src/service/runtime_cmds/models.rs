@@ -25,7 +25,13 @@ pub(super) fn model_edits(
         if value != "auto" {
             match Limit::parse(value)? {
                 Limit::Tokens(tokens) => edits[0].value = Some(json!(tokens)),
-                Limit::Percent(percent) => edits[1].value = Some(json!(percent)),
+                Limit::Percent(percent) => {
+                    edits[1].value = Some(if percent.fract() == 0.0 {
+                        json!(percent as u64)
+                    } else {
+                        json!(percent)
+                    });
+                }
             }
         }
         return Ok(edits);

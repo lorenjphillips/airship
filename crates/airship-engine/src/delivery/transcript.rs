@@ -1,4 +1,4 @@
-mod cursor;
+pub(crate) mod cursor;
 mod projection;
 
 use crate::{
@@ -7,6 +7,7 @@ use crate::{
     storage::{Error, Result},
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -23,7 +24,6 @@ const LARGEST: u64 = 64 * 1024 * 1024;
 const SLACK: u64 = 4 * 1024 * 1024;
 const PENDING: u64 = 8 * 1024 * 1024;
 const BUDGET: Duration = Duration::from_millis(1500);
-const GROWING: [u64; 7] = [0, 5, 10, 20, 40, 80, 160];
 
 type Feed = (Parser, Option<super::store::SubmittedInput<'static>>);
 
@@ -81,6 +81,7 @@ struct Scan {
     partial: bool,
     reconcile: bool,
     replay: Option<u64>,
+    seen: Sha256,
 }
 
 struct Range<'a> {
@@ -123,16 +124,15 @@ fn scan(
             break;
         }
         let oversized = line.last() != Some(&b'\n') && count == LINE;
-        if oversized {
+        let mut seen = result.seen.clone();
+        seen.update(&line);
+        while line.last() != Some(&b'\n') && oversized {
             line.clear();
-            line.push(b'\n');
-            let skipped = reader.skip_until(b'\n')? as u64;
-            reader.seek_relative(-1)?;
-            reader.read_exact(&mut last)?;
-            if skipped == 0 || last[0] != b'\n' {
-                result.partial = true;
+            let skipped = (&mut reader).take(LINE).read_until(b'\n', &mut line)? as u64;
+            if skipped == 0 {
                 break;
             }
+            seen.update(&line);
             count += skipped;
         }
         if line.last() != Some(&b'\n') {
@@ -142,6 +142,7 @@ fn scan(
         let start = offset;
         offset += count;
         result.end = offset;
+        result.seen = seen;
         if oversized {
             continue;
         }
@@ -257,17 +258,12 @@ pub(crate) fn read(
     window: Window,
     mut feed: impl FnMut(super::Source) -> Feed,
 ) -> Result<Snapshot> {
-    let started = Instant::now();
-    for pause in GROWING {
-        match read_once(path, session, window, &mut feed, SystemTime::now()) {
-            Err(Error::RevisionChanged) if started.elapsed() < BUDGET => {
-                std::thread::sleep(Duration::from_millis(pause));
-            }
-            Err(Error::RevisionChanged) => break,
-            result => return result,
+    match read_once(path, session, window, &mut feed, SystemTime::now(), false) {
+        Err(Error::RevisionChanged) => {
+            read_once(path, session, window, &mut feed, SystemTime::now(), true)
         }
+        result => result,
     }
-    read_once(path, session, window, &mut feed, SystemTime::now())
 }
 
 fn read_once(
@@ -276,6 +272,7 @@ fn read_once(
     window: Window,
     feed: &mut dyn FnMut(super::Source) -> Feed,
     started: SystemTime,
+    growing: bool,
 ) -> Result<Snapshot> {
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
@@ -367,6 +364,7 @@ fn read_once(
             previous = cursor::validate(&file, &metadata, &scope, token)?;
             let delta = match &previous {
                 Some(cursor) if cursor.end == length => Some(Scan {
+                    start: cursor.end,
                     end: cursor.end,
                     replay: Some(cursor.resume),
                     ..Scan::default()
@@ -425,10 +423,14 @@ fn read_once(
         .then(|| cursor::encode(&file, &metadata, &scope, &result, previous, started))
         .transpose()?;
     let after = file.metadata()?;
-    if metadata.dev() != after.dev()
-        || metadata.ino() != after.ino()
-        || after.len() < result.end
-        || (follows && cursor::stamp(&metadata) != cursor::stamp(&after))
+    if metadata.dev() != after.dev() || metadata.ino() != after.ino() || after.len() < result.end {
+        return Err(Error::RevisionChanged);
+    }
+    if let Some(token) = &cursor
+        && cursor::stamp(&metadata) != cursor::stamp(&after)
+        && !(growing
+            && cursor::unchanged(&file, result.start, result.end, result.seen)?
+            && cursor::validate(&file, &after, &scope, token)?.is_some())
     {
         return Err(Error::RevisionChanged);
     }

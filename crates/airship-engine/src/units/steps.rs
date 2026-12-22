@@ -57,7 +57,7 @@ pub enum Request {
         unit: String,
     },
     Finish {
-        authorization: Authorization,
+        authorization: Option<Authorization>,
         unit: String,
         launch: String,
         receipt: Value,
@@ -381,6 +381,24 @@ fn authorize(
     }
     Ok(())
 }
+fn exited_runner(connection: &Connection, unit: &str, launch: &str) -> Result<u64> {
+    super::move_hooks::require_runner_available(connection, unit)?;
+    let exited: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase='stopped')",
+        params![unit, launch],
+        |row| row.get(0),
+    )?;
+    if !exited {
+        return Err(Error::Refused);
+    }
+    connection
+        .query_row(
+            "SELECT policy_revision FROM meta WHERE singleton=1",
+            [],
+            |row| unsigned(row, 0),
+        )
+        .map_err(Error::from)
+}
 fn append(transaction: &Transaction<'_>, step: &Step, now: u64) -> Result<()> {
     let count: u64 = transaction.query_row("SELECT count(*) FROM runner_steps", [], |row| {
         unsigned(row, 0)
@@ -446,7 +464,12 @@ pub(super) fn apply(
             launch,
             receipt,
         } => {
-            authorize(&transaction, &authorization, &unit, &launch)?;
+            let policy_revision = if let Some(authorization) = &authorization {
+                authorize(&transaction, authorization, &unit, &launch)?;
+                authorization.policy_revision()
+            } else {
+                exited_runner(&transaction, &unit, &launch)?
+            };
             require_unheld(&transaction, &unit)?;
             let prior = read(&transaction, &unit, "_finish")?;
             if let Some(saved) = &prior {
@@ -465,7 +488,7 @@ pub(super) fn apply(
                     .map_or(0, |s| s.revision)
                     .checked_add(1)
                     .ok_or(Error::StoreBusy)?,
-                policy_revision: authorization.policy_revision(),
+                policy_revision,
                 unit_id: unit,
                 launch_id: launch,
                 key: "_finish".into(),

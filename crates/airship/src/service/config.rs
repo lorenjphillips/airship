@@ -1,8 +1,11 @@
 use super::*;
+mod push;
 use airship_engine::{
     config::write::{Action, Edit, HostAction, Request},
     operations::{Authorization, RequestKey},
 };
+pub(super) use push::{push_approved, push_pending};
+use push::{push_pending_detailed, stale_message};
 
 pub async fn dispatch(
     service: &Service,
@@ -256,7 +259,8 @@ pub async fn dispatch(
                 data["check"] = health["hosts"][id].clone();
                 return Ok((data, None));
             }
-            let (pushed, stale, reasons) = push_pending_detailed(service, caller, false).await?;
+            let (pushed, stale, reasons) =
+                push_pending_detailed(service, caller, false, None).await?;
             data["remote_pushed"] = json!(pushed);
             data["stale"] = json!(stale);
             data["hosts"] = json!(reasons);
@@ -318,7 +322,8 @@ async fn permission(
                 Err(failure) if failure.code == "partial" => failure.details,
                 Err(failure) => return Err(failure),
             };
-            let (pushed, stale, reasons) = push_pending_detailed(service, caller, false).await?;
+            let (pushed, stale, reasons) =
+                push_pending_detailed(service, caller, false, None).await?;
             data["remote_pushed"] = json!(pushed);
             data["stale"] = json!(stale);
             data["hosts"] = json!(reasons);
@@ -516,119 +521,6 @@ async fn remote_context(
             }
         }
     }
-}
-fn stale_message(
-    prefix: &str,
-    reasons: &std::collections::BTreeMap<String, ErrorRecord>,
-) -> String {
-    format!(
-        "{prefix}; {}",
-        reasons
-            .iter()
-            .map(|(host, failure)| format!("{host}: {} ({})", failure.message, failure.code))
-            .collect::<Vec<_>>()
-            .join("; ")
-    )
-}
-
-pub(super) async fn push_pending(
-    service: &Service,
-    caller: &mut VerifiedCaller,
-    retry: bool,
-) -> Result<(Vec<String>, Vec<String>), ErrorRecord> {
-    let (pushed, stale, _) = push_pending_detailed(service, caller, retry).await?;
-    Ok((pushed, stale))
-}
-
-async fn push_pending_detailed(
-    service: &Service,
-    caller: &mut VerifiedCaller,
-    retry: bool,
-) -> Result<
-    (
-        Vec<String>,
-        Vec<String>,
-        std::collections::BTreeMap<String, ErrorRecord>,
-    ),
-    ErrorRecord,
-> {
-    let mut own = None;
-    let caller = if settings::delegated(caller) {
-        own.insert(settings::service_caller(service).await?)
-    } else {
-        caller
-    };
-    let rows = control(
-        service,
-        if retry {
-            airship_engine::config::control::Request::RetryPush
-        } else {
-            airship_engine::config::control::Request::PendingPush
-        },
-    )
-    .await?;
-    let mut pushed = Vec::new();
-    let mut stale = Vec::new();
-    let mut reasons = std::collections::BTreeMap::new();
-    for row in rows
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(if retry { 1 } else { 64 })
-    {
-        let host = row["host"]
-            .as_str()
-            .ok_or_else(|| error("internal", "pending push host missing"))?;
-        let digest = row["digest"]
-            .as_str()
-            .ok_or_else(|| error("internal", "pending push digest missing"))?;
-        control(
-            service,
-            airship_engine::config::control::Request::PushAttempt {
-                host: host.into(),
-                digest: digest.into(),
-            },
-        )
-        .await?;
-        let invocation = Invocation {
-            command: CommandId::InternalHostApply,
-            arguments: Default::default(),
-            options: Default::default(),
-        };
-        let result = remote(
-            service,
-            caller,
-            invocation,
-            host,
-            row["body"].as_str().map(String::from),
-        )
-        .await;
-        let result = result.and_then(|data| {
-            if data["digest"] == digest {
-                Ok(data)
-            } else {
-                Err(error(
-                    "delegation_invalid",
-                    "host publication digest was not acknowledged",
-                ))
-            }
-        });
-        if result.is_ok() {
-            control(
-                service,
-                airship_engine::config::control::Request::PushAcknowledged {
-                    host: host.into(),
-                    digest: digest.into(),
-                },
-            )
-            .await?;
-            pushed.push(host.into());
-        } else if let Err(failure) = result {
-            reasons.insert(host.into(), failure);
-            stale.push(host.into());
-        }
-    }
-    Ok((pushed, stale, reasons))
 }
 pub(super) async fn apply_host(
     service: &Service,

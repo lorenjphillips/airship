@@ -33,7 +33,7 @@ struct QueuedAnswer: Codable, Equatable {
 }
 
 enum AppSheet: Identifiable {
-    case removeHost(String), permissions(String), permissionUndo(String, String), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, historySearch, savedDrafts, send(String, Unit), rename(String, Unit), renameHost(String), adopt(String, OtherPane)
+    case removeHost(String), laneStop(LaneStop), permissions(String), permissionUndo(String, String), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, historySearch, savedDrafts, send(String, Unit), rename(String, Unit), renameHost(String), adopt(String, OtherPane)
     var id: String { String(describing: self) }
 }
 
@@ -73,7 +73,7 @@ enum ConnectionPhase: String {
     }
     private(set) var units: [(String, Unit)] = []
     private(set) var decisions: [(String, Decision)] = []
-    private(set) var historyCount = 0
+    private(set) var historyCount = 0; private(set) var laneRoll = LaneRoll()
     private var unitKeys: Set<String> = []
     @ObservationIgnored private var unitRows: [String: UnitRow] = [:]
     func unit(_ host: String, _ name: String) -> Unit? {
@@ -85,7 +85,7 @@ enum ConnectionPhase: String {
     private var supportingLoaded = false
     private var supportingLoading = false
     private var inventoryLive = false
-    @ObservationIgnored private var labelWatch = HostLabelWatch()
+    @ObservationIgnored var inventoryWatch = InventoryWatch()
     private var ensuredService = false
     @ObservationIgnored var lastSeen: [String: Date] = [:] { didSet { refreshStale() } }
     private var frameTimes: [String: Double] = [:]
@@ -241,6 +241,7 @@ enum ConnectionPhase: String {
         let order = hosts
         let nextUnits = order.flatMap { h in (frameTable[h]?.units ?? []).map { (h, $0) } }
         if !nextUnits.elementsEqual(units, by: { $0.0 == $1.0 && $0.1 == $1.1 }) { units = nextUnits }
+        let roll = LaneRoll(order.map { ($0, frameTable[$0]) }); if roll != laneRoll { laneRoll = roll }
         var keys = Set<String>()
         for (host, unit) in nextUnits {
             let key = host + "|" + unit.displayName
@@ -251,7 +252,7 @@ enum ConnectionPhase: String {
             for key in unitKeys.subtracting(keys) { unitRows.removeValue(forKey: key) }
             unitKeys = keys
         }
-        let history = order.reduce(0) { $0 + (frameTable[$1]?.history?.count ?? 0) }
+        let history = order.reduce(0) { $0 + (frameTable[$1]?.history ?? []).filter { $0.role != "lane" }.count }
         if history != historyCount { historyCount = history }
         let nextDecisions = order.flatMap { h in (frameTable[h]?.decisions ?? []).filter { $0.status == nil || $0.status == "open" || $0.isMoving || $0.isDeliveryUnknown }.map { (h, $0) } }.sorted { ($0.1.created ?? 0) < ($1.1.created ?? 0) }
         if !nextDecisions.elementsEqual(decisions, by: { $0.0 == $1.0 && $0.1 == $1.1 }) { decisions = nextDecisions }
@@ -262,7 +263,6 @@ enum ConnectionPhase: String {
         return ordered.compactMap(\.id) + frames.keys.filter { id in !ordered.contains { $0.id == id } }.sorted()
     }
     func label(_ host: String) -> String { HostNames.display(host, inventory: inventory.first { $0.id == host }?.label, frame: frames[host]?.label, fresh: !isStale(host)) }
-    func permissions(_ host: String) -> HostPermissions? { frames[host]?.permissions ?? inventory.first { $0.id == host }?.permissions }
     func isStale(_ host: String, now: Date? = nil) -> Bool {
         guard let now else { return frames[host] == nil || staleHosts.contains(host) }
         return stale(host, now: now)
@@ -428,12 +428,12 @@ enum ConnectionPhase: String {
 
     @discardableResult func reloadInventory(report: Bool = true) async -> Envelope {
         let id = launchID
-        let reading = UUID(); readGenerations["inventory"] = reading
+        let reading = UUID(); readGenerations["inventory"] = reading; inventoryWatch.readAt = Date()
         let e = await cli.run(["host", "ls"])
         guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return e }
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
             let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
-            for id in removed { labelWatch.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); snapshots.remove(host: id) }
+            for id in removed { inventoryWatch.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); snapshots.remove(host: id) }
             let changed = inventoryLive && Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
             if inventory != hosts { inventory = hosts; snapshots.save(inventory: hosts) }
             inventoryLive = true
@@ -552,7 +552,7 @@ enum ConnectionPhase: String {
                visible.units?.first(where: { $0.displayName == target.target })?.blocked == nil, chat.showsDialog {
                 chat.clearDialog()
             }
-            if inventoryLive, !mock, labelWatch.stale(id, frame: status.label, inventory: inventory.first(where: { $0.id == id })?.label) { Task { await reloadInventory(report: false) } }
+            if inventoryLive, !mock, inventoryWatch.stale(id, frame: status, inventory: inventory.first(where: { $0.id == id })) || inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             notifier.consume(host: id, label: label(id), frame: status, focus: { [weak self] unit in self?.focus(host: id, unit: unit) }, decisionFocus: { [weak self] in self?.revealDecision($0) })
             if let identity = status.framework?.identity, identity != frameworkIdentity[id] {
                 frameworkIdentity[id] = identity
@@ -561,6 +561,7 @@ enum ConnectionPhase: String {
             Task { await retryAnswers() }
         case .beat(let id, _):
             lastSeen[id] = Date()
+            if inventoryLive, !mock, inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             Task { await retryAnswers() }
         case .hostError(let id, let error, let timestamp):
             if let timestamp, let newest = frameTimes[id], timestamp < newest { return }
@@ -597,14 +598,15 @@ enum ConnectionPhase: String {
         let n = decisions.filter { $0.1.status == "open" || $0.1.isDeliveryUnknown }.count + units.filter { $0.1.blocked != nil }.count + blockedOthers
         if !mock { let badge = n > 0 ? String(n) : hosts.contains(where: { isStale($0) }) ? "!" : nil; if NSApp.dockTile.badgeLabel != badge { NSApp.dockTile.badgeLabel = badge } }
         for host in hosts { notifier.unreachable(host, label: label(host), stale: isStale(host), seen: lastSeen[host], now: now) }
+        announceFinishedOrchestrators(now: now)
     }
 
     @discardableResult func action(_ args: [String], host: String? = nil, silent: Bool = false) async -> Envelope {
         let e = await cli.run(args, host: host)
         feed?.refresh()
-        if !(e.succeeded && (silent || sheet != nil) && message(of: e).isEmpty) { show(e, args: args, host: host) }
+        if !UnitActions.asksAboutLanes(e, args), !(e.succeeded && (silent || sheet != nil) && message(of: e).isEmpty) { show(e, args: args, host: host) }
+        if args.first == "host", e.succeeded || e.code == "partial" { await reloadInventory() }
         if e.succeeded {
-            if args.first == "host" { await reloadInventory() }
             if ["history", "close", "stop"].contains(args.first ?? "") {
                 let target = host ?? localConnectionHost
                 if historyUnits[target] != nil { reloadHistory(target) }
