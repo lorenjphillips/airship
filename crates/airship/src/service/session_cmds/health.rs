@@ -149,38 +149,11 @@ pub(in crate::service) async fn health(
                 }
             }
         }
-        if action == airship_engine::tick::Action::Restart {
-            let mut caller = service_caller(service)?;
-            let invocation = Invocation {
-                command: CommandId::Restart,
-                arguments: json!({"target":target})
-                    .as_object()
-                    .cloned()
-                    .ok_or_else(|| error("internal", "restart arguments unavailable"))?,
-                options: Default::default(),
-            };
-            let key = RequestKey::generate(now()).map_err(failure)?;
-            let result = units::dispatch(
-                service,
-                &mut caller,
-                &invocation,
-                Some(airship_protocol::ipc::RequestKey {
-                    random: key.random,
-                    issued_at: key.issued_at,
-                }),
-            )
-            .await;
-            match result {
-                Ok((_, Some(receipt))) => {
-                    if let Some(operation) = receipt.job {
-                        arm_unit_job(service, &operation).await?;
-                        units::run_job(service, &operation).await?;
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => actions
-                    .push(json!({"unit":target,"step":"restart","result":"failed","error":error})),
-            }
+        if (action == airship_engine::tick::Action::Restart
+            || !original.disabled && interrupted(service, &unit).await?)
+            && let Err(error) = Box::pin(restart(service, &target)).await
+        {
+            actions.push(json!({"unit":target,"step":"restart","result":"failed","error":error}));
         }
     }
     if !fast {
@@ -204,6 +177,39 @@ pub(in crate::service) async fn health(
         notification_channels(service).await?;
     }
     Ok(json!({"host":service.host,"fast":fast,"actions":actions}))
+}
+
+async fn restart(service: &Service, target: &str) -> Result<(), ErrorRecord> {
+    let mut caller = service_caller(service)?;
+    let key = RequestKey::generate(now()).map_err(failure)?;
+    let (_, receipt) = units::dispatch(
+        service,
+        &mut caller,
+        &units::lanes::targeting(CommandId::Restart, target),
+        Some(airship_protocol::ipc::RequestKey {
+            random: key.random,
+            issued_at: key.issued_at,
+        }),
+    )
+    .await?;
+    if let Some(operation) = receipt.and_then(|receipt| receipt.job) {
+        arm_unit_job(service, &operation).await?;
+        units::run_job(service, &operation).await?;
+    }
+    Ok(())
+}
+
+async fn interrupted(service: &Service, unit: &engine_units::Unit) -> Result<bool, ErrorRecord> {
+    let marker = service
+        .home
+        .join("units")
+        .join(&unit.name)
+        .join(INTERRUPTED);
+    Ok(unit.phase == "stopped"
+        && unit.spec.runner.is_some()
+        && !engine_units::plain::is_plain(&unit.spec)
+        && std::fs::read_to_string(marker).is_ok_and(|launch| launch == unit.launch_id)
+        && runners::completion(service, unit).await?.is_none())
 }
 
 pub(in crate::service) async fn notification_status(

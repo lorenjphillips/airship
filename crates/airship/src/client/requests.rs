@@ -120,6 +120,9 @@ pub(crate) async fn request_envelope(
     if invocation.command == CommandId::MoveWait {
         return poll_move(home, invocation).await;
     }
+    if let Some(runner) = Runner::calling(&invocation) {
+        return outlast_restart(home, invocation, &runner).await;
+    }
     let retryable = safe_read(&invocation);
     let mut attempt = 0;
     let mut expected_host = None;
@@ -148,6 +151,73 @@ pub(crate) async fn request_envelope(
             continue;
         }
         return result;
+    }
+}
+
+pub(crate) const RESTART_WAIT: Duration = Duration::from_secs(600);
+const RECONNECTED: Duration = Duration::from_secs(60);
+
+pub(super) struct Runner {
+    pub(super) directory: PathBuf,
+    pub(super) launch: String,
+}
+
+impl Runner {
+    fn calling(invocation: &Invocation) -> Option<Self> {
+        let waits = runner_step(invocation)
+            || matches!(
+                invocation.command,
+                CommandId::InternalFinish | CommandId::RepoLs
+            );
+        Some(Self {
+            directory: std::env::var_os("AIRSHIP_UNIT_DIR")
+                .filter(|_| waits)?
+                .into(),
+            launch: std::env::var("AIRSHIP_LAUNCH").ok()?,
+        })
+    }
+}
+
+pub(super) async fn outlast_restart(
+    home: &Path,
+    mut invocation: Invocation,
+    runner: &Runner,
+) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
+    let mut lost = None;
+    let mut pause = Duration::from_millis(150);
+    loop {
+        let attempt = tokio::time::Instant::now();
+        let result = request_envelope_key(home, invocation.clone(), None, true, None).await;
+        let failure = match &result {
+            Ok(envelope) => envelope.error.as_ref(),
+            Err(failure) => Some(failure),
+        };
+        let Some(failure) = failure else {
+            return result;
+        };
+        let refused = failure.details["retryable"] == true;
+        let uncertain = failure.details["retryable"].is_null()
+            && matches!(
+                failure.code.as_str(),
+                "service_unavailable" | "operation_outcome_unknown"
+            );
+        if !refused && !uncertain || !runner.directory.exists() {
+            return result;
+        }
+        if uncertain {
+            invocation.arguments.remove("again");
+        }
+        if attempt.elapsed() >= RECONNECTED {
+            lost = None;
+            pause = Duration::from_millis(150);
+        }
+        if lost.get_or_insert(attempt).elapsed() >= RESTART_WAIT {
+            std::fs::write(runner.directory.join(service::INTERRUPTED), &runner.launch)
+                .map_err(|failure| error("internal", failure.to_string()))?;
+            return Err(connection_failure("reconnect", "timeout", true));
+        }
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_secs(2));
     }
 }
 

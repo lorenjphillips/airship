@@ -805,6 +805,32 @@ fn a_failed_turn_keeps_its_work_and_runs_again_on_restart() -> Result<(), Box<dy
     Ok(())
 }
 
+#[test]
+fn a_lost_service_leaves_the_lane_resumable() -> Result<(), Box<dyn std::error::Error>> {
+    let mut checkout = Checkout::new()?;
+    let source = checkout.source.clone();
+    let main = checkout.git(&source, &["rev-parse", "HEAD"])?;
+    checkout.git(&source, &["checkout", "-b", "topic"])?;
+    std::fs::write(source.join("partial"), "partial")?;
+    let unit = checkout.host.root.join("unit");
+    std::fs::create_dir(&unit)?;
+    std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+    checkout.host.turn =
+        serde_json::json!({"ok":false,"error":{"code":"service_unavailable"}}).to_string();
+    let lost = airship_framework_default::native::runner(
+        "default.build",
+        serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first","base":main,
+            "branch":"topic","ref":"7","cwd":source,"prompt_file":unit.join("prompt.md")}),
+        &unit,
+        &mut checkout.host,
+    );
+    assert!(lost.is_err_and(|failure| failure.contains("resumes from its checkpoint")));
+    assert!(!unit.join("result.json").exists());
+    let status = checkout.git(&source, &["status", "--porcelain"])?;
+    assert_eq!(status.trim(), "?? partial");
+    Ok(())
+}
+
 struct Recovering<'a> {
     host: &'a mut Commands,
     recorded: std::path::PathBuf,

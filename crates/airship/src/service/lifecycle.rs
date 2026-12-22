@@ -264,8 +264,8 @@ pub(crate) async fn run_inner(
         let maintenance_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut last_health = tokio::time::Instant::now();
         let mut last_full = last_health;
-        let mut health_interval = Duration::from_secs(60);
-        let mut full_interval = Duration::from_secs(600);
+        let (mut health_interval, mut full_interval) = health_intervals(&periodic_service.home)
+            .unwrap_or((Duration::from_secs(60), Duration::from_secs(600)));
         let mut background = audit::Background::default();
         let mut retry: Option<tokio::task::AbortHandle> = None;
         let mut sweep: Option<tokio::task::AbortHandle> = None;
@@ -339,17 +339,8 @@ pub(crate) async fn run_inner(
                             };
                             sweep = Some(periodic_service.jobs.spawn(pass).await);
                         }
-                        if let Ok(raw) = units::raw_config(&periodic_service.home) {
-                            health_interval = Duration::from_secs(
-                                raw["tick"]["fast_seconds"].as_u64().unwrap_or(60).max(1),
-                            );
-                            full_interval = Duration::from_secs(
-                                raw["tick"]["every_minutes"]
-                                    .as_u64()
-                                    .unwrap_or(10)
-                                    .max(1)
-                                    .saturating_mul(60),
-                            );
+                        if let Ok(intervals) = health_intervals(&periodic_service.home) {
+                            (health_interval, full_interval) = intervals;
                         }
                     }
                 }
@@ -464,6 +455,16 @@ pub(super) async fn drain(
     while tasks.join_next().await.is_some() {}
     let _ = periodic.await;
     jobs.drain().await;
+}
+
+fn health_intervals(home: &Path) -> Result<(Duration, Duration), ErrorRecord> {
+    let tick = &units::raw_config(home)?["tick"];
+    let fast = tick["fast_seconds"].as_u64().unwrap_or(60).max(1);
+    let full = tick["every_minutes"].as_u64().unwrap_or(10).max(1);
+    Ok((
+        Duration::from_secs(fast),
+        Duration::from_secs(full.saturating_mul(60)),
+    ))
 }
 
 fn tick_period() -> Duration {

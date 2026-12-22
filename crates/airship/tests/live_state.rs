@@ -334,10 +334,8 @@ fn codex_composer_model_changes_apply_to_a_running_session()
     Ok(())
 }
 
-#[test]
-fn lane_runner_receives_an_agent_turn_with_large_output() -> Result<(), Box<dyn std::error::Error>>
-{
-    let fixture = Fixture::start_with("lane-step", "250", |root| {
+fn lane_fixture(label: &str, turn: &str) -> Result<Fixture, Box<dyn std::error::Error>> {
+    let fixture = Fixture::start_with(label, "250", |root| {
         let root = root.canonicalize()?;
         std::fs::create_dir_all(root.join("bin"))?;
         std::fs::create_dir_all(root.join("user"))?;
@@ -348,12 +346,13 @@ fn lane_runner_receives_an_agent_turn_with_large_output() -> Result<(), Box<dyn 
                 r#"#!/bin/sh
 if [ "$1" != exec ]; then exec '{}' _stub-tui --emulate codex "$@"; fi
 cat > /dev/null
+echo turn >> '{root}/turns'
 printf '%s\n' '{{"type":"thread.started","thread_id":"11111111-2222-4333-8444-555555555555"}}'
-yes '{{"type":"item.completed","item":{{"type":"command_execution","text":"{}"}}}}' | head -n 9216
+{turn}
 printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":"SUMMARY: synthetic turn"}}}}'
 "#,
                 env!("CARGO_BIN_EXE_airship"),
-                "x".repeat(960)
+                root = root.display(),
             ),
         )?;
         std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
@@ -399,28 +398,110 @@ printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":
         .output()?;
     let started: Value = serde_json::from_slice(&started.stdout)?;
     assert_eq!(started["ok"], true, "{started}");
-    let unit = fixture.root.join("home/units/probe");
-    let read = |name: &str| -> Option<Value> {
-        serde_json::from_slice(&std::fs::read(unit.join(name)).ok()?).ok()
-    };
+    Ok(fixture)
+}
+
+fn wait_until(what: &str, ready: impl Fn() -> bool) -> Result<(), Box<dyn std::error::Error>> {
     let waiting = Instant::now();
-    let result = loop {
-        if let Some(result) = read("result.json") {
-            break result;
-        }
+    while !ready() {
         if waiting.elapsed() > Duration::from_secs(60) {
-            return Err("lane runner did not finish".into());
+            return Err(format!("{what} did not happen").into());
         }
         std::thread::sleep(Duration::from_millis(50));
-    };
+    }
+    Ok(())
+}
+
+fn finished_turn(fixture: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
+    let unit = fixture.root.join("home/units/probe");
+    wait_until("the lane result", || unit.join("result.json").exists())?;
+    let result: Value = serde_json::from_slice(&std::fs::read(unit.join("result.json"))?)?;
     assert_eq!(result["summary"], "no changes", "{result}");
-    let turn = read("exec.json").ok_or("turn receipt")?;
+    let turn: Value = serde_json::from_slice(&std::fs::read(unit.join("exec.json"))?)?;
     assert_eq!(turn["agent"]["exit"], 0, "{turn}");
     assert_eq!(turn["agent"]["last_message"], "SUMMARY: synthetic turn");
     assert_eq!(
         turn["agent"]["session_id"],
         "11111111-2222-4333-8444-555555555555"
     );
+    let turns = std::fs::read_to_string(fixture.root.join("turns"))?;
+    assert_eq!(turns, "turn\n");
+    Ok(result)
+}
+
+#[test]
+fn lane_runner_receives_an_agent_turn_with_large_output() -> Result<(), Box<dyn std::error::Error>>
+{
+    let row = format!(
+        r#"{{"type":"item.completed","item":{{"type":"command_execution","text":"{}"}}}}"#,
+        "x".repeat(960)
+    );
+    let fixture = lane_fixture("lane-step", &format!("yes '{row}' | head -n 9216"))?;
+    finished_turn(&fixture).map(|_| ())
+}
+
+fn interrupted_lane(
+    label: &str,
+    runner_lost: bool,
+) -> Result<(String, Value), Box<dyn std::error::Error>> {
+    let mut fixture = lane_fixture(
+        label,
+        "while [ ! -e \"$HOME/go\" ]; do sleep 0.05; done; touch \"$HOME/ended\"",
+    )?;
+    let (turns, user) = (fixture.root.join("turns"), fixture.root.join("user"));
+    wait_until("the turn", || turns.exists())?;
+    let unit = fixture.root.join("home/units/probe");
+    let shown = fixture.run(&["show", "probe"]).ok_or("lane record")?;
+    let launch = shown["data"]["unit"]["launch_id"]
+        .as_str()
+        .ok_or_else(|| format!("launch missing: {shown}"))?
+        .to_owned();
+    let paced = fixture
+        .run(&["config", "set", "tick.fast_seconds", "1"])
+        .ok_or("tick interval")?;
+    assert_eq!(paced["ok"], true, "{paced}");
+    let service = &mut fixture.children[0];
+    let stop = Command::new("kill")
+        .arg(service.id().to_string())
+        .stdin(Stdio::null())
+        .status()?;
+    assert!(stop.success());
+    service.wait()?;
+    std::fs::write(user.join("go"), "")?;
+    wait_until("the end of the turn", || user.join("ended").exists())?;
+    std::thread::sleep(Duration::from_secs(1));
+    if runner_lost {
+        std::fs::write(unit.join("interrupted"), &launch)?;
+        let panes = fixture
+            .tmux(&["list-panes", "-a", "-F", "#{window_name} #{pane_pid}"])
+            .ok_or("panes")?;
+        let panes = String::from_utf8(panes.stdout)?;
+        let runner = panes
+            .lines()
+            .filter_map(|line| line.rsplit_once(' '))
+            .find(|(window, _)| !window.starts_with("step-"))
+            .ok_or("runner pane")?
+            .1;
+        assert!(Command::new("kill").arg(runner).status()?.success());
+    }
+    assert!(!unit.join("result.json").exists());
+    fixture.serve()?;
+    Ok((launch, finished_turn(&fixture)?))
+}
+
+#[test]
+fn a_lane_finishes_its_turn_once_across_a_service_restart() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (launch, result) = interrupted_lane("lane-restart", false)?;
+    assert_eq!(result["launch_id"], launch);
+    Ok(())
+}
+
+#[test]
+fn a_lane_that_lost_the_service_resumes_without_repeating_its_turn()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (launch, result) = interrupted_lane("lane-lost", true)?;
+    assert_ne!(result["launch_id"], launch);
     Ok(())
 }
 

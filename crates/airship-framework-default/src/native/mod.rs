@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
 
+const SERVICE_LOST: &str = "The host service did not return; this lane resumes from its checkpoint when the service starts";
+
 pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Debug, Clone)]
@@ -114,6 +116,9 @@ fn cwd(spec: &Value) -> Option<&Path> {
 fn execute(host: &mut impl Host, spec: &Value, argv: &[&str], check: bool) -> Result<Output> {
     let argv = argv.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     let result = host.run(&argv, cwd(spec))?;
+    if service_lost(&result) {
+        return Err(SERVICE_LOST.into());
+    }
     if check && result.code != 0 {
         return Err(format!(
             "{}: {}",
@@ -126,6 +131,10 @@ fn execute(host: &mut impl Host, spec: &Value, argv: &[&str], check: bool) -> Re
         ));
     }
     Ok(result)
+}
+fn service_lost(output: &Output) -> bool {
+    serde_json::from_str::<Value>(&output.stdout)
+        .is_ok_and(|reply| reply["error"]["code"] == "service_unavailable")
 }
 fn git(host: &mut impl Host, spec: &Value, args: &[&str], check: bool) -> Result<String> {
     let mut argv = vec!["git"];

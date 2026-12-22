@@ -482,7 +482,11 @@ fn entry(args: &[String], input: &mut impl Read) -> native::Result<Output> {
             unit,
             "--json".into(),
         ];
-        let receipt = host.command(&finish, Some(&dir), Some(Duration::from_secs(30)))?;
+        let receipt = host.command(
+            &finish,
+            Some(&dir),
+            Some(crate::client::RESTART_WAIT + Duration::from_secs(60)),
+        )?;
         if receipt.code != 0 {
             return Err("could not record runner completion with airship _finish".into());
         }

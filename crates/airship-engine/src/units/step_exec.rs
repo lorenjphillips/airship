@@ -26,7 +26,7 @@ pub struct Member {
     pub group: u32,
     pub session: u32,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Execution {
     pub id: String,
     pub directory: PathBuf,
@@ -37,6 +37,13 @@ pub struct Execution {
     pub members: Vec<Member>,
     pub stopped: bool,
     pub dispatching: bool,
+    #[serde(default)]
+    pub exit: Option<i32>,
+}
+impl Execution {
+    pub fn pending(&self) -> bool {
+        !self.stopped && !self.dispatching
+    }
 }
 fn failure(value: impl std::fmt::Display) -> storage::Error {
     storage::Error::Io(io::Error::other(value.to_string()))
@@ -249,6 +256,7 @@ pub fn stage(
             members: Vec::new(),
             stopped: false,
             dispatching: false,
+            exit: None,
         },
     )
 }
@@ -405,6 +413,12 @@ pub fn exit(step: &Step) -> storage::Result<Option<i32>> {
         Err(error) => Err(error.into()),
     }
 }
+pub fn ended(step: &Step) -> bool {
+    step.execution
+        .as_ref()
+        .is_some_and(|execution| execution.exit.is_some())
+        && matches!(exit(step), Ok(Some(_)))
+}
 pub fn output(step: &Step) -> storage::Result<(String, Option<i32>)> {
     let execution = step.execution.as_ref().ok_or(storage::Error::NotFound)?;
     let mut bytes = Vec::new();
@@ -507,6 +521,9 @@ pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
         step = reconcile(launcher, unit, &step)?;
         execution = step.execution.clone().ok_or(storage::Error::NotFound)?;
     }
+    if execution.members.is_empty() {
+        execution.exit = exit(&step).ok().flatten();
+    }
     let process = execution
         .root
         .as_ref()
@@ -561,7 +578,10 @@ fn close_window(launcher: &Launcher, unit: &Unit, execution: &Execution) -> stor
         let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let rows = launcher.server.read().panes().map_err(failure)?;
-            let Some(row) = rows.iter().find(|row| &row.id == pane) else {
+            let Some(row) = rows
+                .iter()
+                .find(|row| &row.id == pane && row.window == execution.window)
+            else {
                 break;
             };
             if row.dead {
@@ -606,6 +626,7 @@ mod tests {
                 members: Vec::new(),
                 stopped: false,
                 dispatching: true,
+                exit: None,
             }),
         }
     }

@@ -32,14 +32,19 @@ impl Fixture {
             tick,
             environment,
         };
-        let report = fixture.root.join("service.json");
-        let service = fixture.spawn(
+        fixture.serve()?;
+        Ok(fixture)
+    }
+
+    pub fn serve(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let report = self.root.join("service.json");
+        let service = self.spawn(
             &["service", "run", "--json"],
             std::fs::File::create(&report)?.into(),
         )?;
         let started = Instant::now();
-        while fixture.gauges().is_none() {
-            if let Some(status) = fixture.children[service].try_wait()? {
+        while self.gauges().is_none() {
+            if let Some(status) = self.children[service].try_wait()? {
                 let report = std::fs::read_to_string(&report)?;
                 return Err(format!("service exited with {status}: {report}").into());
             }
@@ -48,7 +53,7 @@ impl Fixture {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        Ok(fixture)
+        Ok(())
     }
 
     pub fn socket(&self) -> PathBuf {
