@@ -267,14 +267,11 @@ pub async fn dispatch(
     };
     if invocation.command == CommandId::QueueLs {
         let unit = unit.ok_or_else(|| error("internal", "queue target"))?;
-        let mut queue = public_queue(service, &unit).await?;
-        if unit.closed.is_none() {
-            let shown = observations::public_unit(service, &unit).await?;
-            if shown["queue"]["waiting"].is_object() {
-                queue["waiting"] = shown["queue"]["waiting"].clone();
-            }
+        if unit.closed.is_some() {
+            return Ok((public_queue(service, &unit).await?, None));
         }
-        return Ok((queue, None));
+        let mut shown = observations::public_unit(service, &unit).await?;
+        return Ok((shown["queue"].take(), None));
     }
     revalidate(service, caller).await?;
     if invocation.command == CommandId::Send

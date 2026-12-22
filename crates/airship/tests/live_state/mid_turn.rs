@@ -1,10 +1,5 @@
-use super::{
-    composer::{reached, received, send, until},
-    refresh::conversation_with_prompt,
-    *,
-};
+use super::{composer::*, refresh::conversation_with_prompt, *};
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const RUNTIMES: [&str; 2] = ["claude", "codex"];
 
 fn working(label: &str, runtime: &str) -> TestResult<Fixture> {
@@ -26,14 +21,10 @@ fn waits(fixture: &Fixture, code: &str) -> TestResult {
     let row = until(fixture, |row| row["queue"]["waiting"]["code"] == code)?;
     let shown = &row["queue"]["waiting"];
     let status = fixture.run(&["status"]).ok_or("status")?;
+    let status = &status["data"]["hosts"][0]["units"][0];
+    assert_eq!(&status["queue"]["waiting"], shown);
     let listed = fixture.run(&["queue", "ls", "probe"]).ok_or("queue")?;
-    let rows = [
-        &status["data"]["hosts"][0]["units"][0]["queue"],
-        &listed["data"],
-    ];
-    for queue in rows {
-        assert_eq!(&queue["waiting"], shown, "{listed}");
-    }
+    assert_eq!(&listed["data"]["waiting"], shown);
     Ok(())
 }
 

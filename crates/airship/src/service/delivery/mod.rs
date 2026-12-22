@@ -531,9 +531,8 @@ fn input_gate(
     let bound = unit.session_id.is_some()
         && observation.session_id == unit.session_id
         && projection.fence.session == unit.session_id
-        && ["continuation", "reconciliation"]
-            .iter()
-            .all(|key| projection.data[*key] != true)
+        && projection.data["continuation"] != true
+        && projection.data["reconciliation"] != true
         && source(projection).is_some();
     let turn = if reason == "busy" && bound {
         adapter.turn_gate(frame, observation, &projection.data)

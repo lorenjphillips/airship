@@ -1,6 +1,6 @@
 use super::{refresh::conversation_with_prompt, *};
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 pub(super) fn received(fixture: &Fixture) -> Vec<String> {
     std::fs::read_to_string(fixture.root.join("home/units/probe/stub-received.jsonl"))
