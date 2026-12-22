@@ -626,6 +626,52 @@ pub fn prepare(paths: &Paths, spec: &Spec) -> storage::Result<()> {
     Ok(())
 }
 
+pub fn unsaved(spec: &Spec) -> storage::Result<Option<String>> {
+    let plain = spec
+        .runner
+        .as_ref()
+        .map(|runner| &runner.specification["worktree"])
+        .filter(|_| super::plain::is_plain(spec));
+    let field = |key: &str| plain.and_then(|tree| tree[key].as_str());
+    let intent = spec.worktree.as_ref().filter(|intent| intent.disposable);
+    let (executable, path, base) = match (intent, field("git"), field("path"), field("base")) {
+        (Some(intent), ..) => (&*intent.git, &*intent.path, &*intent.base),
+        (_, Some(git), Some(path), Some(base)) => (Path::new(git), Path::new(path), base),
+        _ => return Ok(None),
+    };
+    if fs::symlink_metadata(path).is_err() {
+        return Ok(None);
+    }
+    let changed = git(
+        executable,
+        path,
+        &["status", "--porcelain", "--untracked-files=all"],
+    )?;
+    let head = git(executable, path, &["rev-parse", "HEAD"])?;
+    let work = if !changed.is_empty() {
+        "uncommitted changes"
+    } else if head != base && !published(executable, path, &head)? {
+        "unpushed commits"
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(format!(
+        "Workspace {} was kept because it has {work}.",
+        path.display()
+    )))
+}
+
+fn published(executable: &Path, cwd: &Path, commit: &str) -> storage::Result<bool> {
+    let args = [
+        "for-each-ref",
+        "--count=1",
+        "--contains",
+        commit,
+        "refs/remotes",
+    ];
+    Ok(!git(executable, cwd, &args)?.is_empty())
+}
+
 pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<Option<String>> {
     let Some(intent) = spec.worktree.as_ref().filter(|intent| intent.disposable) else {
         return Ok(None);
@@ -633,16 +679,8 @@ pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<Option<String>> {
     let path = intent.path.to_str().ok_or(invalid("worktree_path"))?;
     if fs::symlink_metadata(&intent.path).is_ok() {
         prepare(paths, spec)?;
-        if !git(
-            &intent.git,
-            &intent.path,
-            &["status", "--porcelain", "--untracked-files=all"],
-        )?
-        .is_empty()
-        {
-            return Ok(Some(format!(
-                "Workspace {path} was kept because it has uncommitted changes."
-            )));
+        if let Some(kept) = unsaved(spec)? {
+            return Ok(Some(kept));
         }
         git(
             &intent.git,
@@ -667,20 +705,7 @@ pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<Option<String>> {
     ) else {
         return Ok(None);
     };
-    if tip != intent.base
-        && git(
-            &intent.git,
-            &intent.source,
-            &[
-                "for-each-ref",
-                "--count=1",
-                "--contains",
-                &tip,
-                "refs/remotes",
-            ],
-        )?
-        .is_empty()
-    {
+    if tip != intent.base && !published(&intent.git, &intent.source, &tip)? {
         return Ok(Some(format!(
             "Branch {} was kept because it has unpushed commits.",
             intent.branch

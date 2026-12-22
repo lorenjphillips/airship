@@ -292,6 +292,13 @@ pub async fn dispatch(
     }
     let action = match invocation.command {
         CommandId::Send => {
+            if let Principal::Unit { unit_id, .. } = caller.principal() {
+                let saved = super::super::units::snapshot(service).await?;
+                let mut units = saved.units.iter().filter(|unit| &unit.id == unit_id);
+                if units.any(|unit| unit.phase == "stop_intent") {
+                    return Err(error("busy", "a stopping unit cannot send"));
+                }
+            }
             if matches!(
                 caller.verification_evidence(),
                 airship_engine::identity::VerificationEvidence::Delegated(_)

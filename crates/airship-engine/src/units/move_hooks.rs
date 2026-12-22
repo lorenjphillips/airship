@@ -252,6 +252,10 @@ pub(crate) fn import_move(
     Ok(())
 }
 
+pub(crate) fn moved_to(unit: &super::Unit) -> Option<&str> {
+    unit.diagnostic.as_deref()?.strip_prefix("moved to ")
+}
+
 pub(crate) fn release_source(
     transaction: &rusqlite::Transaction<'_>,
     record: &crate::moves::Record,

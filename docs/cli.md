@@ -1019,6 +1019,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: status.
 
 | Argument | Required | Meaning |
 |---|---|---|
+| `--all` | false | include stopped units |
 | `--brief` | false | only capacity and metrics (no screen captures) |
 | `--no-history` | false | omit closed-unit history rows and report history_count (read rows with history ls) |
 | `--watch` | false | stream status events until killed |
@@ -1032,6 +1033,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
 | Argument | Required | Meaning |
 |---|---|---|
+| `--all` | false | include stopped units |
 | `--role` | false | only this role |
 | `--parent` | false | only units launched by this unit |
 | `--other` | false | include panes airship doesn't manage |
@@ -1334,6 +1336,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | `--conversation-revision` | false | require this conversation revision |
 | `--expected-session` | false | require this native session |
 | `--expected-phase` | false | require this session phase |
+| `--with-lanes` | false | also stop the unit's running lanes |
 
 ## restart
 
@@ -1378,6 +1381,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: history.
 | `--conversation-revision` | false | require this conversation revision |
 | `--expected-session` | false | require this native session |
 | `--expected-phase` | false | require this session phase |
+| `--with-lanes` | false | also stop the unit's running lanes |
 
 ## title
 
@@ -1512,6 +1516,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 
 | Argument | Required | Meaning |
 |---|---|---|
+| `--all` | false | include stopped units |
 
 ## lane stop
 
@@ -1522,6 +1527,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | true | [host:]name |
+| `--with-lanes` | false | also stop the unit's running lanes |
 
 ## lane reap
 

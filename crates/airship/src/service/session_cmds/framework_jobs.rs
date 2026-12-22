@@ -106,6 +106,7 @@ pub(in crate::service) async fn completion_input(
     let mut page = units
         .iter()
         .filter(|u| u.closed.is_none() && u.spec.role == "lane" && u.spec.runner.is_some())
+        .filter(|u| u.phase != "stop_intent")
         .filter_map(|lane| Some((lane, owners.get(lane.spec.parent.as_deref()?)?)))
         .skip(*cursor)
         .take(129)

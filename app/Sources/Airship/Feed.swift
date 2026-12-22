@@ -396,7 +396,7 @@ final class Feed: @unchecked Sendable {
         let gen = generation
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = ["status", "--host", "all", "--watch", "--interval", String(interval), "--json"]
+        p.arguments = ["status", "--host", "all", "--all", "--watch", "--interval", String(interval), "--json"]
         p.environment = CLIArgs.environment()
         let inPipe = Pipe(), outPipe = Pipe()
         #if os(macOS)

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use support::Fixture;
 
 fn activity(fixture: &Fixture) -> Option<String> {
-    fixture.run(&["ls"])?["data"]["units"]
+    fixture.run(&["ls", "--all"])?["data"]["units"]
         .as_array()?
         .iter()
         .find(|unit| unit["name"] == "probe")?["activity"]

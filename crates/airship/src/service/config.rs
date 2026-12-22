@@ -36,7 +36,7 @@ pub async fn dispatch(
         }
         let query = Invocation {
             command: CommandId::Ls,
-            arguments: Default::default(),
+            arguments: serde_json::Map::from_iter([("all".into(), json!(true))]),
             options: Default::default(),
         };
         let data = remote(service, caller, query, id, None).await?;
