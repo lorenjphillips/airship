@@ -124,6 +124,7 @@ pub(super) fn run(
     let mut warnings: Vec<Value> = serde_json::from_str(&warnings)?;
     index::owners(&index, &references)?;
     if snapshot.is_none() {
+        index::forget_changed(&mut warnings);
         let deadline = Instant::now() + Duration::from_secs(2);
         let prepared = index::prepare(
             connection,
@@ -275,14 +276,11 @@ pub(super) fn passes(
 ) -> Result<Vec<Value>> {
     loop {
         let mut warnings = Vec::new();
-        let unfinished = match pass(&mut warnings) {
-            Ok(true) => return Ok(warnings),
-            Ok(false) => Error::DeliveryCode("timeout"),
-            Err(Error::RevisionChanged) => Error::RevisionChanged,
-            Err(failure) => return Err(failure),
-        };
+        if pass(&mut warnings)? {
+            return Ok(warnings);
+        }
         if Instant::now() >= deadline {
-            return Err(unfinished);
+            return Err(Error::DeliveryCode("timeout"));
         }
     }
 }

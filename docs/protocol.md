@@ -558,13 +558,16 @@ airship transcript <unit> [--host H] [--tail N] [--before CURSOR] [--follow] [--
 - `--session` reads come from the session index, which takes in about 8 MB per pass and repeats passes for up to
   2 seconds. Comparing the bytes already indexed with a file that has grown is not cut short by that limit, but
   one pass always follows it, so every read of a growing file makes progress. One read holds the store for at most
-  the 2 seconds plus one pass and the comparisons before and after it. Search and `usage` follow the same rule. A longer transcript
+  the 2 seconds plus one pass and the comparisons before and after it. `usage` follows the same rule.
+  Search guarantees the pass once every source has been checked; until then a reply can be partial with only
+  checking done, and its cursor resumes there. A longer transcript
   can return `timeout` while it is first indexed, and so can a file that keeps being rewritten. Retry the same read:
   indexing continues where it stopped, including when the file has grown, once the bytes already indexed are
   compared with the file again. If they changed, the file was replaced, or a new delivery was recorded for the
   session, indexing starts over. A transcript that fits in one pass is indexed whole after each change.
   Search and `usage` do not repeat passes: a file rewritten while it is being indexed adds the warning
-  `transcript_changed_retry` and the reply is partial.
+  `transcript_changed_retry` and the reply is partial. The next Search call on that cursor drops the warning, so a
+  completed Search never carries it.
 - `--follow`: emit the tail, then stream new events as the file grows, until stdin closes or the unit's
   session changes. Never busy-poll: block on file growth (kqueue/inotify where available, else a sleep of
   at least 250 ms between stat checks), and exit cleanly on EOF of stdin or a broken pipe without a traceback.

@@ -102,6 +102,39 @@ fn a_growing_transcript_past_one_pass_resumes_instead_of_restarting() -> Result<
 }
 
 #[test]
+fn a_second_reference_to_a_growing_session_does_not_use_up_the_deadline() -> Result<()> {
+    let (fixture, path) = session(18)?;
+    fixture.database.execute("INSERT INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,path,started,observed) SELECT unit,'earlier',runtime,session,name,host,'/earlier',env,path,started,observed FROM retained_sessions", [])?;
+    let references = index::references(&fixture.database, "unit")?;
+    assert_eq!(references.len(), 2);
+    let mut index = index::open(&fixture.paths, 1000)?;
+    let warnings = &mut Vec::new();
+    prepare(&fixture, &mut index, warnings)?;
+    assert!(!ingest(&fixture, &mut index, warnings)?);
+    let (first, _, _) = progress(&index)?;
+
+    fixture.append(&path, large("grown", 100))?;
+    let mut check = |references: &[index::Reference], deadline, start| {
+        index::prepare(
+            &fixture.database,
+            &mut index,
+            references,
+            &mut Vec::new(),
+            deadline,
+            start,
+        )
+    };
+    assert_eq!(check(&references, Instant::now(), 0)?, 0);
+    assert_eq!(check(&references[..1], later(), 0)?, 1);
+    assert_eq!(check(&references, Instant::now(), 1)?, 2);
+    ingest_late(&fixture, &mut index, warnings)?;
+    let (second, _, dead) = progress(&index)?;
+    assert!(second > first);
+    assert_eq!(dead, 0);
+    Ok(())
+}
+
+#[test]
 fn an_expired_deadline_allows_one_pass_over_one_source() -> Result<()> {
     let (fixture, _) = session(10)?;
     fixture.unit("tiny", "tiny")?;
@@ -194,15 +227,22 @@ fn a_search_over_a_rewritten_file_stays_partial_and_then_finds_the_new_text() ->
     };
     let first = request("")?;
     assert_eq!(first["complete"], false);
-    rewrite(&path, "event-0 x", "fresh-0 x")?;
-    let changed = request(token(&first, "before")?)?;
-    assert_eq!(changed["complete"], false);
-    assert_eq!(
-        changed["warnings"],
-        json!(["claude/session: transcript_changed_retry"])
-    );
-    let settled = fixture.search("fresh-0", 10, token(&changed, "before")?)?;
+    let cursor = token(&first, "before")?;
+    for (from, to) in [("event-0 x", "stale-0 x"), ("stale-0 x", "fresh-0 x")] {
+        rewrite(&path, from, to)?;
+        let changed = request(cursor)?;
+        assert_eq!(changed["complete"], false);
+        assert_eq!(
+            changed["warnings"],
+            json!(["claude/session: transcript_changed_retry"])
+        );
+        let resumed = request(cursor)?;
+        assert_eq!(resumed["complete"], false);
+        assert_eq!(resumed["warnings"], json!([]));
+    }
+    let settled = fixture.search("fresh-0", 10, cursor)?;
     assert_eq!(settled["results"].as_array().map(Vec::len), Some(1));
+    assert_eq!(settled["warnings"], json!([]));
     Ok(())
 }
 
@@ -231,14 +271,11 @@ fn a_source_lost_between_passes_keeps_its_warning() -> Result<()> {
 }
 
 #[test]
-fn passes_repeat_changed_files_only_until_the_deadline() {
+fn passes_repeat_unfinished_work_only_until_the_deadline() {
     let mut attempts = 0;
     let settled = search::passes(later(), |_| {
         attempts += 1;
-        if attempts < 3 {
-            return Err(Error::RevisionChanged);
-        }
-        Ok(true)
+        Ok(attempts == 3)
     });
     assert!(settled.is_ok());
     assert_eq!(attempts, 3);
@@ -247,8 +284,8 @@ fn passes_repeat_changed_files_only_until_the_deadline() {
     let mut attempts = 0;
     let expired = search::passes(Instant::now(), |_| {
         attempts += 1;
-        Err(Error::RevisionChanged)
+        Ok(false)
     });
-    assert!(matches!(expired, Err(Error::RevisionChanged)));
+    assert!(matches!(expired, Err(Error::DeliveryCode("timeout"))));
     assert_eq!(attempts, 1);
 }
