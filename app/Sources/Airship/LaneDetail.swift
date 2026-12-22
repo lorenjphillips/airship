@@ -17,6 +17,7 @@ struct LaneDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(unit.isCommand ? "Command lane" : "Lane result").textStyle(.title)
+                    if let hold = LaneHold(unit), hold.needsRestart { holdCard(hold) }
                     if unit.isCommand { commandInfo }
                     if unit.isFinished { resultCard }
                     if let failure {
@@ -52,6 +53,17 @@ struct LaneDetail: View {
                     .textStyle(.small).foregroundStyle(P.text2)
             }
         }
+    }
+    private func holdCard(_ hold: LaneHold) -> some View {
+        VStack(alignment: .leading, spacing: Space.x8) {
+            Text(hold.label).textStyle(.bodyMedium).foregroundStyle(P.warnFg)
+            Text(hold.detail).textStyle(.small).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            HStack(spacing: Space.x8) {
+                AButton("Restart", size: .sm) { store.perform(["restart", unit.commandTarget], host: term.host) }
+                AButton("Close", kind: .quiet, size: .sm, help: "Close to History") { UnitActions.close(term.host, unit, store) }
+            }.disabled(!store.canMutate(term.host))
+        }.padding(Space.x12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3)).stroked(P.borderStrong, radius: Radius.r3)
     }
     private var resultCard: some View {
         VStack(alignment: .leading, spacing: 8) {

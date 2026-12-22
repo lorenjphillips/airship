@@ -25,6 +25,26 @@ struct LaneStop: Equatable {
     }
 }
 
+struct LaneOutcome: Equatable {
+    let stopped: Int
+    let notes: [String]
+
+    init(_ data: JSONValue?) {
+        func rows(_ key: String) -> [JSONValue] { data?[key]?.array ?? [] }
+        func name(_ row: JSONValue) -> String { row["unit"]?.string?.split(separator: ":").last.map(String.init) ?? "A lane" }
+        stopped = rows("stopped_lanes").count
+        let left = rows("left_lanes").count, interrupted = rows("interrupted_lanes"), asking = rows("asking_lanes")
+        var notes: [String] = []
+        if left > 0 { notes.append("\(LaneStop.count(left)) still running") }
+        if interrupted.count == 1 { notes.append("\(name(interrupted[0])) was interrupted and stays open") }
+        if interrupted.count > 1 { notes.append("\(interrupted.count) interrupted lanes stay open: " + interrupted.map(name).joined(separator: ", ")) }
+        for row in asking.prefix(2) { notes.append("\(name(row)) closed with a question" + (row["reason"]?.string.map { ": " + $0 } ?? "")) }
+        if asking.count > 2 { notes.append("\(LaneStop.count(asking.count - 2)) more closed with a question, see History") }
+        self.notes = notes
+    }
+    var hint: String? { notes.isEmpty ? nil : notes.joined(separator: "\n") }
+}
+
 struct LaneStopSheet: View {
     @Environment(AirshipStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -69,9 +89,8 @@ extension AirshipStore {
             return
         }
         guard result.succeeded else { return }
-        let stopped = result.data?["stopped_lanes"]?.array?.count ?? 0, left = result.data?["left_lanes"]?.array?.count ?? 0
+        let outcome = LaneOutcome(result.data), stopped = outcome.stopped, remaining = outcome.hint
         let subject = name + (stopped > 0 ? " and \(LaneStop.count(stopped))" : "")
-        let remaining = left > 0 ? "\(LaneStop.count(left)) still running" : nil
         let undoArgs: [String]
         if closing {
             if let target = s.terminal, target.host == host, target.target == name,

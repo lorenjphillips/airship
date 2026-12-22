@@ -10,6 +10,9 @@ extension AirshipStore {
     }
 
     func composerMessage(_ target: TermTarget, state: ComposerState) -> String? {
+        if state == .finished, let hold = unitForDisplay(target).flatMap({ LaneHold($0) }), hold.needsRestart {
+            return hold.label + ". This run can't receive messages."
+        }
         let move = unitForDisplay(target)?.move
         let arriving = ["dest", "destination"].contains(move?.role ?? "")
         let destination = move?.to ?? (arriving ? target.host : move?.peer)
