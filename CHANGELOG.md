@@ -6,9 +6,9 @@
   running. Closing an orchestrator, or a sweep after it is gone, closes its finished lanes and keeps unsaved work.
   A stop without the flag never stops a live lane on any host; lanes left running are listed in the result.
   The iPhone app shows how many lanes will stop before you confirm.
-- The Mac app nests live lanes under their orchestrator, including lanes on other hosts, and gives finished
-  lanes no row: click the count on the owner's row to open one. Stop and Close warn how many running lanes will
-  stop too. Finished lanes only play a sound, and an orchestrator's finished notice waits for its lanes.
+- The Mac app nests running lanes under their orchestrator, including lanes on other hosts. A finished lane shows
+  only when it is held for unsaved work or an unanswered question, with the reason. History groups sessions by
+  orchestrator, then "Started by you". Stop and Close warn how many running lanes will stop too. Finished lanes only play a sound, and an orchestrator's finished notice waits for its lanes.
 - `ls` and `status` count stopped units per owner; `--all` lists them. `lanes.max_depth` limits lane nesting.
 - Make the service safer around reused process ids, sleep and lost connections. Session records
   left by an earlier process with the same id are ignored, time asleep no longer counts towards

@@ -166,16 +166,15 @@ struct SidebarHostSection: View {
                 ForEach(rows.filter { !$0.row.inLanesGroup }, id: \.key) { entry in
                     unitRow(entry.row, selected: selected)
                 }
-                let lanes = tree.lanes(of: tree.lanesKey)
-                if (!store.filterActive && lanes.total > 0) || rows.contains(where: { $0.row.inLanesGroup }) {
+                let lanes = tree.unownedLanes.count, lanesOpen = store.filterActive || shell.expandedParents.contains(tree.lanesKey)
+                if (!store.filterActive && lanes > 0) || rows.contains(where: { $0.row.inLanesGroup }) {
                     HStack(spacing: 8) {
-                        Text("Lanes").font(AType.small.font).foregroundStyle(P.text2)
+                        Text("Started by you").font(AType.small.font).foregroundStyle(P.text2)
                         Spacer(minLength: 4)
-                        LaneCount(host: host, lanes: lanes)
-                        if lanes.running > 0 {
-                            SidebarDisclosure(open: store.filterActive || shell.expandedParents.contains(tree.lanesKey), label: "Lanes") {
-                                if !shell.expandedParents.insert(tree.lanesKey).inserted { shell.expandedParents.remove(tree.lanesKey) }
-                            }
+                        if !lanesOpen, tree.heldUnowned > 0 { AttentionBadge(count: tree.heldUnowned) }
+                        Text(String(lanes)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3)
+                        SidebarDisclosure(open: lanesOpen, label: "Started by you") {
+                            if !shell.expandedParents.insert(tree.lanesKey).inserted { shell.expandedParents.remove(tree.lanesKey) }
                         }
                     }
                     .listRowBackground(Color.clear)
@@ -201,12 +200,6 @@ struct SidebarHostSection: View {
                         .frame(minHeight: Space.scaled(24)).padding(.leading, 8)
                         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)).listRowBackground(Color.clear)
                 }
-                if !store.filterActive, let omitted = OmittedThreads.of(host, status) {
-                    Text(omitted.text).font(.appSystem(size: 12)).foregroundStyle(P.text3)
-                        .help(omitted.command + " clears finished lanes. Other stopped threads stay until you close them.")
-                        .contextMenu { PanelMenuItems(items: [AMenuItem("Copy Reap Command") { copyText(omitted.command) }]) }
-                        .selectionDisabled().listRowBackground(Color.clear)
-                }
                 panes(status)
             }
             }
@@ -217,8 +210,8 @@ struct SidebarHostSection: View {
         let unit = row.unit
         let key = RowID.unit(host: row.host, name: unit.displayName).key
         let decisions = (store.frames[row.host]?.decisions ?? []).filter { ($0.status == nil || $0.status == "open") && $0.asker?.unit == unit.displayName }
-        return UnitSidebarRow(host: row.host, unit: unit, childCount: row.childCount, lanes: row.lanes, away: row.host != host,
-                              attention: decisions.count + (unit.blocked != nil ? 1 : 0), stale: store.isStale(row.host)).equatable()
+        return UnitSidebarRow(host: row.host, unit: unit, childCount: row.childCount, hold: row.hold, heldBelow: row.heldBelow, away: row.host != host,
+                              attention: max(decisions.count + (unit.blocked != nil ? 1 : 0), row.hold == nil ? 0 : 1), stale: store.isStale(row.host)).equatable()
             .padding(.leading, CGFloat(row.depth) * 16)
             .modifier(ASidebarRow(selected: selected == key)).tag(key).id(key)
     }
@@ -276,14 +269,15 @@ struct UnitSidebarRow: View, Equatable {
     let host: String
     let unit: Unit
     var childCount = 0
-    var lanes = LaneSummary()
+    var hold: LaneHold?
+    var heldBelow = 0
     var away = false
     var attention = 0
     var stale = false
     @State private var details = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.host == rhs.host && lhs.unit == rhs.unit && lhs.childCount == rhs.childCount && lhs.lanes == rhs.lanes && lhs.away == rhs.away && lhs.attention == rhs.attention && lhs.stale == rhs.stale
+        lhs.host == rhs.host && lhs.unit == rhs.unit && lhs.childCount == rhs.childCount && lhs.hold == rhs.hold && lhs.heldBelow == rhs.heldBelow && lhs.away == rhs.away && lhs.attention == rhs.attention && lhs.stale == rhs.stale
     }
 
     private var displayedActivity: ActivityPresentation? { store.activityForDisplay(host, unit.displayName) }
@@ -307,9 +301,10 @@ struct UnitSidebarRow: View, Equatable {
                         .accessibilityLabel("Account " + AccountID.name(account))
                 }
                 if away { Text(store.label(host)).font(.appSystem(size: 10)).foregroundStyle(P.text3).lineLimit(1).help("Runs on " + store.label(host)) }
-                if lanes.total > 0 { LaneCount(host: host, lanes: lanes) }
+                if let hold { Text(hold.label).font(.appSystem(size: 10)).foregroundStyle(P.warnFg).lineLimit(1).help(hold.detail) }
                 if childCount > 0 {
-                    if lanes.total == 0 { Text(String(childCount)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3) }
+                    if heldBelow + (hold == nil ? 0 : 1) > 0 { AttentionBadge(count: heldBelow + (hold == nil ? 0 : 1)) }
+                    Text(String(childCount)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3)
                     SidebarDisclosure(open: store.filterActive || ShellState.shared.expandedParents.contains(host + ":" + unit.displayName), label: unit.visibleTitle) {
                         let key = host + ":" + unit.displayName
                         if !ShellState.shared.expandedParents.insert(key).inserted { ShellState.shared.expandedParents.remove(key) }
@@ -349,6 +344,7 @@ struct UnitSidebarRow: View, Equatable {
         let specs = [unit.runtime.map { $0 == "codex" ? "Codex" : $0 == "claude" ? "Claude" : $0 }, unit.model, unit.effort,
                      unit.ctx_limit.map { l in (unit.ctx_tokens.map { "\(Fmt.tokens($0)) of " } ?? "") + "\(Fmt.tokens(l)) context" }].compactMap { $0 }
         var lines = [ActivityInfo(activity, reason: unit.reason, since: activitySince, runtime: nil).tooltip.components(separatedBy: "\n").first ?? ""]
+        if let hold { lines.append(hold.label + ": " + hold.detail) }
         if let message = unit.last_message, unit.reason == nil { lines.append(message) }
         if !specs.isEmpty { lines.append(specs.joined(separator: " · ")) }
         lines.append(contentsOf: UnitChips.items(unit, store).map(\.text))

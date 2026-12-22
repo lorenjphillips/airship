@@ -252,7 +252,7 @@ enum ConnectionPhase: String {
             for key in unitKeys.subtracting(keys) { unitRows.removeValue(forKey: key) }
             unitKeys = keys
         }
-        let history = order.reduce(0) { $0 + (frameTable[$1]?.history?.count ?? 0) }
+        let history = order.reduce(0) { $0 + (frameTable[$1]?.history ?? []).filter { $0.role != "lane" }.count }
         if history != historyCount { historyCount = history }
         let nextDecisions = order.flatMap { h in (frameTable[h]?.decisions ?? []).filter { $0.status == nil || $0.status == "open" || $0.isMoving || $0.isDeliveryUnknown }.map { (h, $0) } }.sorted { ($0.1.created ?? 0) < ($1.1.created ?? 0) }
         if !nextDecisions.elementsEqual(decisions, by: { $0.0 == $1.0 && $0.1 == $1.1 }) { decisions = nextDecisions }

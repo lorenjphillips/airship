@@ -13,27 +13,65 @@ import Foundation
         let away = [unit("remote", "lane", owner: "host-a:u-planner"), unit("build", "lane", owner: "host-c:u-planner", id: "u-build-b"),
                     unit("ended", "lane", owner: "host-a:u-planner", activity: "stopped", phase: "stopped")]
         let hosts: [(String, HostStatus?)] = [
-            ("host-a", HostStatus(units: home, stopped: [StoppedCount(owner: "u-planner", role: "lane", count: 5), StoppedCount(owner: "operator", role: "agent", count: 9)])),
-            ("host-b", HostStatus(units: away, stopped: [StoppedCount(owner: "u-gone", role: "lane", count: 2)]))]
+            ("host-a", HostStatus(units: home)),
+            ("host-b", HostStatus(units: away))]
         let roll = LaneRoll(hosts)
         let tree = SessionTree(units: home, host: "host-a", roll: roll)
         let open: Set<String> = ["host-a:planner", tree.lanesKey]
         let rows = tree.rows(expanded: open)
         precondition(rows.map(\.key) == ["host-a:other", "host-a:planner", "host-a:build", "host-b:build", "host-a:nested", "host-a:quiet", "host-b:remote", "host-a:mine"])
         precondition(rows.map(\.depth) == [0, 0, 1, 1, 1, 1, 1, 1], "Live lanes nest under their owner; launched orchestrators stay top-level")
-        let planner = tree.lanes(of: "host-a:planner")
-        precondition(planner.running == 5 && planner.finished.map(\.key) == ["host-a:done", "host-b:ended"] && planner.omitted == 4 && planner.label == "11 lanes")
-        precondition(tree.lanes(of: tree.lanesKey).finished.map(\.unit.displayName) == ["late"])
         precondition(tree.rows(expanded: [], matching: { ["done", "late"].contains($0.displayName) }).isEmpty, "Filtering never reveals finished lanes")
         let running = tree.orchestrators
         precondition(running.map(\.0.unit.displayName) == ["planner", "other"] && running.map(\.1) == [5, 0])
         let remote = SessionTree(units: away, host: "host-b", roll: roll)
-        precondition(remote.units.isEmpty && remote.lanes(of: remote.lanesKey).omitted == 2 && !remote.isEmpty)
+        precondition(remote.isEmpty, "Finished lanes leave no trace on their host")
         var settled = unit("settled", "lane", owner: "u-planner", activity: "stopped", phase: "stopped")
         precondition(settled.isSettledLane)
         settled.move = MoveInfo(state: "active")
         precondition(!settled.isSettledLane, "A moving lane keeps its row")
-        precondition(LaneSummary(running: 1).label == "1 lane")
+    }
+    static func heldLanes() {
+        func lane(_ name: String, activity: String = "stopped", reason: String? = nil, owner: String = "u-planner", result: JSONValue? = nil) -> Unit {
+            Unit(name: name, role: "lane", result: result, activity: activity, reason: reason, owner: owner, phase: "stopped", unit_id: "u-" + name)
+        }
+        let units = [Unit(name: "planner", role: "orchestrator", activity: "idle", unit_id: "u-planner"),
+                     lane("dirty", reason: "Workspace /work/a was kept because it has uncommitted changes."),
+                     lane("ahead", activity: "done", reason: "Workspace /work/b was kept because it has unpushed commits."),
+                     lane("asks", activity: "done"), lane("answered", activity: "done"),
+                     lane("unsure", activity: "done", result: .object(["blocked": .array([.object(["question": .string("Which port?")])])])),
+                     lane("clean", activity: "done", result: .object(["blocked": .array([])])),
+                     lane("broken", activity: "failed", reason: "Tests failed"),
+                     lane("mine", reason: "Workspace was kept: git failed", owner: "operator")]
+        let decisions = [Decision(asker: Asker(unit: "asks"), status: "open", question: "Merge it?"), Decision(asker: Asker(unit: "answered"), status: "answered", question: "Old")]
+        let roll = LaneRoll([("host-a", HostStatus(units: units, decisions: decisions))])
+        let tree = SessionTree(units: units, host: "host-a", roll: roll)
+        let rows = tree.rows(expanded: ["host-a:planner", tree.lanesKey])
+        precondition(rows.map(\.unit.displayName) == ["planner", "ahead", "asks", "dirty", "unsure", "mine"], "Only held lanes keep a row; failed lanes with nothing to lose do not")
+        precondition(rows.map { $0.hold?.label } == [nil, "Unpushed commits", "Unanswered question", "Uncommitted changes", "Unanswered question", "Unsaved work"])
+        precondition(rows[2].hold?.detail == "Merge it?" && rows[4].hold?.detail == "Which port?" && rows[3].hold?.detail.contains("/work/a") == true)
+        precondition(rows[0].heldBelow == 0 && tree.rows(expanded: [])[0].heldBelow == 4 && tree.heldUnowned == 1, "A closed group still asks for attention")
+        precondition(tree.orchestrators.map(\.1) == [0], "Held lanes are not running")
+    }
+    static func history() throws {
+        func entry(_ id: String, _ role: String, closed: Double, owner: String? = nil, title: String? = nil) -> HistoryEntry {
+            HistoryEntry(id: "h-" + id, name: id, role: role, unit_id: "u-" + id, owner: owner, owner_title: title, closed: closed)
+        }
+        let units = [("host-a", Unit(title: "Live planner", name: "live", role: "orchestrator", owner: "operator", unit_id: "u-live")),
+                     ("host-a", Unit(name: "helper", role: "agent", owner: "u-live", unit_id: "u-helper"))]
+        let records = [("host-a", entry("mine", "lane", closed: 99, owner: "operator")), ("host-a", entry("legacy", "lane", closed: 98)),
+                       ("host-a", entry("old", "lane", closed: 10, owner: "u-live", title: "Earlier title")),
+                       ("host-b", entry("far", "lane", closed: 50, owner: "host-a:u-live")), ("host-a", entry("nested", "lane", closed: 20, owner: "u-helper")),
+                       ("host-a", entry("closed", "orchestrator", closed: 60, owner: "u-live")), ("host-a", entry("child", "lane", closed: 30, owner: "u-closed")),
+                       ("host-b", entry("lost", "lane", closed: 40, owner: "host-c:u-gone", title: "Gone planner")), ("host-b", entry("bare", "lane", closed: 5, owner: "u-unknown"))]
+        let groups = HistoryGroup.groups(records, units: units)
+        precondition(groups.map(\.row.title) == ["closed", "Live planner", "Gone planner", "Closed orchestrator", "Started by you"], "Newest group first, yours last")
+        precondition(groups.map { $0.rows.map(\.title) } == [["child"], ["far", "nested", "old"], ["lost"], ["bare"], ["mine", "legacy"]])
+        precondition(groups[0].row.entry?.id == "h-closed" && groups[1].row.entry == nil && groups[1].row.host == "host-a", "A launched orchestrator stays top-level and keeps its own actions")
+        precondition(groups.allSatisfy(\.row.isGroup) && Set(groups.flatMap { [$0.row] + $0.rows }.map(\.id)).count == 13)
+        precondition(groups[1].filtered { $0.contains("far") }?.rows.map(\.title) == ["far"] && groups[1].filtered { $0.contains("Live planner") }?.rows.count == 3 && groups[1].filtered { _ in false } == nil)
+        let decoded = try JSONDecoder().decode(HistoryEntry.self, from: Data(#"{"id":"h-1","name":"x","role":"lane","owner":"box-a:u-1","owner_title":"Planner"}"#.utf8))
+        precondition(HistoryGroup.groups([("host-a", decoded)], units: []).map(\.row.title) == ["Planner"])
     }
     static func main() throws {
         func unit(_ name: String, role: String = "agent", parent: String? = nil, kind: String = "session", runtime: String? = "example", activity: String = "working") -> Unit {
@@ -89,6 +127,8 @@ import Foundation
         precondition(broken.unownedLanes.count == 4)
         precondition(broken.rows(expanded: [broken.lanesKey]).count == 5)
         ownedLanes()
+        heldLanes()
+        try history()
         for activity in Activity.allCases {
             let orchestrator = SessionIndicator(role: "orchestrator", activity: activity)
             let lane = SessionIndicator(role: "lane", activity: activity)

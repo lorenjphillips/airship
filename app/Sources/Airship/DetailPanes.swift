@@ -271,64 +271,78 @@ struct BringBackSheet: View {
 struct HistoryPane: View {
     @Environment(AirshipStore.self) private var store
     @State private var selection: String?
-
-    struct Row: Identifiable { let id: String; let host: String; let entry: HistoryEntry }
+    @State private var collapsed = Set<String>()
 
     var body: some View {
-        let rows = store.hosts.flatMap { h in (store.frames[h]?.history ?? []).filter { store.matchesFilter(any: [$0.name, $0.title, $0.id]) }.map { Row(id: "\(h):\($0.id ?? $0.name ?? "")", host: h, entry: $0) } }
-            .sorted { ($0.entry.closed ?? 0) > ($1.entry.closed ?? 0) }
-        if rows.isEmpty {
+        let groups = HistoryGroup.groups(store.hosts.flatMap { host in (store.frames[host]?.history ?? []).map { (host, $0) } }, units: store.units)
+            .compactMap { group in group.filtered { store.matchesFilter(any: $0) } }
+        if groups.isEmpty {
             EmptyState {
                 Text("Closed units appear here.").textStyle(.body).foregroundStyle(P.text2)
             }
         } else {
-            Table(rows, selection: $selection) {
+            let entries = Dictionary(groups.flatMap { [$0.row] + $0.rows }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            Table(of: HistoryRow.self, selection: $selection) {
                 TableColumn("Name") { r in
                     Label {
-                        Text(r.entry.visibleTitle).help(r.entry.name ?? "").lineLimit(1)
+                        Text(r.title).fontWeight(r.isGroup ? .medium : .regular).help(r.entry?.name ?? r.title).lineLimit(1)
                     } icon: {
-                        Image(systemName: r.entry.failed ? "xmark.circle" : "checkmark.circle").foregroundStyle(r.entry.failed ? P.badFg : P.text2)
+                        Image(systemName: r.symbol).foregroundStyle(r.entry?.failed == true ? P.badFg : P.text2)
                     }
-                    .help(r.entry.last_line ?? "")
+                    .help(r.entry?.last_line ?? "")
                 }
                 .width(min: 110, ideal: 170)
-                TableColumn("Host") { r in Text(store.label(r.host)).foregroundStyle(P.text2) }
+                TableColumn("Host") { r in Text(r.host.map(store.label) ?? "").foregroundStyle(P.text2) }
                     .width(min: 70, ideal: 100)
                 TableColumn("Closed") { r in
-                    Text(r.entry.closed.map { "\(Fmt.elapsed(since: $0)) ago" } ?? "—").foregroundStyle(P.text2).monospacedDigit()
+                    Text(r.entry.map { $0.closed.map { "\(Fmt.elapsed(since: $0)) ago" } ?? "—" } ?? "").foregroundStyle(P.text2).monospacedDigit()
                 }
                 .width(min: 60, ideal: 80)
                 TableColumn("Actions") { r in
-                    HStack(spacing: 6) {
-                        Button("Resume") { resume(r) }.disabled(!r.entry.isResumable).help(r.entry.isResumable ? "Resume in a terminal" : "Not resumable")
-                        Button("Forget") { forget(r) }.help("Forget this session · press again to confirm")
+                    if let entry = r.entry {
+                        HStack(spacing: 6) {
+                            Button("Resume") { resume(r) }.disabled(!entry.isResumable).help(entry.isResumable ? "Resume in a terminal" : "Not resumable")
+                            Button("Forget") { forget(r) }.help("Forget this session · press again to confirm")
+                        }
+                        .buttonStyle(.airship(size: .sm))
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.airship(size: .sm))
-                    .controlSize(.small)
                 }
                 .width(min: 140, ideal: 150)
+            } rows: {
+                ForEach(groups) { group in
+                    if group.rows.isEmpty { TableRow(group.row) }
+                    else {
+                        DisclosureTableRow(group.row, isExpanded: expansion(group.id)) {
+                            ForEach(group.rows) { TableRow($0) }
+                        }
+                    }
+                }
             }
             .contextMenu(forSelectionType: String.self) { ids in
-                if let id = ids.first, let r = rows.first(where: { $0.id == id }) {
-                    PanelMenuItems(items: [AMenuItem("Resume", disabledReason: r.entry.isResumable ? nil : "Not resumable") { resume(r) },
+                if let id = ids.first, let r = entries[id], let entry = r.entry {
+                    PanelMenuItems(items: [AMenuItem("Resume", disabledReason: entry.isResumable ? nil : "Not resumable") { resume(r) },
                                            AMenuItem("Forget", destructive: true, separatorBefore: true) { forget(r) }])
                 }
             } primaryAction: { ids in
-                if let id = ids.first, let r = rows.first(where: { $0.id == id }) { resume(r) }
+                if let id = ids.first, let r = entries[id] { resume(r) }
             }
             .modifier(ATableFinish())
         }
     }
 
-    private func resume(_ r: Row) {
-        guard r.entry.isResumable, let id = r.entry.id else { return }
+    private func expansion(_ id: String) -> Binding<Bool> {
+        Binding(get: { store.filterActive || !collapsed.contains(id) }, set: { if $0 { collapsed.remove(id) } else { collapsed.insert(id) } })
+    }
+    private func resume(_ r: HistoryRow) {
+        guard let entry = r.entry, let host = r.host, entry.isResumable, let id = entry.id else { return }
         Task {
-            let e = await store.action(["history", "resume", id], host: r.host)
-            if e.succeeded { ShellState.shared.activate(RowID.unit(host: r.host, name: e.data?["unit"]?["name"]?.string ?? r.entry.name ?? id).key, store, focusTerminal: true) }
+            let e = await store.action(["history", "resume", id], host: host)
+            if e.succeeded { ShellState.shared.activate(RowID.unit(host: host, name: e.data?["unit"]?["name"]?.string ?? entry.name ?? id).key, store, focusTerminal: true) }
         }
     }
-    private func forget(_ r: Row) {
-        guard let id = r.entry.id else { return }
-        ShellActions.confirm(.historyForget, store, message: "Forget \(r.entry.name ?? "this session")?", verb: "Forget") { store.perform(["history", "forget", id], host: r.host) }
+    private func forget(_ r: HistoryRow) {
+        guard let entry = r.entry, let host = r.host, let id = entry.id else { return }
+        ShellActions.confirm(.historyForget, store, message: "Forget \(entry.name ?? "this session")?", verb: "Forget") { store.perform(["history", "forget", id], host: host) }
     }
 }

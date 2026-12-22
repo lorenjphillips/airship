@@ -15,7 +15,7 @@ struct LaneStop: Equatable {
     static func count(_ lanes: Int) -> String { "\(lanes) \(lanes == 1 ? "lane" : "lanes")" }
     var verb: String { closing ? "Close" : "Stop" }
     var title: String { "\(verb) \(unit.visibleTitle)?" }
-    var warning: String { "This also stops " + (running.map { "\($0) running \($0 == 1 ? "lane" : "lanes")" } ?? "its running lanes") }
+    var warning: String { "This also \(closing ? "closes" : "stops") " + (running.map { "\($0) running \($0 == 1 ? "lane" : "lanes")" } ?? "its running lanes") }
     func message(label: (String) -> String) -> String {
         guard !unreachable.isEmpty else { return warning + "." }
         return warning + ". " + unreachable.map(label).joined(separator: ", ") + " did not answer, so lanes there are not counted."
@@ -38,37 +38,6 @@ struct LaneStopSheet: View {
                 Task { await stop.confirm(store) }
             }
         }
-    }
-}
-
-struct LaneCount: View {
-    @Environment(AirshipStore.self) private var store
-    let host: String
-    let lanes: LaneSummary
-
-    var body: some View {
-        if lanes.finished.isEmpty && lanes.omitted == 0 { label }
-        else {
-            Menu { PanelMenuItems(items: items) } label: { label }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .help(lanes.detail + ". Click to see finished lanes.")
-                .accessibilityLabel(lanes.label + ", " + lanes.detail)
-        }
-    }
-    private var label: some View {
-        Text(lanes.label).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3).lineLimit(1).fixedSize()
-    }
-    var items: [AMenuItem] {
-        var items = lanes.finished.enumerated().map { index, lane in
-            AMenuItem(lane.unit.visibleTitle + " · " + ActivityInfo(lane.unit.activity, reason: nil, since: nil).activity.title, id: lane.key,
-                      sectionTitle: index == 0 ? "Finished Lanes" : nil) {
-                ShellState.shared.activate(RowID.unit(host: lane.host, name: lane.unit.displayName).key, store)
-            }
-        }
-        if lanes.omitted > 0 {
-            items.append(AMenuItem("Copy Command to List \(lanes.omitted) Older", id: "older", separatorBefore: true) { copyText("airship lane ls --all") })
-        }
-        return items
     }
 }
 
