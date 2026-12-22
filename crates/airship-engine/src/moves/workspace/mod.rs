@@ -1150,8 +1150,8 @@ pub fn bundle_digest(bundle: &Path) -> Result<String> {
 
 pub fn precopy(source: &Path, cache: &Path) -> Result<u64> {
     let source = source.canonicalize().map_err(error)?;
-    let until = std::time::Instant::now() + Duration::from_secs(3);
     let (_, selected) = carried_paths(&source, &BTreeSet::from(["ws.nested_repo".into()]))?;
+    let until = std::time::Instant::now() + Duration::from_secs(3);
     let mut bytes = 0;
     for (count, path) in selected.into_iter().enumerate() {
         if count >= 2000 || std::time::Instant::now() >= until || bytes >= 32 * 1024 * 1024 {
