@@ -134,3 +134,62 @@ fn first_prompt_titles_a_thread_before_its_session_binds() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn claude_titles_a_thread_whose_unit_name_was_generated() -> Outcome {
+    let fixture = Fixture::start_with("title-claude", "250", |root| {
+        let root = root.canonicalize()?;
+        std::fs::create_dir_all(root.join("bin"))?;
+        std::fs::create_dir_all(root.join("user"))?;
+        let shim = root.join("bin/claude");
+        let binary = env!("CARGO_BIN_EXE_airship");
+        let script = format!("#!/bin/sh\nexec '{binary}' _stub-tui --emulate claude \"$@\"\n");
+        std::fs::write(&shim, script)?;
+        std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
+        let path = std::env::var("PATH").unwrap_or_default();
+        Ok(vec![
+            (
+                "PATH".into(),
+                format!("{}:{path}", root.join("bin").display()),
+            ),
+            ("HOME".into(), root.join("user").display().to_string()),
+        ])
+    })?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    let work = fixture.root.join("work");
+    let work = work.to_str().ok_or("path")?;
+    for (name, expected) in [
+        ("sample-1a2b3c", "Synthetic generated title"),
+        ("release-lead", "release-lead"),
+    ] {
+        let started = fixture
+            .run(&[
+                "start",
+                name,
+                "--host",
+                "local",
+                "--runtime",
+                "claude",
+                "--cwd",
+                work,
+                "--idle",
+            ])
+            .ok_or("start")?;
+        assert_eq!(started["ok"], true, "{started}");
+        let begun = Instant::now();
+        loop {
+            let shown = fixture.run(&["show", name]).unwrap_or_default();
+            let row = &shown["data"]["unit"];
+            if row["title"] == expected && row["title_source"] == "runtime" {
+                break;
+            }
+            if begun.elapsed() > Duration::from_secs(20) {
+                return Err(format!("{name}: {row}").into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    Ok(())
+}

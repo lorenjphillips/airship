@@ -26,6 +26,7 @@ pub struct Tui {
     directory: PathBuf,
     transcript: PathBuf,
     session: String,
+    name: Option<String>,
     cwd: PathBuf,
     emulation: Emulation,
     settings: Value,
