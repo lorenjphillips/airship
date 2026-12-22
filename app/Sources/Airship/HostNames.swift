@@ -53,6 +53,14 @@ struct HostLabelWatch {
 struct InventoryWatch {
     private var labels = HostLabelWatch()
     private var modes = HostLabelWatch()
+    static let floor: TimeInterval = 30
+    var readAt = Date.distantPast
+
+    mutating func due(now: Date = Date()) -> Bool {
+        guard now.timeIntervalSince(readAt) >= Self.floor else { return false }
+        readAt = now
+        return true
+    }
 
     mutating func stale(_ id: String, frame: HostStatus, inventory: InventoryHost?) -> Bool {
         let label = labels.stale(id, frame: frame.label, inventory: inventory?.label)

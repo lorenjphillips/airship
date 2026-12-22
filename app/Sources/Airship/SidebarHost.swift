@@ -137,7 +137,7 @@ struct SidebarHostHeader: View {
             if let trouble {
                 HostTroubleButton(host: host, trouble: trouble).layoutPriority(2)
             } else {
-                HostModeIndicator(mode: store.permissions(host)?.mode, note: staleNote).layoutPriority(2)
+                HostModeIndicator(mode: store.permissions(host)?.mode, note: store.permissionNote(host)).layoutPriority(2)
             }
             Spacer(minLength: 0)
             AIconButton(.plus, size: .sm, tint: P.text3, help: "New thread on " + label) { store.beginNew(host: host) }
@@ -169,13 +169,6 @@ struct SidebarHostHeader: View {
         }
         if let trouble { lines.append(trouble.sentence ?? trouble.title) }
         return lines.joined(separator: "\n")
-    }
-
-    private var staleNote: String? {
-        let p = store.permissions(host)
-        if p?.policy_stale == true { return "\(store.label(host)) hasn't applied the latest permission change yet" }
-        if let d = p?.degraded, !d.isEmpty { return d.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n") }
-        return nil
     }
 }
 

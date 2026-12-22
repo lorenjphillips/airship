@@ -85,7 +85,7 @@ enum ConnectionPhase: String {
     private var supportingLoaded = false
     private var supportingLoading = false
     private var inventoryLive = false
-    @ObservationIgnored private var inventoryWatch = InventoryWatch()
+    @ObservationIgnored var inventoryWatch = InventoryWatch()
     private var ensuredService = false
     @ObservationIgnored var lastSeen: [String: Date] = [:] { didSet { refreshStale() } }
     private var frameTimes: [String: Double] = [:]
@@ -427,7 +427,7 @@ enum ConnectionPhase: String {
 
     @discardableResult func reloadInventory(report: Bool = true) async -> Envelope {
         let id = launchID
-        let reading = UUID(); readGenerations["inventory"] = reading
+        let reading = UUID(); readGenerations["inventory"] = reading; inventoryWatch.readAt = Date()
         let e = await cli.run(["host", "ls"])
         guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return e }
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
@@ -551,7 +551,7 @@ enum ConnectionPhase: String {
                visible.units?.first(where: { $0.displayName == target.target })?.blocked == nil, chat.showsDialog {
                 chat.clearDialog()
             }
-            if inventoryLive, !mock, inventoryWatch.stale(id, frame: status, inventory: inventory.first(where: { $0.id == id })) { Task { await reloadInventory(report: false) } }
+            if inventoryLive, !mock, inventoryWatch.stale(id, frame: status, inventory: inventory.first(where: { $0.id == id })) || inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             notifier.consume(host: id, label: label(id), frame: status, focus: { [weak self] unit in self?.focus(host: id, unit: unit) }, decisionFocus: { [weak self] in self?.revealDecision($0) })
             if let identity = status.framework?.identity, identity != frameworkIdentity[id] {
                 frameworkIdentity[id] = identity
@@ -560,6 +560,7 @@ enum ConnectionPhase: String {
             Task { await retryAnswers() }
         case .beat(let id, _):
             lastSeen[id] = Date()
+            if inventoryLive, !mock, inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             Task { await retryAnswers() }
         case .hostError(let id, let error, let timestamp):
             if let timestamp, let newest = frameTimes[id], timestamp < newest { return }
@@ -602,8 +603,8 @@ enum ConnectionPhase: String {
         let e = await cli.run(args, host: host)
         feed?.refresh()
         if !(e.succeeded && (silent || sheet != nil) && message(of: e).isEmpty) { show(e, args: args, host: host) }
+        if args.first == "host", e.succeeded || e.code == "partial" { await reloadInventory() }
         if e.succeeded {
-            if args.first == "host" { await reloadInventory() }
             if ["history", "close", "stop"].contains(args.first ?? "") {
                 let target = host ?? localConnectionHost
                 if historyUnits[target] != nil { reloadHistory(target) }

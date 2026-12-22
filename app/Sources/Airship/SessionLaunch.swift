@@ -168,7 +168,8 @@ struct SavedThreadDraft: Codable, Equatable {
         draft.busy = true; draft.failure = nil; draft.pendingText = prompt
         draft.message = "Starting " + RuntimeName.label(draft.target.runtime) + " on " + label(draft.target.host) + "…"
         let payload = draft.target.argv(role: role, requestID: nil, prompt: prompt, multipleAccounts: multiple)
-        draft.requestID = LaunchRequest.id(draft.requestID, attempted: draft.attempted, next: payload); draft.attempted = payload
+        let intent = LaunchRequest.intent(payload, text: text, files: staged.map(\.path), terminal: terminal)
+        draft.requestID = LaunchRequest.id(draft.requestID, attempted: draft.attempted, next: intent); draft.attempted = intent
         saveNewDraft(draft)
         return Task {
             await finishLaunch(draft, role: role, text: text, prompt: prompt, staged: staged, multiple: multiple, terminal: terminal)
@@ -209,6 +210,9 @@ struct SavedThreadDraft: Codable, Equatable {
         let target = TermTarget(host: host, target: name, title: name)
         let prompt = draft.pendingText
         draft.opened = target; draft.pendingText = ""
+        if let open = pendingSession, open !== draft, !open.busy, open.requestID == draft.requestID {
+            open.requestID = UUID().uuidString; open.attempted = nil
+        }
         launchCatalog.remember(draft.target, persist: !mock)
         if !mock { sessionPreferences.removeObject(forKey: Self.draftKey) }
         if frames[host] == nil { frames[host] = HostStatus(id: host) }

@@ -73,7 +73,7 @@ private struct HostTableRow: View {
                 if host.isLocal { AChip("this Mac") }
             }.frame(maxWidth: .infinity, alignment: .leading)
             Text(host.ssh ?? "—").textStyle(host.ssh == nil ? .caption : .mono).foregroundStyle(host.ssh == nil ? P.text3 : P.text2).lineLimit(1).truncationMode(.middle).frame(width: HostColumns.ssh, alignment: .leading)
-            PermissionBadge(host: id, permissions: store.permissions(id)) { store.sheet = .permissions(id) }.frame(width: HostColumns.permissions, alignment: .leading)
+            PermissionBadge(host: id, permissions: store.permissions(id), note: store.permissionNote(id)) { store.sheet = .permissions(id) }.frame(width: HostColumns.permissions, alignment: .leading)
             HStack(spacing: Space.x6) {
                 if report != .reporting && report != .silent {
                     Circle().stroke(report.color, style: StrokeStyle(lineWidth: 1.25, dash: [2, 2])).frame(width: 6, height: 6)
