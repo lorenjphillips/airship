@@ -3,6 +3,7 @@ import SwiftUI
 struct SidebarDisclosure: View {
     let open: Bool
     let label: String
+    var locked = false
     let action: () -> Void
     @FocusState private var focused: Bool
     var body: some View {
@@ -13,10 +14,11 @@ struct SidebarDisclosure: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain).focused($focused).focusEffectDisabled().focusRing(focused)
+        .disabled(locked)
         .onKeyPress(.leftArrow) { if open { action() }; return .handled }
         .onKeyPress(.rightArrow) { if !open { action() }; return .handled }
         .accessibilityLabel((open ? "Collapse " : "Expand ") + label)
-        .help((open ? "Collapse " : "Expand ") + label)
+        .help(locked ? "Clear the filter to collapse " + label : (open ? "Collapse " : "Expand ") + label)
     }
 }
 
