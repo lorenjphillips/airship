@@ -269,11 +269,9 @@ public final class MobileStore {
         if staleOutputs.contains(target) || outputErrors[target] != nil { return .stale }
         return outputs[target] == nil ? .idle : .available
     }
-
     public func selectUnit(_ target: UnitReference, owner: UUID, timeline: Bool = true) async {
         if let ticket = beginSelection(target, owner: owner, timeline: timeline) { await reads.wait(for: ticket) }
     }
-
     func beginSelection(_ target: UnitReference, owner: UUID, timeline: Bool,
                         leaving: (@MainActor () -> Void)? = nil) -> Reads.Ticket? {
         guard isEstablished, isForeground, !Task.isCancelled else { return nil }
