@@ -602,7 +602,7 @@ mod reconciliation_tests;
 
 #[cfg(test)]
 #[path = "../units_start_tests.rs"]
-mod start_tests;
+pub(super) mod start_tests;
 
 #[cfg(test)]
 #[path = "../launch_tests.rs"]

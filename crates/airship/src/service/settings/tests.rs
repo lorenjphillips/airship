@@ -1,5 +1,20 @@
 use super::*;
-use crate::service::{config, delivery, settings};
+use crate::service::{
+    bridge, config, delivery, runtime_cmds, settings,
+    units::{
+        dispatch,
+        start_tests::{
+            Fixture, TestResult, delegated, failure, invocation, request_key, run, service,
+            service_on,
+        },
+    },
+};
+use airship_engine::{
+    config::control,
+    runtimes::ReadAdapter,
+    transport::inventory::{self, Reply, Request as Trust},
+};
+use std::{fs, os::unix::fs::PermissionsExt};
 
 fn request(command: CommandId, arguments: Value) -> TestResult<Invocation> {
     Ok(Invocation {
@@ -138,6 +153,25 @@ fn tier_limit_checks_host_writes_but_permits_listing_launch_and_repair() -> Test
         }
         config["tiers"]["extra"] = json!({});
         std::fs::write(&path, config.to_string())?;
+        for (name, refused) in [("extra-0", false), ("another", true)] {
+            let edit = request(
+                CommandId::TiersSet,
+                json!({"name":name,"definition":r#"{"use":"changed"}"#}),
+            )?;
+            let result =
+                config::dispatch(&service, &mut operator, &edit, Some(request_key()?)).await;
+            assert_eq!(
+                result.err().map(|e| e.code),
+                refused.then(|| "invalid_value".to_owned())
+            );
+        }
+        let edit = request(
+            CommandId::ConfigSet,
+            json!({"key":"hosts.destination.tiers.extra-0","value":r#"{"use":"host"}"#}),
+        )?;
+        config::dispatch(&service, &mut operator, &edit, Some(request_key()?))
+            .await
+            .map_err(failure)?;
         let list = request(CommandId::TiersLs, json!({}))?;
         let (listing, _) =
             crate::service::framework_cmds::dispatch(&service, &mut operator, &list, None)
@@ -228,6 +262,17 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
                 Some("operator_only".into())
             );
         }
+        let mut reader = settings::service_caller(&service).await.map_err(failure)?;
+        reader.narrow(&identity::CallerHints {
+            restrictions: identity::Restrictions {
+                read_only: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let refused =
+            delivery::dispatch(&service, &mut reader, &accept, Some(request_key()?)).await;
+        assert_eq!(refused.err().map(|e| e.code), Some("operator_only".into()));
         assert!(heavy()?.is_null());
         let once = request_key()?;
         let (approved, _) =
@@ -338,6 +383,320 @@ fn unit_model_changes_become_proposals() -> TestResult {
             assert_eq!(proposed["proposed"], true, "{proposed}");
         }
         assert_eq!(std::fs::read(service.home.join("config.json"))?, before);
+        Ok(())
+    })
+}
+
+#[test]
+fn tier_options_must_suit_roles_that_inherit_the_tier() -> TestResult {
+    use airship_engine::config::write::Edit;
+    let fixture = Fixture::new()?;
+    let home = &fixture.0;
+    let bin = home.join("frameworks/sample/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("work"), "#!/bin/sh\n")?;
+    fs::set_permissions(bin.join("work"), fs::Permissions::from_mode(0o755))?;
+    let framework = json!({
+        "api":1,"name":"sample","summary":"Synthetic framework","version":"1.0.0",
+        "requires_core":">=1.0,<2",
+        "roles":{
+            "work":{"kind":"lane","runtime":"fixture","tier":"normal"},
+            "script":{"kind":"lane","runtime":"none","run":"bin/work","tier":"quiet"},
+            "open":{"kind":"lane","tier":"free"}
+        },
+        "tiers":{"default":"normal","order":["normal","quiet","free"],
+            "levels":{"normal":{},"quiet":{},"free":{}}}
+    });
+    fs::write(
+        home.join("frameworks/sample/framework.json"),
+        framework.to_string(),
+    )?;
+    let options = |runtime: &str| json!({"options":[{"runtime":runtime,"model":"m-1"}]});
+    let check = |config: &Value, key: &str, value: Option<Value>| -> TestResult<Option<Value>> {
+        fs::write(home.join("config.json"), config.to_string())?;
+        let edit = Edit {
+            key: key.into(),
+            value,
+            host: None,
+        };
+        let document = Document::load(home).map_err(failure)?;
+        let refusal = crate::service::tiers::validate(document, &Action::Edit(edit)).err();
+        Ok(refusal.map(|e| {
+            assert_eq!(e.code, "invalid_value");
+            e.details["key"].clone()
+        }))
+    };
+    let mut config = json!({"self":"box","hosts":{"box":{}},"framework":"sample"});
+    for (key, runtime, refused) in [
+        ("tiers.normal", "fixture", None),
+        ("tiers.normal", "other", Some("tiers.normal.options")),
+        ("tiers.quiet", "fixture", Some("tiers.quiet.options")),
+        ("tiers.free", "other", None),
+        (
+            "hosts.box.tiers.normal",
+            "other",
+            Some("hosts.box.tiers.normal.options"),
+        ),
+    ] {
+        assert_eq!(
+            check(&config, key, Some(options(runtime)))?,
+            refused.map(|key| json!(key)),
+            "{key} {runtime}"
+        );
+    }
+    config["role_tiers"] = json!({"work":"free"});
+    config["tiers"] = json!({"normal":options("other")});
+    assert_eq!(
+        check(&config, "role_tiers.work", None)?,
+        Some(json!("tiers.normal.options"))
+    );
+    config["role_tiers"] = json!({});
+    assert_eq!(
+        check(&config, "tiers.free", Some(json!({"use":"later"})))?,
+        None
+    );
+    assert_eq!(check(&config, "tiers.normal", None)?, None);
+    assert_eq!(
+        check(&config, "tiers.normal", Some(options("another")))?,
+        Some(json!("tiers.normal.options"))
+    );
+    Ok(())
+}
+
+#[test]
+fn percent_context_limits_save_and_resolve() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut service = service(&fixture.0).await?;
+        let context = service.units.as_mut().ok_or("missing unit context")?;
+        context
+            .read_adapters
+            .insert("claude".into(), ReadAdapter::Claude);
+        let path = service.home.join("config.json");
+        let config = json!({"self":"destination","framework":"none","hosts":{"destination":{}}});
+        fs::write(&path, config.to_string())?;
+        let mut operator = settings::service_caller(&service).await.map_err(failure)?;
+        for (limit, saved) in [("70%", json!(70)), ("62.5%", json!(62.5))] {
+            let edit = request(
+                CommandId::ModelsCtx,
+                json!({"runtime":"claude","limit":limit}),
+            )?;
+            let key = Some(request_key()?);
+            runtime_cmds::model_write(&service, &mut operator, &edit, key)
+                .await
+                .map_err(failure)?;
+            let stored: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            assert_eq!(stored["context"]["claude"]["limit_pct"], saved);
+        }
+        Ok(())
+    })
+}
+
+struct Host {
+    service: Arc<Service>,
+    bin: PathBuf,
+}
+
+impl Host {
+    async fn new(root: &Path, host: &str, ssh: &str) -> TestResult<Self> {
+        let root = root.join(host);
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin)?;
+        fs::write(bin.join("ssh"), format!("#!/bin/sh\n{ssh}\n"))?;
+        fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o700))?;
+        let service = Arc::new(service_on(&root, host).await?);
+        bridge::SEARCH_PATHS
+            .lock()
+            .map_err(|_| "search path registry poisoned")?
+            .insert(service.home.clone(), bin.clone());
+        Ok(Self { service, bin })
+    }
+
+    async fn trust(&self, peer: &Self) -> TestResult {
+        let Reply::Identity(enrollment) =
+            inventory::request(&peer.service.writer, Trust::InitializeIdentity).await?
+        else {
+            return Err("identity missing".into());
+        };
+        inventory::request(&self.service.writer, Trust::InitializeIdentity).await?;
+        inventory::request(&self.service.writer, Trust::Enroll(enrollment)).await?;
+        Ok(())
+    }
+
+    fn listen(&self, socket: &Path) -> TestResult {
+        let listener = UnixListener::bind(socket)?;
+        let service = self.service.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(bridge::inbound(stream, service.clone()));
+            }
+        });
+        Ok(())
+    }
+
+    fn read(&self, name: &str) -> TestResult<Value> {
+        Ok(serde_json::from_slice(&fs::read(
+            self.service.home.join(name),
+        )?)?)
+    }
+
+    async fn pending(&self, request: control::Request) -> TestResult<Vec<String>> {
+        let reply = self
+            .service
+            .writer
+            .submit(DbRequest::ConfigControl(request));
+        let DbReply::ConfigControlled(rows) = reply.await? else {
+            return Err("pending pushes missing".into());
+        };
+        let rows = rows.as_array().ok_or("pending rows")?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| row["host"].as_str().map(String::from))
+            .collect())
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Ok(mut paths) = bridge::SEARCH_PATHS.lock() {
+            paths.retain(|_, bin| *bin != self.bin);
+        }
+    }
+}
+
+fn fleet(home: &Path, peers: &[&str]) -> TestResult {
+    let mut hosts = json!({"box-a":{"ssh":"box-a"}});
+    for peer in peers {
+        hosts[*peer] = json!({"ssh":peer});
+    }
+    let config = json!({"self":"box-a","framework":"none","hosts":hosts});
+    Ok(fs::write(home.join("config.json"), config.to_string())?)
+}
+
+#[test]
+fn a_worker_forwards_proposals_and_approval_pushes_back_to_it() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let root = &fixture.0;
+        let connect = |socket: &str| format!("exec nc -U '{}'", root.join(socket).display());
+        let controller = Host::new(root, "box-a", &connect("b")).await?;
+        let worker = Host::new(root, "box-b", &connect("a")).await?;
+        controller.trust(&worker).await?;
+        worker.trust(&controller).await?;
+        controller.listen(&root.join("a"))?;
+        worker.listen(&root.join("b"))?;
+        fleet(&controller.service.home, &["box-b"])?;
+        let published = Document::load(&controller.service.home)
+            .and_then(|document| document.host_document("box-b", 1, "", &controller.service.home))
+            .map_err(failure)?;
+        fs::remove_file(worker.service.home.join("config.json"))?;
+        let enrolled = worker.service.home.join("host.json");
+        fs::write(&enrolled, published.to_string())?;
+
+        let set = request(CommandId::HostSet, json!({"id":"box-b","heavy_slots":"3"}))?;
+        let mut operator = settings::service_caller(&worker.service)
+            .await
+            .map_err(failure)?;
+        let (mut remote, _origin, _destination) =
+            delegated(root, false, Default::default()).await?;
+        let refused =
+            config::dispatch(&worker.service, &mut remote, &set, Some(request_key()?)).await;
+        assert_eq!(refused.err().map(|e| e.code), Some("not_controller".into()));
+        let mut orphan = published.clone();
+        orphan["controller"] = json!("");
+        fs::write(&enrolled, orphan.to_string())?;
+        let refused =
+            config::dispatch(&worker.service, &mut operator, &set, Some(request_key()?)).await;
+        assert_eq!(refused.err().map(|e| e.code), Some("not_controller".into()));
+        fs::write(&enrolled, published.to_string())?;
+
+        let (proposed, _) =
+            config::dispatch(&worker.service, &mut operator, &set, Some(request_key()?))
+                .await
+                .map_err(failure)?;
+        assert_eq!(proposed["proposed"], true, "{proposed}");
+        assert_eq!(proposed["decision"]["asker"]["caller_host"], "box-b");
+        let slots = |document: &Value| document["hosts"]["box-b"]["heavy_slots"].clone();
+        assert!(slots(&controller.read("config.json")?).is_null());
+
+        let accept = request(
+            CommandId::Answer,
+            json!({"id":proposed["decision"]["id"],"accept":true,"operator":true}),
+        )?;
+        let approved = config::remote(&worker.service, &mut operator, accept, "box-a", None)
+            .await
+            .map_err(failure)?;
+        assert_eq!(approved["pushed"], json!(["box-b"]), "{approved}");
+        assert_eq!(slots(&controller.read("config.json")?), 3);
+        assert_eq!(worker.read("host.json")?["host"]["heavy_slots"], 3);
+
+        let push = request(CommandId::ConfigPush, json!({}))?;
+        let partial = config::remote(&worker.service, &mut operator, push, "box-a", None)
+            .await
+            .err()
+            .ok_or("delegated push reached another host")?;
+        assert_eq!(partial.code, "partial");
+        assert_eq!(
+            partial.details["hosts"]["box-b"]["code"],
+            "delegation_invalid"
+        );
+        assert_eq!(
+            controller.pending(control::Request::RetryPush).await?,
+            ["box-b"]
+        );
+        let mut own = settings::service_caller(&controller.service)
+            .await
+            .map_err(failure)?;
+        let (pushed, stale) = config::push_pending(&controller.service, &mut own, true)
+            .await
+            .map_err(failure)?;
+        assert_eq!((pushed, stale), (vec!["box-b".into()], vec![]));
+        Ok(())
+    })
+}
+
+#[test]
+fn an_approval_push_stops_at_its_limit_without_delaying_untried_hosts() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let root = &fixture.0;
+        let controller = Host::new(root, "box-a", "exec sleep 30").await?;
+        for peer in ["box-b", "box-c"] {
+            let peer = Host::new(root, peer, "exit 255").await?;
+            controller.trust(&peer).await?;
+        }
+        let service = &controller.service;
+        fleet(&service.home, &["box-b", "box-c"])?;
+        let (mut remote, _origin, _destination) =
+            delegated(root, false, Default::default()).await?;
+        let own = settings::service_caller(service).await.map_err(failure)?;
+        let reply = service.writer.submit(DbRequest::ConfigWrite(Request {
+            authorization: Authorization::for_caller(&own, false, None)?,
+            generation: service.generation.clone(),
+            key: RequestKey::generate(SystemClock.now())?,
+            action: Action::Push { host: None },
+            dry_run: false,
+        }));
+        let DbReply::ConfigWritten(_) = reply.await? else {
+            return Err("publication missing".into());
+        };
+        let started = std::time::Instant::now();
+        let pushed = config::push_approved(service, &mut remote, Duration::from_millis(300))
+            .await
+            .map_err(failure)?;
+        assert!(pushed.is_empty());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            controller
+                .pending(control::Request::PendingPush)
+                .await?
+                .len(),
+            2
+        );
+        assert_eq!(
+            controller.pending(control::Request::RetryPush).await?,
+            ["box-c"]
+        );
         Ok(())
     })
 }
