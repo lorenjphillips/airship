@@ -317,11 +317,7 @@ impl ReadAdapter {
 
     pub fn refresh_unavailable(self) -> Option<&'static str> {
         match self.refresh_mode() {
-            "compact" => None,
-            "handoff" if self.clear_input().is_none() => None,
-            "handoff" => Some(
-                "Refresh Context is unavailable because Airship cannot verify where new input will go after clearing this conversation.",
-            ),
+            "compact" | "handoff" => None,
             _ => Some("This runtime does not support Refresh Context."),
         }
     }

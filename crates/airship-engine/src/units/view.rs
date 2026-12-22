@@ -94,6 +94,9 @@ pub(crate) fn read(connection: &Connection) -> storage::Result<Snapshot> {
         if let Some(phase) = state.refresh {
             value["refresh"]["phase"] = json!(phase.phase);
         }
+        if let Some(failure) = state.refresh_failure {
+            value["refresh"]["failure"] = json!(failure);
+        }
         if state.in_place {
             value["caps"]["refresh"] = json!(false);
             value["caps"]["restart"] = json!(false);

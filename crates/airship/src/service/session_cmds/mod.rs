@@ -21,11 +21,15 @@ pub(super) use sweep::sweep;
 mod health;
 pub(super) use health::health;
 pub(super) use health::notification_status;
+mod cycle;
+use cycle::refresh_pass;
+use cycle::transition;
 mod refresh;
 use refresh::framework_for;
 pub(super) use refresh::load_framework;
 use refresh::refresh;
-use refresh::refresh_pass;
+use refresh::refresh_busy;
+use refresh::refresh_text;
 use refresh::rehydrate;
 use refresh::send_invocation;
 mod dependencies;
@@ -149,6 +153,9 @@ pub(super) async fn decorate(
     }
     if let Some(phase) = state.refresh {
         value["refresh"]["phase"] = json!(phase.phase);
+    }
+    if let Some(failure) = state.refresh_failure {
+        value["refresh"]["failure"] = json!(failure);
     }
     if state.in_place {
         value["caps"]["refresh"] = json!(false);

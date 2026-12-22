@@ -258,13 +258,14 @@ fn guarded_refresh_rejects_cooldown_and_active_cycles() -> Result<()> {
     )?;
     apply(
         &mut db,
-        Request::Refresh {
+        Request::Refresh(Box::new(Transition {
             unit: unit.id.clone(),
             launch: unit.launch_id.clone(),
             expected: None,
             cycle: None,
             cooldown_until: 1001,
-        },
+            ..Default::default()
+        })),
         1000,
     )?;
     let submit = |db: &mut Connection, now| {
@@ -280,7 +281,7 @@ fn guarded_refresh_rejects_cooldown_and_active_cycles() -> Result<()> {
                 operation: None,
                 handoff: String::new(),
                 handoff_before: None,
-                asks: 0,
+                ..Default::default()
             }),
         )?;
         change.command = "refresh".into();

@@ -1412,6 +1412,9 @@
                 "integer",
                 "null"
               ]
+            },
+            "failure": {
+              "type": "string"
             }
           }
         },

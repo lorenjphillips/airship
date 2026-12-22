@@ -516,6 +516,7 @@
         }
       },
       "/$defs/caps/properties/auto": {"type":"boolean"},
+      "/$defs/unit/properties/refresh/properties/failure": {"type":"string"},
       "/$defs/status_host/properties/framework/properties/updated_at": {
         "type": "integer",
         "minimum": 0
@@ -655,6 +656,7 @@
         }
       },
       "/$defs/caps/properties/auto": {"type":"boolean"},
+      "/$defs/unit/properties/refresh/properties/failure": {"type":"string"},
       "/$defs/unit/properties/wait_reason": {
         "type": [
           "string",
