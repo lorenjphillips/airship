@@ -57,7 +57,7 @@ async fn dispatch_inner(
             invocation.command,
             CommandId::ProvidersAdd | CommandId::ProvidersKey
         ) || !flag(invocation, "stdin")
-            || flag(invocation, "dry_run"))
+            || dry_run(invocation))
     {
         return Err(error(
             "bad_args",

@@ -391,7 +391,7 @@ pub(super) async fn propose(
     let report = preflight(service, alias).await?;
     revalidate_mutation(service, caller).await?;
     create.input.action = Some(json!({"kind":"host.add","host_id":id,"ssh":alias,"check":report}));
-    if flag(request, "dry_run") {
+    if dry_run(request) {
         return Ok((
             json!({"dry_run":true,"validated":true,"check":report,"action":create.input.action}),
             None,
@@ -463,7 +463,7 @@ pub(super) async fn approve(
         .as_ref()
         .ok_or_else(|| error("invalid_value", "decision is not a machine proposal"))?;
     airship_engine::doctor::proposals::validate(action).map_err(storage_error)?;
-    if flag(request, "dry_run") {
+    if dry_run(request) {
         return Ok((
             json!({"decision":public_decision(&decision),"dry_run":true}),
             None,

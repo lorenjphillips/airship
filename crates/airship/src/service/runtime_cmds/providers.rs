@@ -87,7 +87,7 @@ pub async fn providers(
             ));
         }
         let remove = flag(invocation, "remove");
-        let dry_run = flag(invocation, "dry_run");
+        let dry_run = dry_run(invocation);
         if stdin == remove || !dry_run && stdin != secret_input.is_some() {
             return Err(error(
                 "bad_args",
@@ -146,7 +146,7 @@ pub async fn providers(
             _ => return Err(error("internal", "unexpected provider cache reply")),
         };
         if invocation.command == CommandId::ProvidersTest || flag(invocation, "refresh") {
-            if flag(invocation, "dry_run") {
+            if dry_run(invocation) {
                 return Ok((json!({"id":id,"dry_run":true}), None));
             }
             let providers::Reply::Prepared(probe) =
@@ -281,7 +281,7 @@ async fn provider_metadata(
         .and_then(Value::as_str)
         .map(String::from);
     let remove = invocation.command == CommandId::ProvidersRm;
-    let dry_run = flag(invocation, "dry_run");
+    let dry_run = dry_run(invocation);
     let value = if remove {
         let targets = host
             .as_ref()
@@ -328,13 +328,7 @@ async fn provider_metadata(
         random: key.random,
         issued_at: key.issued_at,
     };
-    caller
-        .admit_with_helpers(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-            &framework::roots(service).await?,
-        )
-        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    host_cmds::revalidate_mutation(service, caller).await?;
     let target = host.clone().unwrap_or_else(|| service.host.clone());
     let authorization = Authorization::for_caller(caller, true, None)
         .map_err(storage_error)?

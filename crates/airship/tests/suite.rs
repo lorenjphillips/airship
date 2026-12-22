@@ -10,6 +10,8 @@ mod contracts;
 mod deploy_script;
 #[path = "dialog_resize.rs"]
 mod dialog_resize;
+#[path = "dry_run.rs"]
+mod dry_run;
 #[path = "frameworks.rs"]
 mod frameworks;
 #[path = "limits.rs"]

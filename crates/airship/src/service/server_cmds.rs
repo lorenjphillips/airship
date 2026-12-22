@@ -1,9 +1,6 @@
 use super::*;
 use airship_engine::server::{self, Request};
 
-fn dry_run(invocation: &Invocation) -> bool {
-    invocation.options.get("dry_run") == Some(&Value::Bool(true))
-}
 fn user_home() -> Result<PathBuf, ErrorRecord> {
     std::env::var_os("HOME")
         .map(PathBuf::from)

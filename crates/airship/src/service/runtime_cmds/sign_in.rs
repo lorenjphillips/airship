@@ -298,7 +298,7 @@ pub async fn sign_in(
     if invocation.command == CommandId::InternalSignIn {
         external(caller)?;
     }
-    if flag(invocation, "dry_run") {
+    if dry_run(invocation) {
         return Ok((json!({"runtime":runtime,"dry_run":true}), None));
     }
     let code = invocation.arguments.get("code").and_then(Value::as_str);

@@ -309,6 +309,9 @@ fn flag(invocation: &Invocation, name: &str) -> bool {
         .and_then(Value::as_bool)
         .unwrap_or(false)
 }
+fn dry_run(invocation: &Invocation) -> bool {
+    invocation.options.get("dry_run") == Some(&Value::Bool(true))
+}
 fn positive(invocation: &Invocation, name: &str, default: usize) -> Result<usize, ErrorRecord> {
     match invocation
         .arguments

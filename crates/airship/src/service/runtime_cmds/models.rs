@@ -204,7 +204,7 @@ pub async fn model_write(
                 issued_at: key.issued_at,
             },
             action: batch,
-            dry_run: flag(invocation, "dry_run"),
+            dry_run: dry_run(invocation),
         }))
         .await
         .map_err(storage_error)?
@@ -216,7 +216,7 @@ pub async fn model_write(
         Err(failure) if failure.code == "partial" => failure.details,
         Err(failure) => return Err(failure),
     };
-    if !flag(invocation, "dry_run") {
+    if !dry_run(invocation) {
         let (pushed, stale) = config::push_pending(service, caller, false).await?;
         data["remote_pushed"] = json!(pushed);
         data["stale"] = json!(stale);

@@ -26,6 +26,10 @@ Schema id: `airship/v1`. Discover command arguments in the generated [CLI refere
 - `AIRSHIP_CLIENT=app` marks calls made by the app (recorded in audit and `answered_by`).
 - Global flags on every command: `--json`, `--host ID|auto|all`, `--dry-run` (write commands
   only; read commands reject it), `-q/--quiet`, `-v/--verbose`.
+- A dry run validates and plans, and changes no configuration, unit, decision, queue or
+  credential. It may refresh read caches and record the read-only checks it ran. Write
+  commands that cannot plan, such as `accounts add`, `checkpoint capture` and the internal
+  `_move` steps, reject the flag.
 
 For `lane` and `lane run`, remote placement sends the caller's working directory
 as `~/relative/path` when it falls under either the configured account home or
