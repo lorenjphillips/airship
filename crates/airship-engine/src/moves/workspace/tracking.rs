@@ -157,7 +157,7 @@ fn optional(source: &Path, args: &[&str]) -> Result<Option<String>> {
     ))
 }
 
-pub(super) fn values(source: &Path, key: &str) -> Result<Vec<String>> {
+fn values(source: &Path, key: &str) -> Result<Vec<String>> {
     Ok(optional(source, &["config", "-z", "--get-all", key])?
         .unwrap_or_default()
         .split('\0')
@@ -281,7 +281,7 @@ pub(super) fn capture(source: &Path, branch: Option<&str>) -> Result<(Tracking, 
     Ok((tracking, present))
 }
 
-pub(super) fn commit(source: &Path, name: &str) -> Result<Option<String>> {
+fn commit(source: &Path, name: &str) -> Result<Option<String>> {
     optional(
         source,
         &[

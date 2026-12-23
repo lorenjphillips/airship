@@ -25,7 +25,7 @@ const CONFIRM: Duration = Duration::from_secs(15);
 const STORE: &str = "history";
 const UNFINISHED: &str = "history-unfinished";
 const SETTLED: &str = "base.json";
-pub(super) const LANDING: Duration = Duration::from_secs(120);
+const LANDING: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
