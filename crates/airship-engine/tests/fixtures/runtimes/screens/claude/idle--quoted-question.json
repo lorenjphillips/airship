@@ -1,0 +1,3 @@
+{
+  "screen": "❯ What did the session show?\n\n⏺ It was waiting at this screen:\n\n  Adding a new directory: /fixture/project\n\n  Is this a directory you created or one you trust?\n\n  ❯ No, start without it\n    Yes, add it\n\n  enter to confirm · esc to exit\n\n────────────────────────────────────────\n❯ \u001b[2mType a message\u001b[0m\n────────────────────────────────────────\n  ? for shortcuts\n"
+}

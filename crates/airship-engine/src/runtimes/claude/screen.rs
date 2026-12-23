@@ -1,3 +1,5 @@
+mod unnumbered;
+
 use serde_json::Value;
 
 use super::super::{
@@ -5,6 +7,7 @@ use super::super::{
     dialog_identity::{layout_lines, stable},
 };
 use super::{session, string};
+use unnumbered::{trust_label, unnumbered_question, unnumbered_trust};
 
 pub fn visible(frame: &str, drop_dim: bool) -> String {
     let frame = &super::composer::without_suggestion_cursor(frame, drop_dim);
@@ -64,41 +67,6 @@ pub(in crate::runtimes) fn option(line: &str) -> Option<(usize, &str)> {
 
 fn lines(frame: &str) -> Vec<String> {
     layout_lines(&visible(frame, false))
-}
-
-fn trust_label(line: &str) -> bool {
-    matches!(
-        pointer(line).unwrap_or(line),
-        "No, exit" | "Yes, I trust this folder"
-    )
-}
-
-fn unnumbered_trust(lines: &[String]) -> &[String] {
-    let Some(selected) = lines
-        .iter()
-        .rposition(|s| pointer(s).is_some() && trust_label(s))
-    else {
-        return &[];
-    };
-    let start = if selected > 0 && trust_label(&lines[selected - 1]) {
-        selected - 1
-    } else {
-        selected
-    };
-    if start + 2 >= lines.len()
-        || !trust_label(&lines[start + 1])
-        || pointer(&lines[start]).unwrap_or(&lines[start])
-            == pointer(&lines[start + 1]).unwrap_or(&lines[start + 1])
-        || lines[start..start + 2]
-            .iter()
-            .filter(|s| pointer(s).is_some())
-            .count()
-            != 1
-        || !lines[start + 2..].iter().all(|s| footer(s))
-    {
-        return &[];
-    }
-    &lines[start..]
 }
 
 fn composer(lines: &[String]) -> bool {
@@ -177,7 +145,7 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
 }
 
 pub(crate) fn has_composer(frame: &str) -> bool {
-    composer(&lines(frame))
+    unnumbered_question(&visible(frame, false)).is_none() && composer(&lines(frame))
 }
 
 pub(crate) fn first_input_ready(frame: &str) -> bool {
@@ -288,6 +256,9 @@ fn options(region: &[String]) -> Vec<String> {
 }
 
 pub fn input_draft(frame: &str) -> String {
+    if unnumbered_question(&visible(frame, false)).is_some() {
+        return String::new();
+    }
     let dialog = !menu(&lines(frame)).is_empty();
     if !dialog && let Some(draft) = super::composer::draft(frame) {
         return draft;
@@ -389,6 +360,10 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
     let heads = |s: &str| option(s).is_some_and(|(n, _)| n == 1) || trust_label(s);
     let screen = visible(frame, false);
     let lines = layout_lines(&screen);
+    if let Some(question) = unnumbered_question(&screen) {
+        let found = blocked("question", question.title, question.options, now, "screen");
+        return Some(stable(found, &lines, &screen, |_| false));
+    }
     detect_layout(&lines, now).map(|found| stable(found, &lines, &screen, heads))
 }
 fn detect_layout(lines: &[String], now: i64) -> Option<Blocked> {
@@ -503,6 +478,14 @@ pub fn dialog_key(frame: &str, choice: usize) -> Option<&'static str> {
     {
         return None;
     }
+    if let Some(question) = unnumbered_question(&visible(frame, false)) {
+        return match choice {
+            _ if !(1..=question.options.len()).contains(&choice) => None,
+            _ if choice == question.selected => Some("Enter"),
+            _ if choice < question.selected => Some("Up"),
+            _ => Some("Down"),
+        };
+    }
     let lines = lines(frame);
     let trust = unnumbered_trust(&lines);
     if !trust.is_empty() {
@@ -567,7 +550,7 @@ pub(crate) fn observe_with_source(
         last = session::last_assistant_text(pane.records);
     }
     let mut block = detect(frame, pane.now);
-    if block.is_none() && !composer(&lines(frame)) {
+    if block.is_none() && !has_composer(frame) {
         if hook == "waiting"
             && !["idle_prompt", "auth_success"].contains(&string(&state["notify_type"]))
         {
@@ -613,7 +596,7 @@ pub(crate) fn observe_with_source(
     {
         ("working", String::new(), Some(true))
     } else if record.is_null()
-        && !(source_complete && pane.running && composer(&lines(frame)))
+        && !(source_complete && pane.running && has_composer(frame))
         && state["hooks_disabled"] != true
         && !["idle", "waiting"].contains(&hook)
         && state["started"].as_i64().is_some_and(|t| pane.now - t < 60)
@@ -621,7 +604,7 @@ pub(crate) fn observe_with_source(
         ("starting", "waiting for session start".into(), None)
     } else if !pane.running && record.is_null() && frame.is_empty() {
         ("unknown", "runtime process not found".into(), None)
-    } else if state["transcript"].is_null() && !composer(&lines(frame)) {
+    } else if state["transcript"].is_null() && !has_composer(frame) {
         ("unknown", "waiting for input box".into(), None)
     } else if last.trim_end().ends_with('?') {
         (

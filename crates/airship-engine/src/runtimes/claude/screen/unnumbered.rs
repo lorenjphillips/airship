@@ -1,0 +1,228 @@
+use super::{footer, option, pointer};
+
+pub(super) fn trust_label(line: &str) -> bool {
+    matches!(
+        pointer(line).unwrap_or(line),
+        "No, exit" | "Yes, I trust this folder"
+    )
+}
+
+pub(super) fn unnumbered_trust(lines: &[String]) -> &[String] {
+    let Some(selected) = lines
+        .iter()
+        .rposition(|s| pointer(s).is_some() && trust_label(s))
+    else {
+        return &[];
+    };
+    let start = if selected > 0 && trust_label(&lines[selected - 1]) {
+        selected - 1
+    } else {
+        selected
+    };
+    if start + 2 >= lines.len()
+        || !trust_label(&lines[start + 1])
+        || pointer(&lines[start]).unwrap_or(&lines[start])
+            == pointer(&lines[start + 1]).unwrap_or(&lines[start + 1])
+        || lines[start..start + 2]
+            .iter()
+            .filter(|s| pointer(s).is_some())
+            .count()
+            != 1
+        || !lines[start + 2..].iter().all(|s| footer(s))
+    {
+        return &[];
+    }
+    &lines[start..]
+}
+
+pub(super) struct UnnumberedQuestion {
+    pub(super) title: String,
+    pub(super) options: Vec<String>,
+    pub(super) selected: usize,
+}
+
+pub(super) fn unnumbered_question(screen: &str) -> Option<UnnumberedQuestion> {
+    let rows: Vec<(usize, &str)> = screen
+        .lines()
+        .map(|line| {
+            let line = line.trim_end();
+            let line = line.strip_prefix('│').unwrap_or(line);
+            let line = line.strip_suffix('│').unwrap_or(line).trim_end();
+            let text = line.trim_start();
+            (line.chars().count() - text.chars().count(), text)
+        })
+        .collect();
+    let confirm = rows
+        .iter()
+        .rposition(|(_, text)| text.to_lowercase().starts_with("enter to confirm"))?;
+    let hints = rows[confirm..]
+        .iter()
+        .flat_map(|(_, text)| text.split_whitespace())
+        .filter(|word| !word.chars().all(|c| "╰╯└┘─━".contains(c)))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    if !["cancel", "close", "exit"]
+        .iter()
+        .any(|action| hints == format!("enter to confirm · esc to {action}"))
+    {
+        return None;
+    }
+    let pointed = rows[..confirm]
+        .iter()
+        .rposition(|(_, text)| pointer(text).is_some_and(|label| !label.is_empty()))?;
+    let (margin, text) = rows[pointed];
+    let marker = text.chars().next()?.len_utf8();
+    let column = margin + 1 + text[marker..].chars().take_while(|c| *c == ' ').count();
+    let belongs = |(indent, text): &(usize, &str)| !text.is_empty() && *indent >= column;
+    let start = pointed
+        - rows[..pointed]
+            .iter()
+            .rev()
+            .take_while(|row| belongs(row))
+            .count();
+    let end = pointed
+        + 1
+        + rows[pointed + 1..confirm]
+            .iter()
+            .take_while(|row| belongs(row))
+            .count();
+    if rows[end..confirm].iter().any(|(_, text)| !text.is_empty()) {
+        return None;
+    }
+    let mut options: Vec<String> = Vec::new();
+    let mut selected = 0;
+    for (index, (indent, text)) in rows.iter().enumerate().take(end).skip(start) {
+        if index == pointed {
+            options.push(pointer(text)?.into());
+            selected = options.len();
+        } else if *indent == column {
+            options.push((*text).into());
+        } else {
+            let label = options.last_mut()?;
+            label.push(' ');
+            label.push_str(text);
+        }
+    }
+    if options.len() < 2
+        || options
+            .iter()
+            .any(|label| option(label).is_some() || trust_label(label))
+    {
+        return None;
+    }
+    let top = rows[..start].iter().rposition(|(indent, text)| {
+        text.starts_with(['⏺', '●', '⎿', '❯', '›', '>'])
+            || *indent < 2 && !text.is_empty() && text.chars().all(|c| "╭╮┌┐─━═▔".contains(c))
+    });
+    let quoting = top.is_some_and(|top| rows[top].1.starts_with(['⏺', '●', '⎿', '❯', '›', '>']));
+    if quoting && margin >= 2 {
+        return None;
+    }
+    let title = rows[top.map_or(0, |top| top + 1)..start]
+        .iter()
+        .skip_while(|(indent, text)| text.is_empty() || quoting && *indent >= 2)
+        .map(|(_, text)| *text)
+        .take_while(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!title.is_empty()).then_some(UnnumberedQuestion {
+        title,
+        options,
+        selected,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+
+    fn screen(fixture: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let fixture: Value = serde_json::from_str(fixture)?;
+        Ok(fixture["screen"].as_str().ok_or("screen missing")?.into())
+    }
+
+    #[test]
+    fn unnumbered_questions_need_an_answer() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = screen(include_str!(
+            "../../../../tests/fixtures/runtimes/screens/claude/question--new-directory.json"
+        ))?;
+        let autocompact = screen(include_str!(
+            "../../../../tests/fixtures/runtimes/screens/claude/question--autocompact.json"
+        ))?;
+        for (frame, title, options) in [
+            (
+                &directory,
+                "Adding a new directory: /fixture/project",
+                &["No, start without it", "Yes, add it"][..],
+            ),
+            (
+                &autocompact,
+                "Autocompact now defaults to 400k tokens",
+                &["Apply (all models)", "Apply (Opus 5.6 only)", "Keep 1M"][..],
+            ),
+        ] {
+            let mut prints = Vec::new();
+            for shown in [
+                frame.clone(),
+                format!("⏺ All done.\n  1. Earlier step\n\n{frame}"),
+                format!("⏺ All done.\n\n────────────\n{frame}"),
+            ] {
+                let observation = observe(
+                    &PaneEvidence {
+                        frame: &shown,
+                        running: true,
+                        record: None,
+                        records: &[],
+                        recent: false,
+                        now: 100,
+                    },
+                    &serde_json::json!({"state":"idle"}),
+                );
+                assert_eq!(observation.activity, "needs_you", "{shown}");
+                assert_eq!(ready_reason(&observation, true), "dialog open");
+                assert_eq!(observation.draft, "");
+                assert!(!first_input_ready(&shown) && !has_composer(&shown));
+                let found = observation.blocked.ok_or("question missing")?;
+                assert_eq!(
+                    (found.kind.as_str(), found.text.as_str()),
+                    ("question", title)
+                );
+                assert_eq!(found.options, options);
+                prints.push(found.fingerprint);
+            }
+            let moved = frame
+                .replace(&format!("❯ {}", options[0]), &format!("  {}", options[0]))
+                .replace(&format!("  {}", options[1]), &format!("❯ {}", options[1]));
+            prints.push(detect(&moved, 1).ok_or("moved question")?.fingerprint);
+            assert!(prints.iter().all(|print| *print == prints[0]));
+            assert_eq!(dialog_key(frame, 1), Some("Enter"));
+            assert_eq!(dialog_key(frame, 2), Some("Down"));
+            assert_eq!(dialog_key(&moved, 1), Some("Up"));
+            assert_eq!(dialog_key(&moved, 2), Some("Enter"));
+            assert_eq!(dialog_key(frame, 0), None);
+            assert_eq!(dialog_key(frame, options.len() + 1), None);
+            assert!(detect(&format!("{frame}\n❯ "), 1).is_none());
+        }
+        let other = directory.replace("/fixture/project", "/fixture/other");
+        assert_ne!(
+            detect(&other, 1).ok_or("other directory")?.fingerprint,
+            detect(&directory, 1).ok_or("directory")?.fingerprint
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_quoted_unnumbered_question_is_conversation() -> Result<(), Box<dyn std::error::Error>> {
+        let frame = screen(include_str!(
+            "../../../../tests/fixtures/runtimes/screens/claude/idle--quoted-question.json"
+        ))?;
+        assert!(detect(&frame, 1).is_none());
+        assert!(has_composer(&frame));
+        assert_eq!(input_draft(&frame), "");
+        let (quote, _) = frame.split_once("\n────").ok_or("composer")?;
+        assert!(quote.trim_end().ends_with("esc to exit"));
+        assert!(detect(quote, 1).is_none());
+        Ok(())
+    }
+}
