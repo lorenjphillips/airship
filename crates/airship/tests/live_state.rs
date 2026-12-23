@@ -361,7 +361,8 @@ fn lane_fixture(
             format!(
                 r#"#!/bin/sh
 if [ "$1" != exec ]; then exec '{}' _stub-tui --emulate codex "$@"; fi
-cat > /dev/null
+cat > '{root}/message'
+printf '%s\n' "$@" > '{root}/arguments'
 echo turn >> '{root}/turns'
 {silent}
 printf '%s\n' '{{"type":"thread.started","thread_id":"11111111-2222-4333-8444-555555555555"}}'
@@ -454,7 +455,30 @@ fn lane_runner_receives_an_agent_turn_with_large_output() -> Result<(), Box<dyn 
         "x".repeat(960)
     );
     let fixture = lane_fixture("lane-step", "", &format!("yes '{row}' | head -n 9216"))?;
-    finished_turn(&fixture).map(|_| ())
+    finished_turn(&fixture)?;
+    let message = std::fs::read_to_string(fixture.root.join("message"))?;
+    let arguments = std::fs::read_to_string(fixture.root.join("arguments"))?;
+    let system = arguments
+        .lines()
+        .find(|line| line.starts_with("developer_instructions="))
+        .ok_or("missing system prompt")?;
+    for rule in ["You are a lane:", "Never run destructive"] {
+        assert_eq!(system.matches(rule).count(), 1, "{system}");
+        assert!(!message.contains(rule), "{message}");
+    }
+    for own in ["You are probe on ", "Implement synthetic task"] {
+        assert!(!system.contains(own), "{system}");
+        assert_eq!(message.matches(own).count(), 1, "{message}");
+    }
+    assert!(message.contains(r#"{"body":"synthetic task","title":"synthetic task"}"#));
+    let unit = fixture.root.join("home/units/probe").canonicalize()?;
+    assert!(!arguments.contains("{{"), "{arguments}");
+    assert!(arguments.lines().any(|line| {
+        std::path::Path::new(line)
+            .canonicalize()
+            .is_ok_and(|path| path == unit)
+    }));
+    Ok(())
 }
 
 #[test]

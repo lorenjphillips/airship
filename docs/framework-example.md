@@ -31,6 +31,8 @@ airship framework show mine --render orchestrator --host build-box --json
 ```
 
 `show` already inspects a framework, so `--render ROLE` keeps authoring inspection together.
+For a lane role that has a `run` entry, the preview joins text that a launch splits: sections that
+are the same for every lane form the system prompt, and the rest goes in the first message.
 It prints the brief as text; JSON returns `identity`, `role`, `host`, `brief` and `inputs`.
 The command uses the same role compilation and mechanics renderer as launches. `--host` uses
 normal forwarding, so the selected host's framework, inventory and permissions apply.

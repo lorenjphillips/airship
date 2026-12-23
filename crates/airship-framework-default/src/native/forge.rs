@@ -136,21 +136,11 @@ pub(super) fn call(host: &mut impl Host, op: &str, spec: &Value, data: Value) ->
         });
         return Ok(json!({"url":url,"number":number}));
     }
-    let mut result: Value = serde_json::from_str(&output.stdout).map_err(|e| e.to_string())?;
+    let result: Value = serde_json::from_str(&output.stdout).map_err(|e| e.to_string())?;
     if matches!(op, "issue-get" | "pr-get") && !result.is_object()
         || matches!(op, "pr-list" | "pr-merged-since" | "pr-merge-times") && !result.is_array()
     {
         return Err("invalid forge response shape".into());
-    }
-    if op == "issue-get" {
-        let comments = rows(&result["comments"]);
-        result["comments"] = json!(&comments[comments.len().saturating_sub(20)..]);
-        result["body"] = json!(
-            text(&result, "body", "")
-                .chars()
-                .take(20000)
-                .collect::<String>()
-        );
     }
     Ok(result)
 }
