@@ -243,8 +243,16 @@ fn strict_templates_nested_and_unknown() -> std::result::Result<(), Box<dyn std:
         "ab ask"
     );
     assert_eq!(render("{{#unless yes}}no{{/unless}}", &context)?, "");
+    assert_eq!(
+        render(
+            "{{#each items}}{{this.name}}[{{this.weight}}]{{/each}} [{{settings.labels.light}}]",
+            &context
+        )?,
+        "a[]b[] []"
+    );
     for source in [
         "{{missing}}",
+        "{{settings.labels.other}}",
         "{{#if yes}}x",
         "{{#each items}}{{this.unknown}}{{/each}}",
         "{{#if yes}}{{/each}}",
