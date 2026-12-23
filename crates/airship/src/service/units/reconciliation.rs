@@ -9,13 +9,12 @@ pub(super) struct Pace {
 
 impl Pace {
     pub(super) fn due(&mut self, urgency: Urgency, now: std::time::Instant) -> (bool, bool) {
-        let urgent = match urgency {
-            Urgency::Calm => {
+        let urgent = match urgency.waiting {
+            None => {
                 self.since = None;
                 false
             }
-            Urgency::Polling => true,
-            Urgency::Waiting(cause) => {
+            Some(cause) => {
                 if self.since.is_none() || self.cause != cause {
                     self.cause = cause;
                     self.since = Some(now);
@@ -24,27 +23,31 @@ impl Pace {
                     .is_some_and(|since| now.saturating_duration_since(since) < STALL)
             }
         };
-        (reconciliation_due(&mut self.last, urgent, now), urgent)
+        let floor = match (urgent, urgency.runners) {
+            (true, _) => Duration::ZERO,
+            (false, true) => RUNNERS,
+            (false, false) => CALM,
+        };
+        (reconciliation_due(&mut self.last, floor, now), urgent)
     }
 }
 
 const STALL: Duration = Duration::from_secs(30);
+const CALM: Duration = Duration::from_secs(5);
+const RUNNERS: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Urgency {
-    Calm,
-    Polling,
-    Waiting(u64),
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Urgency {
+    pub(super) waiting: Option<u64>,
+    pub(super) runners: bool,
 }
 
 pub(super) fn reconciliation_due(
     last: &mut Option<std::time::Instant>,
-    urgent: bool,
+    floor: Duration,
     now: std::time::Instant,
 ) -> bool {
-    if !urgent
-        && last.is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(5))
-    {
+    if last.is_some_and(|last| now.saturating_duration_since(last) < floor) {
         return false;
     }
     *last = Some(now);
@@ -55,11 +58,10 @@ pub(super) fn urgency(current: &Snapshot) -> Urgency {
     use std::hash::{Hash, Hasher};
     let mut cause = std::collections::hash_map::DefaultHasher::new();
     let mut waiting = false;
-    let mut polling = false;
+    let mut runners = false;
     for unit in current.units.iter().filter(|unit| unit.closed.is_none()) {
-        if unit.spec.runner.is_some() {
-            polling = true;
-        } else if !matches!(unit.phase.as_str(), "live" | "stopped")
+        runners |= unit.spec.runner.is_some();
+        if !matches!(unit.phase.as_str(), "live" | "stopped")
             || unit.phase == "live" && unit.diagnostic.is_some()
         {
             waiting = true;
@@ -74,12 +76,9 @@ pub(super) fn urgency(current: &Snapshot) -> Urgency {
         waiting = true;
         (&job.operation, &job.phase).hash(&mut cause);
     }
-    if polling {
-        Urgency::Polling
-    } else if waiting {
-        Urgency::Waiting(cause.finish())
-    } else {
-        Urgency::Calm
+    Urgency {
+        waiting: waiting.then(|| cause.finish()),
+        runners,
     }
 }
 

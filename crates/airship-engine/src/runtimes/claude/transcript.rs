@@ -141,6 +141,7 @@ pub struct Parser {
     pub reconciliation_required: bool,
     pub(crate) trimmed: bool,
     unmatched_result: bool,
+    pub(crate) unsaved: crate::runtimes::unsaved::Unsaved,
     pub usage: usage::TokenUsage,
     pub history_seen: bool,
     pub turn_active: Option<bool>,
@@ -163,6 +164,7 @@ impl Parser {
             reconciliation_required: false,
             trimmed: false,
             unmatched_result: false,
+            unsaved: Default::default(),
             usage: usage::TokenUsage::default(),
             history_seen: false,
             turn_active: None,
@@ -230,6 +232,7 @@ impl Parser {
         }
     }
     fn store(&mut self, event: &TranscriptEvent) {
+        self.unsaved.touch(&event.id);
         let slot = self.index.get(&event.id).map(|i| &mut self.events[*i]);
         let replaced = slot.map(|slot| std::mem::replace(slot, event.clone()));
         if replaced.is_none() {
@@ -533,11 +536,14 @@ impl Parser {
             self.store(event);
         }
         if interrupted {
-            output.extend(
-                self.events
-                    .iter_mut()
-                    .filter_map(TranscriptEvent::interrupt),
-            );
+            for event in self
+                .events
+                .iter_mut()
+                .filter_map(TranscriptEvent::interrupt)
+            {
+                self.unsaved.touch(&event.id);
+                output.push(event);
+            }
         }
         output
     }
