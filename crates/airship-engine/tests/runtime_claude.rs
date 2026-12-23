@@ -40,6 +40,12 @@ fn adapter(case: &Value) -> Result<Claude> {
     })
 }
 
+fn paused_clock() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+}
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Result<Self> {
@@ -201,6 +207,8 @@ fn claude_screen_fixture_parity() -> Result {
 
 #[test]
 fn claude_transcript_fixture_parity() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("session.jsonl");
     let mut reader = transcript::Reader::new("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
@@ -436,6 +444,8 @@ fn claude_statusline_missing_and_invalid_values() {
 
 #[test]
 fn claude_oversized_record_progress() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     use std::io::Write;
     let scratch = Scratch::new()?;
     let path = scratch.0.join("session.jsonl");
@@ -509,6 +519,8 @@ fn claude_long_history_keeps_a_bounded_recent_window() -> Result {
 
 #[test]
 fn claude_same_inode_rewrite_preserving_tail() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("session.jsonl");
     let bytes = format!(
@@ -588,6 +600,8 @@ fn claude_pane_bindings_and_expected_session() -> Result {
 
 #[test]
 fn claude_complete_oversized_record_keeps_following_event() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("session.jsonl");
     fs::write(
@@ -616,6 +630,8 @@ fn claude_complete_oversized_record_keeps_following_event() -> Result {
 
 #[test]
 fn claude_lost_history_stays_incomplete_until_source_reset() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     use std::io::Write;
     for (record, expected) in [
         (
@@ -679,6 +695,8 @@ fn claude_lost_history_stays_incomplete_until_source_reset() -> Result {
 
 #[test]
 fn claude_partial_history_can_complete_without_sticky_loss() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     use std::io::Write;
     let scratch = Scratch::new()?;
     let path = scratch.0.join("session.jsonl");
@@ -704,6 +722,8 @@ fn claude_partial_history_can_complete_without_sticky_loss() -> Result {
 
 #[test]
 fn claude_middle_rewrite_uses_metadata_evidence() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     use std::io::{Seek, SeekFrom, Write};
     let scratch = Scratch::new()?;
     let path = scratch.0.join("session.jsonl");
@@ -731,6 +751,8 @@ fn claude_middle_rewrite_uses_metadata_evidence() -> Result {
 
 #[test]
 fn claude_growing_middle_rewrite_preserves_head_and_tail() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("session.jsonl");
     let original = format!(
@@ -758,6 +780,8 @@ fn claude_growing_middle_rewrite_preserves_head_and_tail() -> Result {
 
 #[test]
 fn claude_prefix_verification_spans_polls() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("session.jsonl");
     let mut records = format!(
