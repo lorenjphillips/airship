@@ -78,7 +78,7 @@ final class NativeChecks {
     }
 
     static let regressions = ["ViewerIntegrationHarness", "RenderStateHarness", "AppDataHarness", "TranscriptRecoveryHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ReconnectHarness", "ConversationLifecycleHarness", "ComposerStateHarness", "ShellLayoutHarness"]
-    static let shared = ["ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness"]
+    static let shared = ["ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness", "ChatLayoutHarness"]
 
     func concurrently(_ jobs: [() throws -> Void]) throws {
         let queue = OperationQueue()
@@ -246,6 +246,10 @@ final class NativeChecks {
                 ("ConnectionStatus.swift", "{ store.recoverConnection(host) }", "Reconnect"),
                 ("DesignSystem/States.swift", ".chord(KeyCap.copyCommand)", "Copy")
             ]
+            let scroll = sources.appendingPathComponent("ChatScroll.swift"), entry = "init(_ geometry: ScrollGeometry) {"
+            let original = try String(contentsOf: scroll, encoding: .utf8)
+            guard original.contains(entry) else { throw CheckFailure(description: "Missing chat layout probe") }
+            try original.replacingOccurrences(of: entry, with: entry + "\n        ChatLayoutHarness.sample(geometry)").write(to: scroll, atomically: true, encoding: .utf8)
             for (file, anchor, label) in markers {
                 let url = sources.appendingPathComponent(file)
                 var source = try String(contentsOf: url, encoding: .utf8)
@@ -282,7 +286,7 @@ final class NativeChecks {
         let package = URL(fileURLWithPath: shared).appendingPathComponent(rendering ? "rendering" : "harnesses")
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
         try run(["rsync", "-rlc", "--delete", "--exclude", "/build", root.path + "/", package.path + "/"])
-        let options = ["--jobs", "4", "-Xswiftc", "-O", "-Xswiftc", "-assert-config", "-Xswiftc", "Debug", "--disable-sandbox", "--cache-path", shared + "/cache", "--package-path", package.path, "--scratch-path", package.path + "/build"]
+        let options = ["--jobs", ProcessInfo.processInfo.environment["AIRSHIP_CHECK_JOBS"] ?? "4", "-Xswiftc", "-O", "-Xswiftc", "-assert-config", "-Xswiftc", "Debug", "--disable-sandbox", "--cache-path", shared + "/cache", "--package-path", package.path, "--scratch-path", package.path + "/build"]
         try run(["swift", "build"] + options, timeout: 600)
         let binary = try run(["swift", "build", "--show-bin-path"] + options).out.trimmingCharacters(in: .whitespacesAndNewlines)
         let result = URL(fileURLWithPath: binary).appendingPathComponent("Airship")
@@ -346,6 +350,7 @@ struct NativeChecksMain {
         case "transcript": try checks.shared(["TranscriptHarness"])
         case "overlay": try checks.compilerOverlay()
         case "shell-layout": try checks.shared(["ShellLayoutHarness"])
+        case "chat-layout": try checks.shared(["ChatLayoutHarness"])
         case "moves": try checks.shared(["MoveHarness"])
         case "app-data": try checks.shared(["AppDataHarness"])
         case "full": try checks.fullHarness()

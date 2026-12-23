@@ -41,7 +41,7 @@ struct ChatPane: View {
     @State private var viewportHeight: CGFloat = 600
     @State private var scroll = ChatScroll()
     @State private var pinTop = false
-    @State private var position = ScrollPosition(edge: .bottom)
+    private static let transcriptID = "transcript"
     @State private var composerFocused = false
     private var commands: ComposerCommands { chat.composerCommands }
     private var commandIdentity: String { ComposerCommands.identity(term, store: store) }
@@ -59,7 +59,7 @@ struct ChatPane: View {
     private var activity: String? { store.activityForDisplay(term.host, term.target)?.value ?? unit?.activity }
 
     var body: some View {
-        Group {
+        ScrollViewReader { proxy in
             let transcriptFloor = min(Space.scaled(120), viewportHeight * 0.25)
             let prompt = promptHeight(viewportHeight)
             VStack(spacing: 0) {
@@ -85,7 +85,7 @@ struct ChatPane: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if chat.history.canPage {
-                            AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm, help: Shortcuts.help("Earlier history", .chatEarlier)) { page() }
+                            AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm, help: Shortcuts.help("Earlier history", .chatEarlier)) { page(proxy) }
                                 .frame(maxWidth: .infinity)
                         }
                         if starting == nil && chat.loading && chat.inputs.isEmpty && chat.history.items.isEmpty {
@@ -120,52 +120,55 @@ struct ChatPane: View {
                     .frame(maxWidth: 720, alignment: .leading)
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
                     .frame(maxWidth: .infinity)
+                    .id(Self.transcriptID)
                 }
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .clipped()
                 .padding(.top, 1)
-                .scrollPosition($position)
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
                     if chat.history.browsing, let first = ids.first { chat.history.scrollAnchor = first }
                 }
-                .onAppear { restorePosition() }
-                .onChange(of: ObjectIdentifier(chat.history)) { _, _ in restorePosition() }
+                .onAppear { restorePosition(proxy) }
+                .onChange(of: ObjectIdentifier(chat.history)) { _, _ in restorePosition(proxy) }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(pinTop || chat.history.browsing ? .top : .bottom, for: .sizeChanges)
                 .onScrollPhaseChange { _, phase, context in
-                    scroll.phase(phase, at: ChatScrollRegion(context.geometry), history: chat.history, context: chat.contextSession != nil, page: page)
+                    scroll.phase(phase, at: ChatScrollRegion(context.geometry), history: chat.history, context: chat.contextSession != nil, page: { page(proxy) })
                 }
                 .onScrollGeometryChange(for: ChatScrollRegion.self) { ChatScrollRegion($0) } action: { _, region in
-                    scroll.moved(to: region, history: chat.history, page: page)
+                    scroll.moved(to: region, history: chat.history, page: { page(proxy) })
                 }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in scroll.contentHeight = height }
+                .onScrollGeometryChange(for: CGSize.self) { $0.containerSize } action: { _, _ in follow(proxy) }
+                .onChange(of: chat.visibleInputs(unit)) { _, _ in follow(proxy) }
+                .onChange(of: chat.interruptNotice) { _, _ in follow(proxy) }
                 .background {
                     ChatRevisionObserver(history: chat.history) {
                         chat.observeInputs(target: term)
                         chat.find.update(chat.history.items)
                         if let anchor = chat.contextAnchor {
                             chat.contextAnchor = nil
-                            position.scrollTo(id: anchor, anchor: .top)
+                            show(anchor, proxy)
                         } else if store.mock, let anchor = store.chatPreviewAnchor {
                             chat.history.browse()
-                            position.scrollTo(id: anchor, anchor: .top)
-                        }
+                            show(anchor, proxy)
+                        } else { follow(proxy) }
                     }
                 }
                 .onChange(of: chat.find.revision) { _, _ in
                     if let match = chat.find.current {
                         chat.history.browse()
-                        position.scrollTo(id: match.event, anchor: .top)
+                        show(match.event, proxy)
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
                     guard let id = note.object as? ShortcutID else { return }
-                    if id == .chatEarlier { page() }
-                    if id == .chatLatest { latest() }
+                    if id == .chatEarlier { page(proxy) }
+                    if id == .chatLatest { latest(proxy) }
                     if id == .toolToggle, let selected = chat.selectedToolID { toggle(selected) }
                 }
                 .overlay(alignment: .bottom) {
                     if chat.history.browsing && chat.contextSession == nil {
-                        AButton("Jump to latest" + (chat.history.pending > 0 ? " · \(chat.history.pending)" : ""), kind: .secondary, size: .sm, help: Shortcuts.help("Jump to latest", .chatLatest)) { latest() }
+                        AButton("Jump to latest" + (chat.history.pending > 0 ? " · \(chat.history.pending)" : ""), kind: .secondary, size: .sm, help: Shortcuts.help("Jump to latest", .chatLatest)) { latest(proxy) }
                             .padding(.bottom, 8)
                     }
                 }
@@ -175,7 +178,7 @@ struct ChatPane: View {
                         .background(P.canvas) }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .bottom)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured in
             if measured > 0, let height = ChatLayout.heightChange(from: viewportHeight, to: measured) {
@@ -210,19 +213,26 @@ struct ChatPane: View {
         return chat.visibleInputs(unit).contains { $0.id == last.id }
     }
 
-    private func restorePosition() {
+    private func restorePosition(_ proxy: ScrollViewProxy) {
         scroll.reset()
         if chat.history.browsing, let anchor = chat.history.scrollAnchor {
-            position.scrollTo(id: anchor, anchor: .top)
-        } else { position.scrollTo(edge: .bottom) }
+            show(anchor, proxy)
+        } else { follow(proxy) }
     }
-    private func latest() {
+    private func show(_ id: String, _ proxy: ScrollViewProxy) {
+        scroll.aim { proxy.scrollTo(id, anchor: .top) }
+    }
+    private func follow(_ proxy: ScrollViewProxy) {
+        guard !pinTop, !chat.history.browsing else { return }
+        scroll.aim { proxy.scrollTo(Self.transcriptID, anchor: .bottom) }
+    }
+    private func latest(_ proxy: ScrollViewProxy) {
         Task {
             await chat.latest(term, store: store)
-            position.scrollTo(edge: .bottom)
+            follow(proxy)
         }
     }
-    private func page() {
+    private func page(_ proxy: ScrollViewProxy) {
         guard !chat.paging, chat.history.canPage else { return }
         let history = chat.history
         let anchor = history.scrollAnchor ?? history.items.first?.id
@@ -230,7 +240,7 @@ struct ChatPane: View {
             await chat.earlier(term, store: store)
             guard chat.history === history else { return }
             let retained = history.items.contains { $0.id == anchor }
-            if let target = retained ? anchor : history.items.first?.id { position.scrollTo(id: target, anchor: .top) }
+            if let target = retained ? anchor : history.items.first?.id { show(target, proxy) }
         }
     }
     private func toggle(_ id: String) {
@@ -421,12 +431,6 @@ struct ChatPane: View {
         return false
     }
 }
-private struct ChatRevisionObserver: View {
-    let history: ChatHistory
-    let action: () -> Void
-    var body: some View { Color.clear.onChange(of: history.revision) { _, _ in action() } }
-}
-
 struct ChatEventRow: View, Equatable {
     @Environment(AirshipStore.self) private var store
     @FocusState private var toolFocused: Bool
