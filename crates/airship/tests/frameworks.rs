@@ -218,11 +218,12 @@ fn a_lane_setting_reaches_the_gate_or_refuses_the_launch() -> Result<(), Box<dyn
         ("gate.commands=true", "unknown_key"),
         ("gate.timeout_minutes=soon", "invalid_value"),
         ("gate.command", "invalid_value"),
+        ("gate.command=", "invalid_value"),
     ] {
         let refused = gate(setting)?;
         assert_eq!(refused["error"]["code"], code, "{refused}");
     }
-    let started = gate("gate.command=true")?;
+    let started = gate("gate.command=\"true\"")?;
     assert_eq!(started["ok"], true, "{started}");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let unit = service.root.join("home/units/probe");
@@ -238,6 +239,6 @@ fn a_lane_setting_reaches_the_gate_or_refuses_the_launch() -> Result<(), Box<dyn
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     assert_eq!(result["status"], "done", "{result}");
-    assert_eq!(result["data"]["command"], json!(["sh", "-c", "true"]));
+    assert_eq!(result["data"]["command"], json!(["sh", "-c", "\"true\""]));
     Ok(())
 }

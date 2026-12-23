@@ -690,11 +690,15 @@ fn apply_settings(
             .settings
             .get(key)
             .ok_or_else(|| error("unknown_key", format!("unknown setting: {key}")))?;
+        if key == "gate.command" && source.trim().is_empty() {
+            return Err(error("invalid_value", "gate.command must not be empty"));
+        }
         let textual = matches!(setting.kind.as_str(), "string" | "enum");
-        values[key] = serde_json::from_str(source)
-            .ok()
-            .filter(|value: &Value| !textual || value.is_string() || value.is_null())
-            .unwrap_or_else(|| json!(source));
+        values[key] = if textual && source != "null" {
+            json!(source)
+        } else {
+            serde_json::from_str(source).unwrap_or_else(|_| json!(source))
+        };
         framework
             .setting_values(&values)
             .map_err(|failure| error("invalid_value", format!("{key}: {}", failure.message)))?;

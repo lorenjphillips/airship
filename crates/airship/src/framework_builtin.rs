@@ -614,7 +614,10 @@ mod tests {
         let tool = |version: &str, test: &str| {
             format!("#!/bin/sh\ncase $1 in --version) echo tool {version};; *) {test};; esac\n")
         };
-        let refused = tool("1.98.1", "echo 'fixture requires rustc 1.99.1'; exit 1");
+        let refused = tool(
+            "1.98.1",
+            "echo 'error: rustc 1.98.1 is not supported'; echo 'fixture requires rustc 1.99.1'; exit 1",
+        );
         for name in ["cargo", "rustc"] {
             write(&format!("old/{name}"), &refused)?;
             write(&format!("named/{name}"), &tool("1.99.1", "rustc --version"))?;
@@ -626,16 +629,21 @@ mod tests {
             "[toolchain]\nchannel = \"1.99.1\"\n",
         )?;
         let named = root.join("named/cargo");
-        for (index, (rustup, failure, tail)) in [
+        let found = format!(
+            "test \"$*\" = 'which --toolchain=1.99.1 cargo' && echo '{}'",
+            named.display()
+        );
+        let reset = format!("PATH='{}':$PATH cargo test", root.join("old").display());
+        for (index, (command, rustup, failure, tail)) in [
+            ("cargo test", found.clone(), Value::Null, "tool 1.99.1"),
             (
-                format!(
-                    "test \"$*\" = 'which --toolchain=1.99.1 cargo' && echo '{}'",
-                    named.display()
-                ),
-                Value::Null,
-                "tool 1.99.1",
+                reset.as_str(),
+                found,
+                "toolchain".into(),
+                "fixture requires rustc 1.99.1",
             ),
             (
+                "cargo test",
                 "exit 1".into(),
                 "toolchain".into(),
                 "fixture requires rustc 1.99.1",
@@ -657,10 +665,13 @@ mod tests {
                 warnings: vec![],
             };
             let spec = serde_json::json!({"unit":"gate","unit_id":"u-gate","launch_id":"one","base":"main",
-                "cwd":root.join("work"),"settings":{"gate.command":"cargo test"}});
+                "cwd":root.join("work"),"settings":{"gate.command":command}});
             let result = native::runner("default.gate", spec, &unit, &mut host)?;
             assert_eq!(result["data"]["failure"], failure, "{result}");
-            assert_eq!(result["data"]["tail"], serde_json::json!([tail]));
+            let last = result["data"]["tail"]
+                .as_array()
+                .and_then(|tail| tail.last());
+            assert_eq!(last, Some(&tail.into()), "{result}");
         }
         Ok(())
     }

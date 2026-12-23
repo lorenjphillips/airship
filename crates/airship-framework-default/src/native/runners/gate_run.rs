@@ -14,6 +14,7 @@ pub(super) struct Log {
     first_error: Vec<String>,
     tail: VecDeque<String>,
     compiler_refused: bool,
+    refused_version: Option<String>,
     disk_low: bool,
     pinned: bool,
 }
@@ -29,6 +30,12 @@ fn is_error(line: &str) -> bool {
         || line.contains(" panicked at ")
         || line.ends_with("... FAILED")
         || (line.starts_with("make") && line.contains("***"))
+}
+
+fn refused_version(line: &str) -> Option<String> {
+    let (found, rest) = line.trim().strip_prefix("error: rustc ")?.split_once(' ')?;
+    rest.starts_with("is not supported")
+        .then(|| found.to_owned())
 }
 
 fn scan(input: impl Read) -> Result<Log> {
@@ -47,6 +54,9 @@ fn scan(input: impl Read) -> Result<Log> {
         }
         let line = String::from_utf8_lossy(&bytes);
         log.compiler_refused |= line.contains("requires rustc");
+        if log.refused_version.is_none() {
+            log.refused_version = refused_version(&line);
+        }
         log.disk_low |= ["No space left on device", "free disk below minimum"]
             .iter()
             .any(|message| line.contains(message));
@@ -169,16 +179,21 @@ fn pinned_toolchain<H: Host>(runner: &mut Runner<'_, H>) -> Option<String> {
 }
 
 fn toolchain_problem<H: Host>(runner: &mut Runner<'_, H>, log: &Log) -> Option<String> {
-    if !log.compiler_refused || log.pinned {
+    if !log.compiler_refused {
         return None;
     }
     let channel = channel(&runner.spec)?;
     let needed = version(&channel)?;
-    let probe = runner.execute(&["rustc", "--version"], false).ok()?;
-    let found = probe.stdout.split_whitespace().nth(1)?;
-    (version(found)? < needed).then(|| {
+    let (subject, found) = if log.pinned {
+        ("the gate command chose", log.refused_version.clone()?)
+    } else {
+        let probe = runner.execute(&["rustc", "--version"], false).ok()?;
+        let found = probe.stdout.split_whitespace().nth(1)?;
+        ("this host has", found.to_owned())
+    };
+    (version(&found)? < needed).then(|| {
         format!(
-            "this host has rustc {found}, rust-toolchain.toml needs {channel}; infrastructure failure, not a code failure"
+            "{subject} rustc {found}, rust-toolchain.toml needs {channel}; infrastructure failure, not a code failure"
         )
     })
 }

@@ -42,6 +42,10 @@ pub fn main_gate_runner(argv: &[String], spec: &Value, role: &Value) -> bool {
         && spec["flags"].is_object()
         && !truth(&spec["ref"])
         && !truth(&spec["flags"]["prs"])
+        && !rows(&spec["flags"]["set"])
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|pair| pair.starts_with("gate.command="))
         && worktree["detach"] == true
         && spec["base"]
             .as_str()
@@ -440,6 +444,14 @@ mod tests {
         for prs in [json!("17"), json!([17])] {
             spec["flags"]["prs"] = prs;
             assert!(!main_gate_runner(&argv, &spec, &role));
+        }
+        spec["settings"] = json!({"gate.command":"make check"});
+        for (set, counts) in [
+            ("gate.command=true", false),
+            ("gate.timeout_minutes=7", true),
+        ] {
+            spec["flags"] = json!({"set":[set]});
+            assert_eq!(main_gate_runner(&argv, &spec, &role), counts, "{set}");
         }
         spec["flags"] = json!({});
         spec["worktree"]["head"] = json!("topic");
