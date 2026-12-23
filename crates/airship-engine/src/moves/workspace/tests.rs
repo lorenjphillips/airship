@@ -1,5 +1,6 @@
 use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
+mod conversions;
 mod tracking;
 
 #[test]
@@ -477,8 +478,8 @@ fn historic_link_manifest(f: &Fixture, tracked: bool) -> Result<Manifest> {
         manifest.delta = Some(Delta {
             deleted: vec![],
             ignored_secrets: vec![],
-            worktree_sha256: worktree_digest(&f.source)?,
-            tracked_sha256: Some(tracked_digest(&f.source)?),
+            tracked_sha256: Some(super::tracked(&f.source)?.sha256),
+            converted: false,
             branch: None,
             tracking: None,
         });
@@ -567,33 +568,6 @@ fn portable_second_review_old_delta_requires_new_source_snapshot() -> Result<()>
             .next()
             .is_none()
     );
-    Ok(())
-}
-
-#[test]
-fn portable_second_review_legacy_crlf_refuses_before_artifacts() -> Result<()> {
-    let f = Fixture::new()?;
-    f.init()?;
-    f.put(".gitattributes", b"clean crlf\n")?;
-    f.put("clean", b"committed\n")?;
-    f.commit()?;
-    git(&f.source, &words(&["config", "core.eol", "crlf"]))?;
-    git(&f.source, &words(&["config", "core.autocrlf", "false"]))?;
-    fs::remove_file(f.source.join("clean")).map_err(error)?;
-    git(&f.source, &words(&["checkout", "--", "clean"]))?;
-    assert_eq!(
-        fs::read(f.source.join("clean")).map_err(error)?,
-        b"committed\r\n"
-    );
-    assert!(git(&f.source, &words(&["status", "--porcelain=v1", "-z"]))?.is_empty());
-    let checks = super::super::options::workspace_checks(&f.source, &f.root);
-    assert!(
-        checks
-            .iter()
-            .any(|check| check["id"] == "ws.carry_size" && check["level"] == "fail")
-    );
-    assert!(snapshot(&f.source, &f.bundle).is_err());
-    assert!(fs::read_dir(&f.bundle).map_err(error)?.next().is_none());
     Ok(())
 }
 
@@ -700,49 +674,6 @@ fn portable_review_ignored_index_removals_never_read_replacements() -> Result<()
                 .iter()
                 .all(|entry| entry.path != Path::new(".env"))
         );
-    }
-    Ok(())
-}
-
-#[test]
-fn portable_review_crlf_and_filters_refuse_before_freeze() -> Result<()> {
-    for filter in [false, true] {
-        let f = Fixture::new()?;
-        f.init()?;
-        f.put("clean", b"committed\n")?;
-        if filter {
-            f.put(".gitattributes", b"clean filter=fixture\n")?;
-            git(
-                &f.source,
-                &words(&["config", "filter.fixture.clean", "cat"]),
-            )?;
-            git(
-                &f.source,
-                &words(&["config", "filter.fixture.smudge", "cat"]),
-            )?;
-        }
-        f.commit()?;
-        if !filter {
-            git(&f.source, &words(&["config", "core.autocrlf", "true"]))?;
-            fs::remove_file(f.source.join("clean")).map_err(error)?;
-            git(&f.source, &words(&["checkout", "--", "clean"]))?;
-            assert_eq!(
-                fs::read(f.source.join("clean")).map_err(error)?,
-                b"committed\r\n"
-            );
-        }
-        assert!(git(&f.source, &words(&["status", "--porcelain=v1", "-z"]))?.is_empty());
-        let checks = super::super::options::workspace_checks(&f.source, &f.root);
-        assert!(
-            checks
-                .iter()
-                .any(|check| check["id"] == "ws.carry_size" && check["level"] == "fail")
-        );
-        let failure = snapshot(&f.source, &f.bundle)
-            .err()
-            .ok_or_else(|| error("transformation must refuse early"))?;
-        assert!(failure.message.contains("transformation"));
-        assert!(!f.bundle.join("history.bundle").exists());
     }
     Ok(())
 }

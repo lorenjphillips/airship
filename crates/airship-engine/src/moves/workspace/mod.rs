@@ -1,4 +1,5 @@
 mod prepare;
+mod tracked;
 mod tracking;
 
 use super::{
@@ -8,17 +9,17 @@ use super::{
 use crate::runtimes::AdapterError;
 pub use prepare::prepare;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     ffi::{OsStr, OsString},
     fs,
-    io::Read,
     os::unix::ffi::OsStrExt,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Duration,
 };
+pub(crate) use tracked::{FILE_LIMIT, oversized};
+use tracked::{portable_checkout, tracked};
 pub use tracking::Tracking;
 pub(crate) use tracking::remote_check;
 
@@ -48,9 +49,10 @@ pub struct Manifest {
 pub struct Delta {
     pub deleted: Vec<PathBuf>,
     pub ignored_secrets: Vec<PathBuf>,
-    pub worktree_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracked_sha256: Option<String>,
+    #[serde(default)]
+    pub converted: bool,
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracking: Option<Tracking>,
@@ -230,7 +232,8 @@ pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
     repository_root(source)?;
     visible_index(source)?;
     portable_checkout(source)?;
-    tracked_digest(source)?;
+    let tracked = tracked(source)?;
+    tracked.require_known_filters(source)?;
     let ignored = ignored_paths(source)?;
     let status = git(
         source,
@@ -265,6 +268,7 @@ pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
             changed.insert(path);
         }
     }
+    changed.extend(tracked.rewritten);
     changed.retain(|path| !ignored.iter().any(|ignored| path.starts_with(ignored)));
     Ok(changed)
 }
@@ -282,172 +286,6 @@ fn ignored_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
         ]),
     )?)
     .collect())
-}
-
-fn portable_checkout(source: &Path) -> Result<()> {
-    for (key, default) in [("core.autocrlf", "false"), ("core.symlinks", "true")] {
-        let value = git(
-            source,
-            &words(&["config", "--default", default, "--get", key]),
-        )?;
-        if String::from_utf8_lossy(&value).trim() != default {
-            return Err(error(format!(
-                "Workspace checkout transformation {key} is unsupported. Normalize the working tree and disable the transformation before moving."
-            )));
-        }
-    }
-    let tracked: Vec<_> = paths(&git(source, &words(&["ls-files", "-z"]))?).collect();
-    if tracked.len() > 100000 {
-        return Err(error("tracked workspace inspection bound reached"));
-    }
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    for batch in tracked.chunks(128) {
-        if std::time::Instant::now() >= until {
-            return Err(error("tracked attribute inspection deadline reached"));
-        }
-        let mut args = words(&["check-attr", "--all", "-z", "--"]);
-        args.extend(batch.iter().map(|path| path.as_os_str().to_owned()));
-        let attributes = git(source, &args)?;
-        let fields: Vec<_> = attributes.split(|byte| *byte == 0).collect();
-        for record in fields.as_chunks::<3>().0 {
-            if matches!(
-                record[1],
-                b"filter" | b"text" | b"eol" | b"working-tree-encoding" | b"ident" | b"crlf"
-            ) && !matches!(record[2], b"unset" | b"unspecified")
-            {
-                return Err(error(
-                    "Workspace checkout transformation attributes are unsupported, including Git LFS. Normalize the working tree and remove filter, text, eol, crlf, working-tree-encoding and ident transformations before moving.",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn tracked_digest(source: &Path) -> Result<String> {
-    let tracked = git(source, &words(&["ls-files", "--stage", "-z"]))?;
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    let mut digest = Sha256::new();
-    let mut total = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    for (count, record) in tracked
-        .split(|byte| *byte == 0)
-        .filter(|record| !record.is_empty())
-        .enumerate()
-    {
-        if count >= 100000 || std::time::Instant::now() >= until {
-            return Err(error("tracked workspace inspection bound reached"));
-        }
-        let tab = record
-            .iter()
-            .position(|byte| *byte == b'\t')
-            .ok_or_else(|| error("invalid tracked workspace record"))?;
-        let path = Path::new(OsStr::from_bytes(&record[tab + 1..]));
-        session::relative(path)?;
-        digest.update((path.as_os_str().len() as u64).to_le_bytes());
-        digest.update(path.as_os_str().as_bytes());
-        if record.starts_with(b"160000 ") {
-            digest.update(b"gitlink");
-            continue;
-        }
-        if nested_boundary(source, path)? {
-            return Err(error("tracked path crosses a nested repository boundary"));
-        }
-        let absolute = source.join(path);
-
-        let metadata = match fs::symlink_metadata(&absolute) {
-            Ok(metadata) => metadata,
-            Err(failure)
-                if matches!(
-                    failure.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                digest.update(b"missing");
-                continue;
-            }
-            Err(failure) => return Err(error(failure)),
-        };
-        if absolute
-            .parent()
-            .ok_or_else(|| error("missing tracked parent"))?
-            .canonicalize()
-            .map_err(error)?
-            != absolute
-                .parent()
-                .ok_or_else(|| error("missing tracked parent"))?
-        {
-            return Err(error("tracked path follows a parent symlink"));
-        }
-        if metadata.file_type().is_symlink() {
-            let link = fs::read_link(&absolute).map_err(error)?;
-            digest.update(b"link");
-            digest.update((link.as_os_str().len() as u64).to_le_bytes());
-            digest.update(link.as_os_str().as_bytes());
-        } else if metadata.is_file() {
-            digest.update(b"file");
-            digest.update([u8::from(metadata.mode() & 0o111 != 0)]);
-            digest.update(metadata.len().to_le_bytes());
-            total = total
-                .checked_add(metadata.len())
-                .ok_or_else(|| error("tracked byte count overflow"))?;
-            if total > 10 * 1024 * 1024 * 1024 {
-                return Err(error("tracked workspace byte inspection bound reached"));
-            }
-            let mut file = fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(nix::libc::O_NOFOLLOW)
-                .open(&absolute)
-                .map_err(error)?;
-            let opened = file.metadata().map_err(error)?;
-            if opened.dev() != metadata.dev() || opened.ino() != metadata.ino() {
-                return Err(error("tracked file changed identity"));
-            }
-            let mut bytes = 0u64;
-            loop {
-                if std::time::Instant::now() >= until {
-                    return Err(error("tracked workspace inspection deadline reached"));
-                }
-                let count = file.read(&mut buffer).map_err(error)?;
-                if count == 0 {
-                    break;
-                }
-                bytes += count as u64;
-                if bytes > metadata.len() {
-                    return Err(error("tracked file changed while reading"));
-                }
-                digest.update(&buffer[..count]);
-            }
-            if bytes != metadata.len() {
-                return Err(error("tracked file changed while reading"));
-            }
-        } else if metadata.is_dir() {
-            digest.update(b"directory");
-        } else {
-            return Err(error("special tracked workspace file cannot be carried"));
-        }
-        let after = fs::symlink_metadata(&absolute).map_err(error)?;
-        let stamp = |value: &fs::Metadata| {
-            (
-                value.dev(),
-                value.ino(),
-                value.mode(),
-                value.len(),
-                value.mtime(),
-                value.mtime_nsec(),
-                value.ctime(),
-                value.ctime_nsec(),
-            )
-        };
-        if stamp(&metadata) != stamp(&after) {
-            return Err(error("tracked file changed while reading"));
-        }
-    }
-    Ok(digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
 }
 
 pub(crate) fn ignored_secrets(source: &Path) -> Result<Vec<PathBuf>> {
@@ -540,23 +378,6 @@ fn validate_tracked_links(source: &Path, leave: &BTreeSet<String>) -> Result<()>
     Ok(())
 }
 
-fn worktree_digest(source: &Path) -> Result<String> {
-    visible_index(source)?;
-    Ok(crate::operations::hash(&git(
-        source,
-        &words(&[
-            "diff",
-            "--name-status",
-            "-z",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "HEAD",
-            "--",
-        ]),
-    )?))
-}
-
 fn git(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>> {
     let output = git_output(cwd, args)?;
     if !output.status.success() {
@@ -624,7 +445,9 @@ fn snapshot_entry(
     bundle: &Path,
 ) -> Result<()> {
     if entries.len() >= 10000 {
-        return Err(error("workspace file count exceeds transfer bound"));
+        return Err(error(
+            "More than 10000 files differ from their stored versions; commit changes or turn line-ending conversion off before moving",
+        ));
     }
     let metadata = fs::symlink_metadata(root.join(path)).map_err(error)?;
     if metadata.file_type().is_symlink() {
@@ -641,8 +464,8 @@ fn snapshot_entry(
     } else if metadata.is_dir() {
         return Err(error("workspace payload path became a directory"));
     } else if metadata.is_file() {
-        if metadata.len() > 10 * 1024 * 1024 {
-            return Err(error("workspace file exceeds transfer bound"));
+        if metadata.len() > FILE_LIMIT {
+            return Err(error(oversized(path, metadata.len())));
         }
         let data = session::read(root, path)?;
         *bytes = bytes
@@ -784,6 +607,7 @@ pub fn snapshot_with_leaves(
         session::put(&bundle, Path::new("index.patch"), &index)?;
         manifest.index_sha256 = Some(crate::operations::hash(&index));
         manifest.head = Some(head);
+        let tracked = tracked(&source)?;
         manifest.delta = Some(Delta {
             deleted: paths(&git(
                 &source,
@@ -800,8 +624,8 @@ pub fn snapshot_with_leaves(
             )?)
             .collect(),
             ignored_secrets: ignored_secrets(&source)?,
-            worktree_sha256: worktree_digest(&source)?,
-            tracked_sha256: Some(tracked_digest(&source)?),
+            converted: tracked.converted(&source)?,
+            tracked_sha256: Some(tracked.sha256),
             branch,
             tracking: Some(tracking),
         });
@@ -998,12 +822,9 @@ pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
                 return Err(error("prepared workspace branch differs"));
             }
             if let Some(expected) = &delta.tracked_sha256
-                && tracked_digest(workspace)? != *expected
+                && tracked(workspace)?.sha256 != *expected
             {
                 return Err(error("prepared workspace tracked bytes or modes differ"));
-            }
-            if worktree_digest(workspace)? != delta.worktree_sha256 {
-                return Err(error("prepared workspace tracked tree differs"));
             }
             let ignored = ignored_paths(workspace)?;
             for path in &delta.deleted {

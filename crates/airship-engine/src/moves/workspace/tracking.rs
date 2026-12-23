@@ -104,18 +104,28 @@ fn carried(branch: Option<&str>) -> Vec<String> {
     let push = branch
         .and_then(|branch| branch.strip_prefix("refs/heads/"))
         .map(|short| format!("branch.{short}.pushRemote"));
-    ["user.name", "user.email", "remote.pushDefault"]
-        .map(String::from)
-        .into_iter()
-        .chain(push)
-        .collect()
+    [
+        "user.name",
+        "user.email",
+        "remote.pushDefault",
+        "core.autocrlf",
+        "core.eol",
+    ]
+    .map(String::from)
+    .into_iter()
+    .chain(push)
+    .collect()
 }
 
 fn setting(key: &str, value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
         && !value.contains(char::is_control)
-        && (key.starts_with("user.") || remote_name(value))
+        && match key {
+            "core.autocrlf" => matches!(value, "true" | "false" | "input"),
+            "core.eol" => matches!(value, "lf" | "crlf" | "native"),
+            _ => key.starts_with("user.") || remote_name(value),
+        }
 }
 
 fn reference(source: &Path, name: &str, prefix: &str) -> Result<bool> {
