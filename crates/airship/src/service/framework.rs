@@ -10,6 +10,7 @@ use airship_engine::{
 use std::{collections::BTreeMap, ffi::OsString, time::Instant};
 
 const RESOLVER_WAIT: Duration = Duration::from_secs(12);
+const PREFLIGHT_WAIT: Duration = Duration::from_secs(3);
 const QUEUED_LAUNCH: Duration = Duration::from_secs(24);
 
 pub(super) async fn roots(service: &Service) -> Result<Arc<Vec<HelperRoot>>, ErrorRecord> {
@@ -233,7 +234,7 @@ async fn admit(
     Err(error(
         "busy",
         if intent.hook == "move.preflight" {
-            "another move is still being checked; try again in a moment"
+            "the move check could not start yet; try again in a moment"
         } else {
             "other launches are still resolving their roles; nothing was launched"
         },
@@ -243,7 +244,7 @@ async fn admit(
 fn patience(isolation: &hooks::Isolation, timeout: Duration) -> (Duration, Duration) {
     match isolation {
         hooks::Isolation::RefuseRole => (RESOLVER_WAIT, QUEUED_LAUNCH),
-        hooks::Isolation::LeavablePreflight => (timeout / 2, timeout),
+        hooks::Isolation::LeavablePreflight => ((timeout / 2).min(PREFLIGHT_WAIT), timeout),
         _ => (Duration::ZERO, timeout),
     }
 }
@@ -532,7 +533,10 @@ mod tests {
             let refused = check("second", Duration::from_millis(200)).await;
             let refused = refused.err().ok_or("admitted")?;
             assert_eq!(refused.code, "busy");
-            assert!(refused.message.contains("another move"), "{refused:?}");
+            assert!(
+                refused.message.contains("move check could not start"),
+                "{refused:?}"
+            );
             let (second, finished) = tokio::join!(check("second", limit), async {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 finish(writer, "first").await
