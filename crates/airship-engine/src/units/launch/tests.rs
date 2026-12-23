@@ -134,3 +134,157 @@ fn only_a_refused_terminal_read_is_tried_as_separate_commands()
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+struct Recorder;
+impl crate::runtimes::RuntimeRead for Recorder {
+    fn capabilities(&self) -> std::collections::BTreeSet<String> {
+        Default::default()
+    }
+    fn read_adapter(&self) -> crate::runtimes::ReadAdapter {
+        crate::runtimes::ReadAdapter::Claude
+    }
+}
+impl Runtime for Recorder {
+    fn launch(
+        &self,
+        spec: &crate::runtimes::LaunchSpec,
+    ) -> Result<LaunchPlan, crate::runtimes::AdapterError> {
+        Ok(LaunchPlan {
+            argv: vec![
+                "/bin/bash".into(),
+                "-c".into(),
+                "printf %s \"$1\" > received".into(),
+                "fixture".into(),
+                spec.prompt.clone().unwrap_or_default(),
+            ],
+            env: spec.env.clone(),
+            files: Default::default(),
+            stdin: Some("/dev/null".into()),
+            session_id: None,
+            notes: Vec::new(),
+            secret_env: Default::default(),
+        })
+    }
+    fn resume(
+        &self,
+        spec: &crate::runtimes::LaunchSpec,
+    ) -> Result<LaunchPlan, crate::runtimes::AdapterError> {
+        self.launch(spec)
+    }
+    fn parse_exec_line(&self, _line: &str) -> Option<crate::runtimes::ExecEvent> {
+        None
+    }
+}
+
+#[test]
+fn the_largest_admitted_prompt_launches_whole_and_the_next_is_refused()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = std::env::temp_dir().join(format!("as-args-{}", crate::operations::random_hex(6)?));
+    fs::DirBuilder::new().mode(0o700).create(&home)?;
+    let result = (|| {
+        let paths = Paths::resolve(&home, fs::metadata(&home)?.uid())?;
+        let launch = "a".repeat(32);
+        let mut spec: Spec = serde_json::from_value(json!({
+            "role":"fixture","runtime":"synthetic","cwd":home,"permissions":"ask",
+            "framework":"fixture","tags":{},"capabilities":[],"oneshot":false,
+            "launch":{"unit":"sample","cwd":home,"unit_dir":home.join("unit"),"mode":"tui",
+                "permission":"ask","allow":[],"extra_dirs":[],"env":{}}}))?;
+        let mut validate = |size: usize| {
+            spec.launch.prompt = Some("p".repeat(size));
+            Prepared::validate(&paths, "sample", &launch, &spec, &Recorder, false)
+        };
+        let (mut admitted, mut refused) = (0, 8 * 1024 * 1024);
+        while refused - admitted > 1 {
+            let size = admitted + (refused - admitted) / 2;
+            match validate(size) {
+                Ok(_) => admitted = size,
+                Err(failure) => {
+                    assert_eq!(failure.code, "content_too_large");
+                    assert!(!failure.message.contains("ppp"));
+                    refused = size;
+                }
+            }
+        }
+        assert!(admitted > 64 * 1024);
+        validate(admitted)?;
+        let prepared = Prepared::build(&paths, "sample", "u-1", &launch, &spec, &Recorder, false)?;
+        let mut child = std::process::Command::new(&prepared.argv[0])
+            .args(&prepared.argv[1..])
+            .env("INHERITED", "x".repeat(100 * 1024))
+            .stdin(std::process::Stdio::null())
+            .spawn()?;
+        let gate = home.join("units/sample").join(&launch).join("release");
+        fs::write(gate, format!("{launch}\n"))?;
+        assert!(child.wait()?.success());
+        assert_eq!(fs::read(home.join("received"))?, vec![b'p'; admitted]);
+        Ok(())
+    })();
+    fs::remove_dir_all(home)?;
+    result
+}
+
+#[test]
+fn the_size_probe_carries_only_filler_of_the_launch_lengths()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = std::env::temp_dir().join(format!("as-fill-{}", crate::operations::random_hex(6)?));
+    fs::DirBuilder::new().mode(0o700).create(&home)?;
+    let result = (|| {
+        let paths = Paths::resolve(&home, fs::metadata(&home)?.uid())?;
+        let key = crate::runtimes::ReadAdapter::ALL
+            .into_iter()
+            .find_map(crate::runtimes::ReadAdapter::endpoint_spec)
+            .ok_or("no provider endpoint")?
+            .key_env;
+        for provider in [false, true] {
+            let plan = || LaunchPlan {
+                argv: vec![
+                    "synthetic-runtime".into(),
+                    String::new(),
+                    "privaté prompt\nsecond line".into(),
+                ],
+                env: BTreeMap::from([
+                    ("SAMPLE_TOKEN".into(), "privaté value".into()),
+                    ("SAMPLE_EMPTY".into(), String::new()),
+                ]),
+                files: Default::default(),
+                stdin: None,
+                session_id: None,
+                notes: Vec::new(),
+                secret_env: provider
+                    .then(|| (key.into(), "example".into()))
+                    .into_iter()
+                    .collect(),
+            };
+            let mut launched = plan();
+            assert_eq!(
+                prepare::complete(&paths, &mut launched)?.is_some(),
+                provider
+            );
+            let expected = prepare::assignments(launched.env)?
+                .into_iter()
+                .chain(launched.argv)
+                .map(|value| value.len())
+                .collect::<Vec<_>>();
+            let probe = prepare::size_probe(&paths, plan()).map_err(|failure| failure.message)?;
+            let passed = probe
+                .get_args()
+                .map(|value| value.as_encoded_bytes())
+                .collect::<Vec<_>>();
+            let (_, filler) = passed.split_at(passed.len() - expected.len());
+            assert_eq!(
+                filler.iter().map(|value| value.len()).collect::<Vec<_>>(),
+                expected
+            );
+            assert!(filler.iter().all(|value| value.iter().all(|b| *b == b'x')));
+            for private in ["privat", "SAMPLE_", "synthetic-runtime", "example"] {
+                assert!(!format!("{probe:?}").contains(private));
+            }
+            let mut invalid = plan();
+            invalid.env.insert("NOT-VALID".into(), String::new());
+            assert!(prepare::size_probe(&paths, invalid).is_err());
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(home)?;
+    result
+}

@@ -137,6 +137,16 @@ pub fn error(code: &str, message: impl Into<String>) -> ErrorRecord {
     ErrorRecord::registered(code, &message).unwrap_or_else(|| ErrorRecord::usage(message))
 }
 
+pub(crate) const SHORTEN: &str = "Shorten the prompt, or save the long text in a file on the target host and start with a prompt that names it";
+
+pub(crate) fn launch_error(failure: airship_engine::runtimes::AdapterError) -> ErrorRecord {
+    let mut record = error(&failure.code, failure.message);
+    if record.code == "content_too_large" {
+        record.hint = Some(SHORTEN.into());
+    }
+    record
+}
+
 pub fn storage_error(failure: storage::Error) -> ErrorRecord {
     if let storage::Error::Stop { step, cause } = failure {
         let diagnostic = match cause.as_ref() {
@@ -156,6 +166,7 @@ pub fn storage_error(failure: storage::Error) -> ErrorRecord {
             "the request exceeds the 1 MiB operation limit, which includes JSON escaping and metadata",
         );
         record.details = json!({"limit": airship_engine::operations::OPERATION_LIMIT});
+        record.hint = Some(SHORTEN.into());
         return record;
     }
     let code = match &failure {

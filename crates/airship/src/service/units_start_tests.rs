@@ -423,19 +423,44 @@ fn start_refuses_prompt_paths_and_prompts_over_the_operation_limit() -> TestResu
                         refusal.details["limit"],
                         airship_engine::operations::OPERATION_LIMIT
                     );
-                } else {
-                    assert!(refusal.hint.is_some());
                 }
+                assert!(refusal.hint.is_some());
             }
         }
-        assert!(snapshot(&service).await.map_err(failure)?.units.is_empty());
+        let key = request_key()?;
         let mut start = invocation(&fixture.0);
         start
             .arguments
-            .insert("prompt".into(), json!("x".repeat(escaped)));
-        dispatch(&service, &mut caller, &start, Some(request_key()?))
-            .await
-            .map_err(failure)?;
+            .insert("request_id".into(), json!("synthetic-request"));
+        start.arguments.insert("prompt".into(), json!(""));
+        let metadata = airship_engine::operations::operation_payload(
+            "start",
+            &serde_json::to_value(&start)?,
+            key.issued_at,
+        )?;
+        let largest = airship_engine::operations::OPERATION_LIMIT - metadata.len();
+        for dry_run in [true, false] {
+            start.options.insert("dry_run".into(), json!(dry_run));
+            start.arguments["prompt"] = json!("x".repeat(largest - 32));
+            let refusal = dispatch(&service, &mut caller, &start, Some(key.clone()))
+                .await
+                .err()
+                .ok_or("oversized arguments accepted")?;
+            assert_eq!(refusal.code, "content_too_large");
+            assert!(refusal.details["limit"].is_null());
+            assert!(refusal.hint.is_some());
+            assert!(!refusal.message.contains("xxx"));
+        }
+        assert!(snapshot(&service).await.map_err(failure)?.units.is_empty());
+        start.arguments["prompt"] = json!("x".repeat(64 * 1024));
+        let mut operations = Vec::new();
+        for _ in 0..2 {
+            let (_, receipt) = dispatch(&service, &mut caller, &start, Some(key.clone()))
+                .await
+                .map_err(failure)?;
+            operations.push(receipt.ok_or("receipt missing")?.operation);
+        }
+        assert_eq!(operations[0], operations[1]);
         assert_eq!(snapshot(&service).await.map_err(failure)?.units.len(), 1);
         Ok(())
     })

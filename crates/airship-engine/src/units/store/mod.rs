@@ -430,7 +430,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         if saved != generation {
             return Err(Error::IdempotencyConflict("generation"));
         }
-        let payload = serde_json::to_vec(&(command, payload, key.issued_at))?;
+        let payload = operation_payload(&command, &payload, key.issued_at)?;
         return replay(connection, &authorization, &generation, &key, &payload);
     }
     if let Request::Requested { request } = &request {

@@ -638,7 +638,8 @@ pub(super) async fn validate_policy(
     };
     let paths = context.launcher.paths.clone();
     let unit = unit.clone();
-    let spec = spec.clone();
+    let mut spec = spec.clone();
+    spec.launch.prompt = None;
     tokio::task::spawn_blocking(move || {
         Prepared::validate(
             &paths,
