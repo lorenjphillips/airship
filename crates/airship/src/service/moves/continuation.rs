@@ -222,11 +222,20 @@ pub(super) async fn abort_local(
                     .ok_or_else(|| error("internal", "unit context unavailable"))?
                     .launcher
                     .clone();
-                tokio::task::spawn_blocking(move || launcher.stop(&saved))
-                    .await
-                    .map_err(|e| error("internal", e.to_string()))?
-                    .map_err(storage_error)?;
-                if destination.binding.source != destination.binding.destination {
+                let away = destination.binding.source != destination.binding.destination;
+                tokio::task::spawn_blocking(move || {
+                    launcher.stop(&saved)?;
+                    if away && let Some(pane) = &saved.pane {
+                        let _ = launcher
+                            .server
+                            .close_stopped(pane, &saved.name, &saved.launch_id);
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|e| error("internal", e.to_string()))?
+                .map_err(storage_error)?;
+                if away {
                     let current = unit(service, &destination.binding.unit).await?;
                     airship_engine::units::request(
                         &service.writer,

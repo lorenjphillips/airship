@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Claude session moved to a Mac that does not trust the home folder starts there. Claude asked whether it could
+  use Airship's own launch folder, so the session never started and the move was rolled back. A move that is called
+  off no longer leaves a dead terminal on the other Mac.
 - One stuck request can no longer take the service down. A read ends at its time limit with a retryable error, and a
   request gives its connection back when its client leaves; a write that has started still finishes. `doctor` and
   the "connections are in use" error name the requests that are stuck.

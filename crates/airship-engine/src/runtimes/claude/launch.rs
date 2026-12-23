@@ -125,7 +125,8 @@ impl Claude {
             argv.extend(["--append-system-prompt-file".into(), path("brief.md")]);
         }
         let mut directories = Vec::new();
-        for directory in std::iter::once(&spec.unit_dir).chain(spec.extra_dirs.iter()) {
+        let own = exec.then_some(&spec.unit_dir);
+        for directory in own.into_iter().chain(&spec.extra_dirs) {
             if !directories.contains(directory) {
                 argv.extend(["--add-dir".into(), directory.clone()]);
                 directories.push(directory.clone());
