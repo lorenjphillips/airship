@@ -7,7 +7,7 @@ use airship_engine::{
 use airship_framework_default::native;
 use std::os::unix::fs::DirBuilderExt;
 
-pub(super) async fn launch(
+pub(in crate::service) async fn launch(
     service: &Service,
     name: &str,
     parent: Option<&str>,

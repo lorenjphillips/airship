@@ -39,9 +39,8 @@ async fn refresh_variables(
     unit: &engine_units::Unit,
     framework: &airship_engine::framework::Framework,
 ) -> Result<Value, ErrorRecord> {
-    let observed = super::super::observations::projection(service, unit)
-        .await?
-        .data;
+    let projection = super::super::observations::projection(service, unit).await?;
+    let observed = airship_engine::observations::public_unit(unit, Some(&projection), None);
     let mut public = engine_units::public_unit(unit);
     public["unit_dir"] = json!(service.home.join("units").join(&unit.name));
     public["handoff_path"] = json!(
@@ -58,7 +57,7 @@ async fn refresh_variables(
 }
 
 fn context_usage(variables: &mut Value, inputs: &engine_units::Inputs, observed: &Value) {
-    variables["k"] = observed["observation"]["ctx_tokens"]
+    variables["k"] = observed["ctx_tokens"]
         .as_u64()
         .map(|tokens| json!(tokens / 1000))
         .unwrap_or_else(|| json!("unknown"));
@@ -371,31 +370,86 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refresh_reports_observed_usage_and_effective_limit() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let inputs = engine_units::Inputs {
-            ctx_limit: Some(100_000),
-            ctx_limit_source: Some("derived:50%".into()),
-            ..Default::default()
+    fn refresh_reports_observed_usage_and_effective_limit()
+    -> crate::service::units::start_tests::TestResult {
+        use crate::service::units::{
+            completion_tests::launch,
+            start_tests::{Fixture, failure, run, service},
         };
-        for (observed, expected) in [
-            (
-                json!({"observation":{"ctx_tokens":73_500},"ctx_window":400_000}),
-                "Context 73 / 200.",
-            ),
-            (json!({"observation":{"ctx_tokens":0}}), "Context 0 / 100."),
-            (json!({}), "Context unknown / 100."),
-        ] {
+        use airship_engine::observations::{self, Request};
+
+        run(async {
+            let fixture = Fixture::new()?;
+            let service = service(&fixture.0).await?;
+            launch(&service, "fixture", None, 4242).await?;
+            let mut unit = crate::service::units::snapshot(&service)
+                .await
+                .map_err(failure)?
+                .units
+                .first()
+                .cloned()
+                .ok_or("missing unit")?;
+            unit.spec.inputs = engine_units::Inputs {
+                ctx_limit: Some(100_000),
+                ctx_limit_source: Some("derived:50%".into()),
+                ..Default::default()
+            };
+            let framework = framework_for(&service, &unit).map_err(failure)?;
+            let render = |variables: &Value| {
+                airship_engine::framework::render("Context {{k}} / {{lim}}.", variables)
+            };
+            let variables = refresh_variables(&service, &unit, &framework)
+                .await
+                .map_err(failure)?;
+            assert_eq!(render(&variables)?, "Context unknown / 100.");
+            for (tokens, window, expected) in [
+                (73_500, Some(400_000), "Context 73 / 200."),
+                (0, None, "Context 0 / 100."),
+            ] {
+                let mut projection = crate::service::observations::projection(&service, &unit)
+                    .await
+                    .map_err(failure)?;
+                projection.data["observation"] =
+                    serde_json::to_value(airship_engine::runtimes::Observation {
+                        ctx_tokens: Some(tokens),
+                        activity: "idle".into(),
+                        reason: String::new(),
+                        since: None,
+                        blocked: None,
+                        draft: String::new(),
+                        turn_active: Some(false),
+                        session_id: unit.session_id.clone(),
+                        transcript: None,
+                        last_message: String::new(),
+                        model_seen: None,
+                    })?;
+                projection.data["ctx_window"] = json!(window);
+                observations::request(
+                    &service.writer,
+                    Request::Commit {
+                        projection: Box::new(projection),
+                        events: vec![],
+                        retain: None,
+                        reset: false,
+                    },
+                )
+                .await?;
+                let listed = crate::service::observations::public_unit(&service, &unit)
+                    .await
+                    .map_err(failure)?;
+                let variables = refresh_variables(&service, &unit, &framework)
+                    .await
+                    .map_err(failure)?;
+                assert_eq!(
+                    variables["k"],
+                    json!(listed["ctx_tokens"].as_u64().map(|n| n / 1000))
+                );
+                assert_eq!(render(&variables)?, expected);
+            }
             let mut variables = json!({});
-            context_usage(&mut variables, &inputs, &observed);
-            assert_eq!(
-                airship_engine::framework::render("Context {{k}} / {{lim}}.", &variables)?,
-                expected
-            );
-        }
-        let mut variables = json!({});
-        context_usage(&mut variables, &engine_units::Inputs::default(), &json!({}));
-        assert_eq!(variables["lim"], "unknown");
-        Ok(())
+            context_usage(&mut variables, &engine_units::Inputs::default(), &json!({}));
+            assert_eq!(variables["lim"], "unknown");
+            Ok(())
+        })
     }
 }

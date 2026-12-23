@@ -65,7 +65,7 @@ boundaries and inserts one blank line. Template markers within input values pass
 and are never expanded.
 
 Refresh requests report observed context usage and the effective context limit in thousands of
-tokens. Percentage limits use the observed context window. Missing observations display `unknown`
+tokens, using the same public observation projection as the unit list. Percentage limits use the observed context window. Missing observations display `unknown`
 instead of an invented zero; an observed zero remains zero.
 
 Timed checks keep their repeat counts and send times per orchestrator unit ID. The hook
