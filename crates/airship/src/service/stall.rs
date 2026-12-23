@@ -1,0 +1,174 @@
+use super::*;
+use airship_engine::doctor::{Check, Level};
+use std::{
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    sync::{Mutex, PoisonError, Weak, mpsc},
+    time::Instant,
+};
+
+const STALL: Duration = Duration::from_secs(180);
+const POLL: Duration = Duration::from_secs(15);
+const GRACE: Duration = Duration::from_secs(15);
+const HOUR: u64 = 3600;
+const RESTARTS_PER_HOUR: usize = 3;
+const KEPT: usize = 10;
+const FILE: &str = "state/stalls.json";
+
+pub(super) struct Stall(Mutex<Marks>);
+
+struct Marks {
+    progress: Instant,
+    harm: Option<Instant>,
+    restarting: bool,
+}
+
+impl Default for Stall {
+    fn default() -> Self {
+        Self(Mutex::new(Marks {
+            progress: Instant::now(),
+            harm: None,
+            restarting: false,
+        }))
+    }
+}
+
+impl Stall {
+    fn marks(&self) -> std::sync::MutexGuard<'_, Marks> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn progress(&self) {
+        self.marks().progress = Instant::now();
+    }
+
+    pub(super) fn harm(&self) {
+        self.marks().harm = Some(Instant::now());
+    }
+
+    pub(super) fn restarting(&self) -> bool {
+        self.marks().restarting
+    }
+
+    fn since(&self, limit: Duration) -> Option<Instant> {
+        let marks = self.marks();
+        (marks.progress.elapsed() >= limit && marks.harm.is_some_and(|harm| harm > marks.progress))
+            .then_some(marks.progress)
+    }
+}
+
+fn saved(home: &Path) -> Vec<Value> {
+    std::fs::read(home.join(FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save(home: &Path, rows: &[Value]) -> io::Result<()> {
+    let path = home.join(FILE);
+    let next = path.with_extension("json.next");
+    let _ = std::fs::remove_file(&next);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&next)?;
+    file.write_all(&serde_json::to_vec(rows)?)?;
+    file.sync_all()?;
+    std::fs::rename(next, path)
+}
+
+fn record(home: &Path, managed: bool, open: &[Value], at: u64) -> bool {
+    let mut rows = saved(home);
+    let recent = rows
+        .iter()
+        .filter(|row| {
+            row["restarted"] == true
+                && row["at"]
+                    .as_u64()
+                    .is_some_and(|then| at.saturating_sub(then) < HOUR)
+        })
+        .count();
+    let restart = managed && recent < RESTARTS_PER_HOUR;
+    rows.push(json!({"at":at,"restarted":restart,"open_requests":open}));
+    let surplus = rows.len().saturating_sub(KEPT);
+    rows.drain(..surplus);
+    save(home, &rows).is_ok() && restart
+}
+
+fn watch(
+    service: &Weak<Service>,
+    managed: bool,
+    ended: &mpsc::Receiver<()>,
+    [limit, poll, grace]: [Duration; 3],
+    exit: impl FnOnce(),
+) {
+    let mut reported = None;
+    while ended.recv_timeout(poll) == Err(mpsc::RecvTimeoutError::Timeout) {
+        let Some(service) = service.upgrade() else {
+            return;
+        };
+        let stall = &service.connections.stall;
+        let Some(since) = stall.since(limit) else {
+            continue;
+        };
+        if reported.replace(since) == Some(since) {
+            continue;
+        }
+        if record(
+            &service.home,
+            managed,
+            &service.connections.open_longest(),
+            now(),
+        ) {
+            stall.marks().restarting = true;
+            service.stop.send_replace(true);
+            drop(service);
+            std::thread::sleep(grace);
+            return exit();
+        }
+    }
+}
+
+pub(super) fn guard(service: &Arc<Service>) -> io::Result<mpsc::Sender<()>> {
+    let (alive, ended) = mpsc::channel();
+    let watched = Arc::downgrade(service);
+    let managed = airship_engine::install::state(&service.home)
+        .ok()
+        .flatten()
+        .is_some_and(|state| state.scheduler);
+    std::thread::Builder::new()
+        .name("service-stall".into())
+        .spawn(move || {
+            watch(&watched, managed, &ended, [STALL, POLL, GRACE], || {
+                std::process::exit(1)
+            });
+        })?;
+    Ok(alive)
+}
+
+pub(super) fn check(home: &Path) -> Option<Check> {
+    let last = saved(home).pop()?;
+    let ago = now().saturating_sub(last["at"].as_u64()?);
+    if ago >= 24 * HOUR {
+        return None;
+    }
+    let outcome = if last["restarted"] == true {
+        "The service stopped making progress and restarted itself"
+    } else {
+        "The service stopped making progress and was not restarted"
+    };
+    let open = last["open_requests"]
+        .as_array()
+        .map(|rows| requests::describe(rows))
+        .filter(|open| !open.is_empty())
+        .map_or_else(String::new, |open| format!("; open then: {open}"));
+    Some(
+        Check::new("service.stall", Level::Warn, outcome)
+            .detail(format!("{} min ago{open}", ago / 60))
+            .remedy("report the requests named here; if commands still hang, run airship service ensure --operator"),
+    )
+}
+
+#[cfg(test)]
+mod tests;

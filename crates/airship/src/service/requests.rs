@@ -17,6 +17,7 @@ const RECENT: Duration = Duration::from_secs(600);
 
 pub(super) struct Connections {
     pub(super) count: AtomicUsize,
+    pub(super) stall: stall::Stall,
     departed: Arc<Semaphore>,
     open: Mutex<Open>,
 }
@@ -38,6 +39,7 @@ impl Default for Connections {
     fn default() -> Self {
         Self {
             count: AtomicUsize::new(0),
+            stall: Default::default(),
             departed: Arc::new(Semaphore::new(DEPARTED)),
             open: Mutex::default(),
         }
@@ -80,10 +82,18 @@ impl Connections {
     }
 
     pub(super) fn slow(&self) -> Vec<Value> {
+        self.longest(|request| request.started.elapsed() >= request.expected)
+    }
+
+    pub(super) fn open_longest(&self) -> Vec<Value> {
+        self.longest(|_| true)
+    }
+
+    fn longest(&self, wanted: impl Fn(&Request) -> bool) -> Vec<Value> {
         self.open()
             .requests
             .values()
-            .filter(|request| request.started.elapsed() >= request.expected)
+            .filter(|request| wanted(request))
             .take(NAMED)
             .map(|request| {
                 json!({"command":request.command,"seconds":request.started.elapsed().as_secs()})
@@ -105,7 +115,13 @@ pub(super) fn describe(slow: &[Value]) -> String {
         .join(", ")
 }
 
-pub(super) fn check(service: &Service) -> Check {
+pub(super) fn checks(service: &Service) -> Vec<Check> {
+    let mut rows = vec![check(service)];
+    rows.extend(stall::check(&service.home));
+    rows
+}
+
+fn check(service: &Service) -> Check {
     let slow = service.connections.slow();
     let expired = service
         .connections
@@ -213,7 +229,10 @@ pub(super) async fn serve(
     ));
     let ended = race(&mut work, race(departed, tokio::time::sleep(limit))).await;
     let left = match ended {
-        Left(result) => return result,
+        Left(result) => {
+            service.connections.stall.progress();
+            return result;
+        }
         Right(_) if read && started.load(Ordering::Acquire) => return work.await,
         Right(Left(())) => true,
         Right(Right(())) => false,
@@ -231,6 +250,7 @@ pub(super) async fn serve(
     if left {
         return Ok(());
     }
+    service.connections.stall.harm();
     service.connections.open().expired = Some((command, Instant::now()));
     let mut failure = error(
         "service_unavailable",
