@@ -7,7 +7,7 @@ extension Unit {
     var worksFromBrief: Bool { process_kind.map { $0 == "runner" } ?? isLane }
     var isMoving: Bool { activity == "moving" || move.map { !["done", "rolled_back"].contains($0.state ?? "active") } == true }
     var isSettledLane: Bool {
-        guard roleName == "lane", !isMoving else { return false }
+        guard roleName == "lane", !isMoving, lane?["status"]?.string != "working" else { return false }
         guard let phase else { return isFinished }
         return ["stopped", "closed"].contains(phase) || ["done", "failed"].contains(activity ?? "")
     }

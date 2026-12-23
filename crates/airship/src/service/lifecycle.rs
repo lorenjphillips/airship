@@ -273,6 +273,7 @@ pub(crate) async fn run_inner(
         let mut sweep: Option<tokio::task::AbortHandle> = None;
         let mut lanes: Option<tokio::task::AbortHandle> = None;
         let mut busy = true;
+        let mut starting = true;
         loop {
             match race(
                 periodic_stop.changed(),
@@ -327,7 +328,9 @@ pub(crate) async fn run_inner(
                         );
                     }
                     periodic_service.jobs.reap().await;
-                    if last_health.elapsed() >= health_interval {
+                    let resume = std::mem::take(&mut starting)
+                        && runners::any_marked(&periodic_service).await;
+                    if resume || last_health.elapsed() >= health_interval {
                         last_health = tokio::time::Instant::now();
                         let fast = last_full.elapsed() < full_interval;
                         if !fast {

@@ -400,6 +400,8 @@ async fn restarted_service(
                 operation_id: None,
             };
             wire::send(&mut stream, reply).await?;
+        } else {
+            tokio::time::sleep(RESTART_WAIT * 6).await;
         }
         drop((stream, listener));
         std::fs::remove_file(&socket)?;
@@ -440,7 +442,9 @@ fn a_runner_waits_for_the_service_and_never_repeats_a_delivered_turn()
                 async move { restarted_service(&home, replies).await }
             });
             let result = outlast_restart(&home, invocation.clone(), &runner).await;
-            let again = service.await.map_err(io::Error::other)??;
+            let again = tokio::time::timeout(RESTART_WAIT, service)
+                .await?
+                .map_err(io::Error::other)??;
             let marked = home.join(service::INTERRUPTED).exists();
             let started = tokio::time::Instant::now();
             let lost = outlast_restart(&home, invocation, &runner).await;

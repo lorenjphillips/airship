@@ -46,6 +46,14 @@ async fn abandoned(
     closed.is_some_and(|closed| at >= closed.saturating_add(GRACE))
 }
 
+async fn resuming(service: &Service, lane: &engine_units::Unit) -> Result<bool, ErrorRecord> {
+    if !super::super::runners::interrupted(service, lane).await? {
+        return Ok(false);
+    }
+    let state = state(service, &lane.id).await?;
+    Ok(!state.restart_giveup && !state.disabled)
+}
+
 pub(crate) async fn sweep(service: &Service, at: u64) -> Result<Vec<String>, ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
     settle(service, &snapshot, at).await
@@ -82,6 +90,11 @@ pub(in crate::service) async fn settle(
     for lane in lanes.into_iter().take(BATCH) {
         let mut held = if units::settle::finished(service, snapshot, lane).await? {
             units::settle::question(service, lane, &askers).await?
+        } else if resuming(service, lane).await? {
+            if let Some(mut checked) = units::settle::checked(service)? {
+                checked.remove(&lane.launch_id);
+            }
+            continue;
         } else {
             Some(Held::interrupted())
         };
