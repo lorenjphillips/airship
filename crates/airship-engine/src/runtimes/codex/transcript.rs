@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use super::{RolloutState, digest, text, timestamp};
 use crate::runtimes::TranscriptEvent;
+use crate::runtimes::prefix::{Check, Prefix, Source};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 pub const READ_LIMIT: usize = 1048576;
 pub const RETAIN_LIMIT: usize = 4 * 1048576;
@@ -822,8 +822,7 @@ pub struct Reader {
     offset: u64,
     partial: Vec<u8>,
     skipping: bool,
-    digest: Sha256,
-    verification: Option<(Stamp, u64, Sha256)>,
+    prefix: Prefix,
     decoded: Option<DecodedSource>,
     compressed_notice: bool,
     current: bool,
@@ -838,8 +837,7 @@ impl Reader {
             offset: 0,
             partial: Vec::new(),
             skipping: false,
-            digest: Sha256::new(),
-            verification: None,
+            prefix: Prefix::default(),
             decoded: None,
             compressed_notice: false,
             current: false,
@@ -974,42 +972,24 @@ impl Reader {
                         || old != &stamp && stamp.size <= old.size
                 })
                 || self.path.as_deref().is_some_and(|p| p != path);
-            if !reset && self.cursor > 0 && self.stamp.as_ref() != Some(&stamp) {
-                if self
-                    .verification
-                    .as_ref()
-                    .is_none_or(|(target, _, _)| target != &stamp)
-                {
-                    let changed = self.verification.is_some();
-                    self.verification = Some((stamp.clone(), 0, Sha256::new()));
-                    if changed {
+            if !reset && self.cursor > 0 {
+                let source = Source {
+                    grew: self.stamp.as_ref() != Some(&stamp),
+                    unread: self.cursor < stamp.size,
+                    turn_active: self.parser.state.turn_active == Some(true),
+                };
+                let before = budget.remaining();
+                let check = self.prefix.check(&mut file, &source, budget)?;
+                batch.bytes_read += before - budget.remaining();
+                match check {
+                    Check::Intact => {}
+                    Check::Rewritten => reset = true,
+                    Check::Deferred => {
                         batch.pending = true;
                         batch.reconcile = true;
                         return Ok(());
                     }
                 }
-                if let Some((_, offset, digest)) = self.verification.as_mut() {
-                    file.seek(SeekFrom::Start(*offset))?;
-                    let mut chunk = [0; 8192];
-                    while *offset < self.cursor && budget.available() {
-                        let take = chunk
-                            .len()
-                            .min(budget.remaining())
-                            .min((self.cursor - *offset) as usize);
-                        file.read_exact(&mut chunk[..take])?;
-                        digest.update(&chunk[..take]);
-                        *offset += take as u64;
-                        batch.bytes_read += take;
-                        budget.consume(take);
-                    }
-                    if *offset < self.cursor {
-                        batch.pending = true;
-                        batch.reconcile = true;
-                        return Ok(());
-                    }
-                    reset = digest.clone().finalize() != self.digest.clone().finalize();
-                }
-                self.verification = None;
             }
             if reset {
                 self.parser = Parser {
@@ -1019,8 +999,7 @@ impl Reader {
                 self.cursor = 0;
                 self.offset = 0;
                 self.clear_record();
-                self.digest = Sha256::new();
-                self.verification = None;
+                self.prefix = Prefix::default();
                 self.skipping = false;
                 batch.reset = true;
                 batch.reconcile = true;
@@ -1047,7 +1026,11 @@ impl Reader {
                 batch.reconcile = true;
                 batch.diagnostics.push("rollout changed during read".into());
             }
-            batch.pending = self.cursor < stamp.size;
+            let unverified =
+                self.prefix.unverified() && self.parser.state.turn_active != Some(true);
+            self.current &= !unverified;
+            batch.reconcile |= unverified;
+            batch.pending = unverified || self.cursor < stamp.size;
             Ok(())
         })();
         if let Err(error) = result {

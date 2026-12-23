@@ -1,7 +1,7 @@
 mod support;
 
 use std::{
-    io::Read,
+    io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -15,6 +15,8 @@ const CONNECTIONS_LIMIT: u64 = 33;
 const GROWTH_LIMIT: u64 = 4 * 1024 * 1024;
 const IDLE_WINDOW: Duration = Duration::from_secs(6);
 const IDLE_PROCESSOR_LIMIT: f64 = 0.6;
+const LARGE_ROWS: usize = 2048;
+const ROUNDS: usize = 9;
 
 fn footprint(pid: u32) -> Result<u64, Box<dyn std::error::Error>> {
     if Path::new("/proc").join(pid.to_string()).exists() {
@@ -209,6 +211,133 @@ fn service_memory_and_job_count_stay_bounded_under_watch_load()
     );
     drop(fixture);
     let _ = reader.join();
+    Ok(())
+}
+
+fn large_unit(fixture: &Fixture) -> Option<serde_json::Value> {
+    fixture
+        .run(&["show", "large"])?
+        .pointer("/data/unit")
+        .cloned()
+}
+
+fn wait_for_message(
+    fixture: &Fixture,
+    text: &str,
+    limit: Duration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    while large_unit(fixture).is_none_or(|unit| unit["last_message"] != text) {
+        if started.elapsed() > limit {
+            return Err(format!("{text:?} was not observed within {limit:?}").into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "slow service test, run by make check-full"]
+fn a_large_growing_transcript_is_followed_with_flat_memory()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::start("large", "250")?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    let pid = fixture.children[0].id();
+    let work = fixture.root.join("work");
+    let work = work.to_str().ok_or("temporary path is not text")?;
+    let reply = fixture
+        .run(&[
+            "start",
+            "large",
+            "--runtime",
+            "stub",
+            "--cwd",
+            work,
+            "--idle",
+        ])
+        .ok_or("start produced no envelope")?;
+    assert_eq!(reply["ok"], true, "{}", reply["error"]);
+    let started = Instant::now();
+    let (path, session) = loop {
+        let unit = large_unit(&fixture).unwrap_or_default();
+        if let (Some(path), Some(session)) =
+            (unit["transcript"].as_str(), unit["session_id"].as_str())
+        {
+            break (path.to_owned(), session.to_owned());
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err("transcript was not observed".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(
+        Path::new(&path).starts_with(&fixture.root)
+            || Path::new(&path).starts_with(fixture.root.canonicalize()?),
+        "transcript is outside the fixture"
+    );
+    let row = |id: usize, text: &str| {
+        serde_json::json!({
+            "type":"assistant","uuid":format!("large-{id}"),"sessionId":session,
+            "message":{"content":text}
+        })
+    };
+    let mut file = std::fs::File::options().append(true).open(&path)?;
+    let padding = "p".repeat(8192);
+    for id in 0..LARGE_ROWS {
+        writeln!(file, "{}", row(id, &padding))?;
+    }
+    writeln!(file, "{}", row(LARGE_ROWS, "caught up"))?;
+    wait_for_message(&fixture, "caught up", Duration::from_secs(60))?;
+
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let noise = format!(
+        "{}\n",
+        serde_json::json!({"type":"mode","sessionId":session,"mode":"synthetic"})
+    );
+    let mut appended = file.try_clone()?;
+    let writer = std::thread::spawn(move || -> std::io::Result<()> {
+        while stopped.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+            appended.write_all(noise.as_bytes())?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    });
+    let mut id = LARGE_ROWS + 1;
+    let mut verified = false;
+    let mut follow = || -> Result<u64, Box<dyn std::error::Error>> {
+        let before = footprint(pid)?;
+        let growing = Instant::now();
+        while growing.elapsed() < SOAK {
+            let text = format!("append {id}");
+            file.write_all(format!("{}\n", row(id, &text)).as_bytes())?;
+            wait_for_message(&fixture, &text, Duration::from_secs(5))?;
+            verified |=
+                large_unit(&fixture).is_some_and(|unit| unit["observation_complete"] == true);
+            id += 1;
+        }
+        Ok(footprint(pid)?.saturating_sub(before))
+    };
+    let mut rounds = Vec::new();
+    let mut outcome = Ok(());
+    while rounds.last().is_none_or(|growth| *growth >= GROWTH_LIMIT) && rounds.len() < ROUNDS {
+        match follow() {
+            Ok(growth) => rounds.push(growth),
+            Err(failure) => {
+                outcome = Err(failure);
+                break;
+            }
+        }
+    }
+    drop(stop);
+    writer.join().map_err(|_| "writer failed")??;
+    outcome?;
+    assert!(
+        rounds.last().is_some_and(|growth| *growth < GROWTH_LIMIT),
+        "footprint kept growing in every {SOAK:?} round: {rounds:?}"
+    );
+    assert!(verified, "the growing transcript was never read completely");
     Ok(())
 }
 

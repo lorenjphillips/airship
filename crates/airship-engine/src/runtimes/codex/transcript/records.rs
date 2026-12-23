@@ -1,6 +1,5 @@
 use super::{Batch, READ_LIMIT, Reader};
 use serde_json::Value;
-use sha2::Digest;
 
 impl Reader {
     pub(super) fn clear_record(&mut self) {
@@ -17,7 +16,7 @@ impl Reader {
         } else {
             READ_LIMIT
         };
-        self.digest.update(bytes);
+        self.prefix.extend(bytes);
         for byte in bytes {
             self.cursor += 1;
             if *byte == b'\n' {

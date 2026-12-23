@@ -1239,28 +1239,36 @@ fn codex_observation_growing_prefix_requires_a_stable_verification() -> Result {
     assert!(initial.complete);
     input.frame = "• Working (esc to interrupt)\n❯ ";
     let mut consumed = 0;
+    let mut offset = initial.offset;
     for i in 65..85 {
         writeln!(file, "{}", message(i, "appended"))?;
-        let mut limit = budget(16384);
+        let mut limit = budget(65536);
         let turn = reader.poll_with_budget(&input, &mut limit);
-        consumed += 16384 - limit.remaining();
+        consumed += 65536 - limit.remaining();
         assert_pending(&turn);
         assert!(!turn.reset && turn.input_error.is_none());
-        assert!(turn.events.is_empty());
+        assert!(turn.offset > offset || i == 65, "append {i} was not read");
+        offset = turn.offset;
         assert_eq!(turn.observation.activity, "working");
         assert_eq!(turn.observation.session_id.as_deref(), Some(SID));
     }
     assert!(
-        consumed < 20 * 8192 + 32768,
+        consumed < 65536 + 20 * 20480,
         "reread {consumed} bytes during growth"
     );
-    for _ in 0..3 {
+    assert_pending(&reader.poll_with_budget(&input, &mut budget(16384)));
+    let mut advanced = 0;
+    for _ in 0..32 {
         let position = reader.read_position();
         let next = reader.poll_with_budget(&input, &mut budget(16384));
         assert_pending(&next);
-        assert_eq!(next.offset, initial.offset);
-        assert!(reader.read_position() > position);
+        assert_eq!(next.offset, offset);
+        advanced += usize::from(reader.read_position() > position);
+        if advanced == 3 {
+            break;
+        }
     }
+    assert_eq!(advanced, 3, "a quiet prefix stopped being verified");
     let path = &rollout.opened[0].path;
     let replacement = fs::read_to_string(path)?.replace("original", "modified");
     fs::write(path, replacement)?;

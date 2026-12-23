@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use super::super::TranscriptEvent;
 use super::super::codex::transcript::{EVENT_LIMIT, RETAIN_LIMIT, event_size};
 use super::{paste::native_body_v1, session, string, text, usage};
+use crate::runtimes::prefix::{Check, Prefix, Source};
 
 fn tagged<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
@@ -544,13 +545,14 @@ impl Parser {
 
 type Stamp = (u64, i64, i64, i64, i64);
 
+const UNVERIFIED: &str = "transcript prefix verification pending";
+
 #[derive(Clone, Debug)]
 pub struct Reader {
     pub parser: Parser,
     pub offset: u64,
     identity: Option<(u64, u64)>,
-    digest: Sha256,
-    verification: Option<(Stamp, u64, Sha256)>,
+    prefix: Prefix,
     stamp: Option<Stamp>,
     cursor: u64,
     pending: Vec<u8>,
@@ -573,8 +575,7 @@ impl Reader {
             parser: Parser::new(session_id),
             offset: 0,
             identity: None,
-            digest: Sha256::new(),
-            verification: None,
+            prefix: Prefix::default(),
             stamp: None,
             cursor: 0,
             pending: Vec::new(),
@@ -640,39 +641,25 @@ impl Reader {
             || self
                 .stamp
                 .is_some_and(|old| old != stamp && stamp.0 <= old.0);
-        if !reset && self.cursor > 0 && self.stamp != Some(stamp) {
-            if self
-                .verification
-                .as_ref()
-                .is_none_or(|(target, _, _)| *target != stamp)
-            {
-                self.verification = Some((stamp, 0, Sha256::new()));
-            }
-            if let Some((_, offset, digest)) = self.verification.as_mut() {
-                file.seek(SeekFrom::Start(*offset))?;
-                let mut chunk = [0; 8192];
-                while *offset < self.cursor && budget.available() {
-                    let take = chunk
-                        .len()
-                        .min(budget.remaining())
-                        .min((self.cursor - *offset) as usize);
-                    file.read_exact(&mut chunk[..take])?;
-                    digest.update(&chunk[..take]);
-                    *offset += take as u64;
-                    budget.consume(take);
-                }
-                if *offset < self.cursor {
+        if !reset && self.cursor > 0 {
+            let source = Source {
+                grew: self.stamp != Some(stamp),
+                unread: self.cursor < stamp.0,
+                turn_active: self.parser.turn_active == Some(true),
+            };
+            match self.prefix.check(&mut file, &source, budget)? {
+                Check::Intact => {}
+                Check::Rewritten => reset = true,
+                Check::Deferred => {
                     return Ok(ReadBatch {
                         reset: false,
                         events: Vec::new(),
-                        reason: Some("transcript prefix verification pending".into()),
+                        reason: Some(UNVERIFIED.into()),
                         continuation: true,
                         reconciliation_required: true,
                     });
                 }
-                reset = digest.clone().finalize() != self.digest.clone().finalize();
             }
-            self.verification = None;
         }
         if reset {
             self.offset = 0;
@@ -681,8 +668,7 @@ impl Reader {
             self.pending.clear();
             self.skipping = false;
             self.loss = None;
-            self.digest = Sha256::new();
-            self.verification = None;
+            self.prefix = Prefix::default();
         }
         self.identity = Some(identity);
         self.stamp = Some(stamp);
@@ -736,8 +722,8 @@ impl Reader {
                     }
                 }
             }
-            self.digest
-                .update(&chunk[..(self.cursor - previous_cursor) as usize]);
+            self.prefix
+                .extend(&chunk[..(self.cursor - previous_cursor) as usize]);
             file.seek(SeekFrom::Start(self.cursor))?;
             if self.pending.last() == Some(&b'\n') {
                 break;
@@ -752,13 +738,20 @@ impl Reader {
         if let Some(loss) = self.loss {
             reason = Some(loss.into());
         }
+        let unverified = self.prefix.unverified() && self.parser.turn_active != Some(true);
+        if unverified {
+            reason.get_or_insert_with(|| UNVERIFIED.into());
+        }
         Ok(ReadBatch {
             reset,
             events,
             reason,
-            continuation: (self.cursor < metadata.len() || self.pending.last() == Some(&b'\n'))
+            continuation: (unverified
+                || self.cursor < metadata.len()
+                || self.pending.last() == Some(&b'\n'))
                 && !self.parser.reconciliation_required,
             reconciliation_required: reset
+                || unverified
                 || self.parser.reconciliation_required
                 || self.loss.is_some(),
         })
@@ -771,8 +764,7 @@ impl Reader {
         }
     }
     pub(crate) fn progress(&self) -> (u64, u64) {
-        let verified = self.verification.as_ref();
-        (self.cursor, verified.map_or(0, |(_, offset, _)| *offset))
+        (self.cursor, self.prefix.audited())
     }
     pub fn context_tokens(&self, path: &Path) -> Option<u64> {
         session::ctx_tokens(&session::tail_records(path))
