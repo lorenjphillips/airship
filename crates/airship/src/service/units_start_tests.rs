@@ -391,6 +391,57 @@ fn delegated_unit_start_refuses_missing_proof_and_stricter_policy() -> TestResul
 }
 
 #[test]
+fn start_refuses_prompt_paths_and_prompts_over_the_operation_limit() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        let (mut caller, _origin, _destination) =
+            delegated(&fixture.0, true, Default::default()).await?;
+        let path = fixture.0.join("prompt.md");
+        std::fs::write(&path, "Synthetic prompt")?;
+        let escaped = airship_engine::operations::OPERATION_LIMIT / 2 + 1;
+        for (key, value, code) in [
+            ("prompt_file", json!(path), "invalid_value"),
+            ("prompt", json!("\n".repeat(escaped)), "content_too_large"),
+            (
+                "prompt",
+                json!("x".repeat(9 * 1024 * 1024)),
+                "content_too_large",
+            ),
+        ] {
+            for dry_run in [true, false] {
+                let mut start = invocation(&fixture.0);
+                start.arguments.insert(key.into(), value.clone());
+                start.options.insert("dry_run".into(), json!(dry_run));
+                let refusal = dispatch(&service, &mut caller, &start, Some(request_key()?))
+                    .await
+                    .err()
+                    .ok_or("start accepted")?;
+                assert_eq!(refusal.code, code);
+                if code == "content_too_large" {
+                    assert_eq!(
+                        refusal.details["limit"],
+                        airship_engine::operations::OPERATION_LIMIT
+                    );
+                } else {
+                    assert!(refusal.hint.is_some());
+                }
+            }
+        }
+        assert!(snapshot(&service).await.map_err(failure)?.units.is_empty());
+        let mut start = invocation(&fixture.0);
+        start
+            .arguments
+            .insert("prompt".into(), json!("x".repeat(escaped)));
+        dispatch(&service, &mut caller, &start, Some(request_key()?))
+            .await
+            .map_err(failure)?;
+        assert_eq!(snapshot(&service).await.map_err(failure)?.units.len(), 1);
+        Ok(())
+    })
+}
+
+#[test]
 fn delegated_unit_start_rejects_forged_request_identity() {
     for field in [
         "unit",

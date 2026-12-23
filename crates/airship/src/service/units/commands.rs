@@ -35,6 +35,14 @@ pub(in crate::service) async fn dispatch_settled(
             "read-only callers cannot change unit lifecycle",
         ));
     }
+    if invocation.command == CommandId::Start && invocation.arguments.contains_key("prompt_file") {
+        let mut failure = error(
+            "invalid_value",
+            "the service does not read prompt files for start",
+        );
+        failure.hint = Some("Read the file on the calling host and send its text as prompt".into());
+        return Err(failure);
+    }
     let context = service
         .units
         .as_ref()
@@ -216,6 +224,10 @@ pub(in crate::service) async fn dispatch_settled(
             _ => return Err(error("internal", "unexpected launch request reply")),
         }
     }
+    let payload = serde_json::to_value(invocation)
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    airship_engine::operations::operation_payload(command, &payload, key.issued_at)
+        .map_err(unit_error)?;
     if !dry_run {
         let replay = units::request(
             &service.writer,
@@ -224,8 +236,7 @@ pub(in crate::service) async fn dispatch_settled(
                 generation: service.generation.clone(),
                 key: key.clone(),
                 command: command.into(),
-                payload: serde_json::to_value(invocation)
-                    .map_err(|failure| error("internal", failure.to_string()))?,
+                payload: payload.clone(),
             },
         )
         .await
@@ -537,8 +548,7 @@ pub(in crate::service) async fn dispatch_settled(
         generation: service.generation.clone(),
         key,
         command: command.into(),
-        payload: serde_json::to_value(invocation)
-            .map_err(|failure| error("internal", failure.to_string()))?,
+        payload,
         name,
         spec: spec.map(Box::new),
         launch_id: launch.clone(),

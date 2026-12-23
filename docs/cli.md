@@ -1190,7 +1190,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 | `--set` | false | framework setting for this unit |
 | `--resume` | false | start on an existing session id |
 | `--account` | false | runtime account (default: the host default for the runtime) |
-| `--request-id` | false | caller-chosen id; repeating it returns the unit the first request started |
+| `--request-id` | false | caller-chosen id; repeating it returns the unit the first request started (a retry reads --prompt-file again, so keep the file until the start is confirmed) |
 
 ## adopt
 

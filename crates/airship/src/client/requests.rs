@@ -327,7 +327,7 @@ pub(super) async fn request_envelope_key(
     allow_upgrade: bool,
     expected_host: Option<&str>,
 ) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
-    prepare_input(&mut invocation)?;
+    let prompt_path = prepare_input(&mut invocation)?;
     wire::validate_content(
         &serde_json::to_value(&invocation).map_err(|e| error("internal", e.to_string()))?,
     )?;
@@ -489,6 +489,12 @@ pub(super) async fn request_envelope_key(
                     if failure.details.get("inspect").is_none() {
                         failure.details["inspect"] = json!(inspect(accepted.as_ref()));
                     }
+                }
+                if let Some(path) = &prompt_path
+                    && let Some(failure) = &mut envelope.error
+                    && failure.code == "content_too_large"
+                {
+                    failure.message = format!("prompt file {path}: {}", failure.message);
                 }
                 if asked_as && envelope.ok && envelope.data["decision"]["asker"]["kind"] == "unit" {
                     envelope.warnings.push(airship_protocol::public::Warning {

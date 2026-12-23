@@ -108,11 +108,7 @@ pub(super) fn resolve(
             );
             failure
         })?;
-    let prompt = if let Some(path) = option(invocation, "prompt_file") {
-        Some(read_prompt(Path::new(&path))?)
-    } else {
-        option(invocation, "prompt")
-    };
+    let prompt = option(invocation, "prompt");
     if let Some(prompt) = &prompt
         && units::answer_forgery(prompt)
     {

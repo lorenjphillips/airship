@@ -167,7 +167,8 @@ pub fn run(
     }
 }
 
-pub(super) fn prepare_input(invocation: &mut Invocation) -> Result<(), ErrorRecord> {
+pub(super) fn prepare_input(invocation: &mut Invocation) -> Result<Option<String>, ErrorRecord> {
+    let mut prompt_path = None;
     if matches!(invocation.command, CommandId::LaneRun | CommandId::Lane) {
         let cwd = std::env::current_dir()
             .map_err(|failure| error("invalid_value", failure.to_string()))?;
@@ -179,8 +180,13 @@ pub(super) fn prepare_input(invocation: &mut Invocation) -> Result<(), ErrorReco
             .arguments
             .get("prompt_file")
             .and_then(Value::as_str)
+            .map(String::from)
     {
-        let text = service::read_prompt(Path::new(path))?;
+        let text = service::read_prompt(
+            Path::new(&path),
+            airship_engine::operations::OPERATION_LIMIT,
+        )?;
+        prompt_path = Some(path);
         invocation.arguments.remove("prompt_file");
         invocation.arguments.insert("prompt".into(), json!(text));
     }
@@ -258,7 +264,7 @@ pub(super) fn prepare_input(invocation: &mut Invocation) -> Result<(), ErrorReco
             }
         }
     }
-    Ok(())
+    Ok(prompt_path)
 }
 
 pub(super) fn provider_input(

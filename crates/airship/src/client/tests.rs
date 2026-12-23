@@ -384,6 +384,9 @@ async fn start_sends_the_prompt_file_content_to_the_selected_host()
         })
     };
     let missing = request(&home, start()?).await;
+    let limit = airship_engine::operations::OPERATION_LIMIT;
+    std::fs::write(&path, "é".repeat(limit / 2 + 1))?;
+    let oversized = request(&home, start()?).await;
     std::fs::write(&path, "First line\nSecond line café\n")?;
     let listener = tokio::net::UnixListener::bind(home.join("run/service.sock"))?;
     let server = async {
@@ -400,8 +403,13 @@ async fn start_sends_the_prompt_file_content_to_the_selected_host()
         let Message::Request { id, invocation, .. } = wire::receive(&mut stream).await? else {
             return Err(io::Error::other("expected start request"));
         };
-        let envelope =
-            airship_protocol::public::Envelope::success("start", "host-fixture", json!({}));
+        let envelope = airship_protocol::public::Envelope::failure(
+            "start",
+            "host-fixture",
+            service::storage_error(airship_engine::storage::Error::InvalidRequest(
+                "operation_size",
+            )),
+        );
         let reply = Message::Reply {
             id,
             exit: envelope.exit_code(),
@@ -411,7 +419,7 @@ async fn start_sends_the_prompt_file_content_to_the_selected_host()
         wire::send(&mut stream, reply).await?;
         Ok(invocation)
     };
-    let (sent, _) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (sent, refused) = tokio::time::timeout(Duration::from_secs(10), async {
         Ok::<_, serde_json::Error>(tokio::join!(server, request(&home, start()?)))
     })
     .await??;
@@ -419,6 +427,12 @@ async fn start_sends_the_prompt_file_content_to_the_selected_host()
     let failure = missing.err().ok_or("a missing prompt file was accepted")?;
     assert_eq!(failure.code, "invalid_value");
     assert!(failure.message.contains(&path.display().to_string()));
+    for refusal in [oversized, refused] {
+        let failure = refusal.err().ok_or("an oversized prompt was accepted")?;
+        assert_eq!(failure.code, "content_too_large");
+        assert!(failure.message.contains(&path.display().to_string()));
+        assert_eq!(failure.details["limit"], limit);
+    }
     let sent = sent?;
     assert_eq!(sent.options["host"], "box-b");
     assert_eq!(sent.arguments["prompt"], "First line\nSecond line café\n");

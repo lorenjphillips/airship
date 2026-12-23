@@ -8,7 +8,7 @@ mod import;
 pub(crate) use import::{Stopped, import_stopped};
 
 use super::*;
-use crate::operations::{hash, random_hex};
+use crate::operations::{hash, operation_payload, random_hex};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use storage::{Error, Result, db, optional_unsigned, unsigned};
 
@@ -108,8 +108,8 @@ fn accepted(
 }
 
 fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply> {
-    let payload = serde_json::to_vec(&(&request.command, &request.payload, request.key.issued_at))?;
-    if payload.len() > 1024 * 1024 || !valid_name(&request.name) {
+    let payload = operation_payload(&request.command, &request.payload, request.key.issued_at)?;
+    if !valid_name(&request.name) {
         return Err(Error::InvalidRequest("unit"));
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
