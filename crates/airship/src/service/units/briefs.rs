@@ -11,12 +11,23 @@ pub(in crate::service) fn compose(
     spec: &Spec,
     context: &Value,
 ) -> Result<String, ErrorRecord> {
+    let mut context = context.clone();
+    workspace(&mut context, Path::new(&spec.cwd));
     if spec.runner.is_some() {
-        brief::lane(framework, role, context).map(|lane| lane.system)
+        brief::lane(framework, role, &context).map(|lane| lane.system)
     } else {
-        brief::compose(framework, role, &spec.role, context)
+        brief::compose(framework, role, &spec.role, &context)
     }
     .map_err(failure)
+}
+
+pub(in crate::service) fn workspace(context: &mut Value, cwd: &Path) {
+    context["unit"]["dir"] = json!(cwd);
+    let mut repo = context["repo"].as_object().cloned().unwrap_or_default();
+    if let Value::Object(discovered) = brief::repository(&executable("git"), cwd) {
+        repo.extend(discovered);
+    }
+    context["repo"] = Value::Object(repo);
 }
 
 pub(in crate::service) fn worktree_vars(spec: &Spec, vars: &mut Value) {
@@ -65,6 +76,7 @@ pub(in crate::service) fn context(
         }
         worktree_vars(spec, &mut context["vars"]);
     }
+    workspace(&mut context, Path::new(&spec.cwd));
     Ok(context)
 }
 
@@ -77,4 +89,64 @@ pub(in crate::service) fn saved(
     let context = context(service, framework, spec, name)?;
     let role = context["unit"]["role"].as_str().unwrap_or(&spec.role);
     compose(framework, role, spec, &context)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_brief_omits_unknown_values_and_formats_lists()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-bundled-brief-{}",
+            airship_engine::units::new_launch_id()?
+        ));
+        let mut loader = airship_engine::framework::Loader::new(&root);
+        loader.native_modes = airship_framework_default::NATIVE_MODES
+            .iter()
+            .copied()
+            .collect();
+        loader.bundled = airship_framework_default::RESOURCES
+            .iter()
+            .map(|resource| (resource.path, resource.bytes))
+            .collect();
+        let framework = loader.active("default", &Value::Null);
+        assert!(framework.failure.is_none(), "{:?}", framework.failure);
+        let mut config = airship_engine::config::document::defaults("fixture")
+            .map_err(|failure| std::io::Error::other(failure.message))?;
+        config["hosts"]["fixture"] = json!({"label":"Fixture"});
+        let mut input = brief::context(&framework, &config, "fixture", &root);
+        input["unit"]["name"] = json!("chief");
+        input["repo"] = json!({"name":"widget","default_branch":"trunk"});
+        input["roles"] = json!([
+            {"name":"build","summary":"Build work","default_tier":null},
+            {"name":"review","summary":"Review work","default_tier":"careful"}
+        ]);
+        input["tiers"] = json!([
+            {"name":"quick","use":"Small work","effort":{"one":"low","two":"low"},"options":[],"model":{}},
+            {"name":"careful","use":"Hard work","effort":{"one":"low","two":"high"},"options":[],"model":{}}
+        ]);
+        let known = brief::compose(&framework, "orchestrator", "orchestrator", &input)?;
+        assert!(known.contains("orchestrator for widget on Fixture."));
+        assert!(known.contains("merged PRs on trunk."));
+        assert!(known.contains("Build work.\n- airship lane review"));
+        assert!(known.contains("Review work; tier careful."));
+        assert!(known.contains("effort low\n- careful"));
+        assert!(known.contains("effort one low, two high"));
+        assert!(!known.contains("weight ."));
+        assert!(!known.contains("tier ."));
+        assert!(!known.contains("\n\n\n"));
+        assert!(!known.contains("{{"));
+        input["repo"] = json!({"name":null,"default_branch":null});
+        let unknown = brief::compose(&framework, "orchestrator", "orchestrator", &input)?;
+        assert!(unknown.contains("orchestrator on Fixture."));
+        assert!(unknown.contains("merged PRs."));
+        assert!(!unknown.contains("for sample"));
+        input["repo"] = json!({"name":"widget","default_branch":null});
+        let partial = brief::compose(&framework, "orchestrator", "orchestrator", &input)?;
+        assert!(partial.contains("orchestrator for widget on Fixture."));
+        assert!(partial.contains("merged PRs."));
+        Ok(())
+    }
 }

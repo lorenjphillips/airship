@@ -556,7 +556,8 @@ pub(super) fn resolve(
     brief_context["unit"]["runtime"] = json!(runtime);
     brief_context["unit"]["role"] = json!(requested);
     brief_context["unit"]["kind"] = json!(kind);
-    brief_context["unit"]["dir"] = json!(cwd);
+    brief_context["repo"] = resolved["repo"].clone();
+    super::briefs::workspace(&mut brief_context, &cwd);
     brief_context["unit"]["parent"] = json!(parent);
     brief_context["unit"]["caps"] = json!({"refresh":capabilities.contains("refresh"),"inbox":capabilities.contains("inbox"),"restart":capabilities.contains("restart")});
     brief_context["runtime"][&runtime] = json!(true);
@@ -567,9 +568,6 @@ pub(super) fn resolve(
         .get("vars")
         .cloned()
         .unwrap_or_else(|| json!({"title":text(invocation,"ref"),"branch":"","base":""}));
-    if let Some(repo) = resolved.get("repo") {
-        brief_context["repo"] = repo.clone();
-    }
     Ok(ResolvedStart {
         workspace,
         spec: Spec {

@@ -34,11 +34,14 @@ pub(in crate::service) fn load_framework(
     Ok(framework)
 }
 
-fn refresh_variables(
+async fn refresh_variables(
     service: &Service,
     unit: &engine_units::Unit,
     framework: &airship_engine::framework::Framework,
-) -> Value {
+) -> Result<Value, ErrorRecord> {
+    let observed = super::super::observations::projection(service, unit)
+        .await?
+        .data;
     let mut public = engine_units::public_unit(unit);
     public["unit_dir"] = json!(service.home.join("units").join(&unit.name));
     public["handoff_path"] = json!(
@@ -48,17 +51,31 @@ fn refresh_variables(
             .join(&unit.name)
             .join("handoff.md")
     );
-    json!({"unit":public,"host":{"id":service.host},"settings":framework.values,"k":0,"lim":unit.spec.inputs.ctx_limit.unwrap_or(0)/1000})
+    let mut variables =
+        json!({"unit":public,"host":{"id":service.host},"settings":framework.values});
+    context_usage(&mut variables, &unit.spec.inputs, &observed);
+    Ok(variables)
 }
 
-pub(super) fn refresh_text(
+fn context_usage(variables: &mut Value, inputs: &engine_units::Inputs, observed: &Value) {
+    variables["k"] = observed["ctx_tokens"]
+        .as_u64()
+        .map(|tokens| json!(tokens / 1000))
+        .unwrap_or_else(|| json!("unknown"));
+    variables["lim"] = inputs
+        .context_limit(observed["ctx_window"].as_u64())
+        .map(|tokens| json!(tokens / 1000))
+        .unwrap_or_else(|| json!("unknown"));
+}
+
+pub(super) async fn refresh_text(
     service: &Service,
     unit: &engine_units::Unit,
     framework: &airship_engine::framework::Framework,
     kind: &str,
     handoff: &str,
 ) -> Result<String, ErrorRecord> {
-    let mut variables = refresh_variables(service, unit, framework);
+    let mut variables = refresh_variables(service, unit, framework).await?;
     variables["unit"]["handoff_path"] = json!(handoff);
     let source=framework.read_text(&format!("/refresh/{kind}")).map_err(|e|error(&e.code,e.message))?.unwrap_or_else(||if kind=="request" {
         "Context refresh: write your handoff to {{unit.handoff_path}} now with in-flight work, blockers, open decisions, and exact next steps, then end your turn. Airship clears context and resumes you from it.".into()
@@ -138,13 +155,13 @@ pub(super) async fn refresh(
         ));
     }
     let framework = framework_for(service, &saved)?;
-    let variables = refresh_variables(service, &saved, &framework);
+    let variables = refresh_variables(service, &saved, &framework).await?;
     let path = framework.document["refresh"]["handoff_path"]
         .as_str()
         .unwrap_or("{{unit.unit_dir}}/handoff.md");
     let handoff = airship_engine::framework::render(path, &variables)
         .map_err(|e| error(&e.code, e.message))?;
-    let request = refresh_text(service, &saved, &framework, "request", &handoff)?;
+    let request = refresh_text(service, &saved, &framework, "request", &handoff).await?;
     if engine_units::answer_forgery(&request) {
         return Err(error(
             "answer_forgery",
@@ -346,5 +363,39 @@ pub(super) async fn rehydrate(
             Ok((Value::Null, Some(receipt)))
         }
         _ => Err(error("internal", "rehydration admission unavailable")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_reports_observed_usage_and_effective_limit() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let inputs = engine_units::Inputs {
+            ctx_limit: Some(100_000),
+            ctx_limit_source: Some("derived:50%".into()),
+            ..Default::default()
+        };
+        for (observed, expected) in [
+            (
+                json!({"ctx_tokens":73_500,"ctx_window":400_000}),
+                "Context 73 / 200.",
+            ),
+            (json!({"ctx_tokens":0}), "Context 0 / 100."),
+            (json!({}), "Context unknown / 100."),
+        ] {
+            let mut variables = json!({});
+            context_usage(&mut variables, &inputs, &observed);
+            assert_eq!(
+                airship_engine::framework::render("Context {{k}} / {{lim}}.", &variables)?,
+                expected
+            );
+        }
+        let mut variables = json!({});
+        context_usage(&mut variables, &engine_units::Inputs::default(), &json!({}));
+        assert_eq!(variables["lim"], "unknown");
+        Ok(())
     }
 }
