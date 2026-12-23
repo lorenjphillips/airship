@@ -342,6 +342,24 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
     let missing = read(&mut fixture, Some("h-finished"))?;
     assert_eq!(missing[0]["record"]["tokens"], Value::Null);
     assert_eq!(missing[0]["record"]["tokens_complete"], false);
+    fs::rename(fixture.root.join("unreadable.jsonl"), &path)?;
+    assert_eq!(
+        read(&mut fixture, Some("h-finished"))?[0]["record"]["tokens"],
+        25
+    );
+    let index = index::open(&fixture.paths, 1000)?;
+    let counts = || -> Result<(i64, i64, i64)> {
+        Ok(index.query_row(
+            "SELECT (SELECT count(*) FROM sources),(SELECT count(*) FROM versions),(SELECT count(*) FROM usage_totals)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?)
+    };
+    let (sources, events, totals) = counts()?;
+    assert!(sources > 0 && events > 0 && totals > 0);
+    fixture.database.execute("DELETE FROM unit_history", [])?;
+    assert_eq!(read(&mut fixture, None)?, json!([]));
+    assert_eq!(counts()?, (0, 0, 0));
     Ok(())
 }
 

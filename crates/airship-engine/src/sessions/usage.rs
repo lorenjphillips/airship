@@ -160,6 +160,8 @@ pub(super) fn history(
     now: u64,
 ) -> Result<Value> {
     let mut rows = crate::units::store::history(connection, 1000, true, key)?;
+    let mut index = index::open(paths, now)?;
+    index::synchronize_retention(&index, connection)?;
     if rows.is_empty() {
         return Ok(json!(rows));
     }
@@ -178,7 +180,6 @@ pub(super) fn history(
             sessions.contains(&(reference.runtime.as_str(), reference.session.as_str()))
         })
         .collect();
-    let mut index = index::open(paths, now)?;
     let mut warnings = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);
     let prepared = index::prepare(
