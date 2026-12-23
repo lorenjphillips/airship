@@ -12,7 +12,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit};
 
@@ -23,6 +23,7 @@ const RECORD_LIMIT: u64 = 4096;
 pub(in crate::host) struct Cleanup {
     wake: Notify,
     failure: Mutex<Option<String>>,
+    records: Mutex<()>,
 }
 impl Cleanup {
     fn failure(&self) -> Option<String> {
@@ -33,6 +34,9 @@ impl Cleanup {
     }
     fn finished(&self, failure: Option<String>) {
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = failure;
+    }
+    fn records(&self) -> MutexGuard<'_, ()> {
+        self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
     pub(super) fn retry(&self) {
         if self.failure().is_some() {
@@ -87,28 +91,32 @@ impl Record {
             .read(true)
             .custom_flags(nix::libc::O_NOFOLLOW)
             .open(path)?;
-        if file.metadata()?.len() == 0 {
-            return Ok(None);
-        }
         let file = match FileLock::try_lock(file) {
             Ok(file) => file,
             Err(fs::TryLockError::WouldBlock) => return Ok(None),
             Err(fs::TryLockError::Error(error)) => return Err(error),
         };
-        let mut text = String::new();
-        (&*file).take(RECORD_LIMIT).read_to_string(&mut text)?;
-        let mut lines = text.split_inclusive('\n');
-        let launch = lines
-            .next()
-            .and_then(|line| serde_json::from_str(line).ok())
-            .ok_or_else(|| io::Error::other("unreadable helper record"))?;
+        let mut text = Vec::new();
+        (&*file).take(RECORD_LIMIT).read_to_end(&mut text)?;
+        let socket = path.with_extension("");
+        let mut lines = text.split_inclusive(|byte| *byte == b'\n');
+        let Some(launch) = lines.next().filter(|line| line.ends_with(b"\n")) else {
+            forget(&socket)?;
+            return Ok(None);
+        };
+        let Ok(launch) = serde_json::from_slice(launch) else {
+            forget(&socket)?;
+            return Err(io::Error::other(
+                "removed an unreadable helper record; its probe session may still be open",
+            ));
+        };
         Ok(Some(Self {
-            socket: path.with_extension(""),
+            socket,
             file,
             launch,
             process: lines
                 .next()
-                .and_then(|line| serde_json::from_str(line).ok()),
+                .and_then(|line| serde_json::from_slice(line).ok()),
         }))
     }
     fn close(&self, server: &ManagedServer) -> tmux::Result<()> {
@@ -138,9 +146,13 @@ impl Record {
         closed
     }
     fn forget(&self) -> io::Result<()> {
-        absent(&self.socket)?;
-        absent(&self.socket.with_extension(RECORD))
+        forget(&self.socket)
     }
+}
+
+fn forget(socket: &Path) -> io::Result<()> {
+    absent(socket)?;
+    absent(&socket.with_extension(RECORD))
 }
 
 fn absent(path: &Path) -> io::Result<()> {
@@ -167,8 +179,12 @@ impl Session {
             session: format!("probe-{}", &nonce[..24]),
             launch: nonce.into(),
         };
+        let record = {
+            let _records = server.helper_cleanup().records();
+            Record::create(socket, launch)?
+        };
         Ok(Self {
-            record: Some(Record::create(socket, launch)?),
+            record: Some(record),
             server,
             _permit: permit,
         })
@@ -231,7 +247,11 @@ fn remove(server: &ManagedServer, paths: &Paths) -> io::Result<Option<String>> {
         if path.extension().is_none_or(|extension| extension != RECORD) {
             continue;
         }
-        let result = match Record::abandoned(&path) {
+        let record = {
+            let _records = server.helper_cleanup().records();
+            Record::abandoned(&path)
+        };
+        let result = match record {
             Ok(Some(record)) => record
                 .recover(server)
                 .map_err(|error| format!("{}: {error}", record.launch.session)),
@@ -245,3 +265,6 @@ fn remove(server: &ManagedServer, paths: &Paths) -> io::Result<Option<String>> {
     }
     Ok(failure)
 }
+
+#[cfg(test)]
+mod tests;

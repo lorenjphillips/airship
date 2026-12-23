@@ -141,130 +141,112 @@ fn authentication_and_invalid_hello_are_not_transient() -> TestResult {
         })
 }
 
+fn whoami() -> Invocation {
+    Invocation {
+        command: CommandId::Whoami,
+        arguments: Default::default(),
+        options: Default::default(),
+    }
+}
+
+fn recovered(id: String) -> Message {
+    Message::Reply {
+        id,
+        exit: 0,
+        envelope: airship_protocol::public::Envelope::success(
+            "whoami",
+            "fixture-host",
+            json!({"recovered":true}),
+        ),
+        operation_id: None,
+    }
+}
+
 #[test]
 fn an_overloaded_service_is_retried_by_safe_reads() -> TestResult {
     let fixture = Fixture::new()?;
-    runtime()
-        .map_err(|e| io::Error::other(e.message))?
-        .block_on(async {
-            let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
-            let server = async {
-                for index in 0..2 {
-                    let (mut stream, _) = listener.accept().await?;
-                    let _ = wire::receive(&mut stream).await?;
-                    if index == 0 {
-                        wire::send(&mut stream, crate::service::overloaded("fixture-host", &[]))
-                            .await?;
-                        continue;
-                    }
-                    wire::send(&mut stream, hello()).await?;
-                    let Message::Request { id, .. } = wire::receive(&mut stream).await? else {
-                        return Err(io::Error::other("request"));
-                    };
-                    wire::send(
-                        &mut stream,
-                        Message::Reply {
-                            id,
-                            exit: 0,
-                            envelope: airship_protocol::public::Envelope::success(
-                                "whoami",
-                                "fixture-host",
-                                json!({"recovered":true}),
-                            ),
-                            operation_id: None,
-                        },
-                    )
-                    .await?;
+    paused()?.block_on(async {
+        let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
+        let mut attempts = 0;
+        let server = async {
+            loop {
+                let (mut stream, _) = listener.accept().await?;
+                attempts += 1;
+                let _ = wire::receive(&mut stream).await?;
+                if attempts == 1 {
+                    let overloaded = crate::service::overloaded("fixture-host", &[]);
+                    wire::send(&mut stream, overloaded).await?;
+                    continue;
                 }
-                Ok::<_, io::Error>(())
-            };
-            let request = request_envelope(
-                &fixture.0,
-                Invocation {
-                    command: CommandId::Whoami,
-                    arguments: Default::default(),
-                    options: Default::default(),
-                },
-            );
-            let (served, response) = tokio::time::timeout(Duration::from_secs(3), async {
-                tokio::join!(server, request)
-            })
-            .await?;
-            served?;
-            let response = response.map_err(|e| io::Error::other(e.message))?;
-            assert_eq!(response.data["recovered"], true);
-            Ok::<_, Box<dyn std::error::Error>>(())
-        })
+                wire::send(&mut stream, hello()).await?;
+                let Message::Request { id, .. } = wire::receive(&mut stream).await? else {
+                    return Err(io::Error::other("request"));
+                };
+                wire::send(&mut stream, recovered(id)).await?;
+            }
+        };
+        let response = tokio::select! {
+            served = server => {
+                let served: io::Result<()> = served;
+                return Err(served.err().ok_or("server ended")?.into());
+            }
+            response = request_envelope(&fixture.0, whoami()) => response,
+        };
+        let response = response.map_err(|e| io::Error::other(e.message))?;
+        assert_eq!(response.data["recovered"], true);
+        assert_eq!(attempts, 2);
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
 }
 
 #[test]
 fn safe_read_reconnects_with_fresh_generation_after_disconnect() -> TestResult {
     let fixture = Fixture::new()?;
-    runtime()
-        .map_err(|e| io::Error::other(e.message))?
-        .block_on(async {
-            let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
-            let server = async {
-                let mut keys = Vec::new();
-                for index in 0..2 {
-                    let (mut stream, _) = listener.accept().await?;
-                    let _ = wire::receive(&mut stream).await?;
-                    let mut greeting = hello();
-                    if let Message::Hello { generation, .. } = &mut greeting {
-                        *generation = format!("generation-{index}");
-                    }
-                    wire::send(&mut stream, greeting).await?;
-                    let Message::Request {
-                        id,
-                        generation,
-                        invocation,
-                        ..
-                    } = wire::receive(&mut stream).await?
-                    else {
-                        return Err(io::Error::other("request"));
-                    };
-                    assert_eq!(generation, format!("generation-{index}"));
-                    assert_eq!(invocation.command, CommandId::Whoami);
-                    keys.push(id.clone());
-                    if index == 1 {
-                        wire::send(
-                            &mut stream,
-                            Message::Reply {
-                                id,
-                                exit: 0,
-                                envelope: airship_protocol::public::Envelope::success(
-                                    "whoami",
-                                    "fixture-host",
-                                    json!({"recovered":true}),
-                                ),
-                                operation_id: None,
-                            },
-                        )
-                        .await?;
-                    }
+    paused()?.block_on(async {
+        let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
+        let mut keys = Vec::new();
+        let server = async {
+            loop {
+                let (mut stream, _) = listener.accept().await?;
+                let _ = wire::receive(&mut stream).await?;
+                let expected = format!("generation-{}", keys.len());
+                let mut greeting = hello();
+                if let Message::Hello { generation, .. } = &mut greeting {
+                    generation.clone_from(&expected);
                 }
-                assert_ne!(keys[0], keys[1]);
-                Ok::<_, io::Error>(())
-            };
-            let request = request_envelope(
-                &fixture.0,
-                Invocation {
-                    command: CommandId::Whoami,
-                    arguments: Default::default(),
-                    options: Default::default(),
-                },
-            );
-            let (served, response) = tokio::time::timeout(Duration::from_secs(3), async {
-                tokio::join!(server, request)
-            })
-            .await?;
-            served?;
-            assert_eq!(
-                response.map_err(|e| io::Error::other(e.message))?.data["recovered"],
-                true
-            );
-            Ok::<_, Box<dyn std::error::Error>>(())
-        })
+                wire::send(&mut stream, greeting).await?;
+                let Message::Request {
+                    id,
+                    generation,
+                    invocation,
+                    ..
+                } = wire::receive(&mut stream).await?
+                else {
+                    return Err(io::Error::other("request"));
+                };
+                assert_eq!(generation, expected);
+                assert_eq!(invocation.command, CommandId::Whoami);
+                keys.push(id.clone());
+                if keys.len() == 1 {
+                    stream.shutdown().await?;
+                } else {
+                    wire::send(&mut stream, recovered(id)).await?;
+                }
+            }
+        };
+        let response = tokio::select! {
+            served = server => {
+                let served: io::Result<()> = served;
+                return Err(served.err().ok_or("server ended")?.into());
+            }
+            response = request_envelope(&fixture.0, whoami()) => response,
+        };
+        let response = response.map_err(|e| io::Error::other(e.message))?;
+        assert_eq!(response.data["recovered"], true);
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1]);
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
 }
 
 #[test]
@@ -422,17 +404,12 @@ fn read_recovery_is_bounded_and_refuses_a_changed_host() -> TestResult {
                     stream.shutdown().await?;
                 }
             };
-            let invocation = Invocation {
-                command: CommandId::Whoami,
-                arguments: Default::default(),
-                options: Default::default(),
-            };
             let response = tokio::select! {
                 served = server => {
                     let served: io::Result<()> = served;
                     return Err(served.err().ok_or("server ended")?.into());
                 }
-                response = request_envelope(&fixture.0, invocation) => response,
+                response = request_envelope(&fixture.0, whoami()) => response,
             };
             let failure = response.err().ok_or("unexpected success")?;
             assert_eq!(failure.code, "service_unavailable");

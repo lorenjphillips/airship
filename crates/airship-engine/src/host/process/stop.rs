@@ -70,7 +70,7 @@ fn inspect(value: u32) -> io::Result<Option<super::super::process::ProcessMetada
         }
     }
 }
-fn live(identity: &ProcessIdentity) -> io::Result<bool> {
+pub(super) fn live(identity: &ProcessIdentity) -> io::Result<bool> {
     Ok(inspect(identity.pid)?.is_some_and(|record| record.identity == *identity))
 }
 
