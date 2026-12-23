@@ -197,6 +197,7 @@ pub(in crate::service) async fn service_on(root: &Path, host: &str) -> TestResul
         framework: "none".into(),
         gate: Default::default(),
         move_input_gate: Default::default(),
+        inputs: Default::default(),
         lane_passes: Default::default(),
         finished: Default::default(),
         reconciled: Default::default(),

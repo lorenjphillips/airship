@@ -53,7 +53,7 @@ use tokio::net::UnixStream;
 pub fn runtime() -> Result<tokio::runtime::Runtime, ErrorRecord> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .max_blocking_threads(4)
+        .max_blocking_threads(16)
         .enable_all()
         .build()
         .map_err(|e| error("internal", e.to_string()))
