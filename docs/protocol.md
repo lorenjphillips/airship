@@ -775,8 +775,23 @@ service adds no other schedule. An `accounts ls` answer is kept for 60 seconds. 
 `runtimes ls` and `models ls` is kept for up to 10 minutes. A signed-out answer is read again after
 10 seconds in all three, so a new sign-in shows quickly. `accounts ls --refresh` and
 `models ls --refresh` always read again. Launch options never run a command and show a saved
-signed-out answer for at most 20 minutes, then unknown. The destination check of a move gets
-`logged_in` from `models ls`.
+signed-out answer for at most 20 minutes, then unknown.
+
+A move reads the destination's sign-in state again before it starts, with `runtimes sign-in-status`
+and then `logged_in` from `models ls`. Against another host both share the 10-second limit; the
+first gets at most 5 seconds. If the runtime is known to be signed out, `session.dest_cli` fails,
+the source session is not stopped and the hint gives the sign-in command. An unknown state is a
+warning. `move check --to all` allows 5 seconds for each host, so it uses the kept answer unless
+`--fresh` is given. A unit that stays on its host under a named account is judged by that account.
+A signed-in reading of a named account can be up to 60 seconds old.
+
+If the resumed session shows a sign-in screen, the move rolls back at once, and the reason is in the
+move's `error` and in the `move_rolled_back` message. Only the complete sign-in menus of Claude
+("Select login method:") and Codex ("Choose how you want to use Codex.") count, and only while
+nothing follows them on the screen. An old sign-in error above an open input box is conversation
+text and does not block a move. Claude shows its theme choice first on a host where it was never
+set up, and an ordinary input box when it was set up and later signed out. Neither is a sign-in
+screen, so only the check before the move can catch those two.
 
 `complete` is false when the store was too busy to return a session's current usage or could not
 return retained readings in time. The command still succeeds with the rows it has. Missing windows then

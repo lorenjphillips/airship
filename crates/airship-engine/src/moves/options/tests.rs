@@ -329,6 +329,11 @@ fn destination_runtime_minimum_login_and_source_age_are_checked() {
         runtime_check("box-b", "synthetic", None, &facts, true)["level"],
         "warn"
     );
+    facts["logged_in"] = Value::Null;
+    assert_eq!(
+        runtime_check("box-b", "synthetic", None, &facts, false)["level"],
+        "warn"
+    );
 }
 
 #[test]

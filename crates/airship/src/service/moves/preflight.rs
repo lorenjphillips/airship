@@ -94,6 +94,14 @@ pub(super) async fn destination_facts(
             CommandId::ModelsLs => super::super::runtime_cmds::runtime_reads(service, &invocation)
                 .await
                 .map(|(facts, _)| facts),
+            CommandId::RuntimesSignInStatus => Box::pin(super::super::runtime_cmds::sign_in(
+                service,
+                caller,
+                &invocation,
+                None,
+            ))
+            .await
+            .map(|(facts, _)| facts),
             _ => Err(error("internal", "unsupported local move facts request")),
         };
     }

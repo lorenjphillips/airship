@@ -240,10 +240,12 @@ async fn wait_move(service: &Service, id: &str, timeout: Duration) -> DispatchRe
                 return Err(failure);
             }
             Some("rolled_back") => {
-                let mut failure = error(
-                    "move_rolled_back",
-                    "move rolled back; the source session was restored",
-                );
+                let mut message = "move rolled back; the source session was restored".to_owned();
+                if let Some(reason) = view.source.as_ref().and_then(|row| row.error.as_deref()) {
+                    message.push_str(": ");
+                    message.push_str(reason);
+                }
+                let mut failure = error("move_rolled_back", message);
                 failure.details = data;
                 return Err(failure);
             }

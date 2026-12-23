@@ -22,6 +22,8 @@ mod retry;
 mod runtime_updates;
 #[path = "schema_contracts.rs"]
 mod schema_contracts;
+#[path = "signed_out_moves.rs"]
+mod signed_out_moves;
 #[path = "terminal_loss.rs"]
 mod terminal_loss;
 #[path = "titles.rs"]

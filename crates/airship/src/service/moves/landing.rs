@@ -1,4 +1,93 @@
 use super::*;
+use airship_engine::runtimes::accounts::{self, Registry};
+
+const RUNTIME_FACTS: Duration = Duration::from_secs(10);
+const SIGN_IN_FACTS: Duration = Duration::from_secs(5);
+
+pub(super) fn explained(source: &Record, message: &str) -> String {
+    if message != moves::sign_in::SCREEN {
+        return message.into();
+    }
+    let spec = &source.spec["unit"]["spec"];
+    let runtime = spec["runtime"].as_str().unwrap_or_default();
+    let account = spec["launch"]["env"][accounts::VARIABLE]
+        .as_str()
+        .filter(|account| {
+            source.binding.source == source.binding.destination
+                && *account != accounts::of(runtime, &BTreeMap::new())
+        });
+    let host = &source.binding.destination;
+    format!(
+        "{message}: {runtime} is signed out on {host}. {}",
+        moves::sign_in::remedy(runtime, host, account)
+    )
+}
+
+async fn runtime_facts(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    saved: &airship_engine::units::Unit,
+    selected: &str,
+) -> Result<Value, ErrorRecord> {
+    let runtime = &saved.spec.runtime;
+    let fresh = flag(invocation, "fresh");
+    let deadline = tokio::time::Instant::now() + RUNTIME_FACTS;
+    if !fresh && !invocation.options.contains_key("fan_out") {
+        let request = destination_facts(
+            service,
+            caller,
+            selected,
+            CommandId::RuntimesSignInStatus,
+            json!({"runtime":runtime}),
+        );
+        let _ = tokio::time::timeout(SIGN_IN_FACTS, Box::pin(request)).await;
+    }
+    let request = Box::pin(destination_facts(
+        service,
+        caller,
+        selected,
+        CommandId::ModelsLs,
+        json!({"runtime":runtime,"all":true,"refresh":fresh}),
+    ));
+    if selected != service.host {
+        return tokio::time::timeout_at(deadline, request)
+            .await
+            .map_err(|_| error("unreachable", "destination move facts timed out"))?;
+    }
+    let mut facts = request.await?;
+    if selected == saved.host {
+        let row = &mut facts["hosts"][0]["runtimes"][runtime];
+        account_facts(service, saved, row).await?;
+    }
+    Ok(facts)
+}
+
+async fn account_facts(
+    service: &Service,
+    saved: &airship_engine::units::Unit,
+    row: &mut Value,
+) -> Result<(), ErrorRecord> {
+    let runtime = &saved.spec.runtime;
+    let id = accounts::of(runtime, &saved.spec.launch.env);
+    if !row.is_object() || id == accounts::of(runtime, &BTreeMap::new()) {
+        return Ok(());
+    }
+    let registry = Registry::load(&service.home).map_err(adapter_error)?;
+    let adapter = service
+        .units
+        .as_ref()
+        .and_then(|context| context.read_adapters.get(runtime));
+    if let (Ok(account), Some(adapter)) = (registry.get(&id), adapter)
+        && super::super::runtime_cmds::signed_out(service, *adapter, account).await
+    {
+        row["logged_in"] = json!(false);
+        row["account"] = json!(id);
+    } else if row["logged_in"] == false {
+        row["logged_in"] = Value::Null;
+    }
+    Ok(())
+}
 
 pub(super) async fn preflight_destination(
     service: &Service,
@@ -42,12 +131,8 @@ pub(super) async fn preflight_destination(
         &service.home,
     )?;
     use moves::options::{check, complete_checks, context_check, runtime_check, version_check};
-    let runtime_facts = Box::pin(destination_facts(
-        service,
-        caller,
-        &selected,
-        CommandId::ModelsLs,
-        json!({"runtime":saved.spec.runtime,"all":true,"refresh":flag(invocation,"fresh")}),
+    let runtime_facts = Box::pin(runtime_facts(
+        service, caller, invocation, &saved, &selected,
     ))
     .await;
     let projection = &source.projection;

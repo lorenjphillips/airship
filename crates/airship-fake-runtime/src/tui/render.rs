@@ -62,6 +62,14 @@ pub(crate) fn folder_trust_frame(path: &str, selected: usize) -> String {
     frame
 }
 
+fn sign_in_frame(emulation: Emulation) -> Option<&'static str> {
+    match emulation {
+        Emulation::Stub => None,
+        Emulation::Claude => Some(include_str!("../fixtures/claude-sign-in.txt")),
+        Emulation::Codex => Some(include_str!("../fixtures/codex-sign-in.txt")),
+    }
+}
+
 impl Tui {
     pub(super) fn draw(&self, output: &mut impl Write) -> io::Result<()> {
         if self.headless {
@@ -81,6 +89,12 @@ impl Tui {
                 )?;
                 return output.flush();
             }
+            if kind == "login"
+                && let Some(frame) = sign_in_frame(self.emulation)
+            {
+                output.write_all(frame.replace('\n', "\r\n").as_bytes())?;
+                return output.flush();
+            }
             let title = match kind.as_str() {
                 "permission" => "Do you want to proceed?",
                 "question" => "Which option should I use?",
@@ -88,7 +102,6 @@ impl Tui {
                     "Quick safety check: Is this a project you created or one you trust?"
                 }
                 "trust" => "Trust this folder?",
-                "login" if self.emulation == Emulation::Codex => "Sign in with ChatGPT",
                 "login" => "Not logged in · /login",
                 "bypass_confirm" => "Enable bypass permissions?",
                 _ => kind,
