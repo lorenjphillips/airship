@@ -200,7 +200,7 @@ pub(super) async fn prepare_destination(
             }
         };
         if !workspace.starts_with(&move_dir) && requested.is_none() {
-            moves::retention::discard(&move_dir, "workspace").map_err(adapter_error)?;
+            let _ = moves::retention::discard(&move_dir, "workspace");
         }
         let blob: moves::session::SessionBlob = serde_json::from_slice(
             &moves::session::read(&bundle, Path::new("session.json")).map_err(adapter_error)?,
