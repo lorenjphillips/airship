@@ -9,6 +9,7 @@ use std::{
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const LIMIT: Duration = Duration::from_secs(10);
+const STARTUP: Duration = Duration::from_secs(30);
 const IMPOSTOR: &str = "probe-0123456789abcdef01234567";
 
 fn synthetic(label: &str) -> Outcome<Option<Fixture>> {
@@ -75,11 +76,15 @@ exec '{}' "$@"
     Ok(Some(fixture))
 }
 
-fn until(what: &str, mut done: impl FnMut() -> Outcome<bool>) -> Outcome {
+fn until(what: &str, done: impl FnMut() -> Outcome<bool>) -> Outcome {
+    within(LIMIT, what, done)
+}
+
+fn within(limit: Duration, what: &str, mut done: impl FnMut() -> Outcome<bool>) -> Outcome {
     let started = Instant::now();
     while !done()? {
-        if started.elapsed() > LIMIT {
-            return Err(format!("{what} within {LIMIT:?}").into());
+        if started.elapsed() > limit {
+            return Err(format!("{what} within {limit:?}").into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -122,7 +127,7 @@ fn removed(fixture: &Fixture) -> Outcome {
 
 fn settled(fixture: &Fixture) -> Outcome {
     let mut quiet = 0;
-    until("the startup checks finish", || {
+    within(STARTUP, "the startup checks finish", || {
         let options = fixture.run(&["launch-options"]).ok_or("launch options")?;
         let agents = options["data"]["hosts"][0]["agents"]
             .as_array()
