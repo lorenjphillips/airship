@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     os::unix::ffi::OsStrExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::Output,
     time::{Duration, Instant},
 };
@@ -24,11 +24,21 @@ pub fn git_output(cwd: &Path, args: &[OsString]) -> Result<Output> {
 
 pub fn git_within(cwd: &Path, args: &[OsString], limit: Duration) -> Result<Output> {
     let until = Instant::now() + limit;
-    invoke(cwd, args, &|| Instant::now() < until)
+    invoke(cwd, args, &|| Instant::now() < until, None)
 }
 
 pub fn git_while(cwd: &Path, args: &[OsString], going: Going) -> Result<Vec<u8>> {
-    finished(invoke(cwd, args, going)?)
+    finished(invoke(cwd, args, going, None)?)
+}
+
+pub fn git_on(cwd: &Path, index: &Path, args: &[OsString]) -> Result<Vec<u8>> {
+    let until = Instant::now() + Duration::from_secs(30);
+    finished(invoke(cwd, args, &|| Instant::now() < until, Some(index))?)
+}
+
+pub fn directory(workspace: &Path) -> Result<PathBuf> {
+    let directory = git(workspace, &words(&["rev-parse", "--absolute-git-dir"]))?;
+    Ok(OsStr::from_bytes(directory.trim_ascii_end()).into())
 }
 
 fn finished(output: Output) -> Result<Vec<u8>> {
@@ -41,7 +51,8 @@ fn finished(output: Output) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-fn invoke(cwd: &Path, args: &[OsString], going: Going) -> Result<Output> {
+fn invoke(cwd: &Path, args: &[OsString], going: Going, index: Option<&Path>) -> Result<Output> {
+    let index = index.map(|index| ("GIT_INDEX_FILE".into(), index.to_string_lossy().into()));
     let mut arguments = words(&[
         "--no-pager",
         "--no-optional-locks",
@@ -65,15 +76,14 @@ fn invoke(cwd: &Path, args: &[OsString], going: Going) -> Result<Output> {
         Some(cwd),
         going,
         32 * 1024 * 1024,
-        &BTreeMap::new(),
+        &BTreeMap::from_iter(index),
     )
     .map_err(error)
 }
 
 pub fn staged(workspace: &Path) -> Result<Vec<u8>> {
-    let directory = git(workspace, &words(&["rev-parse", "--absolute-git-dir"]))?;
     git(
-        Path::new(OsStr::from_bytes(directory.trim_ascii_end())),
+        &directory(workspace)?,
         &words(&[
             "diff",
             "--cached",
@@ -88,8 +98,7 @@ pub fn staged(workspace: &Path) -> Result<Vec<u8>> {
 }
 
 pub fn idle(workspace: &Path) -> Result<()> {
-    let directory = git(workspace, &words(&["rev-parse", "--absolute-git-dir"]))?;
-    let directory = Path::new(OsStr::from_bytes(directory.trim_ascii_end()));
+    let directory = directory(workspace)?;
     for marker in [
         "index.lock",
         "MERGE_HEAD",
