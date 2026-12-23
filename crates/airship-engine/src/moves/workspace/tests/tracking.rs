@@ -225,9 +225,10 @@ fn altered_branch_or_remote_records_never_populate_the_destination() -> Result<(
             }
         },
     ];
+    let f = followed()?;
+    let original = snapshot(&f.source, &f.bundle)?;
     for change in alter {
-        let f = followed()?;
-        let mut manifest = snapshot(&f.source, &f.bundle)?;
+        let mut manifest = original.clone();
         change(
             manifest
                 .delta
@@ -242,5 +243,10 @@ fn altered_branch_or_remote_records_never_populate_the_destination() -> Result<(
         assert!(prepare(&f.bundle, &f.destination, &digest(&manifest)?).is_err());
         assert_eq!(fs::read_dir(&f.destination).map_err(error)?.count(), 0);
     }
-    Ok(())
+    fs::write(
+        f.bundle.join("workspace.json"),
+        serde_json::to_vec(&original).map_err(error)?,
+    )
+    .map_err(error)?;
+    prepare(&f.bundle, &f.destination, &digest(&original)?).map(|_| ())
 }
