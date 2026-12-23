@@ -2,12 +2,13 @@ use super::*;
 use crate::moves::arrival::Arriving;
 use airship_protocol::ipc::bulk::Content;
 use serde_json::{Value, json};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const ID: &str = "mv-20300101T000000-sample-abcd";
 const FINISHED: u64 = 1000;
+const DUE: u64 = FINISHED + 7 * DAY;
 const HERE: &str = "box-a";
 const THERE: &str = "box-b";
 
@@ -100,14 +101,14 @@ impl Fixture {
     }
 
     fn clean(&self, now: u64) -> TestResult<bool> {
-        Ok(self.cleanup().clean(&self.view, now, |_| Ok(false))?)
+        Ok(self.cleanup().clean(&self.view, now, &|_| Ok(false))?)
     }
 
     fn left(&self) -> TestResult<Vec<String>> {
         Ok(names(&self.at(""))?)
     }
 
-    fn kept(&self, name: &str) -> Option<(&'static str, Option<u64>)> {
+    fn kept(&self, name: &str) -> Option<Reason> {
         let kept = self.cleanup().kept(&self.view, |_| false);
         let entry = kept.into_iter().find(|entry| entry.name == name)?;
         Some((entry.reason, entry.until))
@@ -148,6 +149,7 @@ fn each_finished_record_removes_only_its_own_copies() -> TestResult {
         (Fixture::source("committing")?, &ALL),
     ] {
         fixture.fill(&ALL)?;
+        mine(&fixture.at(""), VERDICT)?;
         assert_eq!(fixture.clean(FINISHED)?, left.len() < ALL.len());
         assert_eq!(fixture.left()?, left);
         assert!(!fixture.clean(FINISHED)?);
@@ -184,30 +186,32 @@ fn an_unchanged_called_off_workspace_goes_and_a_changed_plain_one_stays() -> Tes
 }
 
 #[test]
-fn a_repository_with_an_edited_or_extra_file_stays() -> TestResult {
+fn a_repository_with_its_own_files_or_history_stays() -> TestResult {
     let ignored = |path: &Path| {
         fs::write(path.join(".git/info/exclude"), b"secret\n")?;
         mine(path, "secret")
     };
-    let notes = |path: &Path| mine(path, "notes");
-    stays_after(true, &[|path| mine(path, "tracked"), notes, ignored])
-}
-
-#[test]
-fn a_repository_with_its_own_history_stays() -> TestResult {
     let stash = |path: &Path| {
         mine(path, "tracked")?;
         run(path, "stash --quiet")
     };
-    let branch = |path: &Path| {
-        run(path, "checkout --quiet -b mine")?;
+    let detached = |path: &Path| {
+        run(path, "checkout --quiet --detach")?;
         run(path, "commit --quiet --allow-empty -m mine")?;
         run(path, "checkout --quiet work")
     };
-    stays_after(
-        true,
-        &[stash, branch, |path| run(path, "init --quiet inner")],
-    )
+    let changes: [fn(&Path) -> TestResult; 9] = [
+        |path| mine(path, "tracked"),
+        |path| mine(path, "notes"),
+        |path| Ok(fs::remove_file(path.join("notes"))?),
+        ignored,
+        stash,
+        detached,
+        |path| run(path, "init --quiet inner"),
+        |path| run(path, "tag -a -m mine mine"),
+        |path| run(path, "branch mine"),
+    ];
+    stays_after(true, &changes)
 }
 
 #[test]
@@ -215,7 +219,7 @@ fn a_workspace_in_use_or_without_a_trusted_copy_stays() -> TestResult {
     let used = Fixture::landed("aborted", false)?;
     let clean = |answer: Result<bool>| {
         let answer = |_: &Path| answer.clone();
-        used.cleanup().clean(&used.view, FINISHED, answer)
+        used.cleanup().clean(&used.view, FINISHED, &answer)
     };
     assert!(clean(Err(session::error("unit folders are unavailable"))).is_err());
     assert_eq!(used.left()?, ["bundle", "workspace"]);
@@ -228,8 +232,20 @@ fn a_workspace_in_use_or_without_a_trusted_copy_stays() -> TestResult {
     if let Some(record) = &mut foreign.view.destination {
         record.manifest_sha256 = Some("0".repeat(64));
     }
-    foreign.clean(FINISHED)?;
+    assert!(foreign.clean(FINISHED).is_err());
+    assert_eq!(foreign.left()?, ["bundle", "workspace"]);
+    assert!(foreign.clean(DUE).is_err());
     assert_eq!(foreign.left()?, ["workspace"]);
+
+    let locked = Fixture::landed("aborted", false)?;
+    let notes = locked.at("workspace/notes");
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o000))?;
+    assert!(locked.clean(FINISHED).is_err());
+    assert_ne!(locked.kept("workspace"), Some((CHANGED, None)));
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o600))?;
+    assert!(locked.clean(FINISHED)?);
+    assert!(locked.left()?.is_empty());
+
     Ok(())
 }
 
@@ -334,7 +350,6 @@ fn an_unsettled_move_keeps_everything_and_says_why() -> TestResult {
 
 #[test]
 fn arrival_is_undone_first_and_outlives_the_move_by_the_retention_days() -> TestResult {
-    let due = FINISHED + 7 * DAY;
     let place = |fixture: &Fixture| -> TestResult<PathBuf> {
         let config = session::directory(&fixture.root, Path::new("config"))?;
         fs::write(config.join("log"), b"before")?;
@@ -350,30 +365,44 @@ fn arrival_is_undone_first_and_outlives_the_move_by_the_retention_days() -> Test
 
     let aborted = Fixture::destination("aborted")?;
     let log = place(&aborted)?;
-    assert!(aborted.clean(due - 1)?);
+    assert!(aborted.clean(DUE - 1)?);
     assert_eq!(fs::read(&log)?, b"before");
-    assert_eq!(until(&aborted), Some(due));
-    assert!(!aborted.clean(due - 1)?);
-    assert!(aborted.clean(due)?);
+    assert_eq!(until(&aborted), Some(DUE));
+    assert!(!aborted.clean(DUE - 1)?);
+    assert!(aborted.clean(DUE)?);
     assert!(aborted.left()?.is_empty());
     assert_eq!(fs::read(&log)?, b"before");
 
+    let skipped = Fixture::destination("aborted")?;
+    let log = place(&skipped)?;
+    fs::write(&log, b"other")?;
+    for now in [DUE - 1, DUE, u64::MAX] {
+        skipped.clean(now)?;
+        assert!(skipped.at("arrival/session/put-back").exists());
+        assert_eq!(
+            fs::read(skipped.at("arrival/session/before/log"))?,
+            b"before"
+        );
+        assert_eq!(fs::read(&log)?, b"other");
+        assert_eq!(skipped.kept("arrival"), Some((SET_ASIDE, None)));
+    }
+
     let committed = Fixture::destination("committed")?;
     let log = place(&committed)?;
-    assert!(!committed.clean(due)?);
+    assert!(!committed.clean(DUE)?);
     assert_eq!(fs::read(&log)?, b"arrived");
     assert_eq!(until(&committed), None);
 
     let broken = Fixture::destination("aborted")?;
     let journal = Path::new("arrival/session/journal.json");
     session::put(&broken.at(""), journal, b"?")?;
-    assert!(broken.clean(due).is_err());
+    assert!(broken.clean(DUE).is_err());
     assert_eq!(broken.left()?, ["arrival"]);
 
     let empty = Fixture::destination("committed")?;
     session::directory(&empty.at(""), Path::new("arrival/unit"))?;
-    assert!(!empty.clean(due - 1)?);
-    assert!(empty.clean(due)?);
+    assert!(!empty.clean(DUE - 1)?);
+    assert!(empty.clean(DUE)?);
     assert!(empty.left()?.is_empty());
     Ok(())
 }

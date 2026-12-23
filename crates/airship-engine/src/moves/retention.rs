@@ -1,4 +1,4 @@
-use super::{Outcome, Record, Role, State, View, arrival, command, rollback, session, workspace};
+use super::{Outcome, Record, Role, State, View, arrival, rollback, session, workspace};
 use crate::{runtimes::AdapterError, units::Unit};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -8,10 +8,11 @@ use std::{
     io::ErrorKind,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 type Result<T> = std::result::Result<T, AdapterError>;
+type InUse<'a> = &'a dyn Fn(&Path) -> Result<bool>;
+type Reason = (&'static str, Option<u64>);
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
@@ -123,6 +124,7 @@ const ASIDE: &str = ".removing-";
 const COPIES: [&str; 4] = ["bundle", "precopy", "precopy-destination", "arrival"];
 const VERDICT: &str = "workspace-kept";
 const CHANGED: &str = "has changes that are not in the moved copy";
+const SET_ASIDE: &str = "holds files from before the session arrived that were not put back";
 const DAY: u64 = 86400;
 
 #[derive(Clone)]
@@ -164,11 +166,7 @@ fn landed(records: &[&Record]) -> Option<bool> {
 }
 
 fn plain(path: &Path) -> Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(failure) if failure.kind() == ErrorKind::NotFound => Ok(false),
-        Err(failure) => Err(session::error(failure)),
-    }
+    Ok(!absent(path) && fs::symlink_metadata(path).map_err(session::error)?.is_dir())
 }
 
 fn folder(home: &Path, id: &str) -> Result<Option<PathBuf>> {
@@ -176,11 +174,11 @@ fn folder(home: &Path, id: &str) -> Result<Option<PathBuf>> {
     let moves = home.join("moves");
     let folder = moves.join(id);
     for path in [&moves, &folder] {
+        if absent(path) {
+            return Ok(None);
+        }
         if !plain(path)? {
-            return match fs::symlink_metadata(path) {
-                Ok(_) => Err(session::error("move folder is not a plain folder")),
-                Err(_) => Ok(None),
-            };
+            return Err(session::error("move folder is not a plain folder"));
         }
     }
     Ok(Some(folder))
@@ -230,20 +228,26 @@ fn put_back(vault: &Path) -> bool {
     fs::symlink_metadata(vault.join("put-back")).is_ok_and(|marker| marker.is_file())
 }
 
-fn arrival_finished(arrival: &Path) -> Result<bool> {
+fn absent(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|failure| failure.kind() == ErrorKind::NotFound)
+}
+
+fn arrival_keeps(arrival: &Path) -> Result<Option<&'static str>> {
     for entry in fs::read_dir(arrival).map_err(session::error)? {
         let entry = entry.map_err(session::error)?;
         let vault = entry.path();
         if !matches!(entry.file_name().to_str(), Some("unit" | "session")) || !plain(&vault)? {
-            return Ok(false);
+            return Ok(Some("holds something that cleanup does not know"));
         }
-        let journal = vault.join("journal.json");
-        let placed = journal.is_symlink() || journal.try_exists().map_err(session::error)?;
-        if placed && !put_back(&vault) {
-            return Ok(false);
+        let before = vault.join("before");
+        if !absent(&before) && (!plain(&before)? || extra_file(&before, &BTreeSet::new())?) {
+            return Ok(Some(SET_ASIDE));
+        }
+        if !absent(&vault.join("journal.json")) && !put_back(&vault) {
+            return Ok(Some("holds files the session brought that were not undone"));
         }
     }
-    Ok(true)
+    Ok(None)
 }
 
 fn undo(folder: &Path) -> Result<bool> {
@@ -257,21 +261,12 @@ fn undo(folder: &Path) -> Result<bool> {
     outcome
 }
 
-fn git(workspace: &Path, args: &str) -> Result<Vec<u8>> {
-    let safe = "--no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null";
-    let arguments = safe.split(' ').chain(args.split(' ')).map(Into::into);
-    let arguments: Vec<_> = arguments.collect();
-    let program = Path::new("/usr/bin/git");
-    let limit = Duration::from_secs(30);
-    let output = command::run(program, &arguments, Some(workspace), limit, 32 << 20)
-        .map_err(session::error)?;
-    if !output.status.success() {
-        return Err(session::error("workspace comparison helper failed"));
-    }
-    Ok(output.stdout)
+fn git(path: &Path, args: &str) -> Result<Vec<u8>> {
+    let args: Vec<_> = args.split(' ').map(Into::into).collect();
+    workspace::git(path, &args)
 }
 
-fn extra_file(workspace: &Path, known: &BTreeSet<PathBuf>, repository: bool) -> Result<bool> {
+fn extra_file(workspace: &Path, known: &BTreeSet<PathBuf>) -> Result<bool> {
     let mut pending = vec![PathBuf::new()];
     let mut inspected = 0;
     while let Some(relative) = pending.pop() {
@@ -282,13 +277,8 @@ fn extra_file(workspace: &Path, known: &BTreeSet<PathBuf>, repository: bool) -> 
                 return Err(session::error("workspace comparison bound reached"));
             }
             let path = relative.join(entry.file_name());
-            if entry.file_name() == ".git" {
-                if repository && relative.as_os_str().is_empty() {
-                    continue;
-                }
-                return Ok(true);
-            }
-            if entry.file_type().map_err(session::error)?.is_dir() {
+            let folder = entry.file_type().map_err(session::error)?.is_dir();
+            if folder && entry.file_name() != ".git" {
                 pending.push(path);
             } else if !known.contains(&path) {
                 return Ok(true);
@@ -304,22 +294,37 @@ fn unchanged(path: &Path, bundle: &Path, record: &Record) -> Result<bool> {
     }
     let manifest = workspace::load(bundle)?;
     let repository = manifest.head.is_some();
-    if repository && !plain(&path.join(".git"))? || workspace::verify(path, &manifest).is_err() {
+    let mut entries = manifest.entries.iter();
+    let missing = entries.any(|entry| absent(&path.join(&entry.path)));
+    if missing || repository && !plain(&path.join(".git"))? {
         return Ok(false);
+    }
+    match workspace::verify(path, &manifest) {
+        Err(failure) if failure.message.starts_with("prepared workspace ") => return Ok(false),
+        verified => verified?,
     }
     let entries = manifest.entries.into_iter();
     let mut known: BTreeSet<_> = entries.map(|entry| entry.path).collect();
     if repository {
         let own = "rev-list --max-count=1 --all --reflog --not HEAD --remotes";
         let nested = ["worktrees", "modules"].map(|name| path.join(".git").join(name));
-        if nested.iter().any(|path| path.exists()) || !git(path, own)?.is_empty() {
+        let refs = git(path, "for-each-ref --format=%(refname)")?;
+        let branch = manifest.delta.and_then(|delta| delta.branch);
+        let refs = String::from_utf8_lossy(&refs);
+        let own_ref =
+            |name: &str| !name.starts_with("refs/remotes/") && Some(name) != branch.as_deref();
+        if nested.iter().any(|path| path.exists())
+            || refs.lines().any(own_ref)
+            || !git(path, own)?.is_empty()
+        {
             return Ok(false);
         }
+        known.insert(".git".into());
         let tracked = git(path, "ls-files -z")?;
         let tracked = tracked.split(|byte| *byte == 0).map(OsStr::from_bytes);
         known.extend(tracked.map(PathBuf::from));
     }
-    Ok(!extra_file(path, &known, repository)?)
+    Ok(!extra_file(path, &known)?)
 }
 
 pub fn occupied(workspace: &Path, units: &[Unit]) -> bool {
@@ -355,12 +360,7 @@ impl Cleanup {
             })
     }
 
-    pub fn clean(
-        &self,
-        view: &View,
-        now: u64,
-        in_use: impl Fn(&Path) -> Result<bool>,
-    ) -> Result<bool> {
+    pub fn clean(&self, view: &View, now: u64, in_use: InUse) -> Result<bool> {
         let records = self.local(view);
         let released = records.iter().filter(|it| it.state == State::Released);
         let mut results: Vec<_> = released
@@ -372,24 +372,22 @@ impl Cleanup {
         {
             let names = COPIES.into_iter().chain(["workspace"]);
             results.extend(names.map(|name| finish(&folder, name)));
+            let due = now >= self.after(finished(&records));
             let mut compared = true;
             for record in records.iter().filter(|record| called_off(record)) {
                 results.push(undo(&folder));
-                let settled = settle(&folder, record, &in_use);
+                let settled = settle(&folder, record, in_use);
                 compared = settled.is_ok();
                 results.push(settled);
             }
             for name in records.iter().flat_map(|record| copies(record.state)) {
-                if compared || *name != "bundle" {
+                if compared || due || *name != "bundle" {
                     results.push(remove(&folder, name));
                 }
             }
             let arrival = folder.join("arrival");
-            if landed(&records).is_some()
-                && now >= self.after(finished(&records))
-                && plain(&arrival)?
-                && arrival_finished(&arrival)?
-            {
+            let due = due && landed(&records).is_some() && plain(&arrival)?;
+            if due && arrival_keeps(&arrival)?.is_none() {
                 results.push(remove(&folder, "arrival"));
             }
         }
@@ -411,24 +409,20 @@ impl Cleanup {
         let root = self.home.join("moves").join(id);
         let found = folder(&self.home, id)
             .and_then(|folder| folder.map_or(Ok(Vec::new()), |folder| names(&folder)));
+        let entry = |name: &str, path, (reason, until)| Kept {
+            name: name.into(),
+            path,
+            reason,
+            until,
+        };
         let mut kept: Vec<_> = match found {
-            Err(_) => vec![Kept {
-                name: id.clone(),
-                path: root,
-                reason: "could not be read as a folder",
-                until: None,
-            }],
+            Err(_) => vec![entry(id, root, ("could not be read", None))],
             Ok(names) => names
-                .into_iter()
+                .iter()
                 .map(|name| {
-                    let path = root.join(&name);
-                    let (reason, until) = self.reason(view, &records, &path, &name, &in_use);
-                    Kept {
-                        name,
-                        path,
-                        reason,
-                        until,
-                    }
+                    let path = root.join(name);
+                    let reason = self.reason(view, &path, name, in_use(&path));
+                    entry(name, path, reason)
                 })
                 .collect(),
         };
@@ -439,47 +433,36 @@ impl Cleanup {
                 .ok()
                 .filter(|_| record.state == State::Released)
                 .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok());
-            kept.push(Kept {
-                name: "retained".into(),
-                path,
-                reason: "holds what the source sent, for a while after the move",
-                until: receipt.map(|receipt| self.after(receipt.retained_at)),
-            });
+            let until = receipt.map(|receipt| self.after(receipt.retained_at));
+            let reason = "holds what the source sent, for a while after the move";
+            kept.push(entry("retained", path, (reason, until)));
         }
         kept
     }
 
-    fn reason(
-        &self,
-        view: &View,
-        records: &[&Record],
-        path: &Path,
-        name: &str,
-        in_use: impl Fn(&Path) -> bool,
-    ) -> (&'static str, Option<u64>) {
+    fn reason(&self, view: &View, path: &Path, name: &str, in_use: bool) -> Reason {
+        let records = &self.local(view);
         let real = |path: &Path| plain(path).unwrap_or(false);
-        let finished = finished(records);
+        let now = Some(finished(records));
+        let later = Some(self.after(finished(records)));
         let copied = |record: &&Record| copies(record.state).contains(&name);
         let stays = match (name, landed(records)) {
             _ if !real(path) => "is a link, not a folder, so it is left alone",
-            ("workspace", _) if in_use(path) => "a session works here",
+            ("workspace", _) if in_use => "a session works here",
             _ if let Some(reason) = blocked(view, records) => reason,
-            _ if name.starts_with(ASIDE) => return ("is being removed", Some(finished)),
-            _ if records.iter().any(copied) => {
-                return ("waits for the next cleanup", Some(finished));
-            }
+            _ if name.starts_with(ASIDE) => return ("is being removed", now),
+            _ if records.iter().any(copied) => return ("waits for the next cleanup", now),
             ("workspace", Some(false)) => "holds the project the session was moved to",
             ("workspace", Some(true)) if path.with_file_name(VERDICT).exists() => CHANGED,
             ("workspace", Some(true)) if real(&path.with_file_name("bundle")) => {
-                "has not been compared with the moved copy yet"
+                "is not yet known to equal the moved copy, so cleanup compares it again"
             }
             ("workspace", Some(true)) => "could not be compared with the moved copy",
-            ("arrival", Some(_)) if arrival_finished(path).unwrap_or(false) => {
-                let until = Some(self.after(finished));
-                return ("holds files set aside when the session arrived", until);
-            }
-            ("arrival", Some(true)) => "holds files that could not be put back yet",
-            ("arrival", Some(false)) => "holds files from before the session arrived",
+            ("arrival", Some(_)) => match arrival_keeps(path) {
+                Ok(None) => return ("holds files set aside for the session", later),
+                Ok(Some(reason)) => reason,
+                Err(_) => "could not be read",
+            },
             _ if name.starts_with("salvage-") => "holds work saved from the copy that was stopped",
             _ => "is not a folder that cleanup removes",
         };
@@ -500,21 +483,17 @@ fn names(folder: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn settle(folder: &Path, record: &Record, in_use: impl Fn(&Path) -> Result<bool>) -> Result<bool> {
+fn settle(folder: &Path, record: &Record, in_use: InUse) -> Result<bool> {
     let path = folder.join("workspace");
     let bundle = folder.join("bundle");
-    if !plain(&path)?
-        || !plain(&bundle)?
-        || fs::symlink_metadata(folder.join(VERDICT)).is_ok()
-        || in_use(&path)?
-    {
+    let settled = !plain(&path)? || !plain(&bundle)? || !absent(&folder.join(VERDICT));
+    if settled || in_use(&path)? {
         return Ok(false);
     }
-    match unchanged(&path, &bundle, record) {
-        Ok(true) if in_use(&path)? => Ok(false),
-        Ok(true) => remove(folder, "workspace"),
-        Ok(false) => session::put(folder, Path::new(VERDICT), CHANGED.as_bytes()),
-        Err(_) => Ok(false),
+    match unchanged(&path, &bundle, record)? {
+        true if in_use(&path)? => Ok(false),
+        true => remove(folder, "workspace"),
+        false => session::put(folder, Path::new(VERDICT), CHANGED.as_bytes()),
     }
 }
 

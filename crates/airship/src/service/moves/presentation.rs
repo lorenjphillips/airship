@@ -1,21 +1,5 @@
 use super::*;
 
-pub(in crate::service) async fn dispatch(
-    service: &Service,
-    caller: &mut VerifiedCaller,
-    invocation: &Invocation,
-    key: Option<airship_protocol::ipc::RequestKey>,
-    input: Option<&str>,
-) -> DispatchResult {
-    let reply = Box::pin(commands::dispatch(service, caller, invocation, key, input)).await;
-    if invocation.command != CommandId::MoveShow {
-        return reply;
-    }
-    let (mut data, receipt) = reply?;
-    data["kept"] = Box::pin(cleanup::kept(service, text(invocation, "id"))).await?;
-    Ok((data, receipt))
-}
-
 pub(super) fn attention(record: &Record) -> &'static str {
     match record.state {
         State::RolledBack => "rolled_back",

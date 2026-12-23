@@ -381,7 +381,7 @@ fn validate_tracked_links(source: &Path, leave: &BTreeSet<String>) -> Result<()>
     Ok(())
 }
 
-fn git(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>> {
+pub(super) fn git(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>> {
     let output = git_output(cwd, args)?;
     if !output.status.success() {
         return Err(error(format!(
@@ -781,7 +781,7 @@ pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
         }
         if let Some(link) = &entry.link {
             if &fs::read_link(workspace.join(&entry.path)).map_err(error)? != link {
-                return Err(error("workspace symlink mismatch"));
+                return Err(error("prepared workspace symlink differs"));
             }
         } else {
             let bytes = session::read(workspace, &entry.path)?;

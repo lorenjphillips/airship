@@ -489,12 +489,12 @@ once an hour, up to eight moves at a time. This also clears what earlier moves l
 | Source, `rolled_back` or `cancelled` | `bundle`, `precopy` |
 
 - Nothing is removed while a rollback is pending, either role on this host is unfinished, or a step is intended or has an unknown result. A destination fenced by a forced rollback waits until it learns that reconciliation is complete.
-- A `workspace` equals the manifest only without other files, ignored ones included, and without a commit, stash, linked worktree or submodule that exists nowhere else. It stays when it cannot be compared, or when any unit on this host, closed ones included, works in it. It is compared before `bundle` goes, and a difference is recorded in `workspace-kept`.
-- `arrival` is undone first for an aborted or expired move. It goes `moves.retain_days` after the move finished, and only if every part was put back or placed no file.
+- A `workspace` equals the manifest only without other files, ignored ones included, and without a commit, stash, tag, branch, linked worktree or submodule that exists nowhere else. It stays when it cannot be compared, or when any unit on this host, closed ones included, works in it. It is compared before `bundle` goes, and a difference is recorded in `workspace-kept`. A comparison that fails is tried again on later passes; `bundle` waits for it for at most `moves.retain_days`.
+- `arrival` is undone first for an aborted or expired move. It goes `moves.retain_days` after the move finished, and only if every part was put back or placed no file. It always stays while a file remains in `arrival/*/before`, even if the undo is marked as finished: a file that changed after the move is not overwritten, so that is the only copy of the original.
 - A folder is renamed to `.removing-<name>` before it is deleted, so the next pass finishes an interrupted removal. Links are neither followed nor removed.
 
 `kept` in `move show` lists each folder still on the answering host as `{name, path, reason, until}`.
-`until` is the Unix time from which it may be removed, or null when it stays.
+`until` is the Unix time from which it may be removed, or null when it stays. `kept` is absent if the list cannot be made.
 
 ### Models and tiers
 

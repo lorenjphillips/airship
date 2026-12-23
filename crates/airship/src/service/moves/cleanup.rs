@@ -68,7 +68,7 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
         let (cleanup, writer) = (cleanup.clone(), writer.clone());
         let runtime = tokio::runtime::Handle::current();
         let cleaned = tokio::task::spawn_blocking(move || {
-            cleanup.clean(&view, SystemClock.now(), |path| {
+            cleanup.clean(&view, SystemClock.now(), &|path| {
                 let units = engine_units::request(&writer, engine_units::Request::Read);
                 let Ok(engine_units::Reply::Snapshot(units)) = runtime.block_on(units) else {
                     let (code, message) = ("internal".into(), "units are unavailable".into());
@@ -88,18 +88,15 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
     PACE.lock().await.cursor.clear();
 }
 
-pub(super) async fn kept(service: &Service, id: &str) -> Result<Value, ErrorRecord> {
-    let view = view(service, id).await?;
-    let units = units::snapshot(service).await?;
-    let config = airship_engine::config::document::Document::load(&service.home)?;
-    let config = config.resolved(Some(&service.host), "", &service.home)?;
-    let cleanup = cleanup(service, &config);
-    tokio::task::spawn_blocking(move || {
-        let kept = cleanup.kept(&view, |path| retention::occupied(path, &units.units));
-        serde_json::to_value(kept).map_err(|failure| error("internal", failure.to_string()))
-    })
-    .await
-    .map_err(|failure| error("internal", failure.to_string()))?
+pub(super) async fn kept(service: &Service, id: &str) -> Option<Value> {
+    let view = view(service, id).await.ok()?;
+    let units = units::snapshot(service).await.ok()?;
+    let config = airship_engine::config::document::Document::load(&service.home)
+        .and_then(|config| config.resolved(Some(&service.host), "", &service.home));
+    let cleanup = cleanup(service, &config.unwrap_or_default());
+    let kept = move || cleanup.kept(&view, |path| retention::occupied(path, &units.units));
+    let kept = tokio::task::spawn_blocking(kept).await.ok()?;
+    serde_json::to_value(kept).ok()
 }
 
 #[cfg(test)]

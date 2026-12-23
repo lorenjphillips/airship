@@ -292,7 +292,14 @@ pub(super) async fn dispatch_request(
         Reply::View(view) if invocation.command == CommandId::InternalMoveShow => {
             json!({"src":view.source,"dst":view.destination,"events":view.events})
         }
-        Reply::View(view) => show(text(invocation, "id"), *view),
+        Reply::View(view) => {
+            let id = text(invocation, "id");
+            let mut data = show(id, *view);
+            if let Some(kept) = Box::pin(cleanup::kept(service, id)).await {
+                data["kept"] = kept;
+            }
+            data
+        }
         _ => return Err(error("internal", "unexpected move view reply")),
     };
     Ok((data, None))

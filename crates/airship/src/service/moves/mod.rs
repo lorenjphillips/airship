@@ -3,9 +3,9 @@ mod presentation;
 use presentation::row;
 use presentation::{attention, listing, outcome, show};
 mod commands;
+pub(super) use commands::dispatch;
 #[cfg(test)]
 use commands::dispatch_request;
-pub(super) use presentation::dispatch;
 mod cleanup;
 mod effects;
 use effects::effect;
