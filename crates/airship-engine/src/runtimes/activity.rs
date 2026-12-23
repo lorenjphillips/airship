@@ -23,6 +23,16 @@ impl Reader {
         turn.diagnostic.get_or_insert_with(|| reason.into());
     }
 
+    pub(super) fn hold_unverified(&self, turn: &mut ReadTurn) {
+        if turn.complete
+            && turn.observation.blocked.is_none()
+            && turn.observation.turn_active == Some(false)
+            && self.prefix_unverified()
+        {
+            self.defer(turn, UNVERIFIED);
+        }
+    }
+
     pub(super) fn reconcile_activity(&self, input: &ReadInput<'_>, turn: &mut ReadTurn) {
         if !turn.complete
             || turn.continuation

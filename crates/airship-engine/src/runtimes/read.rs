@@ -305,6 +305,7 @@ impl Reader {
         }
         turn.title = self.title(input);
         self.reconcile_activity(input, &mut turn);
+        self.hold_unverified(&mut turn);
         turn
     }
     fn read_turn(&mut self, input: &ReadInput<'_>, budget: &mut ReadBudget) -> ReadTurn {

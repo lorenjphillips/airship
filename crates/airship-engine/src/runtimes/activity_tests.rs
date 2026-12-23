@@ -137,7 +137,12 @@ fn quiet_reply_waits_for_its_prefix_and_finds_a_rewrite() -> Result<(), Box<dyn 
     ));
     fs::create_dir(&root)?;
     let result = (|| {
-        for rewritten in [false, true] {
+        for (hook, updated, rewritten) in [
+            ("working", 101, false),
+            ("working", 101, true),
+            ("idle", 149, false),
+            ("idle", 149, true),
+        ] {
             let path = root.join(format!("{session}.jsonl"));
             let row = |kind: &str, id: usize, text: &str| {
                 let message = json!({"content":[{"type":"text","text":text}]});
@@ -158,7 +163,7 @@ fn quiet_reply_waits_for_its_prefix_and_finds_a_rewrite() -> Result<(), Box<dyn 
                 start: crate::host::process::NativeStartIdentity::LinuxTicks(42),
             }];
             let state =
-                json!({"state":"working","updated":101,"session_id":session,"transcript":path});
+                json!({"state":hook,"updated":updated,"session_id":session,"transcript":path});
             let mut input = ReadInput {
                 config: &root,
                 cwd: &root,
@@ -183,17 +188,18 @@ fn quiet_reply_waits_for_its_prefix_and_finds_a_rewrite() -> Result<(), Box<dyn 
             }
             let mut file = fs::File::options().append(true).open(&path)?;
             file.write_all(row("user", 96, "[Request interrupted by user]").as_bytes())?;
-            let turn = reader.poll_with_budget(&input, &mut budget());
-            assert!(turn.complete && !turn.continuation, "a live turn was held");
-            assert_eq!(turn.observation.activity, "working");
-
-            input.recent = false;
+            if hook == "working" {
+                let turn = reader.poll_with_budget(&input, &mut budget());
+                assert!(turn.complete && !turn.continuation, "a live turn was held");
+                assert_eq!(turn.observation.activity, "working");
+                input.recent = false;
+            }
             let (mut waited, mut found, mut idle) = (0, false, false);
             for _ in 0..64 {
                 let position = reader.read_position();
                 let turn = reader.poll_with_budget(&input, &mut budget());
                 found |= turn.reset;
-                idle = turn.observation.activity == "idle";
+                idle = turn.observation.activity == "idle" && (turn.complete || hook == "working");
                 if idle {
                     assert!(turn.complete && !turn.continuation);
                     break;
