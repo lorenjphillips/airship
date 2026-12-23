@@ -137,3 +137,7 @@ Decisions beyond the issue text:
 - Before the first connection failure, startup says it is connecting and offers Open Terminal. The offline copy is kept for failed connections and unreachable or stale hosts.
 - `make check-app` builds the app package to run `ComposerStateHarness`, so store behaviour is covered without opening windows.
 - The Send Message sheet applies the same rule and keeps its text when it refuses.
+
+## Compact queue rows
+
+Unit rows omit recent delivered messages. Chat reads the full queue when a local input disappears from a row and its outcome or native receipt is still unknown, including sends confirmed immediately. A failed read retains the local input and retries; a known native receipt, settled conversation control or terminal draft placement does not trigger another read. The native receipt lets Chat settle the local input against the transcript without submitting it again.

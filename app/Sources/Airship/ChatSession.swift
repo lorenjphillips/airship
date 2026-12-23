@@ -39,7 +39,7 @@ import Observation
     private var draftTitle: String?
     private var draftBinding = ConversationBinding()
     private var storageKeys: [String: String] = [:]
-    private func key(_ target: TermTarget) -> String { storageKeys[target.id] ?? target.id }
+    func key(_ target: TermTarget) -> String { storageKeys[target.id] ?? target.id }
     func requestTarget(_ target: TermTarget, store: AirshipStore) -> String { store.unitForDisplay(target)?.unit_id ?? target.target }
     private var draftSession: String?
     private var restoringDraft = false
@@ -121,7 +121,7 @@ import Observation
         composerCommands.selected = saved.slashSelection; composerCommands.dismissed = saved.slashDismissed
         interruptFailure = nil; interruptFeedback = nil; queueFailure = nil
         restoringDraft = false
-        if let queue = unit?.queue { observeQueue(queue, target: target) }
+        if let queue = unit?.queue { observeRowQueue(queue, target: target) }
         persistDraft()
     }
     func savedDrafts(store: AirshipStore) -> [ConversationDrafts.Recovery] {
@@ -174,7 +174,7 @@ import Observation
     private var followingIdentity: String?
     private var automaticResets = 0
     private var reads: [UUID: Task<Envelope, Never>] = [:]
-    private(set) var queueSnapshots: [String: MessageQueue] = [:]
+    private(set) var queueSnapshots: [String: MessageQueue] = [:]; private(set) var queueReads: [String: Int] = [:]
     private func read(_ args: [String], host: String, store: AirshipStore) async -> Envelope {
         let id = UUID()
         let task = Task { await store.cli.run(args, host: host) }
@@ -558,7 +558,7 @@ import Observation
                 Task { await self.submit(retry, target: target, store: store) }
             }, retryLabel: "Send when ready"))
         }
-        store.refresh()
+        store.refresh(); if store.terminal?.id == target.id { readOmittedQueue(target, store: store) }
         return completed
     }
 
@@ -631,12 +631,12 @@ import Observation
     func observeQueue(_ snapshot: MessageQueue, target: TermTarget) {
         retainQueue(snapshot, target: target, scope: key(target))
     }
-    private func retainQueue(_ snapshot: MessageQueue, target: TermTarget, scope: String) {
+    func retainQueue(_ snapshot: MessageQueue, target: TermTarget, scope: String, complete: Bool = true) {
         guard snapshot.belongs(to: target.target), (snapshot.revision ?? 0) >= (queueSnapshots[scope]?.revision ?? 0) else { return }
         if queueSnapshots[scope] == nil, queueSnapshots.count >= 128 {
-            queueSnapshots = queueSnapshots.filter { $0.key == draftKey }
+            queueSnapshots = queueSnapshots.filter { $0.key == draftKey }; queueReads = queueReads.filter { $0.key == draftKey }
         }
-        queueSnapshots[scope] = snapshot
+        queueSnapshots[scope] = snapshot; if complete { queueReads[scope] = snapshot.revision ?? 0 }
         var saved = drafts.get(scope)
         for index in (saved.inputs ?? []).indices {
             if let message = snapshot.messages?.first(where: { saved.inputs?[index].matches($0) == true }) { saved.inputs?[index].observe(message, revision: snapshot.revision) }
@@ -650,9 +650,9 @@ import Observation
     }
     func observeInputs(target: TermTarget) {
         guard currentTarget == target.id, draftTarget == target.id, contextSession == nil else { return }
-        let snapshot = queue(nil)
+        let snapshot = queue(nil), complete = queueComplete
         inputs.removeAll { input in
-            input.phase == .queued && input.queueRevision.map { (snapshot.revision ?? -1) >= $0 } == true && !(snapshot.messages ?? []).contains(where: input.matches)
+            complete && input.phase == .queued && input.queueRevision.map { (snapshot.revision ?? -1) >= $0 } == true && !(snapshot.messages ?? []).contains(where: input.matches)
         }
         for index in inputs.indices where inputs[index].phase == .delivered && !inputs[index].isControlled && !inputs[index].placesDraft && inputs[index].transcriptEvent == nil {
             guard inputs[index].binding.sameConversation(as: draftBinding) else { continue }

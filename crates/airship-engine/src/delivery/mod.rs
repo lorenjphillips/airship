@@ -146,6 +146,13 @@ pub fn record_screen(data: &mut Value, submitted: Option<&Message>, echoed: bool
     }
 }
 
+pub fn omit_delivered(value: &mut Value) {
+    let messages = value.pointer_mut("/queue/messages");
+    if let Some(messages) = messages.and_then(Value::as_array_mut) {
+        messages.retain(|message| message["status"] != "delivered");
+    }
+}
+
 pub fn mark_held(value: &mut Value, projection: &crate::observations::Projection) {
     let queue = serde_json::from_value::<Queue>(value["queue"].clone()).ok();
     let submitted = queue.as_ref().and_then(Queue::last_submitted);
