@@ -298,10 +298,11 @@ that controller remains in the inventory. A configured alias that fails is still
   original delivery operation. Retries wait for the next check, with a minimum check interval of one
   minute. Closed owners receive no message, move-source records are not forwarded, and lanes with
   local owners keep the local path.
-  Forwarding starts one hour before a host first runs a version that keeps this start time. A closed lane that
-  finished earlier is never sent to an owner on another host, because no mark shows whether that owner already
-  knows. The start time is saved once and never moves, so a result that waits for its owner is still sent after
-  a restart, however old it is.
+  Forwarding starts one hour before a host first runs a version that keeps this start time. A lane that closed
+  before the start is never sent to an owner on another host, because no mark shows whether that owner already
+  knows. This is a one-time exception at that upgrade, and it also drops a result that was still waiting then if
+  its lane had closed before the start. The start time is saved once and never moves, so any other result that
+  waits for its owner is still sent after its lane closes or the host restarts, however old it is.
   Each owner retains at most 4096 remote launch receipts. Capacity exhaustion refuses admission and
   leaves the source result eligible; receipts are never evicted to make room for a duplicate wake.
 - The default `idle`, `stall` and `gate-due` checks are timed nudges. The first nudge of each kind keeps

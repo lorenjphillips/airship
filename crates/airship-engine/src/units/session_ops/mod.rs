@@ -143,8 +143,8 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                AND s.unfinished=0 AND json_extract(s.payload,'$.result.finished')=1
                AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=u.id AND key='_finish')
              WHERE json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
-               AND NOT (?2 AND u.closed IS NOT NULL AND coalesce(s.created_at,u.closed)
-                 <= (SELECT since FROM completion_forwarding)) LIMIT 8")?;
+               AND NOT (?2 AND u.closed IS NOT NULL
+                 AND u.closed <= (SELECT since FROM completion_forwarding)) LIMIT 8")?;
         let mut rows = query.query(params![serde_json::to_string(&units)?, forwarded])?;
         let mut results = BTreeMap::new();
         while let Some(row) = rows.next()? {

@@ -275,11 +275,15 @@ fn remote_completion_reaches_closed_lanes_beyond_the_history_limit() -> TestResu
 fn age(service: &Service, lane: &units::Unit, seconds: u64) -> TestResult {
     let at = i64::try_from(now().saturating_sub(seconds))?;
     let db = rusqlite::Connection::open(service.home.join("state/control.sqlite3"))?;
-    db.execute("UPDATE units SET closed=?1 WHERE id=?2", (at, &lane.id))?;
     db.execute(
-        "UPDATE runner_steps SET created_at=?1 WHERE unit=?2",
+        "UPDATE units SET closed=?1 WHERE id=?2 AND closed IS NOT NULL",
         (at, &lane.id),
     )?;
+    let steps = db.execute(
+        "UPDATE runner_steps SET created_at=?1 WHERE unit=?2 AND key='_finish'",
+        (at, &lane.id),
+    )?;
+    assert_eq!(steps, 1);
     Ok(())
 }
 
@@ -299,12 +303,15 @@ fn remote_lanes_are_reported_once_and_never_from_before_forwarding() -> TestResu
             transition(&pair.origin, &lane, "closed").await?;
             age(&pair.origin, &lane, 4 * 3600)?;
         }
+        let held = completed(&pair.origin, "held", &parent).await?;
+        age(&pair.origin, &held, 4 * 3600)?;
         let store = |service: &Service| {
             rusqlite::Connection::open(service.home.join("state/control.sqlite3"))
         };
         store(&pair.origin)?.execute_batch("DROP TABLE completion_forwarding")?;
         pair = pair.restart().await?;
 
+        transition(&pair.origin, &held, "closed").await?;
         let slow = completed(&pair.origin, "slow", &parent).await?;
         transition(&pair.origin, &slow, "closed").await?;
         age(&pair.origin, &slow, 2 * 3600)?;
@@ -332,7 +339,9 @@ fn remote_lanes_are_reported_once_and_never_from_before_forwarding() -> TestResu
         };
         let sent = forward(&pair).await?;
         assert_eq!(sent.len(), 1);
-        assert!(sent[0].contains("[slow]") && sent[0].contains("[open]"));
+        for name in ["[held]", "[slow]", "[open]"] {
+            assert!(sent[0].contains(name), "{name}: {}", sent[0]);
+        }
         assert!(!sent[0].contains("[old-"), "{}", sent[0]);
 
         transition(&pair.origin, &open, "closed").await?;
