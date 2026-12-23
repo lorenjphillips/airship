@@ -190,8 +190,41 @@ fn usage(host: &Value) -> Vec<String> {
         }
     }
     let mut lines = vec![usage_line(&text(host, "id"), host)];
+    lines.extend(
+        host["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(usage_account),
+    );
     lines.extend(units.iter().map(|(label, sum)| usage_line(label, sum)));
     lines
+}
+
+fn usage_account(account: &Value) -> String {
+    let mut fields = vec![format!(
+        "  account {}",
+        account["id"].as_str().unwrap_or("unknown")
+    )];
+    for window in account["windows"].as_array().into_iter().flatten() {
+        let id = window["id"].as_str().unwrap_or("unknown");
+        let used = window["used_percent"]
+            .as_f64()
+            .map(|value| format!("{value}%"))
+            .unwrap_or_else(|| "unknown".into());
+        let reset = window["resets_at"]
+            .as_number()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "unknown".into());
+        let state = window["state"].as_str().unwrap_or("unknown");
+        let stale = if window["freshness"] == "stale" && state != "stale" {
+            " (stale)"
+        } else {
+            ""
+        };
+        fields.push(format!("{id} {used} resets {reset} state {state}{stale}"));
+    }
+    fields.join("  ")
 }
 
 fn add(sum: &mut Value, key: &str, value: &Value) {
@@ -288,7 +321,13 @@ mod tests {
         let envelope = Envelope::success(
             "usage",
             "studio",
-            serde_json::json!({"hosts":[{"id":"studio","tokens":3_000_950,"tokens_complete":false,"units":[
+            serde_json::json!({"hosts":[{"id":"studio","tokens":3_000_950,"tokens_complete":false,
+                "accounts":[{"id":"primary","windows":[
+                    {"id":"5h","used_percent":95,"resets_at":1_800_000_000,"freshness":"fresh","state":"fresh"},
+                    {"id":"7d","used_percent":42.5,"resets_at":1_800_100_000,"freshness":"stale","state":"stale"},
+                    {"id":"1d","used_percent":null,"reported_used_percent":100,"resets_at":1_799_000_000,"freshness":"stale","state":"reset_passed"},
+                    {"id":"other","used_percent":null,"resets_at":null,"freshness":"unknown","state":"unknown"}
+                ]},{"id":"secondary","windows":[]}],"units":[
                 session, session,
                 {"unit":"worker","runtime":"codex","tokens":950,"token_kinds":{"input":900,"output":50},"requests":2},
                 {"unit":"worker","runtime":"codex","tokens":null},
@@ -297,6 +336,8 @@ mod tests {
         assert_eq!(
             render(&envelope, false, false),
             "studio  3.0M tokens (partial)\n  \
+             account primary  5h 95% resets 1800000000 state fresh  7d 42.5% resets 1800100000 state stale  1d unknown resets 1799000000 state reset_passed (stale)  other unknown resets unknown state unknown\n  \
+             account secondary\n  \
              planner  claude  3.0M tokens  input 1.0k  cache write 199.0k (5m 0, 1h 199.0k)  cache read 2.7M  output 20.0k (reasoning 8.0k)  requests 24 (2 cold)\n  \
              worker  codex  950 tokens (partial)  input 900  output 50  requests 2\n  \
              idle  codex  tokens unknown"

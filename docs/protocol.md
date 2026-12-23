@@ -854,7 +854,10 @@ readers apply their own.
 A runtime that reports only a running session total has a request counted each time that total grows.
 The split lives in the derived session index, which has no numbered migrations. An upgrade that
 changes what the index extracts rereads each transcript, within the usual limits for one read, so
-totals can be partial until that finishes. Text output prints one line per unit, summing its sessions.
+totals can be partial until that finishes. Text output prints a total line per host, then one compact
+line per account with its id and each limit window's id, used percentage, reset time in epoch seconds
+and state, followed by one line per unit summing its sessions. Missing percentages and reset times
+are shown as `unknown`; stale windows are marked even when their state is `reset_passed`.
 
 Unavailable local data stays null. `--host all` retains successful host rows on exit 8,
 with failed-host errors in `error.details.hosts`. See `airship schema usage` and CLI §11.
