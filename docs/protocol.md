@@ -1061,7 +1061,8 @@ input. `dialog_closed` means another actor closed it before this choice could be
 `dialog_unconfirmed` requires observation, without automatic input retry. All are `not_ready` (5).
 
 An answer to a startup dialog holds queued messages until it is confirmed, for at most 10 seconds. A startup dialog
-is a trust prompt, or any dialog shown before this launch, new or resumed, has taken a message. The answer is confirmed
+is a trust prompt, or any dialog shown before this launch, new or resumed, has taken a message. A launch prompt and
+text typed in Terminal count as messages once the session is known. The answer is confirmed
 when two looks in a row show that dialog closed or the same other one in its place, even if the session starts in
 between; the command waits up to 8 seconds for this. After 10 seconds a dialog that is still open accepts a new answer,
 also when an arrow key was lost. The new answer replaces the uncertain one, so repeating it after it worked succeeds.

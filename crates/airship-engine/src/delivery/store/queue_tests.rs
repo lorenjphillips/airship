@@ -793,13 +793,23 @@ fn answer_startup(
     choice: usize,
     now: u64,
 ) -> Result<controls::Step> {
+    answer_dialog(db, None, fingerprint, choice, now)
+}
+
+fn answer_dialog(
+    db: &mut Connection,
+    session: Option<&str>,
+    fingerprint: &str,
+    choice: usize,
+    now: u64,
+) -> Result<controls::Step> {
     let Reply::Accepted { operation, .. } = mutate(
         db,
         Action::Control {
             conversation_revision: None,
             unit: "unit".into(),
             launch: "launch".into(),
-            session: None,
+            session: session.map(String::from),
             kind: "dialog".into(),
             choice: Some(choice),
             fingerprint: Some(fingerprint.into()),
@@ -812,7 +822,7 @@ fn answer_startup(
     apply(db, Request::Arm(operation.clone()), now)?;
     let proof = intent_request(None, "terminal");
     let mut fence = proof.fence;
-    fence.session = None;
+    fence.session = session.map(String::from);
     let step = controls::Step {
         move_trust: None,
         id: String::new(),
@@ -829,7 +839,7 @@ fn answer_startup(
         created_at: 0,
         source: None,
         turn_token: None,
-        startup_trust: true,
+        startup_trust: session.is_none(),
         conversation_revision: None,
         bound_session: None,
     };
@@ -936,5 +946,40 @@ fn a_repeated_startup_answer_replaces_the_uncertain_one() -> Result<()> {
     started(&db)?;
     assert!(released(&mut db, &message, 1001 + STARTUP_HOLD)?);
     assert!(!released(&mut db, &message, 1001 + STARTUP_HOLD)?);
+    Ok(())
+}
+
+#[test]
+fn a_codex_launch_that_took_input_has_no_startup_dialogs() -> Result<()> {
+    for (prompt, typed_at, holds) in [
+        (None, None, true),
+        (None, Some(999.5), true),
+        (None, Some(1000.5), false),
+        (Some("inspect the project"), None, false),
+    ] {
+        let mut db = database()?;
+        db.execute_batch("UPDATE runtime_observations SET runtime='codex',data='{\"observation\":{\"blocked\":{\"kind\":\"question\"}}}'")?;
+        let evidence = crate::units::SessionEvidence::StartingTranscript {
+            path: "/fixture/rollout".into(),
+            device: 1,
+            inode: 2,
+        };
+        db.execute(
+            "INSERT INTO unit_session_bindings VALUES('launch','session',?1)",
+            [serde_json::to_string(&evidence)?],
+        )?;
+        db.execute(
+            "INSERT INTO unit_launch_specs VALUES('launch',?1)",
+            [json!({"runtime":"codex","launch":{"prompt":prompt}}).to_string()],
+        )?;
+        if let Some(ts) = typed_at {
+            db.execute(
+                "INSERT INTO runtime_transcript_events VALUES('unit','launch','typed',?1,0)",
+                [json!({"kind":"user","ts":ts}).to_string()],
+            )?;
+        }
+        let step = answer_dialog(&mut db, Some("session"), "approval", 1, 1001)?;
+        assert_eq!(step.holds_queue(1001), holds, "{prompt:?} {typed_at:?}");
+    }
     Ok(())
 }

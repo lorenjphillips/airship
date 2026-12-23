@@ -101,7 +101,7 @@ case " $* " in
 *" list-panes "*)
     echo "%1|$(cat pid)|fixture|0||planner|fixture|planner|$(cat launch)|1000|80|24"
     case " $* " in *" show-environment "*) echo "AIRSHIP_LAUNCH=$(cat launch)" ;; esac ;;
-*" capture-pane "*) cat screen ;;
+*" capture-pane "*) if [ -f torn ]; then cat torn; rm torn; else cat screen; fi ;;
 *" send-keys "*)
     for key; do :; done
     echo "$key" >> keys
@@ -113,7 +113,7 @@ esac
 "#;
 
 #[tokio::test(start_paused = true)]
-async fn a_resumed_session_takes_new_answers_after_lost_keys()
+async fn a_resumed_session_takes_new_answers_after_lost_keys_and_torn_frames()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use super::super::super::units::{completion_tests, start_tests};
     use airship_engine::{
@@ -242,6 +242,9 @@ async fn a_resumed_session_takes_new_answers_after_lost_keys()
             return Err("answer was not admitted".into());
         };
         delivery::request(&service.writer, Request::Arm(operation.clone())).await?;
+        if root.join("keys").exists() {
+            std::fs::write(root.join("torn"), "Which option should I use?\n")?;
+        }
         let result =
             run_control(&service, &operation, &unit, "dialog", Some(2), &fingerprint).await;
         let result = result.as_ref().map(|value| value["result"].as_str());

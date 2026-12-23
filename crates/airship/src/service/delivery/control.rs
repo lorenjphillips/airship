@@ -202,7 +202,23 @@ pub(super) async fn run_control_scoped(
         let (_, frame, observed, _) =
             Box::pin(control_frame_scoped(service, &unit, move_trust)).await?;
         let closed = if kind == "dialog" {
+            let mut seen = None;
             observed.blocked.is_none()
+                && (prior.confirmed
+                    || answered(&prior, KeySent::Unknown, None, &mut seen)
+                    || closes_before(
+                        tokio::time::Instant::now() + Duration::from_millis(100),
+                        || control_frame_scoped(service, &unit, move_trust),
+                        |(_, _, observed, _)| {
+                            answered(
+                                &prior,
+                                KeySent::Unknown,
+                                observed.blocked.as_ref(),
+                                &mut seen,
+                            )
+                        },
+                    )
+                    .await?)
         } else {
             observed.blocked.is_none()
                 && (observed.turn_active == Some(false) || adapter.interrupt_complete(&frame))
