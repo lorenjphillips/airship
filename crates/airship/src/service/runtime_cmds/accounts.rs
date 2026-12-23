@@ -141,7 +141,11 @@ async fn identity(
         .ok()
         .flatten();
     match stored {
-        Some(identity) if identity.signed_in == Some(true) || account.home.is_some() => identity,
+        Some(identity) if account.home.is_some() => identity,
+        Some(identity) if identity.signed_in == Some(true) => {
+            let _ = probes::record_stored_login(service, account, adapter).await;
+            identity
+        }
         _ => probed(service, &account.runtime, adapter, account, refresh)
             .await
             .unwrap_or_default(),

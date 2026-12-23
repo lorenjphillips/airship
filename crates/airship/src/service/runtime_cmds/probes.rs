@@ -1,4 +1,5 @@
 use super::*;
+use airship_engine::runtimes::accounts::Account;
 
 pub(super) async fn runtime_cache(
     service: &Service,
@@ -32,11 +33,22 @@ async fn saved_login(
         version: None,
         max_age,
     };
-    match runtime_cache(service, get(max_age)).await? {
-        Some(saved) if says_signed_out(&saved) => {
-            runtime_cache(service, get(max_age.min(signed_out_age))).await
-        }
-        saved => Ok(saved),
+    let Some(mut saved) = runtime_cache(service, get(max_age)).await? else {
+        return Ok(None);
+    };
+    let login_at = saved
+        .as_object_mut()
+        .and_then(|saved| saved.remove("login_at"))
+        .and_then(|at| at.as_u64());
+    if !says_signed_out(&saved) {
+        return Ok(Some(saved));
+    }
+    match login_at {
+        Some(at) => Ok(now()
+            .checked_sub(at)
+            .is_some_and(|age| age <= signed_out_age)
+            .then_some(saved)),
+        None => runtime_cache(service, get(max_age.min(signed_out_age))).await,
     }
 }
 
@@ -61,42 +73,45 @@ pub(super) async fn record_login(
     adapter: ReadAdapter,
     signed_in: Option<bool>,
 ) -> Result<(), ErrorRecord> {
-    let key = format!("tools:{runtime}");
-    let saved = runtime_cache(
-        service,
-        roster::CacheRequest::Get {
-            key: key.clone(),
-            version: None,
-            max_age: u64::MAX,
-        },
-    )
-    .await?;
-    let Some(mut tools) = saved.filter(|tools| match signed_in {
-        Some(signed_in) => tools["logged_in"] != signed_in,
-        None => says_signed_out(tools),
-    }) else {
-        return Ok(());
-    };
-    let version = tools["version"].as_str().map(String::from);
-    let mut row = roster::tool_row(
-        adapter,
-        runtime,
-        tools["installed"] == true,
-        version.as_deref(),
-        signed_in,
-    );
-    for field in ["logged_in", "remedy"] {
-        tools[field] = row[field].take();
-    }
+    let remedy = roster::tool_row(adapter, runtime, true, None, signed_in)["remedy"].take();
     runtime_cache(
         service,
-        roster::CacheRequest::Put {
-            key,
-            version: version.unwrap_or_default(),
-            data: tools,
+        roster::CacheRequest::Login {
+            key: format!("tools:{runtime}"),
+            logged_in: signed_in,
+            remedy,
         },
     )
     .await?;
+    Ok(())
+}
+
+pub(super) async fn record_stored_login(
+    service: &Service,
+    account: &Account,
+    adapter: ReadAdapter,
+) -> Result<(), ErrorRecord> {
+    record_login(service, &account.runtime, adapter, Some(true)).await?;
+    let key = format!("account:{}", account.id);
+    let probed = roster::CacheRequest::Get {
+        key: key.clone(),
+        version: None,
+        max_age: u64::MAX,
+    };
+    if runtime_cache(service, probed)
+        .await?
+        .is_some_and(|saved| says_signed_out(&saved))
+    {
+        runtime_cache(
+            service,
+            roster::CacheRequest::Put {
+                key,
+                version: String::new(),
+                data: Value::Null,
+            },
+        )
+        .await?;
+    }
     Ok(())
 }
 

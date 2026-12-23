@@ -442,8 +442,8 @@ fn discovery_continuation_precedes_other_due_units() -> Result<(), Box<dyn std::
     Ok(())
 }
 
-#[test]
-fn codex_discovery_resumes_after_verification_budget_expires()
+#[tokio::test(start_paused = true)]
+async fn codex_discovery_resumes_after_verification_budget_expires()
 -> Result<(), Box<dyn std::error::Error>> {
     let unit = units()?.remove(0);
     let root = std::env::temp_dir().join(format!(

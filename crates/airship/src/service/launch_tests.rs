@@ -586,18 +586,23 @@ fn an_old_signed_out_reading_is_shown_as_unknown() -> TestResult {
                 Some(signed_in),
             )
         };
-        for (signed_in, age, expected) in [
-            (false, 60, json!(false)),
-            (false, 3600, Value::Null),
-            (true, 3600, json!(true)),
+        for (signed_in, age, login_age, expected) in [
+            (false, 60, None, json!(false)),
+            (false, 3600, None, Value::Null),
+            (true, 3600, None, json!(true)),
+            (false, 3600, Some(60), json!(false)),
+            (false, 60, Some(3600), Value::Null),
         ] {
-            for (key, data) in [
+            for (key, mut data) in [
                 ("tools:claude", tools(signed_in)),
                 (
                     "account:claude:work",
                     json!({"signed_in":signed_in,"email":null,"plan":null}),
                 ),
             ] {
+                if let Some(login_age) = login_age {
+                    data["login_at"] = json!(now() - login_age);
+                }
                 service
                     .writer
                     .submit(DbRequest::RuntimeCache(roster::CacheRequest::Put {

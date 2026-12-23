@@ -350,7 +350,7 @@ pub struct OpenFile {
 
 pub struct ReadBudget {
     remaining: usize,
-    deadline: std::time::Instant,
+    deadline: tokio::time::Instant,
 }
 
 impl Default for ReadBudget {
@@ -363,7 +363,7 @@ impl ReadBudget {
     pub fn new(bytes: usize, duration: std::time::Duration) -> Self {
         Self {
             remaining: bytes.min(1024 * 1024),
-            deadline: std::time::Instant::now()
+            deadline: tokio::time::Instant::now()
                 + duration.min(std::time::Duration::from_millis(10)),
         }
     }
@@ -371,7 +371,7 @@ impl ReadBudget {
         self.remaining
     }
     pub fn available(&self) -> bool {
-        self.remaining > 0 && std::time::Instant::now() < self.deadline
+        self.remaining > 0 && tokio::time::Instant::now() < self.deadline
     }
     pub fn consume(&mut self, bytes: usize) {
         self.remaining = self.remaining.saturating_sub(bytes);
