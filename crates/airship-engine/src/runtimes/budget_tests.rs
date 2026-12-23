@@ -623,3 +623,111 @@ fn discovery_and_transcripts_share_remaining_bytes_and_deadline() -> io::Result<
     fs::remove_dir_all(root)?;
     result
 }
+
+type Poll = Box<dyn FnMut(&std::path::Path) -> (bool, bool, usize, Vec<String>)>;
+
+fn measured(adapter: ReadAdapter) -> Poll {
+    let limit = 1024 * 1024;
+    let texts = |events: Vec<TranscriptEvent>| events.into_iter().map(|event| event.text).collect();
+    match adapter {
+        ReadAdapter::Codex => {
+            let mut reader = codex::transcript::Reader::new("fixture");
+            Box::new(move |path| {
+                let mut budget = ReadBudget::new(limit, Duration::from_millis(10));
+                let batch = reader.read_with_budget(path, &mut budget);
+                let read = limit - budget.remaining();
+                (batch.pending, batch.reset, read, texts(batch.events))
+            })
+        }
+        _ => {
+            let mut reader = claude::transcript::Reader::new("fixture");
+            Box::new(move |path| {
+                let mut budget = ReadBudget::new(limit, Duration::from_millis(10));
+                let batch = reader.read_with_budget(path, &mut budget);
+                let read = limit - budget.remaining();
+                (batch.continuation, batch.reset, read, texts(batch.events))
+            })
+        }
+    }
+}
+
+#[test]
+fn appends_to_a_large_transcript_are_read_at_once_and_rewrites_are_still_found()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let root = std::env::temp_dir().join(format!(
+        "airship-large-read-{}",
+        crate::operations::random_hex(8)?
+    ));
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+            let codex = matches!(adapter, ReadAdapter::Codex);
+            let row = |id: usize, text: &str| {
+                if codex {
+                    json!({"type":"response_item","payload":{"type":"message","id":format!("m{id}"),"role":"assistant","content":[{"type":"output_text","text":text}]}})
+                } else {
+                    json!({"type":"assistant","uuid":format!("m{id}"),"sessionId":"fixture","message":{"content":text}})
+                }
+            };
+            let (start, end) = if codex {
+                let event = |kind: &str| json!({"type":"event_msg","payload":{"type":kind}});
+                (event("task_started"), event("task_complete"))
+            } else {
+                let mut end = row(9999, "finished");
+                end["message"]["stop_reason"] = json!("end_turn");
+                (row(9998, "started"), end)
+            };
+            let path = root.join(format!("codex-{codex}.jsonl"));
+            let mut file = fs::File::options().create(true).append(true).open(&path)?;
+            if codex {
+                writeln!(
+                    file,
+                    "{}",
+                    json!({"type":"session_meta","payload":{"id":"fixture"}})
+                )?;
+            }
+            writeln!(file, "{}", row(0, "original"))?;
+            for id in 1..512 {
+                writeln!(file, "{}", row(id, &"p".repeat(8192)))?;
+            }
+            writeln!(file, "{start}")?;
+            let mut poll = measured(adapter);
+            assert!((0..4096).any(|_| !poll(&path).0), "initial read");
+            let mut total = 0;
+            for id in 1000..1064 {
+                let text = format!("append {id}");
+                writeln!(file, "{}", row(id, &text))?;
+                let (pending, reset, read, events) = poll(&path);
+                total += read;
+                assert!(!pending && !reset, "append {id} left the read incomplete");
+                assert_eq!(events, [text]);
+            }
+            assert!(total < 64 * 16 * 1024, "read {total} bytes for 64 appends");
+
+            let rewritten = fs::read_to_string(&path)?.replace("original", "modified");
+            fs::write(&path, rewritten)?;
+            writeln!(file, "{end}")?;
+            let mut found = false;
+            for _ in 0..4096 {
+                let (pending, reset, _, _) = poll(&path);
+                found |= reset;
+                if !pending {
+                    break;
+                }
+            }
+            assert!(
+                found,
+                "a finished turn was trusted before its rewrite was found"
+            );
+
+            writeln!(file, "{start}")?;
+            assert!((0..4096).any(|_| !poll(&path).0), "second turn");
+            file.set_len(4096)?;
+            assert!(poll(&path).1, "truncation");
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(root)?;
+    result
+}

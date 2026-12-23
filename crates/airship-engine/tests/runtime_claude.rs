@@ -766,6 +766,10 @@ fn claude_prefix_verification_spans_polls() -> Result {
             json!({"type":"user","uuid":format!("pad-{i}"),"message":{"content":"p".repeat(8192)}})
         ));
     }
+    records.push_str(&format!(
+        "{}\n",
+        json!({"type":"assistant","uuid":"end","message":{"content":"done","stop_reason":"end_turn"}})
+    ));
     fs::write(&path, &records)?;
     let mut reader = transcript::Reader::new("session");
     for _ in 0..100 {
@@ -778,7 +782,7 @@ fn claude_prefix_verification_spans_polls() -> Result {
         format!(
             "{}{}\n",
             records.replace("Original", "Modified"),
-            json!({"type":"user","uuid":"append","message":{"content":"append"}})
+            json!({"type":"system","uuid":"append","content":"append"})
         ),
     )?;
     let batch = reader.read(&path);

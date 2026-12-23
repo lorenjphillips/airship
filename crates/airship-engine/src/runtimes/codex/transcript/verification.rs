@@ -35,12 +35,7 @@ impl Reader {
     }
 
     pub(crate) fn progress(&self) -> (u64, u64) {
-        (
-            self.cursor,
-            self.verification
-                .as_ref()
-                .map_or(0, |(_, offset, _)| *offset),
-        )
+        (self.cursor, self.prefix.audited())
     }
 }
 

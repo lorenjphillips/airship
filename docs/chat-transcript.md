@@ -90,6 +90,15 @@ Current and indexed Chat replace a native user row with the original prompt and 
 
 A live cursor remembers the IDs and offsets of up to 32 recent unconfirmed user rows containing the host reference instructions. Header detection ignores whitespace under the same rule as `NativeWhitespaceV1`. The cursor keeps the newest complete entries that fit within the mobile `after` limit of 1,024 bytes. These entries are lookup hints. On confirmation the reader parses the corresponding native record again and applies the same checks before emitting a replacement under the existing ID. It retires that entry from the next cursor. This also works when no bytes were appended. A cursor reset discards the pending entries. Neither lookup nor refresh submits input.
 
+## Large active transcripts (issue 323)
+
+The Claude and Codex live readers keep a running hash of what they have read and audit it against the file.
+
+- Growth first compares the last 1 KiB already read. A mismatch, a shorter file, another inode or a change without growth resets the reader.
+- While the transcript reports a running turn, new records are read immediately. The audit continues from its previous offset by 8 KiB per append, or 128 KiB per quiet read. An append during an audit marks it stale, and a fresh pass follows it, so a rewrite behind the audited offset is found by the next pass.
+- Once no turn is running, the read stays incomplete until a pass that started after the last growth has covered the whole prefix. A rewrite that preserves the tail can therefore be shown during a turn before the audit finds it, but a finished turn is not reported as ready until its prefix is verified.
+- An interrupted Claude turn records no end, so its audit finishes in the background without holding the read incomplete.
+
 ## Claude reminder examples (issue 163)
 
 Chat preserves literal `<system-reminder>` spans, including a whole message made of markup, when a confirmed native receipt matches the unit, session and event ID. Both current and retained reads check the transcript file identity, the submission's starting offset and the complete message using the delivery attempt's receipt rule. The check happens before filtering and paging so a markup-only message keeps its original event ID. Runtime metadata and unverified reminders continue through the usual notice and reminder filters.
