@@ -287,4 +287,27 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn known_screens_keep_their_kind_without_numbers() -> Result<(), Box<dyn std::error::Error>> {
+        for (kind, title) in [
+            ("login", "Select login method:"),
+            ("trust", "Do you trust the files in this folder?"),
+            ("picker", "Resume session"),
+            ("bypass_confirm", "Bypass permissions mode"),
+            ("question", "Pick a theme"),
+        ] {
+            for count in [2, 5] {
+                let choices: Vec<_> = (1..=count).map(|n| format!("Choice {n}")).collect();
+                let frame = format!(
+                    " {title}\n\n Synthetic details.\n\n ❯ {}\n\n enter to confirm · esc to cancel\n",
+                    choices.join("\n   ")
+                );
+                let found = detect(&frame, 1).ok_or("dialog missing")?;
+                assert_eq!((found.kind.as_str(), found.text.as_str()), (kind, title));
+                assert!(!has_composer(&frame) && !first_input_ready(&frame));
+            }
+        }
+        Ok(())
+    }
 }

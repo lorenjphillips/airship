@@ -1,3 +1,4 @@
+mod reserved;
 mod unnumbered;
 
 use serde_json::Value;
@@ -7,6 +8,7 @@ use super::super::{
     dialog_identity::{layout_lines, stable},
 };
 use super::{session, string};
+use reserved::reserved;
 use unnumbered::{trust_label, unnumbered_question, unnumbered_trust};
 
 pub fn visible(frame: &str, drop_dim: bool) -> String {
@@ -360,15 +362,23 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
     let heads = |s: &str| option(s).is_some_and(|(n, _)| n == 1) || trust_label(s);
     let screen = visible(frame, false);
     let lines = layout_lines(&screen);
-    if let Some(question) = unnumbered_question(&screen) {
-        let body: String = question.body.concat().split_whitespace().collect();
-        let found = blocked("question", question.title, question.options, now, "screen");
-        let mut found = stable(found, &lines, &screen, |_| false);
-        found.fingerprint = sha1(format!("{}\0{body}", found.fingerprint).as_bytes());
-        return Some(found);
-    }
-    detect_layout(&lines, now).map(|found| stable(found, &lines, &screen, heads))
+    let known = detect_layout(&lines, now).map(|found| stable(found, &lines, &screen, heads));
+    let Some(question) = unnumbered_question(&screen) else {
+        return known;
+    };
+    let mut found = known.unwrap_or_else(|| {
+        let (kind, text) = reserved(&question.body)
+            .map_or(("question", question.title), |(kind, rows)| {
+                (kind, rows.join("\n"))
+            });
+        let found = blocked(kind, text, question.options, now, "screen");
+        stable(found, &lines, &screen, |_| false)
+    });
+    let body: String = question.body.concat().split_whitespace().collect();
+    found.fingerprint = sha1(format!("{}\0{body}", found.fingerprint).as_bytes());
+    Some(found)
 }
+
 fn detect_layout(lines: &[String], now: i64) -> Option<Blocked> {
     let errors: Vec<_> = lines.iter().filter(|s| login_error(s)).cloned().collect();
     if !errors.is_empty() {
@@ -388,49 +398,11 @@ fn detect_layout(lines: &[String], now: i64) -> Option<Blocked> {
     } else {
         lines
     };
-    for kind in ["login", "trust", "picker", "bypass_confirm"] {
-        let matching: Vec<_> = tail
-            .iter()
-            .filter(|s| {
-                let s = s.to_lowercase();
-                let prefixes: &[&str] = match kind {
-                    "login" => &[
-                        "select login method:",
-                        "not logged in",
-                        "invalid api key",
-                        "please log in",
-                        "please sign in",
-                        "/login",
-                    ],
-                    "trust" => &[
-                        "do you trust",
-                        "trust this",
-                        "trust the",
-                        "quick safety check:",
-                        "is this a project you created or one you trust?",
-                    ],
-                    "picker" => &["select a conversation", "resume session"],
-                    _ => &[
-                        "enable bypass permissions",
-                        "bypass permissions",
-                        "enable dangerous mode",
-                        "do you want to enable dangerous mode",
-                        "do you want to use dangerous mode",
-                    ],
-                };
-                prefixes.iter().any(|p| s.starts_with(p))
-            })
-            .cloned()
-            .collect();
-        if !matching.is_empty() && (!region.is_empty() || !composer(lines)) {
-            return Some(blocked(
-                kind,
-                matching.join("\n"),
-                options(region),
-                now,
-                "screen",
-            ));
-        }
+    if (!region.is_empty() || !composer(lines))
+        && let Some((kind, matching)) = reserved(tail)
+    {
+        let text = matching.join("\n");
+        return Some(blocked(kind, text, options(region), now, "screen"));
     }
     if region.is_empty() {
         return None;
