@@ -1,5 +1,43 @@
 use super::*;
 
+pub fn render_with_args(
+    envelope: &Envelope,
+    json_mode: bool,
+    raw_schema: bool,
+    args: &[String],
+) -> String {
+    if !json_mode && envelope.ok && envelope.command == "lane" && envelope.data["unit"].is_object()
+    {
+        let (role, reference) = resolve(args)
+            .ok()
+            .and_then(|(spec, tail)| {
+                command_parser(spec)
+                    .try_get_matches_from(parser_arguments(spec, tail))
+                    .ok()
+            })
+            .map(|matches| {
+                (
+                    strings(&matches, "role").join(" "),
+                    one_line(&json!(strings(&matches, "ref").join(" "))),
+                )
+            })
+            .unwrap_or_default();
+        let unit = &envelope.data["unit"];
+        return format!(
+            "{}:{}  {}{}",
+            one_line(&unit["host"]),
+            one_line(&unit["name"]),
+            role,
+            if reference.is_empty() {
+                String::new()
+            } else {
+                format!(" {reference}")
+            }
+        );
+    }
+    render(envelope, json_mode, raw_schema)
+}
+
 pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String {
     if raw_schema
         && envelope.ok
@@ -316,8 +354,18 @@ fn usage_account(account: &Value) -> String {
             .map(|value| format!("{value}%"))
             .unwrap_or_else(|| "unknown".into());
         let reset = window["resets_at"]
-            .as_number()
-            .map(ToString::to_string)
+            .as_f64()
+            .and_then(|seconds| {
+                time::OffsetDateTime::from_unix_timestamp(seconds.floor() as i64).ok()
+            })
+            .map(|date| {
+                format!(
+                    "{} {:02}:{:02} UTC",
+                    date.date(),
+                    date.hour(),
+                    date.minute()
+                )
+            })
             .unwrap_or_else(|| "unknown".into());
         let state = window["state"].as_str().unwrap_or("unknown");
         let stale = if window["freshness"] == "stale" && state != "stale" {
@@ -426,7 +474,7 @@ mod tests {
             "studio",
             serde_json::json!({"hosts":[{"id":"studio","tokens":3_000_950,"tokens_complete":false,
                 "accounts":[{"id":"primary","windows":[
-                    {"id":"5h","used_percent":95,"resets_at":1_800_000_000,"freshness":"fresh","state":"fresh"},
+                    {"id":"5h","used_percent":95,"resets_at":1_800_000_000.5,"freshness":"fresh","state":"fresh"},
                     {"id":"7d","used_percent":42.5,"resets_at":1_800_100_000,"freshness":"stale","state":"stale"},
                     {"id":"1d","used_percent":null,"reported_used_percent":100,"resets_at":1_799_000_000,"freshness":"stale","state":"reset_passed"},
                     {"id":"other","used_percent":null,"resets_at":null,"freshness":"unknown","state":"unknown"}
@@ -439,11 +487,15 @@ mod tests {
         assert_eq!(
             render(&envelope, false, false),
             "studio  3.0M tokens (partial)\n  \
-             account primary  5h 95% resets 1800000000 state fresh  7d 42.5% resets 1800100000 state stale  1d unknown resets 1799000000 state reset_passed (stale)  other unknown resets unknown state unknown\n  \
+             account primary  5h 95% resets 2027-01-15 08:00 UTC state fresh  7d 42.5% resets 2027-01-16 11:46 UTC state stale  1d unknown resets 2027-01-03 18:13 UTC state reset_passed (stale)  other unknown resets unknown state unknown\n  \
              account secondary\n  \
              planner  claude  3.0M tokens  input 1.0k  cache write 199.0k (5m 0, 1h 199.0k)  cache read 2.7M  output 20.0k (reasoning 8.0k)  requests 24 (2 cold)\n  \
              worker  codex  950 tokens (partial)  input 900  output 50  requests 2\n  \
              idle  codex  tokens unknown"
+        );
+        assert_eq!(
+            render(&envelope, true, false),
+            serde_json::to_string(&envelope).unwrap_or_default()
         );
     }
 }

@@ -255,8 +255,24 @@ pub(super) async fn completion_rows(
             } else {
                 continue;
             };
+            let task = lane
+                .spec
+                .runner
+                .as_ref()
+                .map(|runner| {
+                    ["role", "ref"]
+                        .map(|key| runner.specification[key].as_str().unwrap_or_default())
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(256)
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
             rows.push(json!({
-                "unit_id":lane.id,"launch_id":lane.launch_id,"name":lane.name,
+                "task":task,"unit_id":lane.id,"launch_id":lane.launch_id,"name":lane.name,
                 "parent":lane.spec.parent,"role":lane.spec.role,"result":result
             }));
         }

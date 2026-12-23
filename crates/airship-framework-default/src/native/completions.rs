@@ -34,7 +34,17 @@ pub fn completion_result(result: &Value) -> Option<Value> {
     let blocked = rows(&result["blocked"]).iter().take(2).map(|b|
         json!({"question":field(&b["question"],160),"recommend":field(&b["recommend"],160)})
     ).collect::<Vec<_>>();
-    Some(json!({"status":status,"summary":field(&result["summary"],512),"blocked":blocked}))
+    let verdict = result["data"]["verdict"]
+        .as_str()
+        .filter(|verdict| matches!(*verdict, "ready" | "changes-needed"));
+    let mut summary = field(
+        &result["summary"],
+        512 - verdict.map_or(0, |v| v.len() + ", …".len()),
+    );
+    if let Some(verdict) = verdict {
+        summary.push_str(&format!(", {verdict}"));
+    }
+    Some(json!({"status":status,"summary":summary,"blocked":blocked}))
 }
 
 pub fn completion_message(lanes: &[&Value]) -> (String, Vec<(String, String)>) {
@@ -46,12 +56,17 @@ pub fn completion_message(lanes: &[&Value]) -> (String, Vec<(String, String)>) {
         let result = &lane["result"];
         if truth(result) && !token.0.is_empty() && !token.1.is_empty() && seen.insert(token.clone())
         {
+            let task = field(&lane["task"], 256);
+            let name = string(&lane["name"]);
             let mut line = format!(
                 "{} {}: {}",
-                string(&lane["name"]),
+                if task.is_empty() { &name } else { &task },
                 text(result, "status", "done"),
                 text(result, "summary", "")
             );
+            if !task.is_empty() {
+                line.push_str(&format!(" [{name}]"));
+            }
             let blocked = rows(&result["blocked"])
                 .iter()
                 .map(|b| {

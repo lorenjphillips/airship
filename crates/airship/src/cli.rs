@@ -800,7 +800,7 @@ fn dispatch(
     }
 }
 mod render;
-pub use render::render;
+pub use render::{render, render_with_args};
 #[cfg(test)]
 mod render_tests;
 

@@ -63,7 +63,7 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     let raw = outcome.ok && outcome.command == "schema" && args.iter().any(|arg| arg == "--raw");
-    let output = airship::cli::render(&outcome, json, raw);
+    let output = airship::cli::render_with_args(&outcome, json, raw, &args);
     let result = if json || outcome.ok {
         writeln!(io::stdout().lock(), "{output}")
     } else {

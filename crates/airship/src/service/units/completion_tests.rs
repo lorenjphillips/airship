@@ -421,8 +421,31 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let service = service(&fixture.0).await?;
         let owner = launch(&service, "planner", None, 71).await?;
         let other = launch(&service, "other", None, 72).await?;
-        let build = launch(&service, "build", Some(&owner.id), 73).await?;
-        let failed = launch(&service, "review", Some(&owner.id), 74).await?;
+        let build = launch_with(&service, "lane-build", Some(&owner.id), 73, |spec| {
+            spec["runner"]["specification"]["ref"] = json!("34");
+        })
+        .await?;
+        let review = launch_with(&service, "lane-review", Some(&owner.id), 74, |spec| {
+            spec["runner"]["specification"] = json!({"kind":"lane","role":"review","ref":"12"});
+        })
+        .await?;
+        let failed = launch(&service, "failed", Some(&owner.id), 77).await?;
+        finish(
+            &service,
+            &review,
+            json!({"status":"done","summary":"1 MAJOR","data":{"verdict":"changes-needed"}}),
+        )
+        .await?;
+        let resolve = launch_with(&service, "lane-resolve", Some(&owner.id), 76, |spec| {
+            spec["runner"]["specification"] = json!({"kind":"lane","role":"resolve","ref":"12"});
+        })
+        .await?;
+        finish(
+            &service,
+            &resolve,
+            json!({"status":"done","summary":"PR #12"}),
+        )
+        .await?;
         let foreign = launch(&service, "private", Some(&other.id), 75).await?;
         let stale_result = json!({"launch_id":"different","status":"done","summary":"old"});
         assert!(finish(&service, &build, stale_result).await.is_err());
@@ -466,7 +489,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let mut closed = build.clone();
         closed.closed = Some(1);
         let mut lanes = vec![stale; 128];
-        lanes.extend([closed, failed, foreign]);
+        lanes.extend([closed, failed, foreign, resolve, review]);
         let mut cursor = 0;
         let owners = [&owner, &other];
         let skipped = session_cmds::completion_input(&service, &lanes, &owners, &mut cursor)
@@ -504,11 +527,11 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         assert_eq!(action["unit_id"], owner.id);
         assert_eq!(
             action["text"],
-            "review failed: checks failed\nbuild done: PR #42"
+            "build failed: checks failed [failed]\nresolve 12 done: PR #12 [lane-resolve]\nreview 12 done: 1 MAJOR, changes-needed [lane-review]\nbuild 34 done: PR #42 [lane-build]"
         );
         assert_eq!(
             actions[1]["text"],
-            "private blocked: other scope; Which? — recommend A"
+            "build blocked: other scope [private]; Which? — recommend A"
         );
 
         let body = action["text"].as_str().ok_or("missing text")?;

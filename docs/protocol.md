@@ -46,6 +46,8 @@ overrides start at the mapped caller directory, and quoted paths such as
 | JSON | exactly one envelope (§3), preceded by event lines (§4) for streaming commands | human progress, warnings, errors |
 | text (default) | human rendering of `data` | warnings and errors |
 
+Text output for `lane <role>` is one line with `host:name`, role and reference; JSON retains the full launch record.
+
 Text output is not a contract. `2>/dev/null` always leaves clean JSON on stdout.
 
 ## 3. The envelope
@@ -279,7 +281,10 @@ that controller remains in the inventory. A configured alias that fails is still
 - The default `lane-done` check on an ordinary tick reports current-launch completions
   to their owning orchestrator, including owners on another host. Each pass checks up to 128
   local lanes and 128 remote-owned lanes, continuing on the next pass, with up to 12 results per owner in one message.
-  Each entry includes a name, status, short summary and up to two blocking questions with recommendations.
+  Each entry leads with the framework role and reference, then status and short summary,
+  including a review verdict when reported. The lane name follows in brackets. Lanes without
+  framework task metadata lead with their name. Up to two blocking questions with
+  recommendations follow the summary unchanged.
   Readiness, automatic nudges and the framework send interval still apply. A refused
   send leaves the results eligible. Local queue admission records the reported launch on
   each lane atomically with the message. Unconfirmed input stays with the original
@@ -927,7 +932,7 @@ A runtime that reports only a running session total has a request counted each t
 The split lives in the derived session index, which has no numbered migrations. An upgrade that
 changes what the index extracts rereads each transcript, within the usual limits for one read, so
 totals can be partial until that finishes. Text output prints a total line per host, then one compact
-line per account with its id and each limit window's id, used percentage, reset time in epoch seconds
+line per account with its id and each limit window's id, used percentage, reset date and time in UTC
 and state, followed by one line per unit summing its sessions. Missing percentages and reset times
 are shown as `unknown`; stale windows are marked even when their state is `reset_passed`.
 

@@ -80,3 +80,31 @@ fn a_refused_argument_has_one_error_prefix() -> Result<(), &'static str> {
     assert_eq!(text.matches("error:").count(), 1, "{text}");
     Ok(())
 }
+
+#[test]
+fn lane_launch_text_identifies_the_task_and_preserves_json() {
+    let envelope = Envelope::success(
+        "lane",
+        "fixture-host",
+        json!({
+        "unit":{"host":"worker-host","name":"lane-1234abcd","role":"lane","tags":{"role":"review"}},
+        "attach":"airship attach worker-host:lane-1234abcd","resolved":{}}),
+    );
+    for (args, expected) in [
+        (
+            vec!["lane", "review", "12", "--host", "worker-host"],
+            "worker-host:lane-1234abcd  review 12",
+        ),
+        (
+            vec!["--host", "worker-host", "lane", "review"],
+            "worker-host:lane-1234abcd  review",
+        ),
+    ] {
+        let args = args.into_iter().map(String::from).collect::<Vec<_>>();
+        assert_eq!(render_with_args(&envelope, false, false, &args), expected);
+        assert_eq!(
+            render_with_args(&envelope, true, false, &args),
+            serde_json::to_string(&envelope).unwrap_or_default()
+        );
+    }
+}
