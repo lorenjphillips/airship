@@ -75,7 +75,11 @@ pub(crate) fn read(connection: &Connection) -> storage::Result<Snapshot> {
             });
         projection.data["ctx_limit"] = json!(unit.spec.inputs.ctx_limit);
         projection.data["ctx_limit_source"] = json!(unit.spec.inputs.ctx_limit_source);
-        let mut value = observations::public_unit(&unit, Some(&projection));
+        let mut value = observations::public_unit(
+            &unit,
+            Some(&projection),
+            super::steps::progress(connection, &unit)?,
+        );
         crate::titles::decorate(
             connection,
             &unit.id,

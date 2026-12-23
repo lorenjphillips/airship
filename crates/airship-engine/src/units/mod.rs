@@ -80,6 +80,10 @@ pub struct Spec {
 }
 
 impl Spec {
+    pub fn framework_runner(&self) -> bool {
+        self.runner.is_some() && !plain::is_plain(self)
+    }
+
     pub fn resolve_provider(
         &self,
         config: &Value,

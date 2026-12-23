@@ -712,7 +712,10 @@ pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, Er
 
 pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
     let projection = projection(service, unit).await?;
-    let mut value = observations::public_unit(unit, Some(&projection));
+    let progress = observations::progress(&service.writer, unit)
+        .await
+        .map_err(storage_error)?;
+    let mut value = observations::public_unit(unit, Some(&projection), progress);
     super::titles::decorate(service, &unit.id, &mut value).await?;
     if projection.fence.launch == unit.launch_id
         && projection.fence.session == unit.session_id
