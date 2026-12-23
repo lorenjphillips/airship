@@ -194,6 +194,11 @@ impl Tui {
             std::thread::sleep(Duration::from_millis(20));
         }
         self.hook("UserPromptSubmit", json!({"prompt":prompt}))?;
+        let write_handoff = self.directory.join("write-handoff");
+        if prompt.contains("handoff.md") && write_handoff.is_file() {
+            fs::remove_file(write_handoff)?;
+            fs::write(self.directory.join("handoff.md"), "Continue the task.")?;
+        }
         if self.emulation == Emulation::Codex {
             self.event("event_msg", json!({"type":"task_started"}))?;
         }

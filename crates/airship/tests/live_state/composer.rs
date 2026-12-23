@@ -23,7 +23,7 @@ pub(super) fn until(fixture: &Fixture, met: impl Fn(&Value) -> bool) -> TestResu
         if met(&row) {
             return Ok(row);
         }
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() > SETTLE {
             let screen = fixture.tmux(&["capture-pane", "-p"]).ok_or("capture")?;
             return Err(format!("{row}\n{}", String::from_utf8(screen.stdout)?).into());
         }

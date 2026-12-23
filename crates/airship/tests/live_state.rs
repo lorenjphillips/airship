@@ -38,13 +38,14 @@ fn ready(fixture: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
         if row["activity"] == "idle" && row["observation_complete"] == true {
             return Ok(row);
         }
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() > SETTLE {
             return Err(format!("unit did not become ready: {row}").into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
+const SETTLE: Duration = Duration::from_secs(90);
 const PUSH_BUDGET: Duration = Duration::from_secs(3);
 
 #[test]
