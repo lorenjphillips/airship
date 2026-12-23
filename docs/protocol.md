@@ -775,15 +775,19 @@ service adds no other schedule. An `accounts ls` answer is kept for 60 seconds. 
 `runtimes ls` and `models ls` is kept for up to 10 minutes. A signed-out answer is read again after
 10 seconds in all three, so a new sign-in shows quickly. `accounts ls --refresh` and
 `models ls --refresh` always read again. Launch options never run a command and show a saved
-signed-out answer for at most 20 minutes, then unknown.
+signed-out answer for at most 20 minutes, then unknown. An account read of the default
+account updates only the saved `logged_in`, its `remedy` and the age of that answer. A repeated
+signed-out answer renews that age. The saved version and install state keep the age of the probe that read them.
 
-A move reads the destination's sign-in state again before it starts, with `runtimes sign-in-status`
-and then `logged_in` from `models ls`. Against another host both share the 10-second limit; the
-first gets at most 5 seconds. If the runtime is known to be signed out, `session.dest_cli` fails,
-the source session is not stopped and the hint gives the sign-in command. An unknown state is a
-warning. `move check --to all` allows 5 seconds for each host, so it uses the kept answer unless
-`--fresh` is given. A unit that stays on its host under a named account is judged by that account.
-A signed-in reading of a named account can be up to 60 seconds old.
+A move reads the destination's sign-in state again before it starts, with `runtimes sign-in-status`,
+and takes the rest from `models ls`. On its own host the reading gets 10 seconds. Against another
+host both share a 10-second limit and the reading gets at most 5 seconds. If the runtime is known to
+be signed out, `session.dest_cli` fails, the source session is not stopped and the hint gives the
+sign-in command. If the reading is late, fails or gives no answer, the state is unknown, which is a
+warning; a saved signed-in answer is not used in its place. `move check --to all` allows 5 seconds
+for each host, so it uses the kept answer unless `--fresh` is given. A unit that stays on its host
+under a named account is judged by that account alone, which is also read again. An account that is
+no longer registered is unknown.
 
 If the resumed session shows a sign-in screen, the move rolls back at once, and the reason is in the
 move's `error` and in the `move_rolled_back` message. Only the complete sign-in menus of Claude
@@ -1230,6 +1234,11 @@ Reliability rules:
   the service reads again every 20 ms for up to two seconds, inside the client's five-second hello
   limit, then refuses with a retryable `service_unavailable` whose `details.reason` is
   `launch_ownership_changing`.
+- The service ends a local read that has not answered shortly before the client's 30 seconds are up. The
+  error is a retryable `service_unavailable` with `details.stage` `response` and `details.reason` `timeout`,
+  like a read the client gives up on, plus `details.command` and `details.open_requests`, the requests open
+  longest as `{command, seconds}`. Reads that wait by design have no such limit. A request whose client
+  leaves gives its connection back: a read is dropped, a write that has started runs to its recorded end.
 - A retryable failure may carry `error.details.retry_after_s`, whole seconds. A waiting runner step
   retries no sooner than that, capped at 15 minutes. The wait counts towards the 10 minutes a runner
   waits for the service, so after a longer one it tries once more before it gives up. The limit on

@@ -2,6 +2,16 @@ use super::*;
 use serde_json::json;
 use std::{fs, os::unix::fs::MetadataExt};
 
+fn paused<T>(
+    test: impl FnOnce() -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()?
+        .block_on(async { test() })
+}
+
 fn check(
     adapter: ReadAdapter,
     ended: bool,
@@ -27,7 +37,7 @@ fn check_state(
     ));
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
-    let result = (|| {
+    let result = paused(|| {
         let session = "12345678-1234-4234-8234-123456789abc";
         fs::create_dir(root.join("sessions"))?;
         let path = root.join("sessions").join(match adapter {
@@ -94,7 +104,7 @@ fn check_state(
             })?);
         }
         Ok::<_, Box<dyn std::error::Error>>(turn)
-    })();
+    });
     fs::remove_dir_all(root)?;
     result
 }
@@ -136,7 +146,7 @@ fn quiet_reply_waits_for_its_prefix_and_finds_a_rewrite() -> Result<(), Box<dyn 
         crate::operations::random_hex(8)?
     ));
     fs::create_dir(&root)?;
-    let result = (|| {
+    let result = paused(|| {
         for (hook, updated, rewritten) in [
             ("working", 101, false),
             ("working", 101, true),
@@ -218,7 +228,7 @@ fn quiet_reply_waits_for_its_prefix_and_finds_a_rewrite() -> Result<(), Box<dyn 
             assert_eq!(found, rewritten);
         }
         Ok(())
-    })();
+    });
     fs::remove_dir_all(root)?;
     result
 }

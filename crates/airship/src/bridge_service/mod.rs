@@ -477,8 +477,7 @@ pub(super) async fn route(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
     secret_input: Option<&airship_protocol::ipc::SecretInput>,
-    id: &str,
-    stream: &mut UnixStream,
+    out: super::requests::Reply<'_>,
 ) -> io::Result<bool> {
     let route = async {
         let mut checked = crate::cli::validate_invocation(invocation)?;
@@ -493,8 +492,7 @@ pub(super) async fn route(
         Ok(route) => route,
         Err(failure) => {
             reply(
-                stream,
-                id,
+                out,
                 Envelope::failure(invocation.command.wire(), &service.host, failure),
             )
             .await?;
@@ -512,12 +510,13 @@ pub(super) async fn route(
                 secret_input.cloned(),
             )
             .await;
+            out.begin();
             finish(
                 service,
                 result,
-                id.into(),
+                out.id.into(),
                 invocation.command.wire(),
-                &mut ReplySink::Local(stream),
+                &mut ReplySink::Local(out.stream),
             )
             .await?;
             return Ok(true);
@@ -558,9 +557,9 @@ pub(super) async fn route(
                 }
                 Right(Some((mut message, delivered))) => {
                     if let Message::Accepted { id: request_id, .. } = &mut message {
-                        *request_id = id.into();
+                        *request_id = out.id.into();
                     }
-                    wire::send(stream, message)
+                    wire::send(out.stream, message)
                         .await
                         .map_err(|e| error("operation_outcome_unknown", e.to_string()))?;
                     let _ = delivered.send(());
@@ -574,15 +573,16 @@ pub(super) async fn route(
     .await;
     let envelope =
         result.unwrap_or_else(|failure| refused(invocation.command.wire(), &host, caller, failure));
-    reply(stream, id, envelope).await?;
+    reply(out, envelope).await?;
     Ok(true)
 }
 
-async fn reply(stream: &mut UnixStream, id: &str, envelope: Envelope) -> io::Result<()> {
+async fn reply(out: super::requests::Reply<'_>, envelope: Envelope) -> io::Result<()> {
+    out.begin();
     wire::send(
-        stream,
+        out.stream,
         Message::Reply {
-            id: id.into(),
+            id: out.id.into(),
             exit: envelope.exit_code(),
             envelope,
             operation_id: None,

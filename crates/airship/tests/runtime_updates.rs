@@ -29,15 +29,28 @@ case "$*" in
 esac
 "#;
 
+const CODEX: &str = r#"#!/bin/sh
+case "$*" in
+  *--version*) echo "codex-cli 1.9.0" ;;
+  "login status")
+    test ! -e "$CODEX_HOME/auth.json" || { echo "Logged in using ChatGPT"; exit 0; }
+    echo "Not logged in"; exit 1 ;;
+  *) echo "Usage: codex" ;;
+esac
+"#;
+
 fn synthetic(label: &str) -> Outcome<Fixture> {
     Fixture::start_with(label, "60000", |root| {
         let root = root.canonicalize()?;
         std::fs::create_dir_all(root.join("bin"))?;
-        std::fs::create_dir_all(root.join("user"))?;
+        let codex = root.join("user/.codex");
+        std::fs::create_dir_all(&codex)?;
         std::fs::write(root.join("version"), "1.9.0\n")?;
-        let shim = root.join("bin/claude");
-        std::fs::write(&shim, RUNTIME)?;
-        std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
+        for (name, body) in [("claude", RUNTIME), ("codex", CODEX)] {
+            let shim = root.join("bin").join(name);
+            std::fs::write(&shim, body)?;
+            std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
+        }
         let path = std::env::var("PATH").unwrap_or_default();
         Ok(vec![
             (
@@ -45,6 +58,7 @@ fn synthetic(label: &str) -> Outcome<Fixture> {
                 format!("{}:{path}", root.join("bin").display()),
             ),
             ("HOME".into(), root.join("user").display().to_string()),
+            ("CODEX_HOME".into(), codex.display().to_string()),
         ])
     })
 }
@@ -206,6 +220,42 @@ fn a_signed_out_runtime_is_shown_and_a_failed_reading_stays_unknown() -> Outcome
     assert_default_login(&fixture, Value::Bool(false))?;
     std::fs::remove_file(&marker)?;
     assert_default_login(&fixture, Value::Bool(true))
+}
+
+#[test]
+fn a_new_codex_sign_in_reaches_launch_options_without_a_catalog_refresh() -> Outcome {
+    let fixture = synthetic("sgc")?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    let ensured = fixture.run(&["server", "ensure"]).ok_or("server")?;
+    assert_eq!(ensured["ok"], true, "{ensured}");
+    let auth = fixture.root.join("user/.codex/auth.json");
+    let shown = |command: &[&str]| login(&fixture, command, "codex:default");
+    for catalog in [true, false] {
+        let listed = fixture
+            .run(&["models", "ls", "--runtime", "codex", "--refresh"])
+            .ok_or("models")?;
+        assert_eq!(listed["ok"], true, "{listed}");
+        assert_eq!(shown(&["accounts", "ls", "--refresh"])?, false);
+        if !catalog {
+            rusqlite::Connection::open(fixture.root.join("home/state/control.sqlite3"))?.execute(
+                "UPDATE runtime_command_cache SET data='null' WHERE key='tools:codex'",
+                [],
+            )?;
+        }
+        assert_eq!(shown(&["launch-options"])?, false);
+        std::fs::write(&auth, r#"{"OPENAI_API_KEY":"synthetic"}"#)?;
+        assert_eq!(shown(&["accounts", "ls"])?, true);
+        let expected = if catalog {
+            Value::Bool(true)
+        } else {
+            Value::Null
+        };
+        assert_eq!(shown(&["launch-options"])?, expected);
+        std::fs::remove_file(&auth)?;
+    }
+    Ok(())
 }
 
 #[test]
