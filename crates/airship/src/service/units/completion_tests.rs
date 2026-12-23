@@ -41,6 +41,22 @@ pub(super) async fn launch_receipt(
     configure: impl FnOnce(&mut Value),
     root: impl FnOnce(&Unit) -> TestResult<storage::LaunchRoot>,
 ) -> TestResult<Unit> {
+    let unit = begin(service, name, parent, configure).await?;
+    let receipt = Request::Receipt {
+        launch: unit.launch_id.clone(),
+        pane: format!("%{pid}"),
+        root: root(&unit)?,
+    };
+    units::request(&service.writer, receipt).await?;
+    Ok(unit)
+}
+
+pub(in crate::service) async fn begin(
+    service: &Service,
+    name: &str,
+    parent: Option<&str>,
+    configure: impl FnOnce(&mut Value),
+) -> TestResult<Unit> {
     let caller = local(service.uid, &service.host, "fixture", "launch")?;
     let mut spec = json!({
         "role":if parent.is_some() {"lane"} else {"orchestrator"},
@@ -68,12 +84,6 @@ pub(super) async fn launch_receipt(
     let Reply::Accepted { unit, .. } = units::request(&service.writer, begin).await? else {
         return Err("missing unit".into());
     };
-    let receipt = Request::Receipt {
-        launch: unit.launch_id.clone(),
-        pane: format!("%{pid}"),
-        root: root(&unit)?,
-    };
-    units::request(&service.writer, receipt).await?;
     Ok(*unit)
 }
 

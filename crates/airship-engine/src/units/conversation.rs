@@ -66,6 +66,15 @@ pub(crate) fn read(db: &Connection, unit: &str, launch: &str) -> Result<State> {
     })
 }
 
+pub(crate) fn starting(db: &Connection, unit: &str, launch: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND launch=?2 AND coalesce(json_extract(payload,'$.input_stage'),'') NOT IN ('reserved','not_attempted')) AND NOT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND json_extract(data,'$.submitted_at') IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM unit_session_bindings WHERE launch=?2 AND json_extract(evidence,'$.StartingTranscript') IS NULL) AND NOT EXISTS(SELECT 1 FROM unit_launch_specs WHERE launch=?2 AND json_extract(spec,'$.launch.prompt') IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM runtime_transcript_events e JOIN unit_launches l ON l.id=e.launch WHERE e.unit=?1 AND e.launch=?2 AND json_extract(e.payload,'$.kind')='user' AND json_extract(e.payload,'$.ts')>l.created_at)",
+        params![unit, launch],
+        |row| row.get(0),
+    )
+    .map_err(Into::into)
+}
+
 pub(crate) fn record_input(db: &Connection, launch: &str) -> Result<()> {
     let current = preserve(db, launch)?;
     db.execute(

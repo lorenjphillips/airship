@@ -202,7 +202,23 @@ pub(super) async fn run_control_scoped(
         let (_, frame, observed, _) =
             Box::pin(control_frame_scoped(service, &unit, move_trust)).await?;
         let closed = if kind == "dialog" {
+            let mut seen = None;
             observed.blocked.is_none()
+                && (prior.confirmed
+                    || answered(&prior, KeySent::Unknown, None, &mut seen)
+                    || closes_before(
+                        tokio::time::Instant::now() + Duration::from_millis(100),
+                        || control_frame_scoped(service, &unit, move_trust),
+                        |(_, _, observed, _)| {
+                            answered(
+                                &prior,
+                                KeySent::Unknown,
+                                observed.blocked.as_ref(),
+                                &mut seen,
+                            )
+                        },
+                    )
+                    .await?)
         } else {
             observed.blocked.is_none()
                 && (observed.turn_active == Some(false) || adapter.interrupt_complete(&frame))
@@ -222,7 +238,7 @@ pub(super) async fn run_control_scoped(
                 json!({"unit":unit.name,"result":if kind=="dialog"{"chosen"}else{"interrupted"},"chose":choice,"cleared":true}),
             );
         }
-        if !closed && may_answer_again(&prior, now()) {
+        if !closed && prior.answerable_again(now()) {
             last = None;
         } else if prior.choice != choice || !matches!(prior.key.as_str(), "Up" | "Down") {
             return Err(error(
@@ -540,20 +556,20 @@ async fn run_control_keys(
             } else {
                 tokio::time::Instant::now() + answer_wait(&step)
             };
-            let (key, target) = (&step, &unit);
-            let closed = closes_before(until, || {
-                Box::pin(async move {
-                    let (_, observed_frame, observed, _) =
-                        control_frame_scoped(service, target, move_trust).await?;
-                    Ok(if key.kind == "dialog" {
-                        answered(key, sent, observed.blocked.as_ref())
+            let mut seen = None;
+            let closed = closes_before(
+                until,
+                || control_frame_scoped(service, &unit, move_trust),
+                |(_, frame, observed, _)| {
+                    if step.kind == "dialog" {
+                        answered(&step, sent, observed.blocked.as_ref(), &mut seen)
                     } else {
                         observed.blocked.is_none()
                             && (observed.turn_active == Some(false)
-                                || adapter.interrupt_complete(&observed_frame))
-                    })
-                })
-            })
+                                || adapter.interrupt_complete(&frame))
+                    }
+                },
+            )
             .await?;
             if closed {
                 if !confirm_control(service, &step).await? {
@@ -608,14 +624,6 @@ fn unsent() -> ErrorRecord {
     failure
 }
 
-fn may_answer_again(prior: &delivery::controls::Step, now: u64) -> bool {
-    prior.startup_trust
-        && prior.move_trust.is_none()
-        && prior.key == "Enter"
-        && !prior.confirmed
-        && !prior.holds_queue(now)
-}
-
 fn answer_wait(step: &delivery::controls::Step) -> Duration {
     Duration::from_secs(if step.startup_trust && step.move_trust.is_none() {
         delivery::controls::STARTUP_HOLD - 2
@@ -628,22 +636,27 @@ fn answered(
     step: &delivery::controls::Step,
     sent: KeySent,
     blocked: Option<&airship_engine::runtimes::Blocked>,
+    seen: &mut Option<Option<String>>,
 ) -> bool {
-    blocked.is_none_or(|blocked| {
-        step.startup_trust
-            && step.move_trust.is_none()
-            && sent == KeySent::Yes
-            && blocked.fingerprint != step.fingerprint
-    })
+    let shown = blocked.map(|blocked| blocked.fingerprint.clone());
+    let steady = seen.as_ref() == Some(&shown);
+    let startup = step.startup_trust && step.move_trust.is_none();
+    let gone = match &shown {
+        None => !startup || steady,
+        Some(next) => startup && steady && sent == KeySent::Yes && *next != step.fingerprint,
+    };
+    *seen = Some(shown);
+    gone
 }
 
-async fn closes_before<F: Future<Output = Result<bool, ErrorRecord>>>(
+async fn closes_before<T, F: Future<Output = Result<T, ErrorRecord>>>(
     until: tokio::time::Instant,
     mut look: impl FnMut() -> F,
+    mut done: impl FnMut(T) -> bool,
 ) -> Result<bool, ErrorRecord> {
     while tokio::time::Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if look().await? {
+        if done(Box::pin(look()).await?) {
             return Ok(true);
         }
     }
