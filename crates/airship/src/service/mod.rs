@@ -110,6 +110,18 @@ pub fn error(code: &str, message: impl Into<String>) -> ErrorRecord {
 }
 
 pub fn storage_error(failure: storage::Error) -> ErrorRecord {
+    if let storage::Error::Stop { step, cause } = failure {
+        let diagnostic = match cause.as_ref() {
+            storage::Error::Io(error) => Some(error.to_string()),
+            _ => None,
+        };
+        let mut record = storage_error(*cause);
+        if let Some(diagnostic) = diagnostic {
+            record.message = diagnostic;
+        }
+        record.message = format!("Stop failed while {step}: {}", record.message);
+        return record;
+    }
     let code = match &failure {
         storage::Error::DeliveryCode(code) => code,
         storage::Error::MigrationRequired => "migration_required",

@@ -208,6 +208,168 @@ fn unflagged_stop_spares_live_lanes_on_a_host_that_was_silent_when_checked() -> 
 }
 
 #[test]
+fn stop_preserves_the_first_failure_and_allows_terminal_recovery() -> TestResult {
+    for map in [storage_error, unit_error] {
+        for cause in [
+            storage::Error::StoreBusy,
+            storage::Error::IdempotencyConflict("request_changed"),
+            storage::Error::RevisionChanged,
+            storage::Error::InvalidRequest("stop_unconfirmed"),
+            storage::Error::Io(io::Error::new(io::ErrorKind::TimedOut, "tree still alive")),
+        ] {
+            let mut expected = match &cause {
+                storage::Error::StoreBusy => map(storage::Error::StoreBusy),
+                storage::Error::IdempotencyConflict(reason) => {
+                    map(storage::Error::IdempotencyConflict(reason))
+                }
+                storage::Error::RevisionChanged => map(storage::Error::RevisionChanged),
+                storage::Error::InvalidRequest(reason) => {
+                    map(storage::Error::InvalidRequest(reason))
+                }
+                storage::Error::Io(error) => map(storage::Error::Io(io::Error::new(
+                    error.kind(),
+                    error.to_string(),
+                ))),
+                _ => return Err("unexpected fixture".into()),
+            };
+            if let storage::Error::Io(error) = &cause
+                && expected.code == "internal"
+            {
+                expected.message = error.to_string();
+            }
+            let actual = map(storage::Error::Stop {
+                step: "confirming process tree stopped",
+                cause: Box::new(cause),
+            });
+            assert_eq!(actual.code, expected.code);
+            assert_eq!(actual.kind, expected.kind);
+            assert_eq!(actual.details, expected.details);
+            assert_eq!(actual.hint, expected.hint);
+            assert!(actual.message.contains("confirming process tree stopped"));
+            assert!(actual.message.ends_with(&expected.message));
+        }
+    }
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut service = quieted(service_on(&fixture.0, "origin").await?, &fixture.0)?;
+        let terminal = fixture.0.join("terminal");
+        std::fs::write(
+            &terminal,
+            "#!/bin/sh\ncase \"$*\" in *list-panes*) echo forced-pane-read >&2; exit 1;; esac\n",
+        )?;
+        std::fs::set_permissions(&terminal, std::fs::Permissions::from_mode(0o700))?;
+        service
+            .units
+            .as_mut()
+            .ok_or("missing context")?
+            .launcher
+            .server = Client::new(
+            terminal,
+            Socket::Path(fixture.0.join("private.sock")),
+            Default::default(),
+        )?
+        .managed(Hosting::Unregistered);
+        launch(&service, "planner", None, 71).await?;
+        let job = accept(&service, "planner", false).await?;
+        let failure = run_job(&service, &job)
+            .await
+            .err()
+            .ok_or("stop unexpectedly succeeded")?;
+        assert_eq!(failure.code, "operation_outcome_unknown");
+        assert!(
+            failure.message.contains("reading terminal state"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains("forced-pane-read"),
+            "{}",
+            failure.message
+        );
+        let saved = snapshot(&service)
+            .await
+            .map_err(super::start_tests::failure)?;
+        let unit = saved
+            .units
+            .iter()
+            .find(|unit| unit.name == "planner")
+            .ok_or("missing unit")?;
+        assert_eq!(unit.phase, "launch_unknown");
+        assert!(
+            unit.diagnostic
+                .as_deref()
+                .is_some_and(|text| text.contains("forced-pane-read"))
+        );
+        for (name, pid, step) in [
+            (
+                "tree",
+                std::process::id(),
+                "confirming process tree stopped",
+            ),
+            ("write", 71, "persisting stopped state"),
+            ("recovered", 71, ""),
+        ] {
+            let fixture = Fixture::new()?;
+            let mut service = quieted(service_on(&fixture.0, "origin").await?, &fixture.0)?;
+            launch(&service, name, None, pid).await?;
+            let mut unit = snapshot(&service)
+                .await
+                .map_err(super::start_tests::failure)?
+                .units
+                .iter()
+                .find(|unit| unit.name == name)
+                .cloned()
+                .ok_or("missing unit")?;
+            if name == "write" {
+                unit.operation_id = "stale-operation".into();
+            }
+            if name == "recovered" {
+                let terminal = fixture.0.join("terminal");
+                let marker = fixture.0.join("read");
+                std::fs::write(
+                    &terminal,
+                    format!(
+                        "#!/bin/sh\ncase \"$*\" in\n*list-panes*) if [ ! -f '{marker}' ]; then /usr/bin/touch '{marker}'; echo forced-pane-read >&2; exit 1; fi; echo '%71|71|fixture|1|0|recovered|recovered|recovered|{launch}||80|24';;\n*show-environment*) echo 'AIRSHIP_LAUNCH={launch}';;\nesac\n",
+                        marker = marker.display(),
+                        launch = unit.launch_id,
+                    ),
+                )?;
+                std::fs::set_permissions(&terminal, std::fs::Permissions::from_mode(0o700))?;
+                service
+                    .units
+                    .as_mut()
+                    .ok_or("missing context")?
+                    .launcher
+                    .server = Client::new(
+                    terminal,
+                    Socket::Path(fixture.0.join("private.sock")),
+                    Default::default(),
+                )?
+                .managed(Hosting::Unregistered);
+            }
+            let launcher = service
+                .units
+                .as_ref()
+                .ok_or("missing context")?
+                .launcher
+                .clone();
+            let result = tokio::task::spawn_blocking(move || launcher.stop(&unit)).await?;
+            if name == "recovered" {
+                result?;
+                assert_eq!(phase(&service, name).await?, "stopped");
+            } else {
+                let error = result.err().ok_or("stop unexpectedly succeeded")?;
+                assert!(error.to_string().contains(step), "{error}");
+                let record = unit_error(error);
+                assert!(record.message.contains(step), "{}", record.message);
+                assert_eq!(phase(&service, name).await?, "live");
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn moved_owner_reports_and_stops_the_lanes_it_left_on_another_host() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;

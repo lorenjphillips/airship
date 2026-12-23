@@ -41,6 +41,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
+    Stop {
+        step: &'static str,
+        cause: Box<Error>,
+    },
     Sqlite(rusqlite::Error),
     Json(serde_json::Error),
     Paths(crate::paths::Error),
@@ -64,6 +68,13 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stop { step, cause } => {
+                write!(formatter, "Stop failed while {step}: ")?;
+                match cause.as_ref() {
+                    Self::Io(error) => error.fmt(formatter),
+                    other => other.fmt(formatter),
+                }
+            }
             Self::Io(error) => write!(formatter, "Storage IO failure ({})", error.kind()),
             Self::Sqlite(error) => match error.sqlite_error_code() {
                 Some(code) => write!(formatter, "Storage database failure ({code:?})"),
@@ -124,7 +135,14 @@ fn delivery_message(code: &str) -> &'static str {
         _ => "The request could not be completed",
     }
 }
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Stop { cause, .. } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)

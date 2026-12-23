@@ -1,5 +1,12 @@
 use super::*;
 
+fn stop_failure(step: &'static str, cause: storage::Error) -> storage::Error {
+    storage::Error::Stop {
+        step,
+        cause: Box::new(cause),
+    }
+}
+
 impl Launcher {
     pub(super) fn stop_evidence(&self, unit: &Unit) -> storage::Result<Vec<tmux::StopMember>> {
         let Reply::StopEvidence(evidence) = self.request(Request::ReadStopEvidence {
@@ -136,23 +143,22 @@ impl Launcher {
         }
         Ok(())
     }
-    fn stop_without_terminal(&self, unit: &Unit, root: &LaunchRoot) -> storage::Result<bool> {
-        let panes = self.server.read().panes().map_err(failure)?;
-        if !self.terminal_absent(unit, &panes)? {
-            return Ok(false);
-        }
-        let known = self.stop_evidence(unit)?;
-        if self
-            .server
-            .confirm_stopped_tree_recorded(&root.managed()?.process, &known, |members| {
+    fn stop_without_terminal(&self, unit: &Unit, root: &LaunchRoot) -> storage::Result<()> {
+        let known = self
+            .stop_evidence(unit)
+            .map_err(|error| stop_failure("reading process evidence", error))?;
+        let process = root
+            .managed()
+            .map_err(|error| stop_failure("reading process identity", error))?
+            .process;
+        self.server
+            .confirm_stopped_tree_recorded(&process, &known, |members| {
                 self.record_stop(unit, members)
             })
-            .is_err()
-        {
-            return Ok(false);
-        }
-        self.finish_ended(unit, None)?;
-        Ok(true)
+            .map_err(|error| stop_failure("confirming process tree stopped", failure(error)))?;
+        self.finish_ended(unit, None)
+            .map_err(|error| stop_failure("persisting stopped state", error))?;
+        Ok(())
     }
     pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
         if let Some(adoption) = self.adoption(unit)? {
@@ -198,25 +204,35 @@ impl Launcher {
         if self.prove_not_attempted(unit, launch)? {
             return self.finish_unattempted_stop(unit);
         }
-        if let Some(root) = launch.root.as_ref()
-            && self.stop_without_terminal(unit, root).unwrap_or(false)
-        {
-            return Ok(());
-        }
-        if unit.pane.is_none() && launch.client.is_some() {
-            self.receipt(unit, launch, false)?;
-            let Reply::Snapshot(current) = self.request(Request::Read)? else {
-                return Err(storage::Error::Closed);
-            };
-            return self.stop(
-                current
-                    .units
-                    .iter()
-                    .find(|saved| saved.id == unit.id)
-                    .ok_or(storage::Error::NotFound)?,
-            );
-        }
+        let first_failure = if let Some(root) = launch.root.as_ref() {
+            let absent = self
+                .server
+                .read()
+                .panes()
+                .map_err(failure)
+                .and_then(|panes| self.terminal_absent(unit, &panes));
+            match absent {
+                Ok(true) => return self.stop_without_terminal(unit, root),
+                Ok(false) => None,
+                Err(error) => Some(stop_failure("reading terminal state", error)),
+            }
+        } else {
+            None
+        };
         let outcome = (|| {
+            if unit.pane.is_none() && launch.client.is_some() {
+                self.receipt(unit, launch, false)?;
+                let Reply::Snapshot(current) = self.request(Request::Read)? else {
+                    return Err(storage::Error::Closed);
+                };
+                return self.stop(
+                    current
+                        .units
+                        .iter()
+                        .find(|saved| saved.id == unit.id)
+                        .ok_or(storage::Error::NotFound)?,
+                );
+            }
             let pane_id = unit
                 .pane
                 .as_deref()
@@ -269,8 +285,9 @@ impl Launcher {
             }
             self.mark(unit, "stopped", None)
         })();
+        let outcome = outcome.map_err(|error| first_failure.unwrap_or(error));
         if let Err(error) = &outcome {
-            self.mark(
+            let _ = self.mark(
                 unit,
                 "launch_unknown",
                 Some(format!(
@@ -280,7 +297,7 @@ impl Launcher {
                         _ => error.to_string(),
                     }
                 )),
-            )?;
+            );
         }
         outcome
     }
