@@ -496,7 +496,7 @@ once an hour, up to eight moves at a time. This also clears what earlier moves l
 
 `kept` in `move show` lists each folder still on the answering host as `{name, path, reason, until, error?}`.
 `until` is the Unix time from which it may be removed, or null when it stays. `kept` is absent if the list cannot be made.
-`error` says why the last cleanup of that folder failed and goes once a cleanup succeeds. It is held in memory: after a service restart the next pass finds it again.
+`error` says why the last cleanup of that folder failed and goes once a cleanup succeeds. The next pass also drops it when the move has nothing left to clean up. It is held in memory: after a service restart it is absent until a cleanup fails again.
 
 ### Models and tiers
 

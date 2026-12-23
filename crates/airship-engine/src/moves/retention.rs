@@ -497,7 +497,7 @@ impl Cleanup {
                 .collect(),
         };
         if let Ok(path) = location(&self.home, id)
-            && (path.join("bundle").exists() || errors.contains_key(RETAINED))
+            && (path.join("bundle").exists() || (path.exists() && errors.contains_key(RETAINED)))
         {
             let receipt = session::read(&path, Path::new("receipt.json"))
                 .ok()

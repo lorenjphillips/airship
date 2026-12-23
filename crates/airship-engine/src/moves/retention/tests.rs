@@ -395,6 +395,10 @@ fn a_failed_removal_is_shown_on_its_folder_until_it_succeeds() -> TestResult {
     let failed = released.errors(DUE);
     let kept = released.cleanup().kept(&released.view, &failed, |_| false);
     assert!(kept.len() == 1 && kept[0].name == RETAINED && kept[0].error.is_some());
+    fs::remove_dir_all(released.root.join(&retained))?;
+    assert!(!released.cleanup().waiting(ID));
+    let kept = released.cleanup().kept(&released.view, &failed, |_| false);
+    assert!(kept.is_empty());
     Ok(())
 }
 

@@ -36,6 +36,10 @@ impl Pace {
         Some(order.into_iter().map(|(_, _, id)| id).collect())
     }
 
+    fn keep_errors(&mut self, waiting: &[String]) {
+        self.errors.retain(|id, _| waiting.contains(id));
+    }
+
     fn record(&mut self, id: &str, errors: Errors) {
         if errors.is_empty() {
             self.errors.remove(id);
@@ -70,8 +74,12 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
         ids.retain(|id| found.waiting(id));
         ids
     });
+    let Ok(waiting) = search.await else {
+        return;
+    };
+    PACE.lock().await.keep_errors(&waiting);
     let mut handled = 0;
-    for id in search.await.unwrap_or_default() {
+    for id in waiting {
         let request = Request::Inspect { id: id.clone() };
         let Ok(Reply::View(view)) = moves::request(&writer, request).await else {
             continue;
@@ -149,6 +157,9 @@ mod tests {
         pace.record("mv-a", failed());
         pace.record("mv-b", failed());
         pace.record("mv-b", Errors::new());
+        assert_eq!(pace.errors.keys().collect::<Vec<_>>(), ["mv-a"]);
+        pace.record("mv-b", failed());
+        pace.keep_errors(&["mv-a".into(), "mv-c".into()]);
         assert_eq!(pace.errors.keys().collect::<Vec<_>>(), ["mv-a"]);
         records.remove(0);
         tokio::time::advance(INTERVAL).await;
