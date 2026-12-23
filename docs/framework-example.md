@@ -31,6 +31,8 @@ airship framework show mine --render orchestrator --host build-box --json
 ```
 
 `show` already inspects a framework, so `--render ROLE` keeps authoring inspection together.
+For a lane role that has a `run` entry, the preview joins text that a launch splits: sections that
+are the same for every lane form the system prompt, and the rest goes in the first message.
 It prints the brief as text; JSON returns `identity`, `role`, `host`, `brief` and `inputs`.
 The command uses the same role compilation and mechanics renderer as launches. `--host` uses
 normal forwarding, so the selected host's framework, inventory and permissions apply.
@@ -43,3 +45,10 @@ resulting variables are reported in `inputs.vars`. These sample inputs appear in
 a real task, resolver output, checkout or explicit launch overrides can change the brief.
 Hook-less runtimes include the skill text appended at launch. `--render` cannot be combined
 with `--resolved` or `--block`; unknown roles return `role_not_found` (exit 4).
+
+Timed checks keep their repeat counts and send times per orchestrator unit ID. The hook
+proposes the next record in its send action; delivery saves that record in the same
+transaction that accepts the message. A refused idle nudge followed by an accepted stall
+nudge therefore leaves idle's repeat count and send time unchanged. The shared last-send
+time still enforces the minimum gap between different checks. Accepted records are capped
+at 256 entries per check; insertion at capacity evicts another key in lexical order.

@@ -1,5 +1,22 @@
 use super::*;
 
+fn server_gone(error: &Error, process: Option<&ProcessIdentity>) -> Result<bool> {
+    let Error::CommandFailed(message) = error else {
+        return Ok(false);
+    };
+    let unlinked =
+        message.contains("error connecting") && message.contains("No such file or directory");
+    if !unlinked && !message.contains("no server running") {
+        return Ok(false);
+    }
+    match process {
+        Some(process) => process_stop::live(process)
+            .map(|live| !live)
+            .map_err(Error::StopUnconfirmed),
+        None => Ok(!unlinked),
+    }
+}
+
 impl ManagedServer {
     pub fn with_supervisors(mut self, paths: crate::paths::Paths) -> Self {
         self.0.supervisors = Some(super::super::supervisor::Registry::new(paths));
@@ -289,8 +306,14 @@ impl ManagedServer {
         launch: &str,
         process: Option<&ProcessIdentity>,
     ) -> Result<()> {
+        let mut tmux = self.read();
+        tmux.0.supervisors = None;
         let find = || -> Result<Option<Pane>> {
-            Ok(self.read().panes()?.into_iter().find(|row| {
+            let panes = match tmux.panes() {
+                Err(error) if server_gone(&error, process)? => Vec::new(),
+                panes => panes?,
+            };
+            Ok(panes.into_iter().find(|row| {
                 row.session == name && process.is_none_or(|process| process.pid == row.pid)
             }))
         };

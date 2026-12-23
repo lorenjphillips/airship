@@ -150,8 +150,20 @@ fn unit_and_authority_reads_never_use_a_table_the_unit_revision_ignores() -> Res
             &snapshot,
             1
         )?);
+        crate::moves::store::apply(
+            &mut database.connection,
+            crate::moves::Request::List { active_only: true },
+            1,
+        )?;
         let read = read.lock().map_err(|_| Error::Closed)?;
-        assert!(read.contains("units") && read.contains("runner_steps"));
+        for table in [
+            "units",
+            "runner_steps",
+            "move_records",
+            "unit_session_state",
+        ] {
+            assert!(read.contains(table), "{table} was not read");
+        }
         for table in revision::OUTSIDE_UNITS {
             assert!(!read.contains(table), "{table} is read with units");
         }

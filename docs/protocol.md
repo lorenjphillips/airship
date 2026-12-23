@@ -285,6 +285,21 @@ that controller remains in the inventory. A configured alias that fails is still
   each lane atomically with the message. Unconfirmed input stays with the original
   delivery operation and cannot trigger a second wake for that launch. The pass
   continues with other owners and maintenance even if delivery is unconfirmed.
+- The default `idle`, `stall` and `gate-due` checks are timed nudges. The first nudge of each kind keeps
+  `tick.nudge_gap_minutes` (default 60) from the last framework message. While nothing changes, each
+  nudge a check sends multiplies its own next gap by `tick.nudge_backoff` (default 2), up to
+  `tick.nudge_gap_max_minutes` (default 480): 60 minutes becomes 120 after the first nudge, then 240 and 480.
+  A backoff of 1 keeps the gap fixed. A maximum below `tick.nudge_gap_minutes` has no effect.
+- The gap returns to `tick.nudge_gap_minutes` when something changed after that check's last nudge: any other
+  message was delivered to the orchestrator, including an answer or a prompt typed in its terminal, or one of its
+  lanes on this host started, restarted or finished. Timed nudges of another kind are not a change, and closing a
+  finished lane is not a second one. A prompt typed within 30 seconds of a nudge cannot be told from the nudge
+  itself. Lanes on other hosts count only through the messages they cause. `lane-done`, `pr-feedback` and answers
+  never wait for this gap.
+- `tick.check` requests for the timed checks carry `activity`, keyed by unit ID: `changed_at` in Unix seconds and
+  `lanes`, a fingerprint of the owned lane launches and which have finished. Each check stores its last nudge
+  time, its count of nudges without a change and that fingerprint, for up to 256 recently active unit IDs. A nudge
+  that was refused does not lengthen the gap.
 - The default `gate-due` check queries the last 24 hours of merges under each
   ownership label. The build runner appends the name its orchestrator had at
   launch to `labels.owner_prefix`. Older builds used the stable unit ID with

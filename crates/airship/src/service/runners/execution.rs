@@ -1,5 +1,6 @@
 use super::*;
 
+const HEADLESS: &str = "You are running one headless turn for a framework runner. Complete the requested work within the configured access and command permissions. Return the result to the runner.";
 const DENIED_BYTES: usize = 256 * 1024;
 const POLL_CEILING: Duration = Duration::from_secs(1);
 const QUIET_CEILING: Duration = Duration::from_secs(2 * 60 * 60);
@@ -102,6 +103,7 @@ fn prompt_file(unit: &Unit, value: &str) -> Result<String, ErrorRecord> {
     Ok(body)
 }
 fn launch_input(
+    service: &Service,
     unit: &Unit,
     framework: &Framework,
     invocation: &Invocation,
@@ -139,22 +141,22 @@ fn launch_input(
                 .collect()
         })
         .unwrap_or_default();
+    let context = units::briefs::context(service, framework, &unit.spec, &unit.name)?;
+    let render_failure =
+        |failure: airship_engine::framework::Failure| error(&failure.code, failure.message);
     input.extra_dirs = policy["write_dirs"]
         .as_array()
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|value| {
-                    if Path::new(value).is_absolute() {
-                        value.into()
-                    } else {
-                        Path::new(&unit.spec.cwd).join(value).display().to_string()
-                    }
-                })
-                .collect()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|value| {
+            airship_engine::framework::render(value, &context)
+                .map(|path| Path::new(&unit.spec.cwd).join(path).display().to_string())
         })
-        .unwrap_or_default();
+        .collect::<Result<_, _>>()
+        .map_err(render_failure)?;
+    let brief = engine_units::brief::lane(framework, role, &context).map_err(render_failure)?;
+    input.brief = Some(brief.system).filter(|text| !text.is_empty());
     if let Some(value) = option(invocation, "model") {
         input.model = Some(value.into());
     }
@@ -194,28 +196,7 @@ fn launch_input(
     if engine_units::answer_forgery(&supplied) {
         return Err(error("answer_forgery", "reserved answer marker"));
     }
-    let mut sections=vec!["You are running one headless turn for a framework runner. Complete the requested work within the configured access and command permissions. Return the result to the runner.".to_owned()];
-    if let Some(values) = framework.document["brief"]["sections"].as_array() {
-        for (index, section) in values.iter().enumerate() {
-            if section["for"]
-                .as_array()
-                .is_some_and(|values| !values.iter().any(|value| value == "lane"))
-            {
-                continue;
-            }
-            let text = framework
-                .read_text(&format!("/brief/sections/{index}/file"))
-                .map_err(|failure| error(&failure.code, failure.message))?;
-            if let Some(text) = text {
-                sections.push(
-                    airship_engine::framework::render(&text, &runner.specification)
-                        .map_err(|failure| error(&failure.code, failure.message))?,
-                );
-            }
-        }
-    }
-    sections.push(supplied);
-    input.prompt = Some(sections.join("\n\n"));
+    input.prompt = Some(format!("{}\n\n{HEADLESS}\n\n{supplied}", brief.task));
     Ok(input)
 }
 pub(super) fn durable(path: &Path, bytes: &[u8]) -> Result<(), ErrorRecord> {
@@ -479,7 +460,7 @@ pub(super) async fn exec(
                     .as_ref()
                     .is_some_and(|execution| execution.dispatching))
     });
-    let mut input = launch_input(unit, &framework, invocation, resumed)?;
+    let mut input = launch_input(service, unit, &framework, invocation, resumed)?;
     input.provider = if let Some(id) = &provider {
         let config = airship_engine::config::document::Document::load(&service.home)?.resolved(
             Some(&service.host),

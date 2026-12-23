@@ -249,7 +249,7 @@ pub(super) async fn decisions(service: &Service) -> Result<Vec<Decision>, ErrorR
         _ => Err(error("internal", "decision reply")),
     }
 }
-async fn queue(service: &Service, unit: &str) -> Result<delivery::Queue, ErrorRecord> {
+pub(super) async fn queue(service: &Service, unit: &str) -> Result<delivery::Queue, ErrorRecord> {
     match request(service, Request::Queue(unit.into())).await? {
         Reply::Queue(queue) => Ok(queue),
         _ => Err(error("internal", "queue reply")),

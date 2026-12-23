@@ -59,28 +59,5 @@ pub(super) fn move_brief(
     name: &str,
 ) -> Result<String, ErrorRecord> {
     let framework = move_framework(service, saved)?;
-    let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
-        Some(&service.host),
-        "",
-        &service.home,
-    )?;
-    let mut context =
-        airship_engine::units::brief::context(&framework, &raw, &service.host, &service.home);
-    let kind = framework
-        .roles
-        .get(&spec.role)
-        .map(|role| role.kind.as_str())
-        .unwrap_or(&spec.role);
-    let unit_dir = service.home.join("units").join(name);
-    context["unit"] = json!({"name":name,"role":spec.role,"kind":kind,"runtime":spec.runtime,"dir":spec.cwd,"unit_dir":unit_dir,"handoff_path":unit_dir.join("handoff.md"),"parent":spec.parent,"caps":{"refresh":spec.capabilities.contains("refresh"),"inbox":spec.capabilities.contains("inbox"),"restart":spec.capabilities.contains("restart")}});
-    context["ctx_limit"] = json!(spec.inputs.ctx_limit);
-    context["runtime"][&spec.runtime] = json!(true);
-    context["permission"] = json!({"mode":spec.permissions,"ask":spec.permissions=="ask","auto":spec.permissions=="auto","unattended":spec.permissions=="unattended"});
-    context["vars"] = spec
-        .runner
-        .as_ref()
-        .map(|runner| runner.specification["vars"].clone())
-        .unwrap_or_else(|| json!({}));
-    airship_engine::units::brief::compose(&framework, &spec.role, kind, &context)
-        .map_err(|e| error(&e.code, e.message))
+    units::briefs::saved(service, &framework, spec, name)
 }
