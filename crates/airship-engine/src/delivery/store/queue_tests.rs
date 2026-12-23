@@ -656,11 +656,12 @@ fn a_dismissed_resend_still_keeps_its_receipt_from_the_paste_left_in_the_box() -
     let again = native_attempt(&mut db, "water the garden\nthen the roses")?;
     let mut native = pasted(&again);
     expire_receipt(&mut db, &again)?;
+    let revision = queue(&db, "unit")?.revision;
     mutate(
         &mut db,
         Action::Cancel {
             unit: "unit".into(),
-            revision: queue(&db, "unit")?.revision,
+            revision,
             id: again.message.ok_or(Error::NotFound)?,
         },
         false,
