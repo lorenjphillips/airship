@@ -90,6 +90,7 @@ pub(crate) fn read(connection: &Connection) -> storage::Result<Snapshot> {
         queue["unit"] = json!(unit.name);
         value["queue"] = queue;
         delivery::mark_held(&mut value, &projection);
+        delivery::omit_delivered(&mut value);
         let state = session_ops::state(connection, &unit.id)?;
         value["auto"] = json!(!state.disabled);
         if let Some(origin) = state.origin {

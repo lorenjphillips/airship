@@ -997,6 +997,9 @@ in the service, so every client gets it. `pr-feedback` findings for a runner lan
 
 A queued `send --queue` returns `{unit,result:"queued",message_id,status:"pending",revision,reason}`.
 `queue ls TARGET` and `unit.queue` return `{revision,messages,waiting?}` (the command also includes `unit`).
+Unit rows in `ls`, `show` and `status` carry only messages that are still waiting: `pending`, `delivering` and
+`delivery_unknown`. `queue ls` also returns recent delivered rows, so a client that tracks a message reads it there
+once the message leaves the row. The Mac app does this for its own messages.
 Each message has `{id,text,status,created?,delivered_at?,session_id?,tick?}`. Status is `pending`,
 `delivering`, `delivered` or `delivery_unknown`; at most 20 pending/active, 20 uncertain,
 and 20 recent delivered rows. Active input remains `delivering` through the five-second

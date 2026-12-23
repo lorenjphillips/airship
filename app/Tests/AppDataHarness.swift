@@ -335,6 +335,32 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         frame(omitted(5), 7)
         try await settle { store.chat.queue(nil).revision == 5 }
         check(reads() == settled + 1 && store.chat.canSubmit(target, store: store), "Delivery alone releases the composer")
+
+        func row(_ messages: [QueuedMessage], _ revision: Int) -> Unit {
+            var unit = Unit(name: "worker")
+            unit.unit_id = "u-worker"; unit.activity = "idle"; unit.queue = MessageQueue(unit: "worker", revision: revision, messages: messages)
+            return unit
+        }
+        var sent = ConversationInput(text: "Own message", command: ["send", "u-worker"], unitID: "u-worker")
+        sent.complete(.success(.object(["result": .string("queued"), "message_id": .string("own"), "operation_id": .string("own-send"), "revision": .number(6)])))
+        store.chat.inputs.append(sent)
+        var own = QueuedMessage(id: "own", text: "Own message", status: "delivering", operation: "own-send")
+        let before = reads()
+        frame(row([own], 7), 8)
+        try await Task.sleep(for: .milliseconds(60))
+        check(reads() == before && store.chat.inputs.last?.phase == .attempted, "A row that lists the message needs no read")
+        own.status = "delivered"; own.native_event_id = "native-own"
+        runner.queueReply = .local("timeout", "The CLI timed out")
+        frame(row([], 8), 9)
+        try await settle { store.chat.queueFailure != nil }
+        check(store.chat.inputs.last?.id == sent.id && store.chat.inputs.last?.phase == .attempted, "A message that left its row stays until its outcome is read")
+        runner.queueReply = .success(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(MessageQueue(unit: "worker", revision: 8, messages: [own]))))
+        try await settle { store.chat.inputs.last?.phase == .delivered }
+        check(store.chat.inputs.last?.nativeEventID == "native-own" && store.chat.canSubmit(target, store: store), "The full queue supplies the receipt a row leaves out")
+        let known = reads()
+        frame(row([], 9), 10)
+        try await Task.sleep(for: .milliseconds(60))
+        check(reads() == known && store.chat.inputs.last?.phase == .delivered, "A known delivery is not read again")
     }
 
     @MainActor static func testHostShowsAppliedModeUntilTheChosenOneArrives() {

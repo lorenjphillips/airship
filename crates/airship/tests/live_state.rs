@@ -28,7 +28,10 @@ use std::{
 use support::Fixture;
 
 fn unit(fixture: &Fixture) -> Value {
-    fixture.run(&["show", "probe"]).unwrap_or_default()["data"]["unit"].clone()
+    let queue = fixture.run(&["queue", "ls", "probe"]).unwrap_or_default();
+    let mut row = fixture.run(&["show", "probe"]).unwrap_or_default()["data"]["unit"].clone();
+    row["queue"]["messages"] = queue["data"]["messages"].clone();
+    row
 }
 
 fn ready(fixture: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
@@ -115,11 +118,8 @@ fn queue_and_activity_reach_a_routed_watcher_without_an_interval_tick()
             .into_iter()
             .flatten()
         {
-            delivered |= row["queue"]["messages"].as_array().is_some_and(|messages| {
-                messages
-                    .iter()
-                    .any(|message| message["status"] == "delivered")
-            });
+            delivered |= row["queue"]["revision"].as_u64() > reply["data"]["revision"].as_u64()
+                && row["queue"]["messages"] == serde_json::json!([]);
             working |= row["activity"] == "working";
         }
         assert!(
@@ -244,6 +244,14 @@ fn codex_bordered_tick_then_chat_have_distinct_receipts() -> Result<(), Box<dyn 
         }
     }
     assert_ne!(receipts[0], receipts[1]);
+    let shown = fixture.run(&["show", "probe"]).ok_or("show")?;
+    let status = fixture.run(&["status"]).ok_or("status")?;
+    for row in [
+        &shown["data"]["unit"],
+        &status["data"]["hosts"][0]["units"][0],
+    ] {
+        assert_eq!(row["queue"]["messages"], serde_json::json!([]), "{row}");
+    }
     Ok(())
 }
 

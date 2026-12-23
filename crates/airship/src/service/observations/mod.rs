@@ -740,6 +740,12 @@ pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, Er
 }
 
 pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
+    let mut value = unit_with_queue(service, unit).await?;
+    airship_engine::delivery::omit_delivered(&mut value);
+    Ok(value)
+}
+
+pub(super) async fn unit_with_queue(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
     let projection = projection(service, unit).await?;
     let progress = observations::progress(&service.writer, unit)
         .await

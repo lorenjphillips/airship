@@ -8,7 +8,10 @@ use std::{
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn unit(fixture: &Fixture) -> Value {
-    fixture.run(&["show", "probe"]).unwrap_or_default()["data"]["unit"].clone()
+    let queue = fixture.run(&["queue", "ls", "probe"]).unwrap_or_default();
+    let mut row = fixture.run(&["show", "probe"]).unwrap_or_default()["data"]["unit"].clone();
+    row["queue"]["messages"] = queue["data"]["messages"].clone();
+    row
 }
 
 fn wait(fixture: &Fixture, what: &str, done: impl Fn(&Value) -> bool) -> Outcome<Value> {

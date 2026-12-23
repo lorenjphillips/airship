@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Commands that agents read print less. `lane ls` prints the same compact lines as `ls`, and `queue ls` and
+  `history ls` print one line a row; `--json` keeps every field. Unit rows carry only messages still waiting, and
+  `queue ls` keeps the recent delivered ones. `guide` and the installed skill list public commands only, and a wrong
+  flag no longer prints `error:` twice.
 - Moves send only the project history the destination lacks. Airship finds it in another copy of the project there, or
   in the copy an earlier move left. Large histories no longer stop a move: up to 16 GB goes ahead in parts while the
   session keeps working, and only what was committed since is sent once it stops. `move ls` shows how far the copy is,

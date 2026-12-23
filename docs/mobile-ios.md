@@ -342,8 +342,8 @@ available to copy. Earlier and Later swap current pending messages, preserving t
 of messages kept from previous conversations. Reordering pauses during delivery.
 
 Confirm cancellation to remove a pending message, including a kept one. Dismissing
-uncertain delivery stops receipt checks and cannot undo delivery. Delivering and
-delivered rows are read-only. Each change submits once, then refreshes status even on
+uncertain delivery stops receipt checks and cannot undo delivery. Delivering
+rows are read-only, and a delivered message leaves the list. Each change submits once, then refreshes status even on
 conflict. An uncertain response requires explicit review before another queue change.
 
 ### New Thread
