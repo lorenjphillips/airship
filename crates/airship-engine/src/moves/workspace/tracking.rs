@@ -157,7 +157,7 @@ fn optional(source: &Path, args: &[&str]) -> Result<Option<String>> {
     ))
 }
 
-fn values(source: &Path, key: &str) -> Result<Vec<String>> {
+pub(super) fn values(source: &Path, key: &str) -> Result<Vec<String>> {
     Ok(optional(source, &["config", "-z", "--get-all", key])?
         .unwrap_or_default()
         .split('\0')
@@ -166,8 +166,12 @@ fn values(source: &Path, key: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+pub(super) fn points(source: &Path, name: &str) -> Result<Option<String>> {
+    optional(source, &["symbolic-ref", "--quiet", name])
+}
+
 pub(super) fn current(source: &Path) -> Result<Option<String>> {
-    optional(source, &["symbolic-ref", "--quiet", "HEAD"])
+    points(source, "HEAD")
 }
 
 fn inspect(source: &Path) -> Result<Vec<(String, std::result::Result<Remote, Refusal>)>> {
@@ -281,7 +285,7 @@ pub(super) fn capture(source: &Path, branch: Option<&str>) -> Result<(Tracking, 
     Ok((tracking, present))
 }
 
-fn commit(source: &Path, name: &str) -> Result<Option<String>> {
+pub(super) fn commit(source: &Path, name: &str) -> Result<Option<String>> {
     optional(
         source,
         &[

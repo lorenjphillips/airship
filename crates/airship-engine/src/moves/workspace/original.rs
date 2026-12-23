@@ -1,13 +1,16 @@
+mod repository;
+
 use super::{
     Manifest, Result, bundle_digest, carried_paths, git, load, repository_root,
     session::{self, error},
-    verify,
+    verify, words,
 };
 use crate::moves::{
     arrival::{self, CALLED_OFF, PUT_BACK},
     landing,
 };
 use airship_protocol::ipc::bulk::Content;
+use repository::{AFTER, BEFORE, Repository};
 use rustix::fs::{AtFlags, Mode, RenameFlags};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,7 +18,10 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     io::ErrorKind,
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, PermissionsExt, symlink},
+    },
     path::{Path, PathBuf},
 };
 
@@ -58,6 +64,7 @@ struct Journal {
     changes: Vec<Change>,
     emptied: BTreeMap<PathBuf, u32>,
     created: BTreeSet<PathBuf>,
+    repository: Option<Repository>,
 }
 
 struct Side {
@@ -89,15 +96,23 @@ impl Side {
         }
     }
 
+    fn inode(&self, path: &Path) -> Option<(rustix::fs::Dev, u64)> {
+        let (parent, name) = self.within(path).ok()?;
+        let found = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        Some((found.st_dev, found.st_ino))
+    }
+
     fn has(&self, path: &Path) -> bool {
-        self.within(path).is_ok_and(|(parent, name)| {
-            rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok()
-        })
+        self.inode(path).is_some()
     }
 
     fn give(&self, path: &Path, to: &Self) -> Result<()> {
+        self.pass(path, to, RenameFlags::NOREPLACE)
+    }
+
+    fn pass(&self, path: &Path, to: &Self, flags: RenameFlags) -> Result<()> {
         let ((from, name), (to, _)) = (self.within(path)?, to.within(path)?);
-        rustix::fs::renameat_with(from, name, to, name, RenameFlags::NOREPLACE)
+        rustix::fs::renameat_with(from, name, to, name, flags)
             .map_err(|failure| error(format!("cannot take {}: {failure}", path.display())))
     }
 
@@ -133,6 +148,18 @@ impl Journal {
             return Err(error("was replaced by another folder meanwhile"));
         }
         Ok(folder)
+    }
+
+    fn restore(&self, vault: &Path, step: Step) -> Result<()> {
+        let folder = self.open()?;
+        if let Some(repository) = &self.repository {
+            repository.hold(vault, &self.folder, BEFORE)?;
+        }
+        put_back(vault, self, &folder, step)?;
+        match &self.repository {
+            Some(repository) => repository.turn(vault, &self.folder, BEFORE, step),
+            None => Ok(()),
+        }
     }
 
     fn replaced(&self) -> impl Iterator<Item = &Change> {
@@ -217,13 +244,34 @@ pub fn unchanged(left: &Left<'_>) -> Result<Manifest> {
     }
 }
 
+fn listed(folder: &Path, manifest: &Manifest) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+    if manifest.head.is_none() {
+        return Ok(BTreeMap::new());
+    }
+    let output = git(folder, &words(&["ls-files", "--stage", "-z"]))?;
+    let records = output.split(|byte| *byte == 0);
+    let entries = records.filter_map(|record| {
+        let tab = record.iter().position(|byte| *byte == b'\t')?;
+        let path = PathBuf::from(OsStr::from_bytes(&record[tab + 1..]));
+        Some((path, record[..tab].to_vec()))
+    });
+    Ok(entries.collect())
+}
+
 fn compare(
     folder: &Path,
     left: &Manifest,
     prepared: &Path,
     arrived: &Manifest,
 ) -> Result<Vec<Change>> {
-    let paths: BTreeSet<_> = carried(left).chain(carried(arrived)).collect();
+    let (here, there) = (listed(folder, left)?, listed(prepared, arrived)?);
+    let entries: BTreeSet<_> = left.entries.iter().map(|entry| &entry.path).collect();
+    let tracked = here.keys().chain(there.keys());
+    let differ = tracked.filter(|path| here.get(*path) != there.get(*path));
+    let paths: BTreeSet<_> = differ
+        .chain(carried(left))
+        .chain(carried(arrived))
+        .collect();
     if paths.len() > CHANGES {
         return Err(error(format!("differs in more than {CHANGES} files")));
     }
@@ -233,6 +281,12 @@ fn compare(
         let (before, after) = (shape(folder, path)?, shape(prepared, path)?);
         if before == after {
             continue;
+        }
+        if before.is_some() && !here.contains_key(path) && !entries.contains(path) {
+            return Err(error(format!(
+                "has its own {}, which the session also brings",
+                path.display()
+            )));
         }
         if !names.insert(path.to_string_lossy().to_lowercase()) {
             return Err(error("has a file that was renamed only in letter case"));
@@ -253,13 +307,11 @@ fn plan(
     arrived: &Manifest,
 ) -> Result<Journal> {
     let manifest = unchanged(left)?;
-    if manifest.head.is_some() || arrived.head.is_some() {
-        return Err(error("is a Git project"));
-    }
     let folder = Side::open(left.folder.into())?;
     let mut journal = Journal {
         identity: folder.identity()?,
         changes: compare(&folder.path, &manifest, arriving.prepared, arrived)?,
+        repository: repository::plan(vault, &folder.path, &manifest, arriving, arrived)?,
         emptied: BTreeMap::new(),
         created: BTreeSet::new(),
         folder: folder.path,
@@ -283,11 +335,16 @@ fn plan(
     Ok(journal)
 }
 
+fn emptied(vault: &Path, name: &str) -> Result<PathBuf> {
+    if present(&vault.join(name)) {
+        fs::remove_dir_all(vault.join(name)).map_err(error)?;
+    }
+    session::directory(vault, Path::new(name))
+}
+
 fn stage(vault: &Path, journal: &Journal, prepared: &Path) -> Result<()> {
     let usual = fs::symlink_metadata(&journal.folder).map_err(error)?.mode();
-    if present(&vault.join("placed")) {
-        fs::remove_dir_all(vault.join("placed")).map_err(error)?;
-    }
+    emptied(vault, "placed")?;
     let room = |side: &str, path: &Path| {
         let target = Path::new(side).join(path);
         session::directory(vault, target.parent().unwrap_or(Path::new(side)))
@@ -319,6 +376,9 @@ fn stage(vault: &Path, journal: &Journal, prepared: &Path) -> Result<()> {
 
 fn bring(vault: &Path, journal: &Journal, arrived: &Manifest, step: Step) -> Result<()> {
     let folder = journal.open()?;
+    if let Some(repository) = &journal.repository {
+        repository.advance(vault, &journal.folder, step)?;
+    }
     let (before, placed) = (Side::vault(vault, "before")?, Side::vault(vault, "placed")?);
     for change in journal.replaced() {
         step()?;
@@ -342,6 +402,9 @@ fn bring(vault: &Path, journal: &Journal, arrived: &Manifest, step: Step) -> Res
         step()?;
         placed.give(&change.path, &folder)?;
     }
+    if let Some(repository) = &journal.repository {
+        repository.turn(vault, &journal.folder, AFTER, step)?;
+    }
     step()?;
     verify(&journal.folder, arrived)
 }
@@ -350,7 +413,19 @@ fn restore(vault: &Path, step: Step) -> Result<()> {
     let Some(journal) = Journal::read(vault)? else {
         return Ok(());
     };
-    let folder = journal.open()?;
+    journal.restore(vault, step).map_err(|failure| {
+        if let Some(repository) = &journal.repository {
+            let _ = repository.release(vault);
+        }
+        let folder = journal.folder.display();
+        error(format!(
+            "{folder} could not be put back: it {}",
+            failure.message
+        ))
+    })
+}
+
+fn put_back(vault: &Path, journal: &Journal, folder: &Side, step: Step) -> Result<()> {
     let (before, placed) = (Side::vault(vault, "before")?, Side::vault(vault, "placed")?);
     let later = format!("after/{}", crate::operations::random_hex(8).map_err(error)?);
     let later = Side::vault(vault, &later)?;
@@ -383,16 +458,16 @@ fn restore(vault: &Path, step: Step) -> Result<()> {
     for (name, mode) in emptied.filter(|it| needed.contains(it.0.as_path())) {
         step()?;
         if folder.has(name) && landing::descend(&folder.root, name).is_err() {
-            keep(name, &folder)?;
+            keep(name, folder)?;
         }
         folder.make(name, *mode)?;
     }
     for change in waiting() {
         if folder.has(&change.path) {
-            keep(&change.path, &folder)?;
+            keep(&change.path, folder)?;
         }
         step()?;
-        before.give(&change.path, &folder)?;
+        before.give(&change.path, folder)?;
     }
     Ok(())
 }
@@ -436,6 +511,12 @@ pub(super) fn land_with(
         plan(vault, left, arriving, &arrived).and_then(|journal| {
             let bytes = serde_json::to_vec(&journal).map_err(error)?;
             arrival::write(vault, Path::new(JOURNAL), &bytes)?;
+            if let Some(repository) = &journal.repository
+                && let Err(busy) = repository.hold(vault, &journal.folder, AFTER)
+            {
+                fs::remove_file(vault.join(JOURNAL)).map_err(error)?;
+                return Err(busy);
+            }
             bring(vault, &journal, &arrived, step)?;
             arrival::write(vault, Path::new(LANDED), b"")
         })
