@@ -170,6 +170,7 @@ pub(super) async fn prepare_destination(
         } else {
             moves::workspace::verify(&workspace_copy, &manifest).map_err(adapter_error)?;
         }
+        let _ = moves::workspace::history::discard(&move_dir);
         let blob: moves::session::SessionBlob = serde_json::from_slice(
             &moves::session::read(&bundle, Path::new("session.json")).map_err(adapter_error)?,
         )

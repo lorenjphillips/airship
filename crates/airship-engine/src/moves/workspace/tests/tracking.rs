@@ -10,7 +10,7 @@ fn read(directory: &Path, args: &[&str]) -> Result<String> {
         .into())
 }
 
-fn followed() -> Result<Fixture> {
+pub(super) fn followed() -> Result<Fixture> {
     let f = Fixture::new()?;
     f.init()?;
     f.put("file", b"pushed\n")?;

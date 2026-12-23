@@ -1,6 +1,7 @@
 use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 mod conversions;
+mod history;
 mod tracking;
 
 #[test]
@@ -281,10 +282,11 @@ fn portable_multiple_repositories_refuse_even_with_leave() -> Result<()> {
         .ok_or_else(|| error("missing multi-repo check"))?;
     assert_eq!(check["level"], "fail");
     assert_eq!(check["leavable"], false);
-    let failure = snapshot_with_leaves(
+    let failure = snapshot_without(
         &f.source,
         &f.bundle,
         &BTreeSet::from(["ws.nested_repo".into()]),
+        &[],
     )
     .err()
     .ok_or_else(|| error("multi repo must refuse"))?;
@@ -407,10 +409,11 @@ fn portable_second_review_nested_repositories_never_enter_precopy() -> Result<()
                 b"outer work\n"
             };
             assert!(cache.join(crate::operations::hash(expected)).is_file());
-            let manifest = snapshot_with_leaves(
+            let manifest = snapshot_without(
                 &f.source,
                 &f.bundle,
                 &BTreeSet::from(["ws.nested_repo".into()]),
+                &[],
             )?;
             assert_eq!(manifest.entries.len(), 1);
             assert_eq!(manifest.entries[0].path, Path::new("work"));
@@ -482,6 +485,7 @@ fn historic_link_manifest(f: &Fixture, tracked: bool) -> Result<Manifest> {
             converted: false,
             rules: None,
             branch: None,
+            base: vec![],
             tracking: None,
         });
     } else {
@@ -767,7 +771,7 @@ fn portable_review_linked_worktree_groups_refuse_even_with_leave() -> Result<()>
             && check["level"] == "fail"
             && check["leavable"] == false));
         for leave in [BTreeSet::new(), BTreeSet::from(["ws.nested_repo".into()])] {
-            let failure = snapshot_with_leaves(&f.source, &f.bundle, &leave)
+            let failure = snapshot_without(&f.source, &f.bundle, &leave, &[])
                 .err()
                 .ok_or_else(|| error("linked worktrees must refuse"))?;
             assert_eq!(failure.code, "preflight_failed");

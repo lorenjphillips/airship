@@ -437,6 +437,7 @@ pub(super) async fn effect(
                 None
             };
             let leave = moves::options::leaves(&source.spec["request"]["arguments"]["leave"]);
+            let moved = move_directory(service, id, "")?;
             let digest = tokio::task::spawn_blocking(move || {
                 let relative = bundle
                     .strip_prefix(&home)
@@ -447,7 +448,8 @@ pub(super) async fn effect(
                 let manifest = if bundle.join("workspace.json").exists() {
                     moves::workspace::load(&bundle).map_err(adapter_error)?
                 } else {
-                    moves::workspace::snapshot_with_leaves(&source_path, &bundle, &leave)
+                    let base = moves::workspace::history::agreed(&moved).unwrap_or_default();
+                    moves::workspace::snapshot_without(&source_path, &bundle, &leave, &base)
                         .map_err(adapter_error)?
                 };
                 moves::workspace::verify(&source_path, &manifest).map_err(adapter_error)?;

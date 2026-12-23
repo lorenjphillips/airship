@@ -197,6 +197,7 @@ pub(in crate::service) async fn host_operation(
         }
     }
     let mut missing = None;
+    let mut base = None;
     if invocation.command == CommandId::InternalMoveReserve && body.payload["precopy"] == true {
         let source = record(service, &scope.move_id, Role::Source).await?;
         let destination = record(service, &scope.move_id, Role::Destination).await?;
@@ -211,11 +212,18 @@ pub(in crate::service) async fn host_operation(
                 "pre-copy requires an unfrozen reserved move",
             ));
         }
-        let chunks: Vec<airship_engine::transport::move_scope::Chunk> =
-            serde_json::from_value(body.payload["chunks"].clone())
-                .map_err(|_| error("delegation_invalid", "invalid pre-copy chunks"))?;
-        let cache = move_directory(service, &scope.move_id, "precopy-destination")?;
-        moves::transfer::cache_batch(&cache, &chunks).map_err(adapter_error)?;
+        if let Some(known) = body.payload.get("known") {
+            let known = serde_json::from_value(known.clone())
+                .map_err(|_| error("delegation_invalid", "invalid list of commits"))?;
+            drop(_guard);
+            base = Some(Box::pin(offer_history(service, &source, known)).await?);
+        } else {
+            let chunks: Vec<airship_engine::transport::move_scope::Chunk> =
+                serde_json::from_value(body.payload["chunks"].clone())
+                    .map_err(|_| error("delegation_invalid", "invalid pre-copy chunks"))?;
+            let cache = move_directory(service, &scope.move_id, "precopy-destination")?;
+            moves::transfer::cache_batch(&cache, &chunks).map_err(adapter_error)?;
+        }
     } else if invocation.command == CommandId::InternalMoveRecv
         && let Some(inventory) = body.payload.get("inventory")
     {
@@ -300,7 +308,10 @@ pub(in crate::service) async fn host_operation(
         ));
     }
     let destination = record(service, &scope.move_id, Role::Destination).await?;
-    Ok((json!({"record":destination,"missing":missing}), None))
+    Ok((
+        json!({"record":destination,"missing":missing,"base":base}),
+        None,
+    ))
 }
 
 pub(super) fn phase_command(phase: moves::Phase, role: Role) -> CommandId {
@@ -408,6 +419,13 @@ pub(super) async fn remote_data(
     Ok((peer, envelope.data))
 }
 
+pub(super) fn transport_problem(problem: &ErrorRecord) -> bool {
+    matches!(
+        problem.code.as_str(),
+        "unreachable" | "service_unavailable" | "operation_outcome_unknown"
+    )
+}
+
 async fn transport_failure(
     service: &Service,
     source: &Record,
@@ -416,10 +434,7 @@ async fn transport_failure(
     if source.state == State::Cancelled && source.failed_phase == Some(moves::Phase::Quiesce) {
         return Ok(());
     }
-    if !matches!(
-        problem.code.as_str(),
-        "unreachable" | "service_unavailable" | "operation_outcome_unknown"
-    ) {
+    if !transport_problem(problem) {
         return Ok(());
     }
     let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
