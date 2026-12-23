@@ -113,7 +113,12 @@ impl Fixture {
     }
 
     fn clean(&self, now: u64) -> TestResult<bool> {
-        Ok(self.cleanup().clean(&self.view, now, &|_| Ok(false))?)
+        settled(self.cleanup().clean(&self.view, now, &|_| Ok(false)))
+    }
+
+    fn errors(&self, now: u64) -> Errors {
+        let cleaned = self.cleanup().clean(&self.view, now, &|_| Ok(false));
+        cleaned.errors
     }
 
     fn left(&self) -> TestResult<Vec<String>> {
@@ -121,7 +126,7 @@ impl Fixture {
     }
 
     fn kept(&self, name: &str) -> Option<Reason> {
-        let kept = self.cleanup().kept(&self.view, |_| false);
+        let kept = self.cleanup().kept(&self.view, &Errors::new(), |_| false);
         let entry = kept.into_iter().find(|entry| entry.name == name)?;
         Some((entry.reason, entry.until))
     }
@@ -130,6 +135,13 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn settled(cleaned: Cleaned) -> TestResult<bool> {
+    match cleaned.errors.into_values().next() {
+        Some(message) => Err(message.into()),
+        None => Ok(cleaned.changed),
     }
 }
 
@@ -174,7 +186,9 @@ fn each_finished_record_removes_only_its_own_copies() -> TestResult {
         assert_eq!(fixture.left()?, left);
         assert!(!fixture.clean(FINISHED)?);
         assert_eq!(fixture.left()?, left);
-        let kept = fixture.cleanup().kept(&fixture.view, |_| false);
+        let kept = fixture
+            .cleanup()
+            .kept(&fixture.view, &Errors::new(), |_| false);
         assert_eq!(kept.len(), left.len());
     }
     Ok(())
@@ -240,13 +254,13 @@ fn a_workspace_in_use_or_without_a_trusted_copy_stays() -> TestResult {
     let used = Fixture::landed("aborted", false)?;
     let clean = |answer: Result<bool>| {
         let answer = |_: &Path| answer.clone();
-        used.cleanup().clean(&used.view, FINISHED, &answer)
+        settled(used.cleanup().clean(&used.view, FINISHED, &answer))
     };
     assert!(clean(Err(session::error("unit folders are unavailable"))).is_err());
     assert_eq!(used.left()?, ["bundle", "workspace"]);
     clean(Ok(true))?;
     assert_eq!(used.left()?, ["workspace"]);
-    let kept = used.cleanup().kept(&used.view, |_| true);
+    let kept = used.cleanup().kept(&used.view, &Errors::new(), |_| true);
     assert_eq!(kept[0].reason, "a session works here");
 
     let mut foreign = Fixture::landed("aborted", false)?;
@@ -319,7 +333,8 @@ fn links_in_place_of_folders_are_never_followed_or_removed() -> TestResult {
     symlink(&real, moved.root.join("moves").join(ID))?;
     assert!(moved.clean(FINISHED).is_err());
     assert!(real.join("bundle/deep/file").exists());
-    assert_eq!(moved.cleanup().kept(&moved.view, |_| false).len(), 1);
+    let kept = moved.cleanup().kept(&moved.view, &Errors::new(), |_| false);
+    assert!(kept.len() == 1 && kept[0].error.is_some());
     Ok(())
 }
 
@@ -332,6 +347,32 @@ fn an_interrupted_removal_finishes_on_the_next_pass() -> TestResult {
     assert!(fixture.left()?.is_empty());
     assert!(!fixture.cleanup().waiting(ID));
     assert!(!fixture.clean(FINISHED)?);
+    Ok(())
+}
+
+#[test]
+fn a_failed_removal_is_shown_on_its_folder_until_it_succeeds() -> TestResult {
+    let fixture = Fixture::destination("committed")?;
+    fixture.fill(&["ahead", "bundle"])?;
+    let deep = fixture.at("bundle/deep");
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o500))?;
+    let failed = fixture.errors(FINISHED);
+    assert_eq!(fixture.left()?, [".removing-bundle"]);
+    let kept = fixture.cleanup().kept(&fixture.view, &failed, |_| false);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].error.as_ref().is_some_and(|it| !it.is_empty()));
+
+    let deep = fixture.at(".removing-bundle/deep");
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o700))?;
+    assert!(fixture.errors(FINISHED).is_empty());
+    assert!(fixture.left()?.is_empty());
+
+    let released = Fixture::source("released")?;
+    let retained = Path::new("moves/retained").join(ID);
+    session::put(&released.root, &retained.join("receipt.json"), b"?")?;
+    let failed = released.errors(DUE);
+    let kept = released.cleanup().kept(&released.view, &failed, |_| false);
+    assert!(kept.len() == 1 && kept[0].name == RETAINED && kept[0].error.is_some());
     Ok(())
 }
 

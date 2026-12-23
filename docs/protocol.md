@@ -493,8 +493,9 @@ once an hour, up to eight moves at a time. This also clears what earlier moves l
 - `arrival` is undone first for an aborted or expired move. It goes `moves.retain_days` after the move finished, and only if every part was put back or placed no file. It always stays while a file remains in `arrival/*/before`, even if the undo is marked as finished: a file that changed after the move is not overwritten, so that is the only copy of the original.
 - A folder is renamed to `.removing-<name>` before it is deleted, so the next pass finishes an interrupted removal. Links are neither followed nor removed.
 
-`kept` in `move show` lists each folder still on the answering host as `{name, path, reason, until}`.
+`kept` in `move show` lists each folder still on the answering host as `{name, path, reason, until, error?}`.
 `until` is the Unix time from which it may be removed, or null when it stays. `kept` is absent if the list cannot be made.
+`error` says why the last cleanup of that folder failed and goes once a cleanup succeeds. It is held in memory: after a service restart the next pass finds it again.
 
 ### Models and tiers
 

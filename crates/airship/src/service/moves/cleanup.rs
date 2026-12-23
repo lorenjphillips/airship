@@ -1,7 +1,7 @@
 use super::*;
 use airship_engine::units as engine_units;
-use moves::retention::{self, Cleanup};
-use std::sync::LazyLock;
+use moves::retention::{self, Cleaned, Cleanup, Errors};
+use std::{collections::BTreeMap, sync::LazyLock};
 use tokio::{sync::Mutex, task::AbortHandle, time::Instant};
 
 const INTERVAL: Duration = Duration::from_secs(3600);
@@ -13,6 +13,7 @@ struct Pace {
     last: Option<Instant>,
     seen: u64,
     cursor: String,
+    errors: BTreeMap<String, Errors>,
 }
 
 impl Pace {
@@ -28,9 +29,19 @@ impl Pace {
                 (record.updated <= self.seen, *id <= self.cursor, id.clone())
             })
             .collect();
+        self.errors
+            .retain(|id, _| order.iter().any(|(_, _, finished)| finished == id));
         self.seen = self.seen.max(newest);
         self.last = Some(Instant::now());
         Some(order.into_iter().map(|(_, _, id)| id).collect())
+    }
+
+    fn record(&mut self, id: &str, errors: Errors) {
+        if errors.is_empty() {
+            self.errors.remove(id);
+        } else {
+            self.errors.insert(id.into(), errors);
+        }
     }
 }
 
@@ -77,7 +88,13 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
                 Ok(retention::occupied(path, &units.units))
             })
         });
-        if !matches!(cleaned.await, Ok(Ok(false))) {
+        let cleaned = cleaned.await.unwrap_or_else(|failure| Cleaned {
+            errors: [(id.clone(), failure.to_string())].into(),
+            ..Cleaned::default()
+        });
+        let quiet = !cleaned.changed && cleaned.errors.is_empty();
+        PACE.lock().await.record(&id, cleaned.errors);
+        if !quiet {
             handled += 1;
             if handled == MOVES_PER_PASS {
                 PACE.lock().await.cursor = id;
@@ -94,7 +111,12 @@ pub(super) async fn kept(service: &Service, id: &str) -> Option<Value> {
     let config = airship_engine::config::document::Document::load(&service.home)
         .and_then(|config| config.resolved(Some(&service.host), "", &service.home));
     let cleanup = cleanup(service, &config.unwrap_or_default());
-    let kept = move || cleanup.kept(&view, |path| retention::occupied(path, &units.units));
+    let errors = PACE.lock().await.errors.get(id).cloned();
+    let kept = move || {
+        cleanup.kept(&view, &errors.unwrap_or_default(), |path| {
+            retention::occupied(path, &units.units)
+        })
+    };
     let kept = tokio::task::spawn_blocking(kept).await.ok()?;
     serde_json::to_value(kept).ok()
 }
@@ -123,5 +145,13 @@ mod tests {
         pace.cursor = "mv-a".into();
         let ids = pace.take(&records).unwrap_or_default();
         assert_eq!(ids, ["mv-b", "mv-c", "mv-a"]);
+        let failed = || Errors::from([("bundle".into(), "denied".into())]);
+        pace.record("mv-a", failed());
+        pace.record("mv-b", failed());
+        pace.record("mv-b", Errors::new());
+        assert_eq!(pace.errors.keys().collect::<Vec<_>>(), ["mv-a"]);
+        records.remove(0);
+        tokio::time::advance(INTERVAL).await;
+        assert!(pace.take(&records).is_some() && pace.errors.is_empty());
     }
 }
