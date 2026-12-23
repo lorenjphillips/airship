@@ -1,5 +1,78 @@
 use super::*;
 
+fn assignments(env: BTreeMap<String, String>) -> storage::Result<Vec<String>> {
+    env.into_iter()
+        .filter(|(key, _)| key != "TMUX" && key != "TMUX_PANE")
+        .map(|(key, value)| {
+            if key.is_empty()
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                || key.as_bytes()[0].is_ascii_digit()
+            {
+                return Err(storage::Error::InvalidRequest("launch_environment"));
+            }
+            Ok(format!("{key}={value}"))
+        })
+        .collect()
+}
+
+fn complete(
+    paths: &Paths,
+    plan: &mut LaunchPlan,
+) -> storage::Result<Option<crate::runtimes::providers::Binding>> {
+    let base = plan
+        .env
+        .get("PATH")
+        .map(std::ffi::OsString::from)
+        .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_default());
+    let path = crate::config::command_path(paths.home(), &base)
+        .map_err(|failure| io::Error::other(failure.message))?;
+    plan.env
+        .insert("PATH".into(), path.to_string_lossy().into_owned());
+    crate::runtimes::providers::wrap_launch(plan, None)
+}
+
+fn admit_arguments(
+    paths: &Paths,
+    mut plan: LaunchPlan,
+) -> Result<(), crate::runtimes::AdapterError> {
+    let error = |code: &str, message: String| crate::runtimes::AdapterError {
+        code: code.into(),
+        message,
+    };
+    let too_large = || {
+        error(
+            "content_too_large",
+            "the prompt and launch options exceed the size this host accepts for a command's arguments"
+                .into(),
+        )
+    };
+    let assignments = match complete(paths, &mut plan).and_then(|_| assignments(plan.env)) {
+        Ok(assignments) => assignments,
+        Err(storage::Error::InvalidRequest("provider_argv")) => return Err(too_large()),
+        Err(failure) => return Err(error("internal", failure.to_string())),
+    };
+    let probe = std::process::Command::new("/bin/bash")
+        .args(["-c", ":", "/usr/bin/env", "-i"])
+        .args([
+            format!("TMUX={}", "x".repeat(128)),
+            format!("TMUX_PANE=%{}", u32::MAX),
+            format!("TERM={}", "x".repeat(64)),
+        ])
+        .args(assignments)
+        .args(plan.argv)
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    match probe {
+        Err(failure) if failure.kind() == io::ErrorKind::ArgumentListTooLong => Err(too_large()),
+        _ => Ok(()),
+    }
+}
+
 impl Prepared {
     pub fn restore(paths: &Paths, name: &str, launch: &str) -> storage::Result<Self> {
         paths.validate()?;
@@ -66,12 +139,16 @@ impl Prepared {
             .to_string();
         input.env.insert("AIRSHIP_LAUNCH".into(), launch.into());
         input.resume_id = resume.then(|| spec.launch.session_id.clone()).flatten();
-        if resume {
+        let plan = if resume {
             runtime.resume(&input)
         } else {
             runtime.launch(&input)
+        }?;
+        let session = plan.session_id.clone();
+        if input.prompt.is_some() {
+            admit_arguments(paths, plan)?;
         }
-        .map(|plan| plan.session_id)
+        Ok(session)
     }
     pub fn build_plain(
         paths: &Paths,
@@ -227,16 +304,7 @@ impl Prepared {
         launch: &str,
         mut plan: LaunchPlan,
     ) -> storage::Result<Self> {
-        let base = plan
-            .env
-            .get("PATH")
-            .map(std::ffi::OsString::from)
-            .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_default());
-        let path = crate::config::command_path(paths.home(), &base)
-            .map_err(|failure| io::Error::other(failure.message))?;
-        plan.env
-            .insert("PATH".into(), path.to_string_lossy().into_owned());
-        let provider = crate::runtimes::providers::wrap_launch(&mut plan, None)?;
+        let provider = complete(paths, &mut plan)?;
         if let Some(binding) = &provider {
             durable(
                 &root.join("provider-launch.json"),
@@ -296,27 +364,12 @@ impl Prepared {
         }
         fs::File::open(root)?.sync_all()?;
         let mut script = format!(
-            "exec 3<> {} || exit 125\nIFS= read -r -t 30 token <&3 || exit 125\nexec 3>&-\n[ \"$token\" = {} ] || exit 125\ncd {} || exit 125\nif [ -n \"${{TMUX:-}}\" ]; then set -- \"TMUX=$TMUX\" \"TMUX_PANE=${{TMUX_PANE:-}}\"; else set --; fi\nexec /usr/bin/env -i \"$@\" TERM=\"${{TERM:-xterm-256color}}\"",
+            "exec 3<> {} || exit 125\nIFS= read -r -t 30 token <&3 || exit 125\nexec 3>&-\n[ \"$token\" = {} ] || exit 125\ncd {} || exit 125\nif [ -n \"${{TMUX:-}}\" ]; then set -- \"TMUX=$TMUX\" \"TMUX_PANE=${{TMUX_PANE:-}}\"; else set --; fi\nexec -c /usr/bin/env -i \"$@\" TERM=\"${{TERM:-xterm-256color}}\"",
             quote(&gate.display().to_string()),
             quote(launch),
             quote(cwd)
         );
-        for (key, value) in plan.env {
-            if key == "TMUX" || key == "TMUX_PANE" {
-                continue;
-            }
-            if key.is_empty()
-                || !key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                || key.as_bytes()[0].is_ascii_digit()
-            {
-                return Err(storage::Error::InvalidRequest("launch_environment"));
-            }
-            script.push(' ');
-            script.push_str(&quote(&format!("{key}={value}")));
-        }
-        for arg in plan.argv {
+        for arg in assignments(plan.env)?.into_iter().chain(plan.argv) {
             script.push(' ');
             script.push_str(&quote(&arg));
         }

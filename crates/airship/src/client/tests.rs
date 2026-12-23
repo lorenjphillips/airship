@@ -432,6 +432,7 @@ async fn start_sends_the_prompt_file_content_to_the_selected_host()
         assert_eq!(failure.code, "content_too_large");
         assert!(failure.message.contains(&path.display().to_string()));
         assert_eq!(failure.details["limit"], limit);
+        assert!(failure.hint.is_some());
     }
     let sent = sent?;
     assert_eq!(sent.options["host"], "box-b");

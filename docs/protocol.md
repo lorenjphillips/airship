@@ -1351,7 +1351,12 @@ An intentional public text ceiling is 16 MiB UTF-8 bytes per value; existing sma
 remain. Above 512 KiB use hashed chunked bulk content rather than oversized control frames;
 content_too_large refuses beyond the public ceiling before native input. A saved unit operation has a
 lower limit of 1 MiB for the whole serialized request, including JSON escaping and metadata, so a start
-prompt over it is refused with content_too_large and `details.limit`. The CLI reads `start --prompt-file`
+prompt over it is refused with content_too_large and `details.limit`. An interactive runtime receives its
+first prompt as a command argument, and the host's kernel limits those by platform. Before it records a
+start or a dry run, the target service runs a harmless command with the arguments of the launch; if the
+kernel refuses them the start is refused with content_too_large, without `details.limit`, and the same
+request id can be used again with a shorter prompt. Runner turns read their prompt from a file and are
+not affected. Both refusals carry a hint. The CLI reads `start --prompt-file`
 on the calling host and names the file in that error. The service refuses a raw `prompt_file` on start
 with invalid_value, because the path belongs to the calling host; `exec --prompt-file` is still read by
 the service. Three consecutive

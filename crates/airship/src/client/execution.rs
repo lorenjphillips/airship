@@ -185,7 +185,13 @@ pub(super) fn prepare_input(invocation: &mut Invocation) -> Result<Option<String
         let text = service::read_prompt(
             Path::new(&path),
             airship_engine::operations::OPERATION_LIMIT,
-        )?;
+        )
+        .map_err(|mut failure| {
+            if failure.code == "content_too_large" {
+                failure.hint = Some(service::SHORTEN.into());
+            }
+            failure
+        })?;
         prompt_path = Some(path);
         invocation.arguments.remove("prompt_file");
         invocation.arguments.insert("prompt".into(), json!(text));

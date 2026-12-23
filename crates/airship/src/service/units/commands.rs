@@ -453,15 +453,21 @@ pub(in crate::service) async fn dispatch_settled(
             limits: serde_json::to_value(&spec.inputs)
                 .map_err(|_| error("internal", "launch inputs serialization failed"))?,
         };
-        let session_id = Prepared::validate(
-            &context.launcher.paths,
-            &name,
-            &launch,
-            spec,
-            &runtime,
-            spec.launch.resume_id.is_some(),
-        )
-        .map_err(|failure| error(&failure.code, failure.message))?;
+        let paths = context.launcher.paths.clone();
+        let (unit, id, proposed) = (name.clone(), launch.clone(), spec.clone());
+        let session_id = tokio::task::spawn_blocking(move || {
+            Prepared::validate(
+                &paths,
+                &unit,
+                &id,
+                &proposed,
+                &runtime,
+                proposed.launch.resume_id.is_some(),
+            )
+        })
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))?
+        .map_err(launch_error)?;
         spec.launch.session_id = session_id;
     }
 

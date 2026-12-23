@@ -42,20 +42,24 @@ printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":
     ])
 }
 
-pub fn counted_tmux(root: &Path) -> std::io::Result<()> {
+pub fn shim(root: &Path, name: &str, before: &str) -> std::io::Result<()> {
     let found = Command::new("/bin/sh")
-        .args(["-c", "command -v tmux"])
+        .args(["-c", &format!("command -v {name}")])
         .output()?;
-    let shim = root.join("bin/tmux");
+    let shim = root.join("bin").join(name);
     std::fs::write(
         &shim,
         format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-            root.join("commands").display(),
+            "#!/bin/sh\n{before}\nexec '{}' \"$@\"\n",
             String::from_utf8_lossy(&found.stdout).trim()
         ),
     )?;
     std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))
+}
+
+pub fn counted_tmux(root: &Path) -> std::io::Result<()> {
+    let log = root.join("commands");
+    shim(root, "tmux", &format!("echo \"$*\" >> '{}'", log.display()))
 }
 
 pub fn start(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {

@@ -401,9 +401,22 @@ fn lane_runner_receives_an_agent_turn_with_large_output() -> Result<(), Box<dyn 
         r#"{{"type":"item.completed","item":{{"type":"command_execution","text":"{}"}}}}"#,
         "x".repeat(960)
     );
-    let fixture = lane_fixture("lane-step", "", &format!("yes '{row}' | head -n 9216"))?;
+    let large = 1024 * 1024 + 1;
+    let fixture = Fixture::start_with("lane-step", "250", |root| {
+        let environment = lane::prepare(root, "", &format!("yes '{row}' | head -n 9216"))?;
+        let source = root.join("large-prompt");
+        let text = format!("{}\nEnd of prompt", "p".repeat(large));
+        std::fs::write(&source, text)?;
+        let prompt = root.join("home/units/probe/prompt.md");
+        let (source, prompt) = (source.display(), prompt.display());
+        let swap = format!("[ ! -e '{prompt}' ] || mv '{source}' '{prompt}' 2>/dev/null");
+        lane::shim(root, "git", &swap)?;
+        Ok(environment)
+    })?;
+    lane::start(&fixture)?;
     finished_turn(&fixture)?;
     let message = std::fs::read_to_string(fixture.root.join("message"))?;
+    assert!(message.contains(&format!("{}\nEnd of prompt", "p".repeat(large))));
     let arguments = std::fs::read_to_string(fixture.root.join("arguments"))?;
     let system = arguments
         .lines()

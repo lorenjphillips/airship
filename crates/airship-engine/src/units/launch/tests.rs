@@ -134,3 +134,91 @@ fn only_a_refused_terminal_read_is_tried_as_separate_commands()
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+struct Recorder;
+impl crate::runtimes::RuntimeRead for Recorder {
+    fn capabilities(&self) -> std::collections::BTreeSet<String> {
+        Default::default()
+    }
+    fn read_adapter(&self) -> crate::runtimes::ReadAdapter {
+        crate::runtimes::ReadAdapter::Claude
+    }
+}
+impl Runtime for Recorder {
+    fn launch(
+        &self,
+        spec: &crate::runtimes::LaunchSpec,
+    ) -> Result<LaunchPlan, crate::runtimes::AdapterError> {
+        Ok(LaunchPlan {
+            argv: vec![
+                "/bin/bash".into(),
+                "-c".into(),
+                "printf %s \"$1\" > received".into(),
+                "fixture".into(),
+                spec.prompt.clone().unwrap_or_default(),
+            ],
+            env: spec.env.clone(),
+            files: Default::default(),
+            stdin: Some("/dev/null".into()),
+            session_id: None,
+            notes: Vec::new(),
+            secret_env: Default::default(),
+        })
+    }
+    fn resume(
+        &self,
+        spec: &crate::runtimes::LaunchSpec,
+    ) -> Result<LaunchPlan, crate::runtimes::AdapterError> {
+        self.launch(spec)
+    }
+    fn parse_exec_line(&self, _line: &str) -> Option<crate::runtimes::ExecEvent> {
+        None
+    }
+}
+
+#[test]
+fn the_largest_admitted_prompt_launches_whole_and_the_next_is_refused()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = std::env::temp_dir().join(format!("as-args-{}", crate::operations::random_hex(6)?));
+    fs::DirBuilder::new().mode(0o700).create(&home)?;
+    let result = (|| {
+        let paths = Paths::resolve(&home, fs::metadata(&home)?.uid())?;
+        let launch = "a".repeat(32);
+        let mut spec: Spec = serde_json::from_value(json!({
+            "role":"fixture","runtime":"synthetic","cwd":home,"permissions":"ask",
+            "framework":"fixture","tags":{},"capabilities":[],"oneshot":false,
+            "launch":{"unit":"sample","cwd":home,"unit_dir":home.join("unit"),"mode":"tui",
+                "permission":"ask","allow":[],"extra_dirs":[],"env":{}}}))?;
+        let mut validate = |size: usize| {
+            spec.launch.prompt = Some("p".repeat(size));
+            Prepared::validate(&paths, "sample", &launch, &spec, &Recorder, false)
+        };
+        let (mut admitted, mut refused) = (0, 8 * 1024 * 1024);
+        while refused - admitted > 1 {
+            let size = admitted + (refused - admitted) / 2;
+            match validate(size) {
+                Ok(_) => admitted = size,
+                Err(failure) => {
+                    assert_eq!(failure.code, "content_too_large");
+                    assert!(!failure.message.contains("ppp"));
+                    refused = size;
+                }
+            }
+        }
+        assert!(admitted > 64 * 1024);
+        validate(admitted)?;
+        let prepared = Prepared::build(&paths, "sample", "u-1", &launch, &spec, &Recorder, false)?;
+        let mut child = std::process::Command::new(&prepared.argv[0])
+            .args(&prepared.argv[1..])
+            .env("INHERITED", "x".repeat(100 * 1024))
+            .stdin(std::process::Stdio::null())
+            .spawn()?;
+        let gate = home.join("units/sample").join(&launch).join("release");
+        fs::write(gate, format!("{launch}\n"))?;
+        assert!(child.wait()?.success());
+        assert_eq!(fs::read(home.join("received"))?, vec![b'p'; admitted]);
+        Ok(())
+    })();
+    fs::remove_dir_all(home)?;
+    result
+}
