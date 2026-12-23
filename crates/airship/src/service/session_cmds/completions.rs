@@ -160,7 +160,7 @@ pub(in crate::service) async fn receive(
         let name: String = name.chars().filter(|c| !c.is_control()).take(128).collect();
         pending.push(
             json!({"unit_id":format!("{origin_host}:{id}"),"launch_id":launch,
-            "parent":owner.id,"role":"lane","name":name,"result":result}),
+            "parent":owner.id,"role":"lane","task":row["task"],"name":name,"result":result}),
         );
     }
     if pending.is_empty() {

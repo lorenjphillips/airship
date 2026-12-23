@@ -1,4 +1,4 @@
-use super::completion_tests::{finish, launch, launch_receipt, transition};
+use super::completion_tests::{finish, launch, launch_receipt, launch_with, transition};
 use super::lanes_tests::pair;
 use super::start_tests::{Fixture, TestResult, failure, run};
 use super::*;
@@ -114,7 +114,16 @@ fn remote_lane_completion_retries_after_outage_and_deduplicates_a_lost_ack() -> 
         let peer = Arc::get_mut(&mut pair.peer).ok_or("shared peer")?;
         let (owner, _process) = ready(peer, &fixture.0).await?;
         let parent = format!("peer:{}", owner.id);
-        let lane = completed(&pair.origin, "build", &parent).await?;
+        let lane = launch_with(&pair.origin, "lane-review", Some(&parent), 71, |spec| {
+            spec["runner"]["specification"] = json!({"kind":"lane","role":"review","ref":"12"});
+        })
+        .await?;
+        finish(
+            &pair.origin,
+            &lane,
+            json!({"status":"done","summary":"1 MAJOR","data":{"verdict":"changes-needed"}}),
+        )
+        .await?;
         transition(&pair.origin, &lane, "closed").await?;
         let source = snapshot(&pair.origin).await.map_err(failure)?;
         session_cmds::health(&pair.origin, false, false)
@@ -131,7 +140,13 @@ fn remote_lane_completion_retries_after_outage_and_deduplicates_a_lost_ack() -> 
         session_cmds::completions::forward(&pair.origin, &source.units, &mut (0, 0), &mut vec![])
             .await
             .map_err(failure)?;
-        assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
+        let messages = queue(&pair.peer, &owner).await?.messages;
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages[0]
+                .text
+                .contains("review 12 done: 1 MAJOR, changes-needed [lane-review]")
+        );
         pair = pair.restart().await?;
         pair.connect().await?;
         let offered = json!([{"unit_id":lane.id,"launch_id":lane.launch_id,"name":"build",
