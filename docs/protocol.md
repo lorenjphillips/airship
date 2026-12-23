@@ -775,8 +775,10 @@ service adds no other schedule. An `accounts ls` answer is kept for 60 seconds. 
 `runtimes ls` and `models ls` is kept for up to 10 minutes. A signed-out answer is read again after
 10 seconds in all three, so a new sign-in shows quickly. `accounts ls --refresh` and
 `models ls --refresh` always read again. Launch options never run a command and show a saved
-signed-out answer for at most 20 minutes, then unknown. The destination check of a move gets
-`logged_in` from `models ls`.
+signed-out answer for at most 20 minutes, then unknown. An account read that learns a new answer
+for the default account updates only the saved `logged_in` and the age of that answer, so the saved
+version and install state keep the age of the probe that read them. The destination check of a move
+gets `logged_in` from `models ls`.
 
 `complete` is false when the store was too busy to return a session's current usage or could not
 return retained readings in time. The command still succeeds with the rows it has. Missing windows then
