@@ -1,3 +1,4 @@
+pub mod arrival;
 pub mod carry;
 pub(crate) mod command;
 pub mod landing;

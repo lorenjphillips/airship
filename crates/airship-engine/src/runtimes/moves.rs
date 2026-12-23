@@ -1,5 +1,9 @@
 use super::{AdapterError, ReadAdapter, ReadInput};
-use crate::moves::session::{self, SessionBlob, SessionRef, error};
+use crate::moves::{
+    arrival::{self, Arriving, Place},
+    session::{self, SessionBlob, SessionRef, error},
+};
+use airship_protocol::ipc::bulk::Content;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -88,7 +92,7 @@ impl ReadAdapter {
             .ok_or_else(|| error("exact session id is unavailable"))?;
         let mut warnings = Vec::new();
         let mut files = Vec::new();
-        let (locks, live_records) = match self {
+        match self {
             Self::Antigravity => return Err(super::antigravity::unsupported()),
             Self::Claude => {
                 if !super::claude::session::valid_id(id) {
@@ -125,7 +129,6 @@ impl ReadAdapter {
                         session::collect(&config, &sidecar, &mut files, &mut warnings)?;
                     }
                 }
-                (vec![], Some(config.join("sessions")))
             }
             Self::Codex => {
                 if !super::codex::session::valid_id(id) {
@@ -178,16 +181,9 @@ impl ReadAdapter {
                         files.push(path);
                     }
                 }
-                (
-                    vec![
-                        config
-                            .join("thread-writer-locks")
-                            .join(format!("{id}.lock")),
-                    ],
-                    None,
-                )
             }
-        };
+        }
+        let (locks, live_records) = self.guards(&config, id);
         let mut bytes = 0u64;
         for path in &files {
             bytes = bytes
@@ -206,6 +202,44 @@ impl ReadAdapter {
         })
     }
 
+    fn guards(self, config: &Path, id: &str) -> (Vec<PathBuf>, Option<PathBuf>) {
+        match self {
+            Self::Antigravity => (Vec::new(), None),
+            Self::Claude => (Vec::new(), Some(config.join("sessions"))),
+            Self::Codex => {
+                let locks = config.join("thread-writer-locks");
+                (vec![locks.join(format!("{id}.lock"))], None)
+            }
+        }
+    }
+
+    pub fn earlier_copy(
+        self,
+        place: &Place<'_>,
+        id: &str,
+        log: &Path,
+    ) -> Result<Option<(Content, bool)>> {
+        let target = self.session_target(log, place.cwd)?;
+        if place.same_host && target == log {
+            return Ok(None);
+        }
+        let Some(content) = arrival::content(place.config, &target)? else {
+            return Ok(None);
+        };
+        let (locks, live_records) = self.guards(place.config, id);
+        let open = session::occupied(&SessionRef {
+            id: Some(id.into()),
+            config: place.config.into(),
+            files: vec![target],
+            locks,
+            live_records: live_records.filter(|_| !place.same_host),
+            bytes: content.bytes,
+            warnings: Vec::new(),
+            runtime_version: None,
+        })?;
+        Ok(Some((content, open)))
+    }
+
     fn session_target(self, path: &Path, cwd: &Path) -> Result<PathBuf> {
         session::relative(path)?;
         match self {
@@ -219,6 +253,7 @@ impl ReadAdapter {
                 let suffix = parts.as_path();
                 session::relative(suffix)?;
                 let slug = super::claude::session::project_key(cwd)
+                    .or_else(|| super::claude::session::path_key(cwd))
                     .ok_or_else(|| error("destination workspace unavailable"))?;
                 Ok(Path::new("projects").join(slug).join(suffix))
             }
@@ -263,51 +298,97 @@ impl ReadAdapter {
         self,
         blob: &SessionBlob,
         bundle: &Path,
-        config: &Path,
-        cwd: &Path,
-    ) -> Result<Vec<PathBuf>> {
+        place: &Place<'_>,
+        vault: &Path,
+    ) -> Result<()> {
         if blob.runtime != self.move_runtime() {
             return Err(error("session adapter mismatch"));
         }
-        let created = session::import(blob, bundle, config, |path| self.session_target(path, cwd))?;
-        if let Some(line) = &blob.index_line {
-            use std::{io::Write, os::unix::fs::OpenOptionsExt};
-            let row: Value = serde_json::from_str(line).map_err(error)?;
-            if line.contains(['\n', '\r']) || row["id"].as_str() != blob.id.as_deref() {
-                return Err(error("session index identity mismatch"));
+        if blob.files.len() > 4096 {
+            return Err(error("session file count exceeds transfer bound"));
+        }
+        let mut total = 0u64;
+        let mut sources = Vec::new();
+        let mut arriving = Vec::new();
+        for file in &blob.files {
+            total = total
+                .checked_add(file.bytes)
+                .filter(|total| *total <= 500 * 1024 * 1024)
+                .ok_or_else(|| error("session transfer exceeds byte bound"))?;
+            let path = self.session_target(&file.path, place.cwd)?;
+            if place.same_host && path == file.path {
+                continue;
             }
-            let path = Path::new("session_index.jsonl");
-            let bytes = if config.join(path).try_exists().map_err(error)? {
-                session::read(config, path)?
-            } else {
-                Vec::new()
-            };
-            if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
-                return Err(error("session index has an incomplete native write"));
+            sources.push(Path::new("session").join(&file.path));
+            arriving.push(Arriving {
+                path,
+                content: Some(Content {
+                    bytes: file.bytes,
+                    sha256: file.sha256.clone(),
+                }),
+            });
+        }
+        if let Some((id, log)) = blob.log()
+            && let Some((earlier, open)) = self.earlier_copy(place, id, log)?
+        {
+            if open {
+                return Err(error("this conversation is open on the destination"));
             }
-            let present = bytes
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-                .try_fold(false, |found, line| -> Result<bool> {
-                    let native: Value = serde_json::from_slice(line).map_err(error)?;
-                    Ok(found || native["id"].as_str() == blob.id.as_deref())
-                })?;
-            if !present {
-                let mut file = std::fs::OpenOptions::new()
-                    .append(true)
-                    .create(true)
-                    .mode(0o600)
-                    .custom_flags(nix::libc::O_NOFOLLOW)
-                    .open(config.join(path))
-                    .map_err(error)?;
-                let line = format!("{line}\n");
-                if file.write(line.as_bytes()).map_err(error)? != line.len() {
-                    return Err(error("session index append outcome is unknown"));
-                }
-                file.sync_all().map_err(error)?;
+            let source = Path::new("session").join(log);
+            if arrival::head(bundle, &source, earlier.bytes)?.as_ref() != Some(&earlier) {
+                return Err(error(
+                    "the destination has a different version of this conversation; nothing was replaced",
+                ));
             }
         }
-        Ok(created)
+        arrival::place(vault, place.config, &arriving, |index| {
+            let source = sources
+                .get(index)
+                .ok_or_else(|| error("session file missing"))?;
+            session::read(bundle, source)
+        })?;
+        let Some(line) = &blob.index_line else {
+            return Ok(());
+        };
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let row: Value = serde_json::from_str(line).map_err(error)?;
+        if line.contains(['\n', '\r']) || row["id"].as_str() != blob.id.as_deref() {
+            return Err(error("session index identity mismatch"));
+        }
+        let path = Path::new("session_index.jsonl");
+        let bytes = if place.config.join(path).try_exists().map_err(error)? {
+            session::read(place.config, path)?
+        } else {
+            Vec::new()
+        };
+        if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+            return Err(error("session index has an incomplete native write"));
+        }
+        let mut latest = None;
+        for line in bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let native: Value = serde_json::from_slice(line).map_err(error)?;
+            if native["id"].as_str() == blob.id.as_deref() {
+                latest = Some(native);
+            }
+        }
+        if latest.as_ref() != Some(&row) {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o600)
+                .custom_flags(nix::libc::O_NOFOLLOW)
+                .open(place.config.join(path))
+                .map_err(error)?;
+            let line = format!("{line}\n");
+            if file.write(line.as_bytes()).map_err(error)? != line.len() {
+                return Err(error("session index append outcome is unknown"));
+            }
+            file.sync_all().map_err(error)?;
+        }
+        Ok(())
     }
 
     pub fn verify_session_files(self, blob: &SessionBlob, config: &Path, cwd: &Path) -> Result<()> {

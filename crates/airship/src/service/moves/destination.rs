@@ -105,6 +105,8 @@ pub(super) async fn prepare_destination(
         .map(str::to_owned);
     let workspace = destination_workspace(service, id, requested.as_deref())?;
     let move_dir = move_directory(service, id, "")?;
+    let session_vault = move_directory(service, id, "arrival/session")?;
+    let same_host = source.binding.source == source.binding.destination;
     let digest = destination
         .manifest_sha256
         .clone()
@@ -135,6 +137,7 @@ pub(super) async fn prepare_destination(
         })
         .unwrap_or_else(|| service.home.clone());
     let workspace_copy = workspace.clone();
+    let handoff = source.spec["strategy"] == "handoff" && saved.spec.runner.is_none();
     tokio::task::spawn_blocking(move || {
         if let Some(requested) = requested {
             let prepared =
@@ -174,12 +177,27 @@ pub(super) async fn prepare_destination(
         if !blob.files.is_empty() || blob.id.is_some() {
             let runtime = runtime
                 .ok_or_else(|| error("runtime_not_installed", "session runtime unavailable"))?;
-            runtime
-                .import_session(&blob, &bundle, &config, &workspace_copy)
-                .map_err(adapter_error)?;
-            runtime
-                .verify_session_files(&blob, &config, &workspace_copy)
-                .map_err(adapter_error)?;
+            let place = moves::arrival::Place {
+                config: &config,
+                cwd: &workspace_copy,
+                same_host,
+            };
+            let stays = match blob.log().filter(|_| handoff) {
+                Some((id, log)) => runtime
+                    .read_adapter()
+                    .earlier_copy(&place, id, log)
+                    .map_err(adapter_error)?
+                    .is_some(),
+                None => false,
+            };
+            if !stays {
+                runtime
+                    .import_session(&blob, &bundle, &place, &session_vault)
+                    .map_err(adapter_error)?;
+                runtime
+                    .verify_session_files(&blob, &config, &workspace_copy)
+                    .map_err(adapter_error)?;
+            }
         }
         Ok::<_, ErrorRecord>(())
     })
@@ -227,6 +245,7 @@ pub(super) async fn prepare_destination(
         moves::carry::import(
             &bundle,
             &unit_dir,
+            &move_directory(service, id, "arrival/unit")?,
             &[
                 (saved.spec.cwd.as_str(), workspace_text.as_str()),
                 (

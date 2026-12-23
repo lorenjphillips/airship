@@ -254,11 +254,11 @@ pub trait Runtime: RuntimeRead {
         &self,
         blob: &crate::moves::session::SessionBlob,
         bundle: &std::path::Path,
-        config: &std::path::Path,
-        cwd: &std::path::Path,
-    ) -> Result<Vec<std::path::PathBuf>, AdapterError> {
+        place: &crate::moves::arrival::Place<'_>,
+        vault: &std::path::Path,
+    ) -> Result<(), AdapterError> {
         self.read_adapter()
-            .import_session(blob, bundle, config, cwd)
+            .import_session(blob, bundle, place, vault)
     }
     fn carry_strategy(
         &self,
