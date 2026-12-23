@@ -460,6 +460,14 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                 action["unit_id"] = json!(owner);
                 action["completions"] = json!(completions);
             }
+            if update != previous {
+                if nudges::timed_check(id) {
+                    action["unit_id"] = json!(owner);
+                    action["seen"] = update;
+                } else {
+                    state[key] = update;
+                }
+            }
             action_bytes += serde_json::to_vec(&action)
                 .map_err(|e| e.to_string())?
                 .len();
@@ -467,9 +475,6 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                 return Err("hook output exceeds 1 MiB".into());
             }
             actions.push(action);
-            if update != previous {
-                state[key] = update;
-            }
         }
     }
     gates::bound(&mut state);

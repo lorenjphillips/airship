@@ -231,6 +231,7 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
         assert_eq!(first["result"]["actions"][0]["unit"], "other");
         assert_eq!(first["result"]["actions"].as_array().map(Vec::len), Some(1));
         request["state"] = first["state"].clone();
+        request["state"][&other.id] = first["result"]["actions"][0]["seen"].clone();
         request["input"]["main_gates"] = json!({});
         assert_eq!(tick(&request, fetched - 1)?["result"]["actions"], json!([]));
         assert!(fetched + 1 < green.started);

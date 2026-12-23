@@ -17,16 +17,11 @@ impl Nudges {
         let own = previous["sent"].as_f64().unwrap_or(0.0);
         let changed = activity["changed_at"].as_f64().is_some_and(|at| at > own)
             || previous["lanes"] != activity["lanes"];
-        let admitted = last_sent >= own;
         let recorded = previous["repeats"].as_u64().unwrap_or(0);
         Self {
             own,
             last: own.max(last_sent),
-            unanswered: if changed {
-                0
-            } else {
-                recorded.saturating_sub(u64::from(!admitted))
-            },
+            unanswered: if changed { 0 } else { recorded },
         }
     }
 
@@ -77,6 +72,7 @@ mod tests {
     struct Clock {
         minute: u64,
         request: Value,
+        pending: Value,
     }
 
     impl Clock {
@@ -88,6 +84,7 @@ mod tests {
             Self {
                 minute: 1000,
                 request,
+                pending: Value::Null,
             }
         }
 
@@ -96,11 +93,17 @@ mod tests {
             let mut reply = hook("default.ticks", &self.request, &mut Quiet)?;
             assert_eq!(reply["ok"], true, "{reply}");
             self.request["state"] = reply["state"].take();
-            Ok(!rows(&reply["result"]["actions"]).is_empty())
+            self.pending = reply["result"]["actions"][0].clone();
+            Ok(!self.pending.is_null())
+        }
+
+        fn other_sent(&mut self) {
+            self.request["input"]["last_sent"]["planner"] = json!(self.minute * 60);
         }
 
         fn sent(&mut self) {
-            self.request["input"]["last_sent"]["planner"] = json!(self.minute * 60);
+            self.other_sent();
+            self.request["state"]["u-one"] = self.pending["seen"].clone();
         }
 
         fn gap(&mut self) -> Result<u64> {
@@ -157,7 +160,7 @@ mod tests {
     fn a_nudge_that_was_not_sent_does_not_lengthen_the_gap() -> Result<()> {
         let mut clock = Clock::new("idle", json!({}));
         assert!(clock.due()?);
-        assert_eq!(clock.gaps(2)?, [60, 120]);
+        assert_eq!(clock.gaps(2)?, [0, 120]);
         Ok(())
     }
 
@@ -166,8 +169,26 @@ mod tests {
         let mut clock = Clock::new("idle", json!({}));
         assert_eq!(clock.gaps(2)?, [0, 120]);
         clock.minute += 200;
-        clock.sent();
+        clock.other_sent();
         assert_eq!(clock.gaps(2)?, [60, 480]);
+        Ok(())
+    }
+
+    #[test]
+    fn refused_idle_then_accepted_stall_preserves_the_idle_gap() -> Result<()> {
+        let mut idle = Clock::new("idle", json!({}));
+        assert!(idle.due()?);
+        let mut stall = Clock::new("stall", json!({}));
+        stall.minute = idle.minute + 10;
+        assert!(stall.due()?);
+        stall.sent();
+        idle.request["input"]["last_sent"] = stall.request["input"]["last_sent"].clone();
+        idle.minute += 60;
+        assert!(!idle.due()?);
+        idle.minute += 10;
+        assert!(idle.due()?);
+        idle.sent();
+        assert_eq!(idle.gap()?, 120);
         Ok(())
     }
 

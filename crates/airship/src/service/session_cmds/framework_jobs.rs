@@ -652,14 +652,23 @@ pub(super) async fn framework_pass(
             };
             let nudge: Option<engine_units::lane::Nudge> =
                 serde_json::from_value(action["nudge"].clone()).ok();
-            let finding = nudge.as_ref().filter(|_| feedback).map(|nudge| {
-                airship_engine::framework::jobs::Finding {
+            let finding = if native::timed_check(id) && action["seen"].is_object() {
+                Some(airship_engine::framework::jobs::Finding {
                     framework: framework.identity.clone(),
                     check: id.into(),
-                    key: nudge.url.clone(),
+                    key: unit.id.clone(),
                     seen: action["seen"].clone(),
-                }
-            });
+                })
+            } else {
+                nudge.as_ref().filter(|_| feedback).map(|nudge| {
+                    airship_engine::framework::jobs::Finding {
+                        framework: framework.identity.clone(),
+                        check: id.into(),
+                        key: nudge.url.clone(),
+                        seen: action["seen"].clone(),
+                    }
+                })
+            };
             let send = airship_engine::delivery::FrameworkMessage {
                 check: id.into(),
                 min_gap,

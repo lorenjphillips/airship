@@ -308,6 +308,13 @@ mod tests {
         let mut reply = hook("default.ticks", request, forge)?;
         assert_eq!(reply["ok"], true, "{reply}");
         request["state"] = reply["state"].take();
+        for action in rows(&reply["result"]["actions"]) {
+            if let Some(owner) = action["unit_id"].as_str()
+                && action["seen"].is_object()
+            {
+                request["state"][owner] = action["seen"].clone();
+            }
+        }
         Ok(reply["result"]["actions"].take())
     }
 

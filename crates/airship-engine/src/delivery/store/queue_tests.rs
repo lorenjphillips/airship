@@ -471,30 +471,85 @@ fn a_stale_nudge_is_withdrawn_but_an_ordinary_message_is_not() -> Result<()> {
 }
 
 #[test]
-fn a_finding_is_remembered_only_when_its_message_is_queued() -> Result<()> {
+fn a_checks_state_is_remembered_only_when_its_own_message_is_queued() -> Result<()> {
+    for check in ["pr-feedback", "idle"] {
+        let mut db = database()?;
+        db.execute_batch(crate::framework::jobs::SCHEMA)?;
+        db.execute(
+            "INSERT INTO framework_state VALUES('default','tick.check',?1,'{}','{}',1,1000,NULL)",
+            [check],
+        )?;
+        db.execute("INSERT INTO framework_state VALUES('default','tick.check','stall','{}','{}',1,1000,NULL)", [])?;
+        let remembered = |db: &Connection| -> Result<serde_json::Value> {
+            let state: String = db.query_row(
+                "SELECT state FROM framework_state WHERE hook_id=?1",
+                [check],
+                |row| row.get(0),
+            )?;
+            Ok(serde_json::from_str(&state)?)
+        };
+        let seen = if check == "idle" {
+            json!({"sent":1000,"repeats":1,"lanes":"none"})
+        } else {
+            json!({"ci":"abc"})
+        };
+        let send = |db: &mut Connection| {
+            let finding = crate::framework::jobs::Finding {
+                framework: "default".into(),
+                check: check.into(),
+                key: "owner".into(),
+                seen: seen.clone(),
+            };
+            tick(db, check, "check message", Some(finding))
+        };
+        db.execute("UPDATE units SET phase='stop_intent'", [])?;
+        assert!(send(&mut db).is_err());
+        assert_eq!(remembered(&db)?, json!({}));
+        db.execute("UPDATE units SET phase='live'", [])?;
+        tick(
+            &mut db,
+            "stall",
+            "stall message",
+            Some(crate::framework::jobs::Finding {
+                framework: "default".into(),
+                check: "stall".into(),
+                key: "owner".into(),
+                seen: json!({"sent":1000,"repeats":1,"lanes":"none"}),
+            }),
+        )?;
+        assert_eq!(remembered(&db)?, json!({}));
+        send(&mut db)?;
+        assert_eq!(remembered(&db)?, json!({"owner":seen}));
+    }
+    Ok(())
+}
+
+#[test]
+fn accepted_check_records_remain_bounded() -> Result<()> {
     let mut db = database()?;
     db.execute_batch(crate::framework::jobs::SCHEMA)?;
-    db.execute("INSERT INTO framework_state VALUES('default','tick.check','pr-feedback','{\"pr/7\":{\"ci\":null}}','{}',1,1000,NULL)", [])?;
-    let remembered = |db: &Connection| -> Result<serde_json::Value> {
-        let state: String =
-            db.query_row("SELECT state FROM framework_state", [], |row| row.get(0))?;
-        Ok(serde_json::from_str(&state)?)
-    };
-    let send = |db: &mut Connection| {
-        let finding = crate::framework::jobs::Finding {
+    let state = (0..256)
+        .map(|i| (format!("owner-{i}"), json!({"sent":900,"repeats":1})))
+        .collect::<serde_json::Map<_, _>>();
+    db.execute(
+        "INSERT INTO framework_state VALUES('default','tick.check','idle',?1,'{}',1,1000,NULL)",
+        [serde_json::to_string(&state)?],
+    )?;
+    tick(
+        &mut db,
+        "idle",
+        "idle message",
+        Some(crate::framework::jobs::Finding {
             framework: "default".into(),
-            check: "pr-feedback".into(),
-            key: "pr/7".into(),
-            seen: json!({"ci":"abc"}),
-        };
-        tick(db, "pr-feedback", "CI failed on PR #7", Some(finding))
-    };
-    db.execute("UPDATE units SET phase='stop_intent'", [])?;
-    assert!(send(&mut db).is_err());
-    assert_eq!(remembered(&db)?, json!({"pr/7":{"ci":null}}));
-    db.execute("UPDATE units SET phase='live'", [])?;
-    send(&mut db)?;
-    assert_eq!(remembered(&db)?, json!({"pr/7":{"ci":"abc"}}));
+            check: "idle".into(),
+            key: "fresh-owner".into(),
+            seen: json!({"sent":1000,"repeats":1}),
+        }),
+    )?;
+    let state: String = db.query_row("SELECT state FROM framework_state", [], |row| row.get(0))?;
+    let state: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&state)?;
+    assert_eq!(state.len(), 256);
+    assert_eq!(state["fresh-owner"], json!({"sent":1000,"repeats":1}));
     Ok(())
 }
 
