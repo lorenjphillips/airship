@@ -149,6 +149,9 @@ pub fn inspect(
             source.tools.insert(tool.into());
         }
     }
+    if read(&root.join(".gitattributes")).is_some_and(|rules| rules.contains("filter=lfs")) {
+        source.tools.insert("git-lfs".into());
+    }
     if let Some(package) =
         read(&root.join("package.json")).and_then(|text| serde_json::from_str::<Value>(&text).ok())
     {
@@ -577,22 +580,11 @@ pub fn requirements(framework: &Value, role: &str) -> BTreeSet<String> {
 }
 
 pub fn probe_tool(tool: &str) -> bool {
-    matches!(
-        tool,
-        "node"
-            | "python3"
-            | "pnpm"
-            | "npm"
-            | "yarn"
-            | "bun"
-            | "uv"
-            | "poetry"
-            | "pipenv"
-            | "bundle"
-            | "composer"
-            | "mix"
-            | "dart"
-    )
+    [
+        "bun", "bundle", "composer", "dart", "git-lfs", "mix", "node", "npm", "pipenv", "pnpm",
+        "poetry", "python3", "uv", "yarn",
+    ]
+    .contains(&tool)
 }
 
 fn version_matches(pin: &str, output: &str) -> bool {
