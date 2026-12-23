@@ -166,12 +166,20 @@ pub(in crate::service) async fn service(root: &Path) -> TestResult<Service> {
 }
 
 pub(in crate::service) async fn service_on(root: &Path, host: &str) -> TestResult<Service> {
+    service_at(root, host, Arc::new(SystemClock)).await
+}
+
+pub(in crate::service) async fn service_at(
+    root: &Path,
+    host: &str,
+    clock: Arc<dyn storage::Clock>,
+) -> TestResult<Service> {
     let uid = std::fs::metadata(root)?.uid();
     let paths = Paths::resolve(&root.join("service"), uid)?;
     let writer = Arc::new(Writer::open(
         paths.clone(),
         host.into(),
-        Arc::new(SystemClock),
+        clock,
         DecisionLimits::default(),
     )?);
     std::fs::write(

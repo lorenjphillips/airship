@@ -920,7 +920,21 @@ fn a_repeated_startup_answer_replaces_the_uncertain_one() -> Result<()> {
     };
     assert!(matches!(confirm(&first)?, Reply::Updated(false)));
     assert!(matches!(confirm(&again)?, Reply::Updated(true)));
+    let retry = controls::Request::Find {
+        unit: "unit".into(),
+        launch: "launch".into(),
+        session: None,
+        kind: "dialog".into(),
+        fingerprint: "first".into(),
+        choice: Some(2),
+    };
+    let Reply::Result(found) = apply(&mut db, Request::Control(retry), 1001 + STARTUP_HOLD)? else {
+        return Err(Error::NotFound);
+    };
+    assert_eq!(found["id"], json!(again.id));
+    assert_eq!(found["confirmed"], true);
     started(&db)?;
     assert!(released(&mut db, &message, 1001 + STARTUP_HOLD)?);
+    assert!(!released(&mut db, &message, 1001 + STARTUP_HOLD)?);
     Ok(())
 }

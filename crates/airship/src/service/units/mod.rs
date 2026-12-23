@@ -653,7 +653,7 @@ pub(super) mod start_tests;
 mod launch_tests;
 
 #[cfg(test)]
-mod completion_tests;
+pub(super) mod completion_tests;
 
 #[cfg(test)]
 mod lanes_tests;

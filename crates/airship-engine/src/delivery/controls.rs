@@ -64,9 +64,23 @@ impl Step {
             && !self.confirmed
             && self.kind == "dialog"
             && self.key == "Enter"
-            && now
-                .checked_sub(self.created_at)
-                .is_some_and(|age| age < STARTUP_HOLD)
+            && self.recent(now)
+    }
+
+    pub fn answerable_again(&self, now: u64) -> bool {
+        self.startup_trust
+            && self.move_trust.is_none()
+            && !self.recent(now)
+            && match self.key.as_str() {
+                "Enter" => !self.confirmed,
+                "Up" | "Down" => true,
+                _ => false,
+            }
+    }
+
+    fn recent(&self, now: u64) -> bool {
+        now.checked_sub(self.created_at)
+            .is_some_and(|age| age < STARTUP_HOLD)
     }
 }
 pub enum Request {
@@ -236,6 +250,14 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             )?;
             if count >= 200 {
                 return Err(Error::StoreBusy);
+            }
+            if step.kind == "dialog" && step.move_trust.is_none() {
+                step.startup_trust |=
+                    crate::units::conversation::starting(&tx, &fence.unit, &fence.launch)?;
+                tx.execute(
+                    "DELETE FROM delivery_controls WHERE unit=?1 AND launch=?2 AND kind='dialog' AND fingerprint=?3 AND confirmed=0 AND json_extract(payload,'$.startup_trust')=1 AND json_extract(payload,'$.move_trust') IS NULL",
+                    params![fence.unit, fence.launch, step.fingerprint],
+                )?;
             }
             step.id = format!("k-{}", random_hex(16)?);
             step.created_at = now;

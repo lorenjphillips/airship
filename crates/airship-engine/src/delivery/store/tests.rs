@@ -2521,6 +2521,7 @@ fn draft_placement_follows_only_the_same_conversation_binding() -> Result<()> {
 #[test]
 fn control_receipts_are_session_scoped_and_superseded_keys_cannot_confirm() -> Result<()> {
     let mut db = database()?;
+    db.execute_batch("UPDATE runtime_observations SET data='{\"submitted_at\":999}'")?;
     let Reply::Accepted { operation, .. } = mutate(
         &mut db,
         Action::Control {
