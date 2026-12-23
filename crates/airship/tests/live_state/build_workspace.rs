@@ -84,7 +84,7 @@ fn build_lanes_work_in_distinct_owned_worktrees_and_leave_the_caller_untouched()
         let output = fixture
             .command()
             .args(["lane", "build", task, "--runtime", "codex"])
-            .args(["--weight", "light", "--json"])
+            .arg("--json")
             .args(options)
             .current_dir(caller_dir)
             .output()?;
@@ -140,7 +140,7 @@ fn build_lanes_work_in_distinct_owned_worktrees_and_leave_the_caller_untouched()
             let output = fixture
                 .command()
                 .args(["lane", "build", "Alpha task", "--runtime", "codex"])
-                .args(["--weight", "light", "--json"])
+                .arg("--json")
                 .current_dir(&work)
                 .output()?;
             let refused: Value = serde_json::from_slice(&output.stdout)?;

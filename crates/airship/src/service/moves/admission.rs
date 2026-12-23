@@ -176,9 +176,7 @@ pub(super) async fn admit_move(
                         .filter(|name| !name.is_empty())
                         .unwrap_or(&saved.name)
                         .into(),
-                    weight: saved.spec.weight.clone(),
                     slots: host["slots"].as_u64().unwrap_or(2),
-                    heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
                 };
                 let _guard = context.gate.lock().await;
                 test_fault(service, &id, moves::Phase::Reserve, "before")?;

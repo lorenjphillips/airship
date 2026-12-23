@@ -190,10 +190,6 @@ fn stopped(
         spec.optional("effort")?,
     )?;
     let tier = merge(state.optional::<String>("tier")?, spec.optional("tier")?)?;
-    let weight = merge(
-        state.optional::<String>("weight")?,
-        spec.optional("weight")?,
-    )?;
     let parent = merge(
         state.optional::<String>("parent")?,
         spec.optional("parent")?,
@@ -286,7 +282,6 @@ fn stopped(
         runtime,
         cwd: cwd.clone(),
         tier,
-        weight,
         model: model.clone(),
         effort: effort.clone(),
         permissions: permissions.clone(),

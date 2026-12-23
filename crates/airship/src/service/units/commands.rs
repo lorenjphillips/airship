@@ -318,7 +318,7 @@ pub(in crate::service) async fn dispatch_settled(
         {
             return Err(unit_error(storage::Error::InvalidRequest("unit_exists")));
         }
-        super::super::placement::admit(service, &spec.role, spec.weight.as_deref()).await?;
+        super::super::placement::admit(service, &spec.role).await?;
         workspace = Some(super::super::worktrees::fetch(service, name, spec, request).await?);
     }
     let _guard = context.gate.lock().await;
@@ -512,7 +512,7 @@ pub(in crate::service) async fn dispatch_settled(
     if command == "start"
         && let Some(spec) = spec.as_ref()
     {
-        super::super::placement::admit(service, &spec.role, spec.weight.as_deref()).await?;
+        super::super::placement::admit(service, &spec.role).await?;
     }
     let begin = Begin {
         authorization,
@@ -525,7 +525,6 @@ pub(in crate::service) async fn dispatch_settled(
         spec: spec.map(Box::new),
         launch_id: launch.clone(),
         slots: host["slots"].as_u64().unwrap_or(2),
-        heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
         settled: settled.map(String::from),
         dry_run,
     };

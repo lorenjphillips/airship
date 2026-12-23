@@ -192,7 +192,7 @@ Exit codes are stable within `airship/v1`. New conditions get new codes, never n
 an existing exit.
 
 Capacity objects include optional `occupants` with `units_by_role` (named live units
-with weight, origin and in-place status) and active `reservations`. `no_capacity`
+with origin and in-place status) and active `reservations`. `no_capacity`
 error details include `hosts` reasons and `capacity` objects keyed by host; a local
 rejection also includes `host`. Dry-run slot preflight `detail` includes `host` and
 `capacity`. Explicit-host placement reports only the requested destination.
@@ -246,7 +246,7 @@ that controller remains in the inventory. A configured alias that fails is still
  "origin":"launched","activity":"working","reason":"running tests","since":1792000000,
  "blocked":null,"last_message":"Opened PR for the login fix.",
  "session_id":"5b7e…","model":"<model>","model_source":"config:models.claude.orchestrator","model_warning":null,
- "effort":"high","tier":"balanced","weight":null,
+ "effort":"high","tier":"balanced",
  "ctx_tokens":182000,"ctx_window":1000000,"window_source":"observed","ctx_limit":700000,"ctx_limit_source":"derived:70%",
  "permissions":{"mode":"ask","read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},
  "pending":null,"auto":true,"parent":null,"owner":"operator","dir":"/home/you/.airship/worktrees/app/planner","started":1791990000,

@@ -34,7 +34,6 @@ impl Fixture {
             spec: spec.map(serde_json::from_value).transpose()?,
             launch_id: units::new_launch_id()?,
             slots: 20,
-            heavy_slots: 20,
             settled: None,
             dry_run: false,
         };
@@ -49,7 +48,7 @@ impl Fixture {
     }
 
     fn start(&mut self, name: &str, role: &str, parent: Option<&Unit>) -> Result<Unit> {
-        let spec = json!({"role":role,"runtime":"fixture","cwd":"/fixture","tier":null,"weight":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":parent.map(|unit| &unit.id),"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":name,"cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"session","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}});
+        let spec = json!({"role":role,"runtime":"fixture","cwd":"/fixture","tier":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":parent.map(|unit| &unit.id),"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":name,"cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"session","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}});
         let unit = self.begin("start", name, Some(spec), 1000)?;
         self.0
             .execute("UPDATE units SET phase='live' WHERE id=?1", [&unit.id])?;

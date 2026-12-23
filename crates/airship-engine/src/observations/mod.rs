@@ -279,7 +279,7 @@ mod tests {
             "closed":null, "operation_id":"fixture-operation",
             "spec":{
                 "role":"agent", "runtime":"claude", "cwd":"/fixture",
-                "tier":null, "weight":null, "model":null, "effort":null,
+                "tier":null, "model":null, "effort":null,
                 "permissions":"ask", "framework":"fixture", "parent":null,
                 "tags":{}, "capabilities":[], "oneshot":false,
                 "launch":{

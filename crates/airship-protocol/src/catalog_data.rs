@@ -538,7 +538,6 @@ pub static COMMANDS: &[CommandSpec] = &[
                 "max live units of all roles, including in-place adoptees; reservations also occupy slots",
                 metavar: Some("N"),
             ),
-            arg!("heavy_slots", ["--heavy-slots"], Int, "how many slots may be heavy", metavar: Some("N")),
             arg!("min_free_pct", ["--min-free-pct"], Int, "skip placement below this free memory %", metavar: Some("N")),
             arg!("min_disk_gb", ["--min-disk-gb"], Int, "skip placement below this free disk", metavar: Some("N")),
             arg!("tags", ["--tags"], String, "comma-separated host tags", metavar: Some("a,b")),
@@ -607,7 +606,6 @@ pub static COMMANDS: &[CommandSpec] = &[
                 "max live units of all roles, including in-place adoptees; reservations also occupy slots",
                 metavar: Some("N"),
             ),
-            arg!("heavy_slots", ["--heavy-slots"], Int, "how many slots may be heavy", metavar: Some("N")),
             arg!("min_free_pct", ["--min-free-pct"], Int, "skip placement below this free memory %", metavar: Some("N")),
             arg!("min_disk_gb", ["--min-disk-gb"], Int, "skip placement below this free disk", metavar: Some("N")),
             arg!("tags", ["--tags"], String, "comma-separated host tags", metavar: Some("a,b")),
@@ -1396,7 +1394,6 @@ pub static COMMANDS: &[CommandSpec] = &[
             arg!("model", ["--model"], String, "model id", dynamic_choices: Some("models"), metavar: Some("M")),
             arg!("effort", ["--effort"], String, "effort level", metavar: Some("E")),
             arg!("ctx_limit", ["--ctx-limit"], Tokens, "refresh/compact point (350k, 70%)", metavar: Some("N|PCT")),
-            arg!("weight", ["--weight"], Enum, "placement weight", choices: Some(&["light", "heavy"])),
             arg!("permissions", ["--permissions"], Enum, "stricter than the host only", choices: Some(&["ask", "auto"])),
             arg!("tag", ["--tag"], String, "framework tag k=v", repeatable: true, metavar: Some("k=v")),
             arg!(
@@ -1704,7 +1701,6 @@ pub static COMMANDS: &[CommandSpec] = &[
             arg!("role", [], String, "framework role", required: true, dynamic_choices: Some("roles")),
             arg!("ref", [], String, "the role's reference (issue, PR, text)", nargs: Some("?")),
             arg!("tier", ["--tier"], String, "model tier", dynamic_choices: Some("tiers"), metavar: Some("T")),
-            arg!("weight", ["--weight"], Enum, "placement weight", choices: Some(&["light", "heavy"])),
             arg!(
                 "runtime", ["--runtime"], String, "agent runtime", dynamic_choices: Some("runtimes"),
                 metavar: Some("claude|codex|antigravity"),
@@ -1728,7 +1724,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Run a plain command as a oneshot lane";
         args: &[
             arg!("name", [], String, "unit name", required: true),
-            arg!("weight", ["--weight"], Enum, "placement weight", choices: Some(&["light", "heavy"])),
             arg!("tag", ["--tag"], String, "framework tag k=v", repeatable: true, metavar: Some("k=v")),
             arg!("cwd", ["--cwd"], Path, "working directory on the selected host (~ for its home)", metavar: Some("D"), group: Some("cwd")),
             arg!("worktree", ["--worktree"], Bool, "new git worktree", group: Some("cwd")),

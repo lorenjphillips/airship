@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS move_unit_leases(unit_id TEXT PRIMARY KEY REFERENCES units(id),move_id TEXT NOT NULL,launch_id TEXT NOT NULL,role TEXT NOT NULL,revision INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS move_reservations(move_id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,weight TEXT,expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS move_reservations(move_id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,expires_at INTEGER NOT NULL);
 ";
 
 pub fn lease(connection: &Connection, unit: &str) -> Result<Option<String>> {
@@ -49,11 +49,11 @@ pub(crate) fn admit(connection: &Connection, name: &str, now: u64) -> Result<()>
     Ok(())
 }
 
-pub(crate) fn capacity(connection: &Connection, now: u64) -> Result<(u64, u64)> {
+pub(crate) fn capacity(connection: &Connection, now: u64) -> Result<u64> {
     Ok(connection.query_row(
-        "SELECT count(*),coalesce(sum(weight='heavy'),0) FROM (SELECT weight FROM unit_reservations UNION ALL SELECT weight FROM move_reservations WHERE expires_at>?1)",
+        "SELECT (SELECT count(*) FROM unit_reservations)+(SELECT count(*) FROM move_reservations WHERE expires_at>?1)",
         [db(now)?],
-        |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
+        |row| unsigned(row, 0),
     )?)
 }
 
@@ -107,8 +107,8 @@ pub(crate) fn move_launch(
     super::move_conversation::launch(transaction, source, launch, spec, rollback)?;
     transaction.execute("UPDATE units SET name=?1,spec=?2,launch_id=?3,session_id=?5,phase='launch_intent',diagnostic=NULL,revision=revision+1 WHERE id=?4",params![name,payload,launch,saved.id,spec.launch.session_id])?;
     transaction.execute(
-        "INSERT OR IGNORE INTO unit_reservations VALUES(?1,?2,?3)",
-        params![saved.id, spec.weight, db(now)?],
+        "INSERT OR IGNORE INTO unit_reservations(unit_id,created_at) VALUES(?1,?2)",
+        params![saved.id, db(now)?],
     )?;
     super::steps::rebind(transaction, &saved.id, &saved.launch_id, launch, now)?;
     let snapshot = super::store::snapshot(transaction)?;
@@ -374,7 +374,7 @@ mod tests {
             Err(Error::InvalidRequest("unit_moving"))
         ));
         connection.execute(
-            "INSERT INTO move_reservations VALUES('move','landing','heavy',20)",
+            "INSERT INTO move_reservations VALUES('move','landing',20)",
             [],
         )?;
         assert!(matches!(
@@ -386,15 +386,15 @@ mod tests {
     }
 
     #[test]
-    fn unexpired_move_reservations_consume_both_capacity_limits() -> Result<()> {
+    fn unexpired_move_reservations_consume_slots() -> Result<()> {
         let connection = database()?;
-        connection.execute("INSERT INTO unit_reservations VALUES('unit',NULL,1)", [])?;
+        connection.execute("INSERT INTO unit_reservations VALUES('unit',1)", [])?;
         connection.execute(
-            "INSERT INTO move_reservations VALUES('move','landing','heavy',20)",
+            "INSERT INTO move_reservations VALUES('move','landing',20)",
             [],
         )?;
-        assert_eq!(capacity(&connection, 19)?, (2, 1));
-        assert_eq!(capacity(&connection, 20)?, (1, 0));
+        assert_eq!(capacity(&connection, 19)?, 2);
+        assert_eq!(capacity(&connection, 20)?, 1);
         Ok(())
     }
 }

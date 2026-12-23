@@ -64,15 +64,9 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
     let role = text(data, "role", "");
     let spec = json!({"cwd":data["caller"]["cwd"],"repo":data["caller"].get("repo").cloned().unwrap_or(json!({}))});
     let mut result = role_defaults(data);
-    let light = text(settings, "labels.light", "airship:light");
     if role == "build" && digits(&reference) {
         let issue = forge::call(host, "issue-get", &spec, json!({"ref":reference}))?;
         result["vars"]["title"] = json!(text(&issue, "title", &reference));
-        result["weight"] = json!(if labels(&issue, light) {
-            "light"
-        } else {
-            "heavy"
-        });
     } else if matches!(role, "review" | "resolve") {
         let pr = forge::call(host, "pr-get", &spec, json!({"ref":reference}))?;
         if role == "resolve" && pr["isCrossRepository"] == true {
@@ -88,27 +82,6 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
             result["cwd"]["branch"] = json!(branch);
             result["cwd"]["detach"] = json!(false);
             result["affinity"] = json!({"worktree_branch":branch});
-            let body = text(&pr, "body", "").to_lowercase();
-            if let Some(reference) = body.match_indices("closes").find_map(|(i, _)| {
-                let tail = &body[i + 6..];
-                if !tail.starts_with(char::is_whitespace) {
-                    return None;
-                }
-                let number = tail
-                    .trim_start()
-                    .strip_prefix('#')?
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect::<String>();
-                (!number.is_empty()).then_some(number)
-            }) {
-                let issue = forge::call(host, "issue-get", &spec, json!({"ref":reference}))?;
-                result["weight"] = json!(if labels(&issue, light) {
-                    "light"
-                } else {
-                    "heavy"
-                });
-            }
         }
     } else if role == "gate" {
         let prs = prs(&data["flags"]["prs"]);

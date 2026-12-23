@@ -494,7 +494,7 @@ enum ConnectionPhase: String {
                     if reconnected { reconnects.add(id, held: terminal.map { !isAnswering($0.host) } ?? false) } else { reloadHistory(id) }
                 }
             }
-            if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0; visible.capacity?.heavy_used = 0 }
+            if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0 }
             for key in Array(clearedDialogs.keys) where key.hasPrefix(id + "|") {
                 let target = String(key.dropFirst(id.count + 1))
                 let index = visible.units?.firstIndex { $0.displayName == target }

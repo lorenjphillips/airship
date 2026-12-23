@@ -75,7 +75,7 @@ impl Pending {
             None => unit.conversation_revision == 0,
         }
     }
-    pub fn admission(&self, unit: &Unit, slots: u64, heavy_slots: u64) -> Result<Begin> {
+    pub fn admission(&self, unit: &Unit, slots: u64) -> Result<Begin> {
         if unit.id != self.fence.unit
             || unit.launch_id != self.fence.launch
             || !self.matches_session(unit)
@@ -105,7 +105,6 @@ impl Pending {
             spec: Some(Box::new(spec)),
             launch_id: self.replacement_launch.clone(),
             slots,
-            heavy_slots,
             settled: None,
             dry_run: false,
         })
@@ -454,7 +453,7 @@ mod host_permission_tests {
             [],
         )?;
         let spec: Spec = serde_json::from_value(
-            json!({"role":"fixture","runtime":"fixture","cwd":"/fixture","tier":null,"weight":null,"model":null,"effort":null,"permissions":"unattended","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"unattended","allow":[],"brief":null,"prompt":null,"session_id":"session-fixture","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
+            json!({"role":"fixture","runtime":"fixture","cwd":"/fixture","tier":null,"model":null,"effort":null,"permissions":"unattended","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"unattended","allow":[],"brief":null,"prompt":null,"session_id":"session-fixture","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
         )?;
         connection.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation','operation','request',1000,'external:fixture','hash','start','succeeded','confirmed',1,1000,1000,0)",[])?;
         connection.execute("INSERT INTO units VALUES('unit','fixture','box-a',?1,'launch','session-fixture','%1','live',NULL,2,1000,NULL,'operation')",[serde_json::to_string(&spec)?])?;
@@ -520,12 +519,12 @@ mod host_permission_tests {
         };
         let mut unbound = pending.clone();
         unbound.fence.session = None;
-        assert!(unbound.admission(&unit, 2, 1).is_ok());
+        assert!(unbound.admission(&unit, 2).is_ok());
         let mut cleared = unit.clone();
         cleared.conversation_revision = 1;
-        assert!(unbound.admission(&cleared, 2, 1).is_err());
+        assert!(unbound.admission(&cleared, 2).is_err());
         assert_ne!(unit.revision, pending.fence.unit_revision);
-        let begin = pending.admission(&unit, 2, 1)?;
+        let begin = pending.admission(&unit, 2)?;
         let admitted = begin.spec.ok_or(Error::NotFound)?;
         assert_eq!(begin.name, "renamed");
         assert_eq!(admitted.launch.unit, "renamed");
@@ -534,7 +533,7 @@ mod host_permission_tests {
         let mut replaced = unit.clone();
         replaced.launch_id = "other-launch".into();
         assert!(matches!(
-            pending.admission(&replaced, 2, 1),
+            pending.admission(&replaced, 2),
             Err(Error::RevisionChanged)
         ));
         drop(transaction);

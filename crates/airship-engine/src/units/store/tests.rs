@@ -22,7 +22,7 @@ fn database() -> Result<Connection> {
 }
 fn begin_request(name: &str) -> Result<Begin> {
     let spec: Spec = serde_json::from_value(
-        serde_json::json!({"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"weight":"heavy","model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":name,"cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"session-fixture","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
+        serde_json::json!({"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":name,"cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"session-fixture","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
     )?;
     Ok(Begin {
         authorization: Authorization {
@@ -39,7 +39,6 @@ fn begin_request(name: &str) -> Result<Begin> {
         spec: Some(Box::new(spec)),
         launch_id: crate::units::new_launch_id()?,
         slots: 2,
-        heavy_slots: 1,
         settled: None,
         dry_run: false,
     })
@@ -86,12 +85,10 @@ fn intent_replay_keeps_launch_and_reservation() -> Result<()> {
         ),
         Err(Error::InvalidRequest("unit_exists"))
     ));
+    let mut other = begin_request("other")?;
+    other.slots = 1;
     assert!(matches!(
-        apply(
-            &mut connection,
-            Request::Begin(Box::new(begin_request("other")?)),
-            1001
-        ),
+        apply(&mut connection, Request::Begin(Box::new(other)), 1001),
         Err(Error::InvalidRequest("no_capacity"))
     ));
     Ok(())
@@ -1949,7 +1946,6 @@ fn superseded_jobs_are_retired_and_runnable_jobs_are_kept() -> Result<()> {
     for name in ["orphan", "runnable", "inert"] {
         let mut request = begin_request(name)?;
         request.slots = 3;
-        request.heavy_slots = 3;
         let Reply::Accepted { unit, .. } =
             apply(&mut connection, Request::Begin(Box::new(request)), 1000)?
         else {

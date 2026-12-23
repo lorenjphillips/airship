@@ -7,8 +7,6 @@ pub struct Capacity {
     pub slots: u64,
     pub used: u64,
     pub reserved: u64,
-    pub heavy_slots: u64,
-    pub heavy_used: u64,
     pub accepts: BTreeSet<String>,
     pub tags: BTreeSet<String>,
     pub min_free_pct: f64,
@@ -25,7 +23,6 @@ impl Capacity {
 #[derive(Clone, Debug, Default)]
 pub struct Requirements {
     pub role: String,
-    pub weight: Option<String>,
     pub tags: BTreeSet<String>,
     pub excluded_tags: BTreeSet<String>,
     pub prefer: Vec<String>,
@@ -56,9 +53,6 @@ pub fn assess(candidate: &Candidate, request: &Requirements) -> Vec<String> {
     }
     if capacity.available() == 0 {
         reasons.push("no free slots".into());
-    }
-    if request.weight.as_deref() == Some("heavy") && capacity.heavy_used >= capacity.heavy_slots {
-        reasons.push("no heavy slots".into());
     }
     for tag in request.tags.difference(&capacity.tags) {
         reasons.push(format!("missing tag: {tag}"));
@@ -135,8 +129,6 @@ mod tests {
                 slots: 2,
                 used: 0,
                 reserved: 0,
-                heavy_slots: 1,
-                heavy_used: 0,
                 accepts: BTreeSet::from(["sample".into()]),
                 tags: BTreeSet::new(),
                 min_free_pct: 10.0,
@@ -156,14 +148,12 @@ mod tests {
         let mut candidate = host("box-a");
         let request = Requirements {
             role: "sample".into(),
-            weight: Some("heavy".into()),
             tags: BTreeSet::from(["compute".into()]),
             excluded_tags: BTreeSet::from(["reserved".into()]),
             ..Requirements::default()
         };
         if let Some(capacity) = &mut candidate.capacity {
             capacity.reserved = 2;
-            capacity.heavy_slots = 0;
             capacity.tags.insert("reserved".into());
             capacity.min_disk_gb = 0.0;
         }
@@ -172,7 +162,6 @@ mod tests {
         let reasons = assess(&candidate, &request);
         for reason in [
             "no free slots",
-            "no heavy slots",
             "missing tag: compute",
             "excluded host tag: reserved",
             "free memory unknown",

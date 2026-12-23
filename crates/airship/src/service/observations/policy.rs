@@ -448,9 +448,6 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
                 .admission(
                     unit,
                     raw["hosts"][&service.host]["slots"].as_u64().unwrap_or(2),
-                    raw["hosts"][&service.host]["heavy_slots"]
-                        .as_u64()
-                        .unwrap_or(1),
                 )
                 .map_err(storage_error)?;
             let host_mode = raw["hosts"][&service.host]["permissions"]["mode"]

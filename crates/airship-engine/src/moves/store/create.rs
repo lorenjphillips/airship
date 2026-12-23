@@ -93,28 +93,20 @@ pub(super) fn create(transaction: &Transaction<'_>, request: Create, now: u64) -
             if exists {
                 return Err(Error::InvalidRequest("unit_exists"));
             }
-            let (used, heavy): (u64, u64) = transaction.query_row(
-                "SELECT count(*),coalesce(sum(weight='heavy'),0) FROM (SELECT weight FROM unit_reservations UNION ALL SELECT weight FROM move_reservations WHERE expires_at>?1)", [db(now)?],
-                |row| Ok((unsigned(row,0)?, unsigned(row,1)?)),
-            )?;
+            let used = crate::units::move_hooks::capacity(transaction, now)?;
             let own: bool = transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM unit_reservations WHERE unit_id=?1) AND ?2=?3",
                 params![binding.unit, binding.source, binding.destination],
                 |row| row.get(0),
             )?;
-            let own_heavy: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_reservations WHERE unit_id=?1 AND weight='heavy') AND ?2=?3", params![binding.unit,binding.source,binding.destination], |row| row.get(0))?;
-            if used.saturating_sub(u64::from(own)) >= request.slots
-                || (request.weight.as_deref() == Some("heavy")
-                    && heavy.saturating_sub(u64::from(own_heavy)) >= request.heavy_slots)
-            {
+            if used.saturating_sub(u64::from(own)) >= request.slots {
                 return Err(Error::InvalidRequest("no_capacity"));
             }
             transaction.execute(
-                "INSERT INTO move_reservations VALUES(?1,?2,?3,?4)",
+                "INSERT INTO move_reservations(move_id,name,expires_at) VALUES(?1,?2,?3)",
                 params![
                     binding.id,
                     request.destination_name,
-                    request.weight,
                     db(now.saturating_add(7200))?
                 ],
             )?;

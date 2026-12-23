@@ -150,7 +150,7 @@ struct SidebarHostHeader: View {
         lines.append("Permissions: \(PermissionMark.label(store.permissions(host)?.mode))")
         if let free = status?.metrics?.memoryFreePercent { lines.append("\(Int(free.rounded()))% memory free") }
         if let c = status?.capacity, let slots = c.slots {
-            lines.append("\(c.used ?? 0) of \(slots) slots" + ((c.heavy_slots ?? 0) > 0 ? " · heavy \(c.heavy_used ?? 0) of \(c.heavy_slots ?? 0)" : ""))
+            lines.append("\(c.used ?? 0) of \(slots) slots")
         }
         if let trouble { lines.append(trouble.sentence ?? trouble.title) }
         return lines.joined(separator: "\n")

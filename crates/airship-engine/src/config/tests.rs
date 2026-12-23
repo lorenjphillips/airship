@@ -44,6 +44,18 @@ fn generated_host_document_round_trips_and_detects_edits() -> Result<(), Box<dyn
             .map(|e| e.code),
         Some("not_controller".into())
     );
+    host["host"]["heavy_slots"] = json!(1);
+    host["inventory"]["box-a"]["heavy_slots"] = json!(1);
+    host["digest"] = json!(
+        digest(
+            &json!({"host":host["host"],"inventory":host["inventory"],"settings":host["settings"]})
+        )
+        .map_err(|e| std::io::Error::other(e.message))?
+    );
+    std::fs::write(home.0.join("host.json"), serde_json::to_vec(&host)?)?;
+    let older = Document::load(&home.0).map_err(|e| std::io::Error::other(e.message))?;
+    assert_eq!(older.raw, worker.raw);
+    assert!(older.warnings.is_empty());
     host["host"]["permissions"]["mode"] = json!("unattended");
     std::fs::write(home.0.join("host.json"), serde_json::to_vec(&host)?)?;
     assert_eq!(

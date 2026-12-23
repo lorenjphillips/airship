@@ -67,8 +67,7 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             for index in 0..24 {
                 let name = format!("fixture-{index:03}");
                 let spec: Spec = serde_json::from_value(json!({
-                    "role":"agent","runtime":"stub","cwd":root,"tier":null,"weight":null,
-                    "model":null,"effort":null,"permissions":"ask","framework":"none",
+                    "role":"agent","runtime":"stub","cwd":root,"tier":null,                    "model":null,"effort":null,"permissions":"ask","framework":"none",
                     "parent":null,"tags":{},"capabilities":[],"oneshot":false,
                     "launch":{"unit":name,"cwd":root,"unit_dir":root,"mode":"tui","model":null,"effort":null,
                         "permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":null,
@@ -78,7 +77,7 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     authorization: authorization.clone(), generation: generation.clone(),
                     key: RequestKey::generate(now())?, command: "start".into(), payload: json!({"name":name}),
                     name, spec: Some(Box::new(spec)), launch_id: engine_units::new_launch_id()?,
-                    slots: 200, heavy_slots: 200, settled: None, dry_run: false,
+                    slots: 200, settled: None, dry_run: false,
                 }))).await?;
                 let Reply::Accepted { unit, .. } = reply else { return Err("unit was not accepted".into()); };
                 if first.is_none() { first = Some(*unit); }

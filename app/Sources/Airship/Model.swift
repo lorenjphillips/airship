@@ -149,8 +149,6 @@ struct HostMetrics: Codable, Equatable {
 struct HostCapacity: Codable, Equatable {
     var slots: Int?
     var used: Int?
-    var heavy_slots: Int?
-    var heavy_used: Int?
     var reserved: Int?
     var accepts: [String]?
     var tags: [String]?
@@ -158,9 +156,7 @@ struct HostCapacity: Codable, Equatable {
 
     var label: String? {
         guard let slots else { return nil }
-        var s = "\(used ?? 0)/\(slots)"
-        if let hs = heavy_slots, hs > 0 { s += " · heavy \(heavy_used ?? 0)/\(hs)" }
-        return s
+        return "\(used ?? 0)/\(slots)"
     }
 }
 
@@ -351,7 +347,6 @@ struct Unit: Codable, Equatable, Identifiable {
     var model_warning: String?
     var effort: String?
     var tier: String?
-    var weight: String?
     var ctx_tokens: Int?
     var ctx_window: Int?
     var ctx_limit: Int?
@@ -542,7 +537,6 @@ struct InventoryHost: Codable, Equatable, Identifiable {
     var ssh: String?
     var local: Bool?
     var slots: Int?
-    var heavy_slots: Int?
     var accepts: [String]?
     var tags: [String]?
     var permissions: HostPermissions?
@@ -565,7 +559,6 @@ struct Role: Codable, Equatable {
     var ref: RoleRef?
     var flags: [RoleFlag]?
     var default_tier: String?
-    var weight: String?
     var runtime: String?
     var requires_unattended: String?
     var name_template: String?

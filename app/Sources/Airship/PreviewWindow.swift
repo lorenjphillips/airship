@@ -31,7 +31,7 @@ import AppKit
         @MainActor func clearUnits(_ s: AirshipStore) {
             for id in s.frames.keys {
                 s.frames[id]?.units = []; s.frames[id]?.decisions = []; s.frames[id]?.moves = []; s.frames[id]?.other = []; s.frames[id]?.history = []
-                s.frames[id]?.capacity?.used = 0; s.frames[id]?.capacity?.heavy_used = 0
+                s.frames[id]?.capacity?.used = 0
             }
         }
         func sheet(_ v: some View) -> AnyView { AnyView(v) }

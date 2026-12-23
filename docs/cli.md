@@ -340,7 +340,6 @@ Agent safe: false. Operator only: true. Internal: false. Output schema: none.
 | `--ssh` | true | ssh alias from ~/.ssh/config |
 | `--label` | false | display name (≤32 chars; empty means none) |
 | `--slots` | false | max live units of all roles, including in-place adoptees; reservations also occupy slots |
-| `--heavy-slots` | false | how many slots may be heavy |
 | `--min-free-pct` | false | skip placement below this free memory % |
 | `--min-disk-gb` | false | skip placement below this free disk |
 | `--tags` | false | comma-separated host tags |
@@ -403,7 +402,6 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 | `id` | true | host id |
 | `--label` | false | display name (≤32 chars; empty resets to the id) |
 | `--slots` | false | max live units of all roles, including in-place adoptees; reservations also occupy slots |
-| `--heavy-slots` | false | how many slots may be heavy |
 | `--min-free-pct` | false | skip placement below this free memory % |
 | `--min-disk-gb` | false | skip placement below this free disk |
 | `--tags` | false | comma-separated host tags |
@@ -1186,7 +1184,6 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 | `--model` | false | model id |
 | `--effort` | false | effort level |
 | `--ctx-limit` | false | refresh/compact point (350k, 70%) |
-| `--weight` | false | placement weight |
 | `--permissions` | false | stricter than the host only |
 | `--tag` | false | framework tag k=v |
 | `--cap` | false | add capabilities to an agent (+inbox,+refresh,+restart) |
@@ -1482,7 +1479,6 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 | `role` | true | framework role |
 | `ref` | false | the role's reference (issue, PR, text) |
 | `--tier` | false | model tier |
-| `--weight` | false | placement weight |
 | `--runtime` | false | agent runtime |
 | `--provider` | false | custom provider id |
 | `--model` | false | model id |
@@ -1502,7 +1498,6 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 | Argument | Required | Meaning |
 |---|---|---|
 | `name` | true | unit name |
-| `--weight` | false | placement weight |
 | `--tag` | false | framework tag k=v |
 | `--cwd` | false | working directory on the selected host (~ for its home) |
 | `--worktree` | false | new git worktree |
