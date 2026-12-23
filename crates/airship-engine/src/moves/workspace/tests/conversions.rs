@@ -36,7 +36,7 @@ fn status(workspace: &Path) -> Result<Vec<Vec<u8>>> {
 
 #[test]
 fn converted_files_land_with_the_same_bytes_and_the_same_status() -> Result<()> {
-    for case in [
+    let cases = [
         Case {
             rules: "* text=auto eol=lf\n",
             settings: &[],
@@ -100,87 +100,100 @@ fn converted_files_land_with_the_same_bytes_and_the_same_status() -> Result<()> 
             stored: b"POINTER\n",
             working: b"pointer\n!!",
         },
-    ] {
-        let f = Fixture::new()?;
-        f.init()?;
-        configure(&f.source, case.settings)?;
-        if case.rules == PRIVATE {
-            f.put(".git/info/attributes", case.rules.as_bytes())?;
-        } else {
-            f.put(".gitattributes", case.rules.as_bytes())?;
-        }
-        let names = ["clean.txt", "folder/staged.txt", "unstaged.txt", "both.txt"];
-        for name in names {
-            f.put(name, case.working)?;
-        }
-        f.commit()?;
-        for name in names {
-            assert_eq!(
-                git(
-                    &f.source,
-                    &words(&["cat-file", "blob", &format!("HEAD:{name}")])
-                )?,
-                case.stored,
-                "{}",
-                case.rules
-            );
-            fs::remove_file(f.source.join(name)).map_err(error)?;
-        }
-        git(&f.source, &words(&["checkout", "--quiet", "--", "."]))?;
+    ];
+    std::thread::scope(|scope| {
+        let groups: Vec<_> = cases
+            .chunks(3)
+            .map(|group| scope.spawn(|| group.iter().try_for_each(lands_unchanged)))
+            .collect();
+        groups.into_iter().try_for_each(|group| {
+            group
+                .join()
+                .map_err(|_| error("a conversion case failed"))?
+        })
+    })
+}
+
+fn lands_unchanged(case: &Case) -> Result<()> {
+    let f = Fixture::new()?;
+    f.init()?;
+    configure(&f.source, case.settings)?;
+    if case.rules == PRIVATE {
+        f.put(".git/info/attributes", case.rules.as_bytes())?;
+    } else {
+        f.put(".gitattributes", case.rules.as_bytes())?;
+    }
+    let names = ["clean.txt", "folder/staged.txt", "unstaged.txt", "both.txt"];
+    for name in names {
+        f.put(name, case.working)?;
+    }
+    f.commit()?;
+    for name in names {
         assert_eq!(
-            fs::read(f.source.join("clean.txt")).map_err(error)?,
-            case.working,
+            git(
+                &f.source,
+                &words(&["cat-file", "blob", &format!("HEAD:{name}")])
+            )?,
+            case.stored,
             "{}",
             case.rules
         );
-        let edited = [case.working, case.working].concat();
-        for name in ["folder/staged.txt", "both.txt"] {
-            f.put(name, &edited)?;
-            fs::File::options()
-                .write(true)
-                .open(f.source.join(name))
-                .and_then(|file| {
-                    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
-                })
-                .map_err(error)?;
-        }
-        git(&f.source, &words(&["add", "folder/staged.txt", "both.txt"]))?;
-        f.put("both.txt", case.working)?;
-        f.put("unstaged.txt", &edited)?;
-        let expected = status(&f.source)?;
-
-        if case.elsewhere {
-            git(
-                &f.source,
-                &words(&["config", "--remove-section", "filter.lfs"]),
-            )?;
-        }
-        let manifest = f.land()?;
-        for workspace in [&f.source, &f.destination] {
-            if case.settings == POINTERS {
-                configure(workspace, POINTERS)?;
-            }
-        }
-        for name in names {
-            assert_eq!(
-                fs::read(f.destination.join(name)).map_err(error)?,
-                fs::read(f.source.join(name)).map_err(error)?,
-                "{name} {}",
-                case.rules
-            );
-        }
-        let private = f.destination.join(".git/info/attributes");
-        assert_eq!(private.exists(), case.rules == PRIVATE);
-        assert_eq!(
-            manifest
-                .entries
-                .iter()
-                .any(|entry| entry.path == Path::new("clean.txt")),
-            case.stored != case.working
-        );
-        assert_eq!(status(&f.destination)?, expected, "{}", case.rules);
-        assert_eq!(status(&f.source)?, expected, "{}", case.rules);
+        fs::remove_file(f.source.join(name)).map_err(error)?;
     }
+    git(&f.source, &words(&["checkout", "--quiet", "--", "."]))?;
+    assert_eq!(
+        fs::read(f.source.join("clean.txt")).map_err(error)?,
+        case.working,
+        "{}",
+        case.rules
+    );
+    let edited = [case.working, case.working].concat();
+    for name in ["folder/staged.txt", "both.txt"] {
+        f.put(name, &edited)?;
+        fs::File::options()
+            .write(true)
+            .open(f.source.join(name))
+            .and_then(|file| {
+                file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+            })
+            .map_err(error)?;
+    }
+    git(&f.source, &words(&["add", "folder/staged.txt", "both.txt"]))?;
+    f.put("both.txt", case.working)?;
+    f.put("unstaged.txt", &edited)?;
+    let expected = status(&f.source)?;
+
+    if case.elsewhere {
+        git(
+            &f.source,
+            &words(&["config", "--remove-section", "filter.lfs"]),
+        )?;
+    }
+    let manifest = f.land()?;
+    for workspace in [&f.source, &f.destination] {
+        if case.settings == POINTERS {
+            configure(workspace, POINTERS)?;
+        }
+    }
+    for name in names {
+        assert_eq!(
+            fs::read(f.destination.join(name)).map_err(error)?,
+            fs::read(f.source.join(name)).map_err(error)?,
+            "{name} {}",
+            case.rules
+        );
+    }
+    let private = f.destination.join(".git/info/attributes");
+    assert_eq!(private.exists(), case.rules == PRIVATE);
+    assert_eq!(
+        manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == Path::new("clean.txt")),
+        case.stored != case.working
+    );
+    assert_eq!(status(&f.destination)?, expected, "{}", case.rules);
+    assert_eq!(status(&f.source)?, expected, "{}", case.rules);
     Ok(())
 }
 
