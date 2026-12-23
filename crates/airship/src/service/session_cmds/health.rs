@@ -126,7 +126,9 @@ pub(in crate::service) async fn health(
                 .spec
                 .inputs
                 .context_limit(projection.data["ctx_window"].as_u64())
-                .zip(projection.data["ctx_tokens"].as_u64())
+                .zip(airship_engine::observations::context_tokens(
+                    &projection.data,
+                ))
                 .is_some_and(|(limit, tokens)| tokens >= limit)
             {
                 let mut caller = service_caller(service)?;
