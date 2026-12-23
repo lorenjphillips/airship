@@ -67,7 +67,8 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             for index in 0..24 {
                 let name = format!("fixture-{index:03}");
                 let spec: Spec = serde_json::from_value(json!({
-                    "role":"agent","runtime":"stub","cwd":root,"tier":null,                    "model":null,"effort":null,"permissions":"ask","framework":"none",
+                    "role":"agent","runtime":"stub","cwd":root,"tier":null,
+                    "model":null,"effort":null,"permissions":"ask","framework":"none",
                     "parent":null,"tags":{},"capabilities":[],"oneshot":false,
                     "launch":{"unit":name,"cwd":root,"unit_dir":root,"mode":"tui","model":null,"effort":null,
                         "permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":null,

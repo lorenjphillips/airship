@@ -79,7 +79,8 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let authorization = Authorization::for_caller(&caller, false, Some("fixture"))?;
         let generation = service.status().await.map_err(|failure| io::Error::other(failure.message))?.cursor.generation;
         let spec: Spec = serde_json::from_value(json!({
-            "role":"fixture","runtime":"stub","cwd":root,"tier":null,            "model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,
+            "role":"fixture","runtime":"stub","cwd":root,"tier":null,
+            "model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,
             "launch":{"unit":"fixture","cwd":root,"unit_dir":root,"mode":"tui","model":null,"effort":null,"permission":"ask",
                 "allow":[],"brief":null,"prompt":null,"session_id":null,"resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}
         }))?;

@@ -384,7 +384,8 @@ mod tests {
         )?;
         let authorization = Authorization::for_caller(&caller, false, Some("fixture"))?;
         let spec: Spec = serde_json::from_value(json!({
-            "role":"fixture","runtime":"stub","cwd":root,"tier":null,            "model":null,"effort":null,"permissions":"ask","framework":"none",
+            "role":"fixture","runtime":"stub","cwd":root,"tier":null,
+            "model":null,"effort":null,"permissions":"ask","framework":"none",
             "parent":null,"tags":{},"capabilities":[],"oneshot":false,
             "launch":{"unit":"fixture","cwd":root,"unit_dir":root,"mode":"tui",
                 "model":null,"effort":null,"permission":"ask","allow":[],"brief":null,
