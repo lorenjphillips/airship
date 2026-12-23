@@ -1,5 +1,8 @@
 use super::*;
 
+const HEADROOM_ENTRIES: usize = 64;
+const HEADROOM_ENTRY_BYTES: usize = 127;
+
 pub(super) fn assignments(env: BTreeMap<String, String>) -> storage::Result<Vec<String>> {
     env.into_iter()
         .filter(|(key, _)| key != "TMUX" && key != "TMUX_PANE")
@@ -33,11 +36,10 @@ pub(super) fn complete(
     crate::runtimes::providers::wrap_launch(plan, None)
 }
 
-fn too_large() -> crate::runtimes::AdapterError {
+fn too_large(message: impl Into<String>) -> crate::runtimes::AdapterError {
     crate::runtimes::AdapterError {
         code: "content_too_large".into(),
-        message: "the prompt and launch options exceed the size this host accepts for a command's arguments"
-            .into(),
+        message: message.into(),
     }
 }
 
@@ -47,7 +49,13 @@ pub(super) fn size_probe(
 ) -> Result<std::process::Command, crate::runtimes::AdapterError> {
     let assignments = match complete(paths, &mut plan).and_then(|_| assignments(plan.env)) {
         Ok(assignments) => assignments,
-        Err(storage::Error::InvalidRequest("provider_argv")) => return Err(too_large()),
+        Err(storage::Error::InvalidRequest("provider_argv")) => {
+            use crate::runtimes::providers::{ARGV_COUNT_LIMIT, ARGV_JSON_LIMIT};
+            return Err(too_large(format!(
+                "the runtime command exceeds the provider launch limit of {} KiB of encoded JSON or {ARGV_COUNT_LIMIT} arguments",
+                ARGV_JSON_LIMIT / 1024
+            )));
+        }
         Err(failure) => {
             return Err(crate::runtimes::AdapterError {
                 code: "internal".into(),
@@ -67,6 +75,10 @@ pub(super) fn size_probe(
             format!("TMUX_PANE=%{}", u32::MAX),
             format!("TERM={}", "x".repeat(64)),
         ])
+        .args(std::iter::repeat_n(
+            "x".repeat(HEADROOM_ENTRY_BYTES),
+            HEADROOM_ENTRIES,
+        ))
         .args(filler)
         .env_clear()
         .stdin(std::process::Stdio::null())
@@ -77,7 +89,9 @@ pub(super) fn size_probe(
 
 fn admit_arguments(paths: &Paths, plan: LaunchPlan) -> Result<(), crate::runtimes::AdapterError> {
     match size_probe(paths, plan)?.status() {
-        Err(failure) if failure.kind() == io::ErrorKind::ArgumentListTooLong => Err(too_large()),
+        Err(failure) if failure.kind() == io::ErrorKind::ArgumentListTooLong => Err(too_large(
+            "the prompt and launch options exceed the size this host accepts for a command's arguments",
+        )),
         _ => Ok(()),
     }
 }

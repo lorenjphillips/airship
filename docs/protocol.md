@@ -1354,10 +1354,17 @@ lower limit of 1 MiB for the whole serialized request, including JSON escaping a
 prompt over it is refused with content_too_large and `details.limit`. An interactive runtime receives its
 first prompt as a command argument, and the host's kernel limits those by platform. Before it records a
 start or a dry run, the target service runs a harmless command whose arguments are filler with the same
-byte lengths as those of the launch, so no prompt or environment value appears in it; if the kernel
+byte lengths as those of the launch, so no prompt or environment value appears in it. The command also
+carries 64 short filler arguments, 8 KiB in total, as headroom for a runtime wrapper that adds environment
+entries or arguments before it runs the real program. The headroom raises only the total, never the length
+of a launch argument. It is not a guarantee: a wrapper that adds more than that, joins arguments into a
+longer one or lowers its own limits can still fail after the start is recorded. If the kernel
 refuses them the start is refused with content_too_large, without `details.limit`, and the same
 request id can be used again with a shorter prompt. Runner turns read their prompt from a file and are
-not affected. Both refusals carry a hint. The CLI reads `start --prompt-file`
+not affected. A launch through a model provider has a fixed limit as well: the runtime command, before
+Airship adds its own provider arguments, may have at most 4096 arguments and 512 KiB when encoded as a JSON
+array, escaping included. Exceeding it is also content_too_large without `details.limit`, with a message
+that names the provider limit instead of the host's. All these refusals carry a hint. The CLI reads `start --prompt-file`
 on the calling host and names the file in that error. The service refuses a raw `prompt_file` on start
 with invalid_value, because the path belongs to the calling host; `exec --prompt-file` is still read by
 the service. Three consecutive

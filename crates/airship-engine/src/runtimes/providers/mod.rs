@@ -11,7 +11,10 @@ mod endpoint;
 mod execution;
 pub use endpoint::{BaseUrlBinding, EndpointSpec, require_support};
 use execution::execution_request;
-pub use execution::{Binding, ExecutionPermit, ensure_key, resolve_id, wrap_launch};
+pub use execution::{
+    ARGV_COUNT_LIMIT, ARGV_JSON_LIMIT, Binding, ExecutionPermit, ensure_key, resolve_id,
+    wrap_launch,
+};
 
 use crate::{config::document::error, secrets::valid_id};
 use airship_protocol::public::ErrorRecord;

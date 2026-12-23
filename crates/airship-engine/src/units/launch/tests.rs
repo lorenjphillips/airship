@@ -150,13 +150,7 @@ impl Runtime for Recorder {
         spec: &crate::runtimes::LaunchSpec,
     ) -> Result<LaunchPlan, crate::runtimes::AdapterError> {
         Ok(LaunchPlan {
-            argv: vec![
-                "/bin/bash".into(),
-                "-c".into(),
-                "printf %s \"$1\" > received".into(),
-                "fixture".into(),
-                spec.prompt.clone().unwrap_or_default(),
-            ],
+            argv: vec!["./wrapper".into(), spec.prompt.clone().unwrap_or_default()],
             env: spec.env.clone(),
             files: Default::default(),
             stdin: Some("/dev/null".into()),
@@ -183,6 +177,15 @@ fn the_largest_admitted_prompt_launches_whole_and_the_next_is_refused()
     fs::DirBuilder::new().mode(0o700).create(&home)?;
     let result = (|| {
         let paths = Paths::resolve(&home, fs::metadata(&home)?.uid())?;
+        let wrapper = home.join("wrapper");
+        fs::write(
+            &wrapper,
+            "#!/bin/bash\nprintf -v value %0200d 0\nfor index in {1..32}; do export \"WRAPPER_$index=$value\"; done\nexec /bin/bash -c 'printf %s \"$1\" > received' fixture \"$1\"\n",
+        )?;
+        fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )?;
         let launch = "a".repeat(32);
         let mut spec: Spec = serde_json::from_value(json!({
             "role":"fixture","runtime":"synthetic","cwd":home,"permissions":"ask",
@@ -270,7 +273,8 @@ fn the_size_probe_carries_only_filler_of_the_launch_lengths()
                 .get_args()
                 .map(|value| value.as_encoded_bytes())
                 .collect::<Vec<_>>();
-            let (_, filler) = passed.split_at(passed.len() - expected.len());
+            let (lead, filler) = passed.split_at(passed.len() - expected.len());
+            assert!(lead.iter().all(|value| value.len() < 256));
             assert_eq!(
                 filler.iter().map(|value| value.len()).collect::<Vec<_>>(),
                 expected
@@ -282,6 +286,22 @@ fn the_size_probe_carries_only_filler_of_the_launch_lengths()
             let mut invalid = plan();
             invalid.env.insert("NOT-VALID".into(), String::new());
             assert!(prepare::size_probe(&paths, invalid).is_err());
+            let half = "\n".repeat(256 * 1024 - 2);
+            for (argv, capped) in [
+                (vec![String::new(); 4096], false),
+                (vec![String::new(); 4097], true),
+                (vec![half.clone()], false),
+                (vec![half + "x"], true),
+            ] {
+                let mut sized = plan();
+                sized.argv = argv;
+                let refusal = prepare::size_probe(&paths, sized).err();
+                assert_eq!(refusal.is_some(), provider && capped);
+                if let Some(refusal) = refusal {
+                    assert_eq!(refusal.code, "content_too_large");
+                    assert!(refusal.message.contains("provider"));
+                }
+            }
         }
         Ok(())
     })();
