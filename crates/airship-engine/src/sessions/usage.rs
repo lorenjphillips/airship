@@ -153,6 +153,87 @@ fn report(row: &mut Value, split: &TokenSplit) {
     }
 }
 
+pub(super) fn history(
+    connection: &Connection,
+    paths: &Paths,
+    key: Option<&str>,
+    now: u64,
+) -> Result<Value> {
+    let mut rows = crate::units::store::history(connection, 1000, true, key)?;
+    if rows.is_empty() {
+        return Ok(json!(rows));
+    }
+    let sessions: BTreeSet<_> = rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.record["runtime"].as_str()?,
+                row.record["session_id"].as_str()?,
+            ))
+        })
+        .collect();
+    let references: Vec<_> = index::references(connection, "")?
+        .into_iter()
+        .filter(|reference| {
+            sessions.contains(&(reference.runtime.as_str(), reference.session.as_str()))
+        })
+        .collect();
+    let mut index = index::open(paths, now)?;
+    let mut warnings = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let prepared = index::prepare(
+        connection,
+        &mut index,
+        &references,
+        &mut warnings,
+        deadline,
+        0,
+    )?;
+    let references = &references[..prepared];
+    let _ = index::ingest(connection, &mut index, references, &mut warnings, deadline)?;
+    let mut usage = BTreeMap::new();
+    for reference in references {
+        let pair = (reference.runtime.as_str(), reference.session.as_str());
+        if usage.contains_key(&pair) {
+            continue;
+        }
+        let key = reference.key();
+        let path: Option<String> = index
+            .query_row(
+                "SELECT path FROM sources WHERE id=?1 AND complete AND warning IS NULL",
+                [&key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if path.is_some_and(|path| {
+            std::fs::File::open(path)
+                .and_then(|file| file.metadata())
+                .is_ok_and(|metadata| metadata.is_file())
+        }) {
+            usage.insert(pair, totals(&index, &key)?);
+        }
+    }
+    for row in &mut rows {
+        let totals = row.record["runtime"]
+            .as_str()
+            .zip(row.record["session_id"].as_str())
+            .and_then(|pair| usage.get(&pair))
+            .copied();
+        let tokens = totals.as_ref().and_then(|(tokens, _, _)| *tokens);
+        row.record["tokens"] = json!(tokens);
+        row.record["tokens_complete"] = json!(tokens.is_some());
+        row.record["token_kinds"] = Value::Null;
+        row.record["requests"] = Value::Null;
+        row.record["cold_requests"] = Value::Null;
+        if tokens.is_some()
+            && let Some((_, _, split)) = totals
+        {
+            report(&mut row.record, &split);
+        }
+    }
+    Ok(json!(rows))
+}
+
 pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) -> Result<Value> {
     let references = index::references(connection, "")?;
     let mut index = index::open(paths, now)?;

@@ -283,6 +283,69 @@ fn usage_counts_streaming_message_maxima_and_unique_sessions() -> Result<()> {
 }
 
 #[test]
+fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unknown() -> Result<()>
+{
+    let mut fixture = Fixture::new()?;
+    fixture
+        .database
+        .execute_batch(crate::delivery::store::SCHEMA)?;
+    fixture.unit("finished", "session")?;
+    fixture.unit("missing", "unavailable")?;
+    let mut record = message("session", "request", 1, "finished work");
+    record["message"]["usage"] = json!({"input_tokens":10,"cache_creation_input_tokens":8,"cache_read_input_tokens":3,"output_tokens":2});
+    let path = fixture.file("session", &[record])?;
+    fixture
+        .database
+        .execute("UPDATE units SET closed=10,phase='closed'", [])?;
+    fixture.database.execute("INSERT INTO unit_history(id,unit_id,launch_id,name,host,role,runtime,cwd,session_id,started,closed,tags) SELECT 'h-'||id,id,launch_id,name,host,'lane',json_extract(spec,'$.runtime'),json_extract(spec,'$.cwd'),session_id,started,closed,'{}' FROM units", [])?;
+    let read = |fixture: &mut Fixture, key: Option<&str>| {
+        apply(
+            &mut fixture.database,
+            &fixture.paths,
+            Request::HistoryUsage {
+                key: key.map(String::from),
+            },
+            1000,
+        )
+    };
+    let history = read(&mut fixture, None)?;
+    let rows = history.as_array().ok_or(Error::Closed)?;
+    assert_eq!(rows.len(), 2);
+    let finished = &rows
+        .iter()
+        .find(|row| row["record"]["name"] == "finished")
+        .ok_or(Error::Closed)?["record"];
+    assert_eq!(finished["tokens"], 23);
+    assert_eq!(finished["tokens_complete"], true);
+    assert_eq!(
+        finished["token_kinds"],
+        json!({"input":10,"cache_write":8,"cache_read":3,"output":2})
+    );
+    assert_eq!(finished["requests"], 1);
+    assert_eq!(finished["cold_requests"], 1);
+    let missing = &rows
+        .iter()
+        .find(|row| row["record"]["name"] == "missing")
+        .ok_or(Error::Closed)?["record"];
+    assert_eq!(missing["tokens_complete"], false);
+    for field in ["tokens", "token_kinds", "requests", "cold_requests"] {
+        assert_eq!(missing.get(field), Some(&Value::Null));
+    }
+    let mut later = message("session", "later", 2, "more work");
+    later["message"]["usage"] = json!({"input_tokens":1,"output_tokens":1});
+    fixture.append(&path, later)?;
+    let shown = read(&mut fixture, Some("h-finished"))?;
+    assert_eq!(shown.as_array().map(Vec::len), Some(1));
+    assert_eq!(shown[0]["record"]["tokens"], 25);
+    assert_eq!(shown[0]["record"]["requests"], 2);
+    fs::rename(&path, fixture.root.join("unreadable.jsonl"))?;
+    let missing = read(&mut fixture, Some("h-finished"))?;
+    assert_eq!(missing[0]["record"]["tokens"], Value::Null);
+    assert_eq!(missing[0]["record"]["tokens_complete"], false);
+    Ok(())
+}
+
+#[test]
 fn usage_splits_tokens_by_kind_and_counts_cold_requests() -> Result<()> {
     let fixture = Fixture::new()?;
     let codex = "11111111-2222-4333-8444-555555555555";
