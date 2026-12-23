@@ -743,6 +743,16 @@ fn an_interrupted_lane_keeps_its_published_result_and_resumes_only_without_one()
         }
         super::super::runners::forget_interruption(&service, &saved[2]).map_err(failure)?;
         super::super::runners::forget_interruption(&service, &saved[2]).map_err(failure)?;
+        assert!(super::super::runners::any_marked(&service).await);
+        session_cmds::sweep(&service, now() + 40)
+            .await
+            .map_err(failure)?;
+        let mut shown = json!({"role":"lane","name":"unreported","phase":"stopped",
+            "activity":"stopped","launch_id":saved[1].launch_id});
+        settle::decorate(&service, &mut shown, &Default::default()).map_err(failure)?;
+        assert_eq!(shown["reason"], airship_engine::units::lane::RESUMING);
+        assert_eq!(shown["lane"]["status"], "working");
+        assert!(shown["lane"]["held"].is_null());
         let mut resumed = Vec::new();
         for _ in 0..2 {
             let health = session_cmds::health(&service, true, false).await;

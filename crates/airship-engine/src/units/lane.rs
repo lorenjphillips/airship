@@ -5,6 +5,7 @@ const CHECKS_DUE: u64 = 15 * 60;
 pub const INTERRUPTED: &str =
     "Stopped before it reported a result. Restart it to resume, or close it.";
 const SETTLING: &str = "Stopped; it moves to history once checked.";
+pub const RESUMING: &str = "Resuming after a service restart.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held {
@@ -46,6 +47,7 @@ impl Held {
 pub struct Facts {
     pub asked: bool,
     pub held: Option<Held>,
+    pub resuming: bool,
     pub now: u64,
 }
 
@@ -90,6 +92,9 @@ pub fn status(unit: &Value, facts: &Facts) -> &'static str {
     if needs_input(unit, facts) {
         return "needs_input";
     }
+    if facts.resuming {
+        return "working";
+    }
     let pr = pr(unit);
     if pr["state"] == "OPEN" {
         if pr["checks"] == "failed" {
@@ -122,6 +127,8 @@ pub fn decorate(unit: &mut Value, facts: &Facts) {
         if let Some(result) = held.result.as_ref().filter(|_| unit["result"].is_null()) {
             unit["result"] = result.clone();
         }
+    } else if facts.resuming {
+        unit["reason"] = json!(RESUMING);
     } else if unit["phase"] == "stopped" && matches!(unit["reason"].as_str(), None | Some("")) {
         unit["reason"] = json!(SETTLING);
     }
@@ -166,6 +173,7 @@ mod tests {
         Facts {
             asked,
             held: None,
+            resuming: false,
             now: 20 * DAY,
         }
     }

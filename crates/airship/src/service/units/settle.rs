@@ -121,9 +121,13 @@ pub(in crate::service) fn decorate(
         let launch = field("launch_id");
         checked(service)?.and_then(|checked| checked.get(launch)?.1.clone())
     };
+    let resuming = held.is_none()
+        && unit["phase"] == "stopped"
+        && super::super::runners::marked(service, field("name"), field("launch_id"));
     let facts = Facts {
         asked: asked.is_some(),
         held,
+        resuming,
         now: now(),
     };
     lane::decorate(unit, &facts);

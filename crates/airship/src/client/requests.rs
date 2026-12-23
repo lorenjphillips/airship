@@ -219,7 +219,7 @@ pub(super) async fn outlast_restart(
             lost = None;
             pause = Duration::from_millis(150);
         }
-        if lost.get_or_insert(attempt).elapsed() >= RESTART_WAIT {
+        if lost.get_or_insert_with(tokio::time::Instant::now).elapsed() >= RESTART_WAIT {
             std::fs::write(runner.directory.join(service::INTERRUPTED), &runner.launch)
                 .map_err(|failure| error("internal", failure.to_string()))?;
             return Err(connection_failure("reconnect", service::INTERRUPTED, true));

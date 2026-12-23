@@ -103,12 +103,24 @@ pub(super) async fn completion(
 fn directory(service: &Service, unit: &Unit) -> PathBuf {
     service.home.join("units").join(&unit.name)
 }
+pub(super) fn marked(service: &Service, name: &str, launch: &str) -> bool {
+    !launch.is_empty()
+        && fs::read_to_string(service.home.join("units").join(name).join(INTERRUPTED))
+            .is_ok_and(|marked| marked == launch)
+}
+pub(super) async fn any_marked(service: &Service) -> bool {
+    units::snapshot(service).await.is_ok_and(|saved| {
+        saved
+            .units
+            .iter()
+            .any(|unit| unit.closed.is_none() && marked(service, &unit.name, &unit.launch_id))
+    })
+}
 pub(super) async fn interrupted(service: &Service, unit: &Unit) -> Result<bool, ErrorRecord> {
     Ok(unit.phase == "stopped"
         && unit.spec.runner.is_some()
         && !engine_units::plain::is_plain(&unit.spec)
-        && fs::read_to_string(directory(service, unit).join(INTERRUPTED))
-            .is_ok_and(|launch| launch == unit.launch_id)
+        && marked(service, &unit.name, &unit.launch_id)
         && completion(service, unit).await?.is_none())
 }
 pub(super) fn forget_interruption(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {

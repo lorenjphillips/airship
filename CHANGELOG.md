@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Lanes ride out a service restart however long their turn has run. Before, a lane more than ten minutes into a
+  turn stopped at once. One that does stop resumes as soon as the service starts and says so in status and the apps.
 - Submit long messages in named Claude sessions. A message that scrolled the input box was typed but not
   submitted, and the next one was added to it. Nothing is pasted unless the box is recognized as empty, and
   `queue ls`, `show` and `status` report text left in an idle session's box, also when delivery is unconfirmed.

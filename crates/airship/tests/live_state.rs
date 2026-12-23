@@ -468,7 +468,7 @@ fn interrupted_lane(
         .ok_or_else(|| format!("launch missing: {shown}"))?
         .to_owned();
     let paced = fixture
-        .run(&["config", "set", "tick.fast_seconds", "1"])
+        .run(&["config", "set", "tick.fast_seconds", "3600"])
         .ok_or("tick interval")?;
     assert_eq!(paced["ok"], true, "{paced}");
     let service = &mut fixture.children[0];

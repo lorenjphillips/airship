@@ -270,7 +270,7 @@ that controller remains in the inventory. A configured alias that fails is still
   running in its own terminal window meanwhile. After a request that may have been delivered, the
   retry drops `--again`, so a turn is never started twice. If the service stays away longer, the
   runner records its launch in `interrupted` in the unit directory and exits. After the service
-  starts, its first tick (`tick.fast_seconds`) restarts that lane from its checkpoint and native
+  starts, it restarts that lane at once from its checkpoint and native
   session. These restarts count toward `tick.max_restarts`, and stopping the lane cancels them. A
   turn that had already ended is read from its saved output, not run again. If the runner had
   already written its own `result.json`, the tick records that completion and does not restart the
@@ -340,6 +340,8 @@ that controller remains in the inventory. A configured alias that fails is still
   - `question`: an open decision, or a `blocked` result that no message to its owner carries yet. The lane is held
     until that message is queued, so an owner that is busy, closed or on another host never loses the question.
   - `interrupted`: stopped before it reported a result.
+  A lane that waits to resume after a service restart is not held: its `lane.status` is `working` and its `reason`
+  is "Resuming after a service restart." It is never closed meanwhile.
   - `unsaved_work`: uncommitted or unpushed work, checked again every five minutes.
   - `close_failed`: closing failed; it is tried again every five minutes.
   `close` releases a held lane and leaves its workspace on disk.

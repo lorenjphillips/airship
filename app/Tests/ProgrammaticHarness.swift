@@ -30,6 +30,9 @@ import Foundation
         precondition(settled.isSettledLane)
         settled.move = MoveInfo(state: "active")
         precondition(!settled.isSettledLane, "A moving lane keeps its row")
+        settled.move = nil
+        settled.lane = .object(["status": .string("working")])
+        precondition(!settled.isSettledLane, "A lane resuming after a service restart keeps its row")
     }
     static func heldLanes() {
         func lane(_ name: String, activity: String = "stopped", reason: String? = nil, owner: String = "u-planner", result: JSONValue? = nil) -> Unit {
