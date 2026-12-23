@@ -130,8 +130,8 @@ fn watch(
     }
 }
 
-pub(super) fn guard(service: &Arc<Service>) -> io::Result<mpsc::Sender<()>> {
-    let (alive, ended) = mpsc::channel();
+pub(super) fn guard(service: &Arc<Service>) -> io::Result<mpsc::SyncSender<()>> {
+    let (alive, ended) = mpsc::sync_channel(1);
     let watched = Arc::downgrade(service);
     let managed = airship_engine::install::state(&service.home)
         .ok()

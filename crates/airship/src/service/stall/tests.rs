@@ -19,7 +19,7 @@ fn only_a_stalled_service_that_fails_its_clients_restarts() -> TestResult {
         ] {
             let fixture = Fixture::new()?;
             let service = Arc::new(service(&fixture.0).await?);
-            let (alive, ended) = mpsc::channel::<()>();
+            let (alive, ended) = mpsc::sync_channel::<()>(1);
             let exited = Arc::new(AtomicBool::new(false));
             let (watched, exit) = (Arc::downgrade(&service), exited.clone());
             let thread = std::thread::spawn(move || {
