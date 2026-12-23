@@ -500,11 +500,13 @@ The session gets a new folder, and the original stays as it is, when:
 - a Git operation is unfinished there, the session's branch is open in another linked worktree, or that branch has commits the session lacks;
 - the session brings a file where the folder has an ignored one of its own, or one renamed only in letter case.
 
-The original is changed only after everything is on its disk, and Git's own `index.lock` is held meanwhile. Replaced
-files are kept in `moves/<id>/original`. When a step fails or the move is called off, every file, branch and staged
-change is put back, and a file that was changed since is kept in `original/after`. A project that got new commits,
-another branch or other staged changes since stays as it is, and `kept` says so. A session started outside Airship in
-the same folder is not noticed; what it changed before the return is.
+The original is changed only after everything is on its disk, and Git's own `HEAD.lock` and `index.lock` are held
+meanwhile. Replaced files are kept in `moves/<id>/original`. When a step fails or the move is called off, every file,
+branch and staged change is put back, and a file that was changed since is kept in `original/after`. A project that got
+new commits, another branch or other staged changes since, or that another open session works in by then, stays as it
+is; `kept` says so and cleanup tries again. A folder that is replaced by another one before the session starts there
+fails the move. A session started outside Airship in the same folder is not noticed; what it changed before the return
+is.
 
 ### Folders a finished move leaves
 

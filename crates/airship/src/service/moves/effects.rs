@@ -190,7 +190,14 @@ pub(super) async fn verify_destination(
         return runner_verified(service, source, destination).await;
     }
     let saved = unit(service, &source.binding.unit).await?;
-    if destination.report["trust_dialog"] == true {
+    let made = destination.report["created"]
+        .as_array()
+        .is_some_and(|made| {
+            let here = |entry: &Value| entry["path"] == saved.spec.cwd && entry["created"] == true;
+            made.iter()
+                .any(|entry| entry["kind"] == "workspace" && here(entry))
+        });
+    if made && destination.report["trust_dialog"] == true {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             let checked =

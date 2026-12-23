@@ -14,7 +14,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, AdapterError>;
-type InUse<'a> = &'a dyn Fn(&Path) -> Result<bool>;
+type InUse<'a> = &'a dyn Fn(&Path, Option<&str>) -> Result<bool>;
 type Reason = (&'static str, Option<u64>);
 pub type Errors = BTreeMap<String, String>;
 
@@ -299,15 +299,15 @@ fn arrival_keeps(arrival: &Path) -> Result<Option<&'static str>> {
 }
 
 fn replaced_keeps(vault: &Path, called_off: bool) -> Result<Option<&'static str>> {
-    let landed = !called_off && original::landed(vault)?.is_some();
+    let landed = !called_off && original::stands(vault);
     if !landed && !put_back(vault) {
         return Ok(Some(
             "holds files of the project folder that were not put back",
         ));
     }
     let after = vault.join("after");
-    Ok((!absent(&after) && extra_file(&after, &BTreeSet::new())?)
-        .then_some("holds changes made while the session arrived"))
+    let later = !absent(&after) && extra_file(&after, &BTreeSet::new())?;
+    Ok((later || !original::intact(vault)?).then_some("holds later changes to project files"))
 }
 
 fn remove_replaced(folder: &Path, called_off: bool) -> Result<bool> {
@@ -318,12 +318,12 @@ fn remove_replaced(folder: &Path, called_off: bool) -> Result<bool> {
     remove(folder, original::FOLDER)
 }
 
-fn restore_replaced(folder: &Path) -> Result<bool> {
+fn restore_replaced(folder: &Path, unit: &str, in_use: InUse) -> Result<bool> {
     let vault = folder.join(original::FOLDER);
     if !plain(&vault)? || put_back(&vault) {
         return Ok(false);
     }
-    original::undo(&vault).map(|()| true)
+    original::undo(&vault, &|path| in_use(path, Some(unit))).map(|()| true)
 }
 
 pub fn discard(folder: &Path, name: &str) -> Result<()> {
@@ -415,11 +415,16 @@ fn unchanged(path: &Path, bundle: &Path, record: &Record) -> Result<bool> {
     Ok(!extra_file(path, &known)?)
 }
 
-pub fn occupied(workspace: &Path, units: &[Unit]) -> bool {
+pub fn others<'u>(units: &'u [Unit], own: Option<&str>) -> impl Iterator<Item = &'u Unit> {
+    let open = units.iter().filter(|unit| unit.closed.is_none());
+    open.filter(move |unit| Some(unit.id.as_str()) != own)
+}
+
+pub fn occupied<'u>(workspace: &Path, units: impl IntoIterator<Item = &'u Unit>) -> bool {
     let real = workspace.canonicalize();
     let real = real.as_deref().unwrap_or(workspace);
     units
-        .iter()
+        .into_iter()
         .flat_map(|unit| [&unit.spec.cwd, &unit.spec.launch.cwd])
         .map(Path::new)
         .any(|cwd| {
@@ -480,7 +485,8 @@ impl Cleanup {
         let mut compared = true;
         for record in records.iter().filter(|record| called_off(record)) {
             cleaned.note("arrival", undo(&folder));
-            cleaned.note(original::FOLDER, restore_replaced(&folder));
+            let restored = restore_replaced(&folder, &record.binding.unit, in_use);
+            cleaned.note(original::FOLDER, restored);
             let settled = settle(&folder, record, in_use);
             compared = settled.is_ok();
             cleaned.note("workspace", settled);
@@ -609,7 +615,7 @@ fn remove_vacant(path: &Path) -> Result<bool> {
 fn settle(folder: &Path, record: &Record, in_use: InUse) -> Result<bool> {
     let path = folder.join("workspace");
     if vacant(&path)? {
-        return if in_use(&path)? {
+        return if in_use(&path, None)? {
             Ok(false)
         } else {
             remove_vacant(&path)
@@ -617,11 +623,11 @@ fn settle(folder: &Path, record: &Record, in_use: InUse) -> Result<bool> {
     }
     let bundle = folder.join("bundle");
     let settled = !plain(&path)? || !plain(&bundle)? || !absent(&folder.join(VERDICT));
-    if settled || in_use(&path)? {
+    if settled || in_use(&path, None)? {
         return Ok(false);
     }
     match unchanged(&path, &bundle, record)? {
-        true if in_use(&path)? => Ok(false),
+        true if in_use(&path, None)? => Ok(false),
         true => remove(folder, "workspace"),
         false => session::put(folder, Path::new(VERDICT), CHANGED.as_bytes()),
     }

@@ -1,4 +1,4 @@
-use super::super::original::{Arriving, Left, land, land_with, landed, undo};
+use super::super::original::{self, Arriving, Left, land, land_with, landed, recover};
 use super::*;
 use std::{
     collections::BTreeMap,
@@ -13,6 +13,10 @@ struct Trip {
     digest: String,
     returning: PathBuf,
     prepared: PathBuf,
+}
+
+fn undo(vault: &Path) -> Result<()> {
+    original::undo(vault, &|_| Ok(false))
 }
 
 fn run(folder: &Path, args: &str) -> Result<String> {
@@ -272,6 +276,18 @@ fn a_returning_session_lands_in_its_folder_or_leaves_it_as_it_was() -> Result<()
         assert_eq!((found & 0o777, bytes.as_slice()), (mode, text.as_bytes()));
     }
     assert!(!now.contains_key(Path::new("deep/down")));
+    let used = original::undo(&vault, &|path| Ok(path == folder)).err();
+    assert!(used.is_some_and(|it| it.message.contains("used by another session")));
+    assert_eq!(state(folder)?, now);
+    let aside = trip.f.root.join("aside");
+    fs::rename(folder, &aside).map_err(error)?;
+    copy(&aside, folder);
+    let other = landed(&vault).err();
+    assert!(other.is_some_and(|it| it.message.contains("replaced by another folder")));
+    assert!(undo(&vault).is_err());
+    assert_eq!(state(folder)?, now);
+    fs::remove_dir_all(folder).map_err(error)?;
+    fs::rename(&aside, folder).map_err(error)?;
     undo(&vault)?;
     assert_eq!(state(folder)?, before);
     assert_eq!(landed(&vault)?, None);
@@ -283,6 +299,10 @@ fn a_returning_session_lands_in_its_folder_or_leaves_it_as_it_was() -> Result<()
     for at in 1..=all {
         let vault = trip.vault(&at.to_string())?;
         trip.stopped(folder, &vault, steps, at)?;
+        if at % 2 == 0 {
+            recover(&vault)?;
+            assert_eq!(state(folder)?, before, "{at}");
+        }
         let replayed = land(&vault, &trip.left(folder), &trip.arriving())?;
         assert!(replayed.is_err_and(|it| it.contains("stopped")), "{at}");
         assert_eq!(state(folder)?, before, "{at}");

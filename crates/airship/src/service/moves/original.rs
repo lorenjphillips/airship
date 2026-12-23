@@ -57,10 +57,7 @@ pub(super) async fn candidate(
     let trusted = plain::is_plain(&original.left.spec)
         || runtime.is_some_and(|runtime| original.trusted(runtime, environment));
     let used = match units::snapshot(service).await {
-        Ok(units) => {
-            let open = units.units.iter().filter(|unit| unit.closed.is_none());
-            retention::occupied(&original.path, &open.cloned().collect::<Vec<_>>())
-        }
+        Ok(units) => retention::occupied(&original.path, retention::others(&units.units, None)),
         Err(_) => true,
     };
     if used {
@@ -142,9 +139,23 @@ impl Original {
     }
 }
 
-pub(super) async fn put_back(service: &Service, id: &str) -> Result<(), ErrorRecord> {
-    let vault = move_directory(service, id, FOLDER)?;
-    tokio::task::spawn_blocking(move || original::undo(&vault).map_err(adapter_error))
-        .await
-        .map_err(|failure| error("internal", failure.to_string()))?
+pub(super) fn recover(moved: &Path) -> Result<(), ErrorRecord> {
+    original::recover(&moved.join(FOLDER)).map_err(adapter_error)
+}
+
+pub(super) async fn put_back(
+    service: &Service,
+    binding: &moves::Binding,
+) -> Result<(), ErrorRecord> {
+    let vault = move_directory(service, &binding.id, FOLDER)?;
+    let (units, own) = (units::snapshot(service).await?, binding.unit.clone());
+    tokio::task::spawn_blocking(move || {
+        let others = |path: &Path| {
+            let others = retention::others(&units.units, Some(&own));
+            Ok(retention::occupied(path, others))
+        };
+        original::undo(&vault, &others).map_err(adapter_error)
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))?
 }

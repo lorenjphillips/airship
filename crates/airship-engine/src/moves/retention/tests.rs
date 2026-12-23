@@ -113,11 +113,11 @@ impl Fixture {
     }
 
     fn clean(&self, now: u64) -> TestResult<bool> {
-        settled(self.cleanup().clean(&self.view, now, &|_| Ok(false)))
+        settled(self.cleanup().clean(&self.view, now, &|_, _| Ok(false)))
     }
 
     fn errors(&self, now: u64) -> Errors {
-        let cleaned = self.cleanup().clean(&self.view, now, &|_| Ok(false));
+        let cleaned = self.cleanup().clean(&self.view, now, &|_, _| Ok(false));
         cleaned.errors
     }
 
@@ -253,7 +253,7 @@ fn a_repository_with_its_own_files_or_history_stays() -> TestResult {
 fn a_workspace_in_use_or_without_a_trusted_copy_stays() -> TestResult {
     let used = Fixture::landed("aborted", false)?;
     let clean = |answer: Result<bool>| {
-        let answer = |_: &Path| answer.clone();
+        let answer = |_: &Path, _: Option<&str>| answer.clone();
         settled(used.cleanup().clean(&used.view, FINISHED, &answer))
     };
     assert!(clean(Err(session::error("unit folders are unavailable"))).is_err());
@@ -290,7 +290,7 @@ fn an_empty_workspace_goes_only_when_called_off_and_unused() -> TestResult {
         let fixture = Fixture::destination(state)?;
         session::directory(&fixture.at(""), Path::new("workspace"))?;
         assert!(fixture.cleanup().waiting(ID));
-        let used = |_: &Path| Ok(true);
+        let used = |_: &Path, _: Option<&str>| Ok(true);
         let cleaned = fixture.cleanup().clean(&fixture.view, FINISHED, &used);
         assert!(!settled(cleaned)?);
         assert_eq!(fixture.left()?, ["workspace"]);
@@ -498,34 +498,52 @@ fn arrival_is_undone_first_and_outlives_the_move_by_the_retention_days() -> Test
 #[test]
 fn replaced_project_files_go_after_the_retention_days_unless_they_hold_later_work() -> TestResult {
     for (state, later) in [
-        ("committed", false),
-        ("aborted", false),
-        ("committed", true),
-        ("aborted", true),
+        ("committed", ""),
+        ("aborted", ""),
+        ("committed", "beside"),
+        ("aborted", "beside"),
+        ("committed", "through an open file"),
     ] {
         let fixture = Fixture::landed(state, false)?;
         let vault = session::directory(&fixture.at(""), Path::new(original::FOLDER))?;
         let (folder, bundle) = (fixture.root.join("project"), fixture.at("bundle"));
+        let (away, returning) = (fixture.at("workspace"), fixture.root.join("returning"));
+        fs::write(away.join("notes"), "from away")?;
+        fs::create_dir(&returning)?;
+        workspace::snapshot(&away, &returning)?;
+        let mut open = fs::File::options()
+            .append(true)
+            .open(folder.join("notes"))?;
         let left = original::Left {
             folder: &folder,
             bundle: &bundle,
             digest: &workspace::bundle_digest(&bundle)?,
         };
         let arriving = original::Arriving {
-            prepared: &fixture.at("workspace"),
-            bundle: &bundle,
+            prepared: &away,
+            bundle: &returning,
         };
         assert_eq!(original::land(&vault, &left, &arriving)?, Ok(()));
-        if later {
-            session::directory(&vault, Path::new("after"))?;
-            session::put(&vault, Path::new("after/notes"), b"later")?;
+        match later {
+            "" => {}
+            "beside" => {
+                session::directory(&vault, Path::new("after"))?;
+                session::put(&vault, Path::new("after/notes"), b"later")?;
+            }
+            _ => std::io::Write::write_all(&mut open, b"later")?,
         }
+        let used = |_: &Path, own: Option<&str>| Ok(own == Some("u-sample"));
+        let cleaned = fixture.cleanup().clean(&fixture.view, FINISHED, &used);
+        assert_eq!(cleaned.errors.len(), usize::from(state == "aborted"));
+        assert_eq!(fs::read(folder.join("notes"))?, b"from away");
         fixture.clean(DUE - 1)?;
+        let back = fs::read(folder.join("notes"))? == b"carried\n";
+        assert_eq!(back, state == "aborted");
         assert_eq!(original::landed(&vault)?.is_some(), state == "committed");
         let until = fixture.kept(original::FOLDER).and_then(|(_, until)| until);
-        assert_eq!(until, (!later).then_some(DUE), "{state}");
+        assert_eq!(until, later.is_empty().then_some(DUE), "{state} {later}");
         fixture.clean(DUE)?;
-        assert_eq!(vault.exists(), later, "{state}");
+        assert_eq!(vault.exists(), !later.is_empty(), "{state} {later}");
     }
     Ok(())
 }

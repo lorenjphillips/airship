@@ -186,6 +186,7 @@ pub(super) async fn prepare_destination(
         let workspace = match (landed, original) {
             (Some(folder), _) => folder,
             (None, original) => {
+                original::recover(&move_dir)?;
                 fill(&home, requested.as_deref(), &workspace, &move_dir, &bundle)?;
                 match original {
                     Some(original) => match original.land(&move_dir, &workspace, &bundle)? {

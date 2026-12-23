@@ -165,7 +165,7 @@ pub(super) async fn withdraw(service: &Service, destination: &Record) -> Result<
     let ran = destination.destination_launch.is_some();
     let id = &destination.binding.id;
     let vaults = ["arrival/unit", "arrival/session"].map(|name| move_directory(service, id, name));
-    let folder = original::put_back(service, id).await;
+    let folder = original::put_back(service, &destination.binding).await;
     tokio::task::spawn_blocking(move || {
         vaults
             .into_iter()

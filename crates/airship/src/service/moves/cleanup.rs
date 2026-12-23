@@ -87,13 +87,16 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
         let (cleanup, writer) = (cleanup.clone(), writer.clone());
         let runtime = tokio::runtime::Handle::current();
         let cleaned = tokio::task::spawn_blocking(move || {
-            cleanup.clean(&view, SystemClock.now(), &|path| {
+            cleanup.clean(&view, SystemClock.now(), &|path, own| {
                 let units = engine_units::request(&writer, engine_units::Request::Read);
                 let Ok(engine_units::Reply::Snapshot(units)) = runtime.block_on(units) else {
                     let (code, message) = ("internal".into(), "units are unavailable".into());
                     return Err(airship_engine::runtimes::AdapterError { code, message });
                 };
-                Ok(retention::occupied(path, &units.units))
+                Ok(match own {
+                    Some(_) => retention::occupied(path, retention::others(&units.units, own)),
+                    None => retention::occupied(path, &units.units),
+                })
             })
         });
         let cleaned = cleaned.await.unwrap_or_else(|failure| Cleaned {
