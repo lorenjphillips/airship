@@ -148,6 +148,12 @@ pub(super) struct Reply<'a> {
     pub(super) started: &'a AtomicBool,
 }
 
+impl Reply<'_> {
+    pub(super) fn begin(&self) {
+        self.started.store(true, Ordering::Release);
+    }
+}
+
 fn patience(invocation: &Invocation) -> Option<Duration> {
     match invocation.command {
         CommandId::DecisionsGet => {
