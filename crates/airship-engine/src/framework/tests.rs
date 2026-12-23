@@ -321,6 +321,10 @@ fn base_paths_templates_and_setting_values() -> std::result::Result<(), Box<dyn 
     let changed = loader.load("child", &Value::Null)?;
     assert_ne!(framework.identity, changed.identity);
     assert_eq!(changed.values["choice"], "b");
+    loader.setting_overrides = json!({"choice":"b","removed.setting":"saved"});
+    let retired = loader.load("child", &Value::Null)?;
+    assert_eq!(retired.identity, changed.identity);
+    assert_eq!(retired.values, changed.values);
     loader.setting_overrides = json!({"choice":"bad"});
     assert!(loader.load("child", &Value::Null).is_err());
     fixture.layer(
