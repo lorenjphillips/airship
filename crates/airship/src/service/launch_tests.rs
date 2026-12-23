@@ -565,3 +565,67 @@ fn assert_provider_models_in_runtime_rosters(
         Ok(())
     })
 }
+
+#[test]
+fn an_old_signed_out_reading_is_shown_as_unknown() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut service = service(&fixture.0).await?;
+        if let Some(context) = &mut service.units {
+            context
+                .read_adapters
+                .insert("claude".into(), ReadAdapter::Claude);
+        }
+        register(&service, &fixture.0, "claude", &["work"], None)?;
+        let tools = |signed_in| {
+            roster::tool_row(
+                ReadAdapter::Claude,
+                "claude",
+                true,
+                Some("1.2.3"),
+                Some(signed_in),
+            )
+        };
+        for (signed_in, age, expected) in [
+            (false, 60, json!(false)),
+            (false, 3600, Value::Null),
+            (true, 3600, json!(true)),
+        ] {
+            for (key, data) in [
+                ("tools:claude", tools(signed_in)),
+                (
+                    "account:claude:work",
+                    json!({"signed_in":signed_in,"email":null,"plan":null}),
+                ),
+            ] {
+                service
+                    .writer
+                    .submit(DbRequest::RuntimeCache(roster::CacheRequest::Put {
+                        key: key.into(),
+                        version: "1.2.3".into(),
+                        data,
+                    }))
+                    .await?;
+            }
+            rusqlite::Connection::open(service.home.join("state/control.sqlite3"))?.execute(
+                "UPDATE runtime_command_cache SET updated_at=updated_at-?1",
+                [age],
+            )?;
+            let (data, _) = super::super::launch::options(&service)
+                .await
+                .map_err(failure)?;
+            let agents: Vec<_> = data["hosts"][0]["agents"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|agent| agent["runtime"] == "claude")
+                .collect();
+            assert_eq!(agents.len(), 2);
+            for agent in agents {
+                assert_eq!(agent["signed_in"], expected, "{agent}");
+                assert_eq!(agent["installed"], true);
+            }
+        }
+        Ok(())
+    })
+}

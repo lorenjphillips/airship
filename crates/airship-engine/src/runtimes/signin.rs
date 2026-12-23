@@ -13,11 +13,12 @@ pub fn status(
     match adapter {
         ReadAdapter::Antigravity => None,
         ReadAdapter::Claude => {
-            if exit != Some(0) {
-                return None;
-            }
             let value: Value = serde_json::from_slice(stdout).ok()?;
-            value.get("loggedIn").and_then(Value::as_bool)
+            match (exit, value.get("loggedIn").and_then(Value::as_bool)) {
+                (Some(0), Some(true)) => Some(true),
+                (Some(0 | 1), Some(false)) => Some(false),
+                _ => None,
+            }
         }
         ReadAdapter::Codex => {
             let output = [stdout, stderr]
@@ -52,6 +53,9 @@ pub fn health_status(
 
 pub use super::roster::status_args;
 
+mod shell;
+pub use shell::{compare_shell_context, context_diagnostic, shell_status_script};
+
 pub fn device_auth_supported(help: &[u8]) -> bool {
     if help.len() > 64 * 1024 {
         return false;
@@ -77,10 +81,17 @@ mod tests {
             ),
             Some(true)
         );
-        assert_eq!(
-            status(ReadAdapter::Claude, Some(0), br#"{"loggedIn":false}"#, b""),
-            Some(false)
-        );
+        for (exit, expected) in [
+            (Some(0), Some(false)),
+            (Some(1), Some(false)),
+            (Some(127), None),
+            (None, None),
+        ] {
+            assert_eq!(
+                status(ReadAdapter::Claude, exit, br#"{"loggedIn":false}"#, b""),
+                expected
+            );
+        }
         for body in [
             br#"{"loggedIn":"true"}"#.as_slice(),
             br#"{"authenticated":true}"#,
@@ -227,6 +238,8 @@ impl Attempt {
             &self.state
         } else if logged_in == Some(true) {
             "signed_in"
+        } else if logged_in == Some(false) && self.state == "signed_in" {
+            "signed_out"
         } else {
             &self.state
         };
@@ -794,59 +807,17 @@ mod attempt_tests {
             return Err("read".into());
         };
         assert_eq!(expired.state, "expired");
+        assert_eq!(expired.public(true, Some(false))["state"], "expired");
+        let finished = Attempt {
+            state: "signed_in".into(),
+            ..expired.clone()
+        };
+        assert_eq!(finished.public(true, Some(false))["state"], "signed_out");
+        assert_eq!(finished.public(true, None)["state"], "signed_in");
         assert!(expired.progress.url.is_none());
         let rows: i64 =
             connection.query_row("SELECT count(*) FROM runtime_sign_in", [], |row| row.get(0))?;
         assert_eq!(rows, 4);
         Ok(())
-    }
-}
-pub fn shell_status_script(adapter: ReadAdapter) -> &'static str {
-    match adapter {
-        ReadAdapter::Antigravity => "printf 'info\n'",
-        ReadAdapter::Claude => {
-            "if command -v jq >/dev/null 2>&1; then value=$(claude auth status --json 2>/dev/null) && state=$(printf '%s' \"$value\" | jq -er 'if .loggedIn == true then \"pass\" elif .loggedIn == false then \"warn\" else \"info\" end' 2>/dev/null) && printf '%s\\n' \"$state\" || printf 'info\\n'; else printf 'info\\n'; fi"
-        }
-        ReadAdapter::Codex => {
-            "value=$(codex login status 2>&1); code=$?; case \"$code:$value\" in '0:Logged in using ChatGPT'|'0:Logged in using an API key') printf 'pass\\n';; '1:Not logged in') printf 'warn\\n';; *) printf 'info\\n';; esac"
-        }
-    }
-}
-
-pub fn compare_shell_context(adapter: ReadAdapter) -> bool {
-    matches!(adapter, ReadAdapter::Claude)
-}
-
-pub fn context_diagnostic(
-    adapter: ReadAdapter,
-    managed: Option<bool>,
-    shell: Option<bool>,
-) -> Option<String> {
-    if !compare_shell_context(adapter) {
-        return None;
-    }
-    let state = |value| match value {
-        Some(true) => "signed in",
-        Some(false) => "not signed in",
-        None => "unknown",
-    };
-    Some(format!(
-        "Native status: managed context {}; shell context {}. GUI-service managed sessions use the login keychain; SSH-shell sessions use file credentials. Shell sign-in does not establish managed sign-in. A failed managed probe remains unknown.",
-        state(managed),
-        state(shell)
-    ))
-}
-
-#[cfg(test)]
-mod context_tests {
-    use super::*;
-
-    #[test]
-    fn managed_unknown_is_not_replaced_by_shell_sign_in() {
-        let detail = context_diagnostic(ReadAdapter::Claude, None, Some(true)).unwrap_or_default();
-        assert!(detail.contains("managed context unknown; shell context signed in"));
-        assert!(detail.contains("login keychain"));
-        assert!(!compare_shell_context(ReadAdapter::Codex));
-        assert!(context_diagnostic(ReadAdapter::Codex, Some(true), Some(false)).is_none());
     }
 }

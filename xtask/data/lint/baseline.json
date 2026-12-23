@@ -42,7 +42,7 @@
     "crates/airship-engine/src/runtimes/codex/transcript.rs": 1126,
     "crates/airship-engine/src/runtimes/delivery.rs": 986,
     "crates/airship-engine/src/runtimes/move_trust.rs": 1063,
-    "crates/airship-engine/src/runtimes/signin.rs": 854,
+    "crates/airship-engine/src/runtimes/signin.rs": 823,
     "crates/airship-engine/src/storage/tests.rs": 2105,
     "crates/airship-engine/src/transport/channel/mod.rs": 909,
     "crates/airship-engine/src/units/store/mod.rs": 1174,

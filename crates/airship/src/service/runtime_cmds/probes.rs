@@ -14,6 +14,92 @@ pub(super) async fn runtime_cache(
         _ => Err(error("internal", "unexpected runtime cache reply")),
     }
 }
+const SIGNED_OUT_FRESH: u64 = 10;
+const SIGNED_OUT_SHOWN: u64 = 1200;
+
+fn says_signed_out(saved: &Value) -> bool {
+    saved["logged_in"] == false || saved["signed_in"] == false
+}
+
+async fn saved_login(
+    service: &Service,
+    key: &str,
+    max_age: u64,
+    signed_out_age: u64,
+) -> Result<Option<Value>, ErrorRecord> {
+    let get = |max_age| roster::CacheRequest::Get {
+        key: key.to_owned(),
+        version: None,
+        max_age,
+    };
+    match runtime_cache(service, get(max_age)).await? {
+        Some(saved) if says_signed_out(&saved) => {
+            runtime_cache(service, get(max_age.min(signed_out_age))).await
+        }
+        saved => Ok(saved),
+    }
+}
+
+pub(super) async fn current_login(
+    service: &Service,
+    key: &str,
+    max_age: u64,
+) -> Result<Option<Value>, ErrorRecord> {
+    saved_login(service, key, max_age, SIGNED_OUT_FRESH).await
+}
+
+pub(super) async fn shown_login(
+    service: &Service,
+    key: &str,
+) -> Result<Option<Value>, ErrorRecord> {
+    saved_login(service, key, u64::MAX, SIGNED_OUT_SHOWN).await
+}
+
+pub(super) async fn record_login(
+    service: &Service,
+    runtime: &str,
+    adapter: ReadAdapter,
+    signed_in: Option<bool>,
+) -> Result<(), ErrorRecord> {
+    let key = format!("tools:{runtime}");
+    let saved = runtime_cache(
+        service,
+        roster::CacheRequest::Get {
+            key: key.clone(),
+            version: None,
+            max_age: u64::MAX,
+        },
+    )
+    .await?;
+    let Some(mut tools) = saved.filter(|tools| match signed_in {
+        Some(signed_in) => tools["logged_in"] != signed_in,
+        None => says_signed_out(tools),
+    }) else {
+        return Ok(());
+    };
+    let version = tools["version"].as_str().map(String::from);
+    let mut row = roster::tool_row(
+        adapter,
+        runtime,
+        tools["installed"] == true,
+        version.as_deref(),
+        signed_in,
+    );
+    for field in ["logged_in", "remedy"] {
+        tools[field] = row[field].take();
+    }
+    runtime_cache(
+        service,
+        roster::CacheRequest::Put {
+            key,
+            version: version.unwrap_or_default(),
+            data: tools,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 pub(super) fn probe_context(
     service: &Service,
 ) -> Result<(&airship_engine::units::Launcher, std::path::PathBuf), ErrorRecord> {
@@ -82,17 +168,7 @@ pub(super) async fn runtime_tools(
     refresh: bool,
 ) -> Result<Value, ErrorRecord> {
     let key = format!("tools:{runtime}");
-    if !refresh
-        && let Some(value) = runtime_cache(
-            service,
-            roster::CacheRequest::Get {
-                key: key.clone(),
-                version: None,
-                max_age: 600,
-            },
-        )
-        .await?
-    {
+    if !refresh && let Some(value) = current_login(service, &key, 600).await? {
         return Ok(value);
     }
     let runtime_adapter = service
@@ -354,7 +430,14 @@ pub(in crate::service) async fn saved_roster(
         );
     }
     let models = saved.pop().unwrap_or(Value::Null);
-    let tools = saved.pop().unwrap_or(Value::Null);
+    let mut tools = saved.pop().unwrap_or(Value::Null);
+    if says_signed_out(&tools)
+        && shown_login(service, &format!("tools:{runtime}"))
+            .await?
+            .is_none()
+    {
+        tools["logged_in"] = Value::Null;
+    }
     let at = models["_roster_at"].as_u64();
     Ok((
         tools,
