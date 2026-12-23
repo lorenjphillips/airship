@@ -37,6 +37,7 @@ pub(super) fn unnumbered_trust(lines: &[String]) -> &[String] {
 
 pub(super) struct UnnumberedQuestion {
     pub(super) title: String,
+    pub(super) body: Vec<String>,
     pub(super) options: Vec<String>,
     pub(super) selected: usize,
 }
@@ -119,15 +120,24 @@ pub(super) fn unnumbered_question(screen: &str) -> Option<UnnumberedQuestion> {
     if quoting && margin >= 2 {
         return None;
     }
-    let title = rows[top.map_or(0, |top| top + 1)..start]
+    let body: Vec<&str> = rows[top.map_or(0, |top| top + 1)..start]
         .iter()
         .skip_while(|(indent, text)| text.is_empty() || quoting && *indent >= 2)
         .map(|(_, text)| *text)
-        .take_while(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!title.is_empty()).then_some(UnnumberedQuestion {
+        .collect();
+    let mut paragraphs = body
+        .split(|text| text.is_empty())
+        .filter(|rows| !rows.is_empty())
+        .map(|rows| rows.join(" "));
+    let mut title = paragraphs.next()?;
+    if title.ends_with(':')
+        && let Some(subject) = paragraphs.next()
+    {
+        title = format!("{title} {subject}");
+    }
+    Some(UnnumberedQuestion {
         title,
+        body: body.into_iter().map(String::from).collect(),
         options,
         selected,
     })
@@ -223,6 +233,28 @@ mod tests {
         let (quote, _) = frame.split_once("\n────").ok_or("composer")?;
         assert!(quote.trim_end().ends_with("esc to exit"));
         assert!(detect(quote, 1).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_answer_covers_everything_the_dialog_says() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = screen(include_str!(
+            "../../../../tests/fixtures/runtimes/screens/claude/question--new-directory.json"
+        ))?
+        .replace("directory:\n", "directory:\n\n");
+        let seen = detect(&directory, 1).ok_or("directory")?;
+        assert_eq!(seen.text, "Adding a new directory: /fixture/project");
+        for (from, to) in [
+            ("/fixture/project", "/fixture/other"),
+            ("read, edit, and execute", "read"),
+        ] {
+            let other = detect(&directory.replace(from, to), 1).ok_or("other dialog")?;
+            assert_eq!(other.options, seen.options);
+            assert_ne!(other.fingerprint, seen.fingerprint, "{to}");
+        }
+        let wrapped = directory.replace("edit, and", "edit,\n and");
+        let wrapped = detect(&wrapped, 1).ok_or("wrapped dialog")?;
+        assert_eq!(wrapped.fingerprint, seen.fingerprint);
         Ok(())
     }
 }

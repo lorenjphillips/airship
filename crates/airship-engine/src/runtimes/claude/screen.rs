@@ -361,8 +361,11 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
     let screen = visible(frame, false);
     let lines = layout_lines(&screen);
     if let Some(question) = unnumbered_question(&screen) {
+        let body: String = question.body.concat().split_whitespace().collect();
         let found = blocked("question", question.title, question.options, now, "screen");
-        return Some(stable(found, &lines, &screen, |_| false));
+        let mut found = stable(found, &lines, &screen, |_| false);
+        found.fingerprint = sha1(format!("{}\0{body}", found.fingerprint).as_bytes());
+        return Some(found);
     }
     detect_layout(&lines, now).map(|found| stable(found, &lines, &screen, heads))
 }
