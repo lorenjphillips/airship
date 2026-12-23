@@ -367,6 +367,65 @@ fn runner_step_replies_outlive_the_ordinary_response_deadline()
     Ok(())
 }
 
+#[tokio::test]
+async fn start_sends_the_prompt_file_content_to_the_selected_host()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = std::env::temp_dir().join(format!(
+        "as-prompt-{}",
+        airship_engine::operations::random_hex(6)?
+    ));
+    std::fs::create_dir_all(home.join("run"))?;
+    let path = home.join("prompt.md");
+    let start = || -> serde_json::Result<Invocation> {
+        Ok(Invocation {
+            command: CommandId::Start,
+            arguments: serde_json::from_value(json!({"name":"sample","prompt_file":path}))?,
+            options: serde_json::from_value(json!({"host":"box-b"}))?,
+        })
+    };
+    let missing = request(&home, start()?).await;
+    std::fs::write(&path, "First line\nSecond line 🌻\n")?;
+    let listener = tokio::net::UnixListener::bind(home.join("run/service.sock"))?;
+    let server = async {
+        let (mut stream, _) = listener.accept().await?;
+        let _ = wire::receive(&mut stream).await?;
+        let hello = Message::Hello {
+            supported_minor: vec![0],
+            host_id: "host-fixture".into(),
+            generation: "generation-fixture".into(),
+            capabilities: vec![],
+            limits: json!({}),
+        };
+        wire::send(&mut stream, hello).await?;
+        let Message::Request { id, invocation, .. } = wire::receive(&mut stream).await? else {
+            return Err(io::Error::other("expected start request"));
+        };
+        let envelope =
+            airship_protocol::public::Envelope::success("start", "host-fixture", json!({}));
+        let reply = Message::Reply {
+            id,
+            exit: envelope.exit_code(),
+            envelope,
+            operation_id: None,
+        };
+        wire::send(&mut stream, reply).await?;
+        Ok(invocation)
+    };
+    let (sent, _) = tokio::time::timeout(Duration::from_secs(10), async {
+        Ok::<_, serde_json::Error>(tokio::join!(server, request(&home, start()?)))
+    })
+    .await??;
+    std::fs::remove_dir_all(&home)?;
+    let failure = missing.err().ok_or("a missing prompt file was accepted")?;
+    assert_eq!(failure.code, "invalid_value");
+    assert!(failure.message.contains(&path.display().to_string()));
+    let sent = sent?;
+    assert_eq!(sent.options["host"], "box-b");
+    assert_eq!(sent.arguments["prompt"], "First line\nSecond line 🌻\n");
+    assert!(!sent.arguments.contains_key("prompt_file"));
+    Ok(())
+}
+
 async fn restarted_service(
     home: &Path,
     replies: Vec<Option<airship_protocol::public::Envelope>>,

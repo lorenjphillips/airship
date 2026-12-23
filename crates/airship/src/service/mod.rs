@@ -104,6 +104,27 @@ pub(crate) const INTERRUPTED: &str = "interrupted";
 const OWNERSHIP_DEADLINE: Duration = Duration::from_secs(2);
 const OWNERSHIP_PAUSE: Duration = Duration::from_millis(20);
 
+pub(crate) fn read_prompt(path: &Path) -> Result<String, ErrorRecord> {
+    use std::io::Read;
+    let limit = airship_protocol::ipc::bulk::TEXT_LIMIT;
+    let mut body = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(limit as u64 + 1).read_to_string(&mut body))
+        .map_err(|failure| {
+            error(
+                "invalid_value",
+                format!("cannot read prompt file {}: {failure}", path.display()),
+            )
+        })?;
+    if body.len() > limit {
+        return Err(error(
+            "content_too_large",
+            format!("prompt file {} exceeds 16 MiB", path.display()),
+        ));
+    }
+    Ok(body)
+}
+
 pub fn error(code: &str, message: impl Into<String>) -> ErrorRecord {
     let message = message.into();
     ErrorRecord::registered(code, &message).unwrap_or_else(|| ErrorRecord::usage(message))
