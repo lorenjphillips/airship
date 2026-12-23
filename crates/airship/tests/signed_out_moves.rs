@@ -2,6 +2,7 @@ use crate::support::Fixture;
 use serde_json::Value;
 use std::{
     os::unix::fs::PermissionsExt,
+    process::Command,
     time::{Duration, Instant},
 };
 
@@ -53,6 +54,17 @@ exec '{}' _stub-tui --emulate claude $login "$@"
         return Ok(None);
     }
     let work = fixture.root.join("work");
+    for arguments in ["init -q -b main", "commit -q --allow-empty -m Synthetic"] {
+        let status = Command::new("git")
+            .args(["-c", "user.name=Fixture"])
+            .args(["-c", "user.email=fixture@example.invalid"])
+            .args(arguments.split(' '))
+            .current_dir(&work)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()?;
+        assert!(status.success());
+    }
     let work = work.to_str().ok_or("path")?;
     let start = [
         "start",
@@ -90,13 +102,17 @@ fn settled(fixture: &Fixture) -> Outcome<Value> {
     }
 }
 
-fn runtime_check(report: &Value) -> Outcome<&Value> {
+fn check<'a>(report: &'a Value, id: &str) -> Outcome<&'a Value> {
     report["checks"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|check| check["id"] == "session.dest_cli")
-        .ok_or_else(|| format!("runtime check missing: {report}").into())
+        .find(|check| check["id"] == id)
+        .ok_or_else(|| format!("{id} missing: {report}").into())
+}
+
+fn runtime_check(report: &Value) -> Outcome<&Value> {
+    check(report, "session.dest_cli")
 }
 
 #[test]
@@ -169,6 +185,9 @@ fn an_unknown_sign_in_only_warns_and_a_named_account_is_judged_on_its_own() -> O
     let unknown = fixture
         .run(&["move", "check", "probe", "--to", "local"])
         .ok_or("check")?;
+    let size = &unknown["data"]["plan"]["workspace"]["history_mb"];
+    assert_eq!(*size, 0.0, "{unknown}");
+    assert_eq!(check(&unknown["data"], "dest.repo")?["level"], "info");
     assert_eq!(
         runtime_check(&unknown["data"])?["level"],
         "warn",

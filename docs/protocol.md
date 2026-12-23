@@ -476,6 +476,16 @@ Other schemas: `manifest` (a move bundle manifest), `config` (the `config.json` 
 `framework` (the `framework.json` file, API 1), `hook-events` (normalized runtime hook events),
 `audit` (one `audit.jsonl` record).
 
+### How a project's history travels
+
+`dest.repo` in `move check` says how much of the project's Git history the destination lacks, and
+`plan.workspace.history_mb` is that size, null when it is unknown. Above 100 MB the check fails when it is over 16 GB,
+or when either host has less free space than twice that size plus 1 GB.
+
+- The destination looks for commits it already has: in the same path, in the main checkout of a linked worktree, and in the folders of its units. It uses only complete copies.
+- From 4 MB on, the missing history goes ahead in parts while the session keeps working, and `move show` says how far it is. A lost connection or a service restart continues it.
+- Once the session stops, only commits made since then are sent, at most 100 MB. More than that is refused before the stop.
+
 ### Folders a finished move leaves
 
 Each host cleans only its own `~/.airship/moves/<id>`, after a move finishes and otherwise at most

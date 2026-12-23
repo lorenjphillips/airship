@@ -230,7 +230,7 @@ pub(super) async fn preflight_probe(
         .get(&saved.spec.runtime)
         .map(|runtime| runtime.read_adapter().mcp_config_files(&config))
         .unwrap_or_default();
-    let earlier_copy = Box::pin(conversation::earlier(
+    let earlier_copy = conversation::earlier(
         context
             .runtimes
             .get(&saved.spec.runtime)
@@ -239,7 +239,13 @@ pub(super) async fn preflight_probe(
         landing.as_deref(),
         saved.host == service.host,
         &request["conversation"],
-    ))
+    );
+    let (earlier_copy, history) = Box::pin(async {
+        tokio::join!(
+            earlier_copy,
+            size::held(service, &saved.id, &request["history"])
+        )
+    })
     .await;
     let home = service.home.clone();
     let requirements = framework.document["requires"]["commands"].clone();
@@ -250,6 +256,7 @@ pub(super) async fn preflight_probe(
     .map_err(|failure| error("internal", failure.to_string()))?;
     facts["trust_check"] = trust_check;
     facts["earlier_copy"] = earlier_copy;
+    facts["history"] = history;
     facts["lands_at"] = json!(landing);
     facts["workspace_missing"] = json!(workspace.as_ref().ok().map(|workspace| workspace.missing));
     facts["workspace_explicit"] = json!(requested.is_some());
@@ -488,6 +495,10 @@ pub(in crate::service) async fn inspect_preflight(
     .await
     .map_err(|failure| error("internal", failure.to_string()))?
     .map_err(adapter_error)?;
+    let folder = PathBuf::from(&saved.spec.cwd);
+    let user_home = destination_home()?;
+    let known = move || moves::workspace::history::known(&folder, &user_home);
+    let history = size::within(known).await.flatten();
     let framework_checks = if framework.document["move"]["preflight"]["exec"].is_object()
         || framework.document["move"]["preflight"]["exec"].is_string()
     {
@@ -560,6 +571,7 @@ pub(in crate::service) async fn inspect_preflight(
         projection,
         workspace: workspace_checks,
         auxiliary,
+        history,
         framework_checks,
         move_id,
     })

@@ -10,6 +10,7 @@ mod ahead;
 pub(super) use ahead::schedule as copy_ahead;
 mod cleanup;
 mod effects;
+mod size;
 use effects::effect;
 use effects::native;
 use effects::verify_destination;
@@ -283,6 +284,7 @@ pub(super) struct PreflightInspection {
     projection: Value,
     workspace: Vec<Value>,
     auxiliary: moves::preflight::Source,
+    history: Option<moves::workspace::history::Known>,
     framework_checks: Vec<Value>,
     move_id: String,
 }
@@ -292,7 +294,7 @@ impl PreflightInspection {
         json!({"on_move":self.on_move,"framework":self.framework,"carry":self.carry,
             "saved":self.saved,"reference":self.reference,"identity":self.identity,
             "ready":self.ready,"moving":self.moving,"native_failure":self.native_failure,"projection":self.projection,
-            "workspace":self.workspace,"auxiliary":self.auxiliary,
+            "workspace":self.workspace,"auxiliary":self.auxiliary,"history":self.history,
             "framework_checks":self.framework_checks,"move_id":self.move_id})
     }
     fn decode(value: &Value) -> Result<Self, ErrorRecord> {
@@ -319,6 +321,7 @@ impl PreflightInspection {
             projection: field!("projection"),
             workspace: field!("workspace"),
             auxiliary: field!("auxiliary"),
+            history: field!("history"),
             framework_checks: field!("framework_checks"),
             move_id: field!("move_id"),
         })

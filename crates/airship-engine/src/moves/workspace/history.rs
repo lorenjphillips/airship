@@ -210,6 +210,9 @@ fn confirmed(folder: &Path, commits: &[String]) -> Result<Vec<String>> {
 }
 
 pub fn missing(source: &Path, base: &[String]) -> Result<u64> {
+    if !identities(base, BASE) {
+        return Err(error("the destination's list of commits is invalid"));
+    }
     if repository_root(source)?.is_none() {
         return Ok(0);
     }
@@ -233,18 +236,22 @@ fn whole(folder: &Path, until: Instant) -> Result<PathBuf> {
     Ok(shared)
 }
 
-pub fn offer(moved: &Path, known: &Known, home: &Path, recent: &[PathBuf]) -> Result<Vec<String>> {
+fn valid(known: &Known) -> Result<()> {
     if !identities(&known.commits, KNOWN) || known.folders.len() > 2 {
         return Err(error("the source's list of commits is invalid"));
     }
-    for folder in &known.folders {
-        session::relative(folder)?;
-    }
-    let store = moved.join(STORE);
-    if store.exists() {
-        return confirmed(&store, &known.commits);
-    }
-    let until = Instant::now() + SEARCH;
+    known
+        .folders
+        .iter()
+        .try_for_each(|folder| session::relative(folder))
+}
+
+fn best(
+    known: &Known,
+    home: &Path,
+    recent: &[PathBuf],
+    until: Instant,
+) -> Result<Option<(PathBuf, Vec<String>)>> {
     let home = home.canonicalize().map_err(error)?;
     let named = known
         .folders
@@ -273,7 +280,25 @@ pub fn offer(moved: &Path, known: &Known, home: &Path, recent: &[PathBuf]) -> Re
             break;
         }
     }
-    let Some((shared, found)) = best else {
+    Ok(best)
+}
+
+pub fn held(known: &Known, home: &Path, recent: &[PathBuf]) -> Result<Vec<String>> {
+    valid(known)?;
+    let until = Instant::now() + SEARCH;
+    match best(known, home, recent, until)? {
+        Some((shared, found)) => newest(&shared, &found, until),
+        None => Ok(Vec::new()),
+    }
+}
+
+pub fn offer(moved: &Path, known: &Known, home: &Path, recent: &[PathBuf]) -> Result<Vec<String>> {
+    valid(known)?;
+    let store = moved.join(STORE);
+    if store.exists() {
+        return confirmed(&store, &known.commits);
+    }
+    let Some((shared, found)) = best(known, home, recent, Instant::now() + SEARCH)? else {
         return Ok(Vec::new());
     };
     let base = keep(&shared.join("objects"), moved, &found);

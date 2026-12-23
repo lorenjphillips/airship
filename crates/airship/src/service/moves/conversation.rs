@@ -64,6 +64,32 @@ async fn head(
     .map_err(|failure| error("internal", failure.to_string()))?
 }
 
+pub(super) async fn ask_source(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    source: &PreflightInspection,
+    destination: &str,
+    body: &Value,
+) -> Option<Value> {
+    let probe = Invocation {
+        command: CommandId::MoveCheck,
+        arguments: json!({"target":source.saved.name,"to":destination})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        options: Default::default(),
+    };
+    Box::pin(super::super::config::remote(
+        service,
+        caller,
+        probe,
+        &source.saved.host,
+        Some(body.to_string()),
+    ))
+    .await
+    .ok()
+}
+
 pub(super) async fn compare(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -79,24 +105,8 @@ pub(super) async fn compare(
         if source.saved.host == service.host {
             return head(source.reference.clone(), content.bytes).await.ok();
         }
-        let probe = Invocation {
-            command: CommandId::MoveCheck,
-            arguments: json!({"target":source.saved.name,"to":destination})
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-            options: Default::default(),
-        };
         let body = json!({"schema":LOG_SCHEMA,"unit":source.saved.id,"bytes":content.bytes});
-        let answer = Box::pin(super::super::config::remote(
-            service,
-            caller,
-            probe,
-            &source.saved.host,
-            Some(body.to_string()),
-        ))
-        .await
-        .ok()?;
+        let answer = ask_source(service, caller, source, destination, &body).await?;
         serde_json::from_value(answer["content"].clone()).ok()
     };
     let opening: Option<Content> = tokio::time::timeout(LIMIT, opening).await.ok()??;
