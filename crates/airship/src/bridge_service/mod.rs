@@ -477,9 +477,13 @@ pub(super) async fn route(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
     secret_input: Option<&airship_protocol::ipc::SecretInput>,
-    id: &str,
-    stream: &mut UnixStream,
+    reply_to: super::requests::Reply<'_>,
 ) -> io::Result<bool> {
+    let super::requests::Reply {
+        stream,
+        id,
+        started,
+    } = reply_to;
     let route = async {
         let mut checked = crate::cli::validate_invocation(invocation)?;
         let host = routes::resolve(service, caller, &checked).await?;
@@ -492,6 +496,7 @@ pub(super) async fn route(
     let (mut invocation, host, automatic) = match route.await {
         Ok(route) => route,
         Err(failure) => {
+            started.store(true, std::sync::atomic::Ordering::Release);
             reply(
                 stream,
                 id,
@@ -512,6 +517,7 @@ pub(super) async fn route(
                 secret_input.cloned(),
             )
             .await;
+            started.store(true, std::sync::atomic::Ordering::Release);
             finish(
                 service,
                 result,
@@ -574,6 +580,7 @@ pub(super) async fn route(
     .await;
     let envelope =
         result.unwrap_or_else(|failure| refused(invocation.command.wire(), &host, caller, failure));
+    started.store(true, std::sync::atomic::Ordering::Release);
     reply(stream, id, envelope).await?;
     Ok(true)
 }

@@ -7,11 +7,17 @@ const REFUSALS: usize = 8;
 #[derive(Clone)]
 pub(super) struct Control(Arc<std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>);
 impl Control {
-    pub(super) fn release(&self) {
+    pub(super) fn release(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+            .take()
+    }
+    pub(super) fn held(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 }
 
@@ -48,7 +54,7 @@ impl Admission {
             failure
         })?;
         self.turn = Some(permit);
-        self.control.release();
+        drop(self.control.release());
         Ok(())
     }
 }

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- One stuck request can no longer take the service down. A read ends at its time limit with `timeout`, and a
+- One stuck request can no longer take the service down. A read ends at its time limit with a retryable error, and a
   request gives its connection back when its client leaves; a write that has started still finishes. `doctor` and
   the "connections are in use" error name the requests that are stuck.
 - Confirm long messages a working Claude session received. Claude records them inside paste tags that Airship did

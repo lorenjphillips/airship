@@ -362,8 +362,11 @@ fn remote_lane_commands_forward_home_relative_cwd() -> TestResult {
                             issued_at: key.issued_at,
                         }),
                         None,
-                        "request",
-                        &mut stream,
+                        crate::service::requests::Reply {
+                            stream: &mut stream,
+                            id: "request",
+                            started: &Default::default(),
+                        },
                     ))
                     .await?
                 );

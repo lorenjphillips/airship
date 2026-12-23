@@ -2,6 +2,7 @@ use super::*;
 use crate::service::units::start_tests::{
     Fixture, TestResult, failure, invocation, request_key, run, service,
 };
+use tokio::io::AsyncReadExt;
 
 struct Client {
     stream: UnixStream,
@@ -14,7 +15,23 @@ async fn ask(
     invocation: Invocation,
     timeout_ms: u64,
 ) -> TestResult<Client> {
-    let (stream, mut server) = UnixStream::pair()?;
+    ask_over(
+        UnixStream::pair()?,
+        service,
+        connections,
+        invocation,
+        timeout_ms,
+    )
+    .await
+}
+
+async fn ask_over(
+    (stream, mut server): (UnixStream, UnixStream),
+    service: &Arc<Service>,
+    connections: &Arc<Semaphore>,
+    invocation: Invocation,
+    timeout_ms: u64,
+) -> TestResult<Client> {
     let mut admission = Admission::new(
         connections.clone().try_acquire_owned()?,
         Arc::new(Semaphore::new(1)),
@@ -102,12 +119,41 @@ fn a_stuck_read_ends_at_its_time_limit_and_doctor_names_it() -> TestResult {
             return Err("reply missing".into());
         };
         let refused = envelope.error.ok_or("error missing")?;
-        assert_eq!(refused.code, "timeout");
+        assert_eq!(refused.code, "service_unavailable");
+        assert_eq!(refused.details["reason"], "timeout");
+        assert_eq!(refused.details["retryable"], true);
         assert_eq!(refused.details["command"], "whoami");
         free(&connections, 1).await?;
         let row = check(&service);
         assert_eq!(row.level, Level::Warn);
         assert!(row.detail.contains("`whoami`"), "{}", row.detail);
+        Ok(())
+    })
+}
+
+#[test]
+fn the_time_limit_never_cuts_into_a_reply_that_has_started() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = Arc::new(service(&fixture.0).await?);
+        let connections = Arc::new(Semaphore::new(1));
+        let (client, server) = UnixStream::pair()?;
+        server.writable().await?;
+        let mut filled = 0;
+        while let Ok(sent) = server.try_write(&[0; 1024]) {
+            filled += sent;
+        }
+        let mut client = ask_over((client, server), &service, &connections, whoami(), 200).await?;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(!client.served.is_finished());
+        client.stream.read_exact(&mut vec![0; filled]).await?;
+        let Message::Reply { envelope, .. } = wire::receive(&mut client.stream).await? else {
+            return Err("reply missing".into());
+        };
+        assert!(envelope.ok);
+        client.served.await??;
+        assert_eq!(client.stream.read(&mut [0; 1]).await?, 0);
+        assert_eq!(check(&service).level, Level::Pass);
         Ok(())
     })
 }
@@ -154,9 +200,10 @@ fn a_started_write_outlives_its_client_without_holding_a_connection() -> TestRes
 #[tokio::test(start_paused = true)]
 async fn a_full_service_names_the_requests_open_longest() -> TestResult {
     let connections = Connections::default();
-    let _old = connections.enter("send");
+    let _old = connections.enter("send", SLOW);
     tokio::time::advance(Duration::from_secs(61)).await;
-    let _new = connections.enter("status");
+    let _new = connections.enter("status", SLOW);
+    let _deploy = connections.enter("host deploy", Duration::from_secs(960));
     let slow = connections.slow();
     assert_eq!(slow, [json!({"command":"send","seconds":61})]);
     let Message::Reply { envelope, .. } = lifecycle::overloaded("fixture", &slow) else {

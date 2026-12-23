@@ -3,7 +3,10 @@ use airship_engine::doctor::{Check, Level};
 use std::{
     collections::BTreeMap,
     os::fd::AsFd,
-    sync::{Mutex, PoisonError, atomic::AtomicUsize},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 use tokio::{io::Interest, time::Instant};
 
@@ -21,8 +24,14 @@ pub(super) struct Connections {
 #[derive(Default)]
 struct Open {
     next: u64,
-    requests: BTreeMap<u64, (&'static str, Instant)>,
+    requests: BTreeMap<u64, Request>,
     expired: Option<(&'static str, Instant)>,
+}
+
+struct Request {
+    command: &'static str,
+    started: Instant,
+    expected: Duration,
 }
 
 impl Default for Connections {
@@ -51,11 +60,19 @@ impl Connections {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn enter(&self, command: &'static str) -> Entry<'_> {
+    fn enter(&self, command: &'static str, expected: Duration) -> Entry<'_> {
         let mut open = self.open();
         let id = open.next;
         open.next += 1;
-        open.requests.insert(id, (command, Instant::now()));
+        let started = Instant::now();
+        open.requests.insert(
+            id,
+            Request {
+                command,
+                started,
+                expected,
+            },
+        );
         Entry {
             connections: self,
             id,
@@ -66,10 +83,10 @@ impl Connections {
         self.open()
             .requests
             .values()
-            .filter(|(_, started)| started.elapsed() >= SLOW)
+            .filter(|request| request.started.elapsed() >= request.expected)
             .take(NAMED)
-            .map(|(command, started)| {
-                json!({"command":command,"seconds":started.elapsed().as_secs()})
+            .map(|request| {
+                json!({"command":request.command,"seconds":request.started.elapsed().as_secs()})
             })
             .collect()
     }
@@ -125,30 +142,38 @@ pub(super) struct Incoming {
     pub(super) secret_input: Option<airship_protocol::ipc::SecretInput>,
 }
 
-fn waits(invocation: &Invocation) -> bool {
-    matches!(
-        invocation.command,
-        CommandId::DecisionsGet
-            | CommandId::HostDeploy
-            | CommandId::Exec
-            | CommandId::InternalRehydrate
-    ) || !matches!(
-        airship_engine::moves::response_timeout(invocation.command, &invocation.arguments),
-        Ok(None)
-    )
+pub(super) struct Reply<'a> {
+    pub(super) stream: &'a mut UnixStream,
+    pub(super) id: &'a str,
+    pub(super) started: &'a AtomicBool,
 }
 
-fn departure(stream: &UnixStream) -> io::Result<impl Future<Output = ()> + use<>> {
-    let watched = std::os::unix::net::UnixStream::from(stream.as_fd().try_clone_to_owned()?);
-    let watched = UnixStream::from_std(watched)?;
-    Ok(async move {
+fn patience(invocation: &Invocation) -> Option<Duration> {
+    match invocation.command {
+        CommandId::DecisionsGet => {
+            airship_engine::delivery::wait_duration(invocation.arguments.get("wait")).ok()
+        }
+        CommandId::HostDeploy => Some(Duration::from_secs(900)),
+        _ => airship_engine::moves::response_timeout(invocation.command, &invocation.arguments)
+            .ok()
+            .flatten(),
+    }
+}
+
+fn watched(stream: &UnixStream) -> io::Result<UnixStream> {
+    UnixStream::from_std(stream.as_fd().try_clone_to_owned()?.into())
+}
+
+async fn departure(watched: Option<UnixStream>) {
+    if let Some(watched) = watched {
         while let Ok(ready) = watched.ready(Interest::READABLE).await {
             if ready.is_read_closed() {
                 return;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-    })
+    }
+    std::future::pending().await
 }
 
 pub(super) async fn serve(
@@ -158,57 +183,70 @@ pub(super) async fn serve(
     admission: &mut Admission,
     incoming: Incoming,
 ) -> io::Result<()> {
-    let departed = departure(stream)?;
+    let departed = departure(watched(stream).ok());
     let command = incoming.invocation.command.wire();
-    let waits = waits(&incoming.invocation);
-    let _entry = (!waits).then(|| service.connections.enter(command));
-    if !crate::client::safe_read(&incoming.invocation) {
-        let control = admission.control();
-        let mut work = Box::pin(answer(stream, service, caller, admission, incoming));
-        return match race(&mut work, departed).await {
-            Left(result) => result,
-            Right(()) => {
-                let slot = service.connections.departed.clone().try_acquire_owned();
-                if slot.is_ok() {
-                    control.release();
-                }
-                work.await
-            }
-        };
-    }
+    let patience = patience(&incoming.invocation);
+    let turn = matches!(
+        incoming.invocation.command,
+        CommandId::Exec | CommandId::InternalRehydrate
+    );
+    let expected = patience.map_or(SLOW, |patience| patience + SLOW);
+    let _entry = (!turn).then(|| service.connections.enter(command, expected));
+    let started = AtomicBool::new(false);
+    let read = crate::client::safe_read(&incoming.invocation);
+    let control = admission.control();
     let id = incoming.id.clone();
     let limit = match incoming.timeout_ms {
-        limit @ 1..=30000 if !waits => Duration::from_millis(limit - limit / 30),
+        limit @ 1..=30000 if read && patience.is_none() => {
+            Duration::from_millis(limit - limit / 30)
+        }
         _ => Duration::MAX,
     };
-    let work = Box::pin(answer(stream, service, caller, admission, incoming));
-    match race(tokio::time::timeout(limit, work), departed).await {
-        Left(Ok(result)) => result,
-        Right(()) => Ok(()),
-        Left(Err(_)) => {
-            service.connections.open().expired = Some((command, Instant::now()));
-            let slow = service.connections.slow();
-            let mut failure = error(
-                "timeout",
-                format!(
-                    "`{command}` did not finish on this host within {} s",
-                    limit.as_secs()
-                ),
-            );
-            failure.details = json!({"command":command,"open_requests":slow,"retryable":true});
-            let envelope = Envelope::failure(command, &service.host, failure);
-            wire::send(
-                stream,
-                Message::Reply {
-                    id,
-                    exit: envelope.exit_code(),
-                    envelope,
-                    operation_id: None,
-                },
-            )
-            .await
+    let mut work = Box::pin(answer(
+        stream, service, caller, admission, incoming, &started,
+    ));
+    let ended = race(&mut work, race(departed, tokio::time::sleep(limit))).await;
+    let left = match ended {
+        Left(result) => return result,
+        Right(_) if read && started.load(Ordering::Acquire) => return work.await,
+        Right(Left(())) => true,
+        Right(Right(())) => false,
+    };
+    if !read {
+        let slot = control
+            .held()
+            .then(|| service.connections.departed.clone().try_acquire_owned());
+        if matches!(slot, Some(Ok(_))) {
+            drop(control.release());
         }
+        return work.await;
     }
+    drop(work);
+    if left {
+        return Ok(());
+    }
+    service.connections.open().expired = Some((command, Instant::now()));
+    let mut failure = error(
+        "service_unavailable",
+        format!(
+            "`{command}` did not finish on this host within {} s",
+            limit.as_secs()
+        ),
+    );
+    failure.details = json!({"stage":"response","reason":"timeout","retryable":true,"command":command,"open_requests":service.connections.slow()});
+    failure.hint =
+        Some("Run `airship doctor` on this host to see which requests are stuck.".into());
+    let envelope = Envelope::failure(command, &service.host, failure);
+    wire::send(
+        stream,
+        Message::Reply {
+            id,
+            exit: envelope.exit_code(),
+            envelope,
+            operation_id: None,
+        },
+    )
+    .await
 }
 
 async fn answer(
@@ -217,6 +255,7 @@ async fn answer(
     caller: &mut VerifiedCaller,
     admission: &mut Admission,
     incoming: Incoming,
+    started: &AtomicBool,
 ) -> io::Result<()> {
     let Incoming {
         id,
@@ -250,8 +289,11 @@ async fn answer(
             &invocation,
             request_key.clone(),
             secret_input.as_ref(),
-            &id,
-            stream,
+            Reply {
+                stream,
+                id: &id,
+                started,
+            },
         )
         .await?
     {
@@ -276,6 +318,7 @@ async fn answer(
         )
         .await
     };
+    started.store(true, Ordering::Release);
     if invocation.command == CommandId::InternalProviderExec && result.is_ok() {
         match runtime_cmds::provider_execution(service, caller, &invocation).await {
             Ok(permit) => {

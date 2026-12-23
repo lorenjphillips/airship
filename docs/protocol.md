@@ -1217,6 +1217,11 @@ Reliability rules:
   the service reads again every 20 ms for up to two seconds, inside the client's five-second hello
   limit, then refuses with a retryable `service_unavailable` whose `details.reason` is
   `launch_ownership_changing`.
+- The service ends a local read that has not answered shortly before the client's 30 seconds are up. The
+  error is a retryable `service_unavailable` with `details.stage` `response` and `details.reason` `timeout`,
+  like a read the client gives up on, plus `details.command` and `details.open_requests`, the requests open
+  longest as `{command, seconds}`. Reads that wait by design have no such limit. A request whose client
+  leaves gives its connection back: a read is dropped, a write that has started runs to its recorded end.
 - A retryable failure may carry `error.details.retry_after_s`, whole seconds. A waiting runner step
   retries no sooner than that, capped at 15 minutes. The wait counts towards the 10 minutes a runner
   waits for the service, so after a longer one it tries once more before it gives up. The limit on
