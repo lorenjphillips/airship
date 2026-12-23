@@ -1,5 +1,8 @@
 use super::*;
 
+pub const ARGV_JSON_LIMIT: usize = 512 * 1024;
+pub const ARGV_COUNT_LIMIT: usize = 4096;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Binding {
     pub provider: String,
@@ -41,7 +44,8 @@ pub fn wrap_launch(
         return Err(storage::Error::Refused);
     }
     let provider = provider.clone();
-    if plan.argv.len() > 4096 || serde_json::to_vec(&plan.argv)?.len() > 512 * 1024 {
+    if plan.argv.len() > ARGV_COUNT_LIMIT || serde_json::to_vec(&plan.argv)?.len() > ARGV_JSON_LIMIT
+    {
         return Err(storage::Error::InvalidRequest("provider_argv"));
     }
     let binding = Binding {
