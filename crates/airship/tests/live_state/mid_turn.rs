@@ -1,4 +1,8 @@
-use super::{composer::*, refresh::conversation_with_prompt, *};
+use super::{
+    composer::*,
+    refresh::{conversation_with_environment, conversation_with_prompt},
+    *,
+};
 
 const RUNTIMES: [&str; 2] = ["claude", "codex"];
 
@@ -180,5 +184,36 @@ fn an_idle_session_that_takes_no_message_is_reported_until_it_does() -> TestResu
     std::fs::remove_file(partial)?;
     let row = until(&fixture, |row| reached(row, "First", "delivered"))?;
     assert!(row["queue"]["messages"][1]["error"].is_null(), "{row}");
+    Ok(())
+}
+
+#[test]
+fn a_message_held_by_an_open_dialog_is_not_retried_every_tick() -> TestResult {
+    let mut counted = Ok(());
+    let (fixture, _) =
+        conversation_with_environment("dialog-floor", "claude", "", "Review notes", |root| {
+            counted = lane::counted_tmux(root);
+            Vec::new()
+        })?;
+    counted?;
+    send(&fixture, "@dialog question")?;
+    until(&fixture, |row| row["blocked"]["source"] == "screen")?;
+    let commands = || -> TestResult<usize> {
+        Ok(std::fs::read_to_string(fixture.root.join("commands"))?
+            .lines()
+            .count())
+    };
+    let spent = || -> TestResult<usize> {
+        std::thread::sleep(Duration::from_millis(500));
+        let before = commands()?;
+        std::thread::sleep(Duration::from_secs(3));
+        Ok(commands()? - before)
+    };
+    let quiet = spent()?;
+    send(&fixture, "After the dialog")?;
+    let waiting = spent()?;
+    assert!(reached(&unit(&fixture), "After the dialog", "pending"));
+    println!("{quiet} tmux commands without a held message, {waiting} with one");
+    assert!(waiting <= quiet + 6, "{quiet} grew to {waiting}");
     Ok(())
 }

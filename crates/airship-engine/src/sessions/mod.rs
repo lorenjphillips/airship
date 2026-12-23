@@ -74,6 +74,7 @@ pub enum Request {
     Transcript(Transcript),
     Usage { host: String },
     AccountUsage,
+    HistoryUsage { key: Option<String> },
 }
 
 impl Request {
@@ -189,6 +190,7 @@ pub(crate) fn apply(
             Request::Transcript(request) => search::transcript(connection, paths, request, now),
             Request::Usage { host } => usage::run(connection, paths, &host, now),
             Request::AccountUsage => usage::accounts(connection),
+            Request::HistoryUsage { key } => usage::history(connection, paths, key.as_deref(), now),
         }
     })();
     match result {

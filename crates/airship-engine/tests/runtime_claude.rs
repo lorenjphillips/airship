@@ -280,6 +280,8 @@ fn claude_statusline_fixture_parity() -> Result {
 
 #[test]
 fn session_record_left_by_an_earlier_process_with_the_same_id_is_ignored() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     use airship_engine::host::process::{NativeStartIdentity, ProcessIdentity};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     let scratch = Scratch::new()?;
@@ -306,6 +308,8 @@ fn session_record_left_by_an_earlier_process_with_the_same_id_is_ignored() -> Re
 
 #[test]
 fn claude_exact_session_identity() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let config = scratch.0.join("config");
     let cwd = scratch.0.join("workspace");
@@ -564,6 +568,8 @@ fn claude_authentication_error_across_visible_tail() {
 
 #[test]
 fn claude_pane_bindings_and_expected_session() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     fs::create_dir(scratch.0.join("sessions"))?;
     for binding in [

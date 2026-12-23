@@ -433,6 +433,17 @@ delivery:"pane|poll", delivered, delivered_at, delivered_via, asker_live, age_s,
 **history** (schema `history`): `{id:"h-<12 hex>", host, name, role, runtime, cwd, session_id,
 started, closed, exit, last_line, model, tags, origin, moved_to, move_id, adopted_as, resumable}`.
 
+`history ls --json` records and the history records inside `show --json` also carry `tokens`,
+`tokens_complete`, `token_kinds`, `requests` and `cold_requests`. These reads look up each
+record's runtime/session pair in the session index at command time, with the same bounded
+transcript ingestion as `usage`; they add no periodic work or retained collection. The token
+kinds and request counts have the same meaning as usage unit rows. Unknown counts and the
+unavailable split are null; unknown individual token kinds are absent. A missing, unreadable,
+partially indexed or invalid transcript reports null tokens and `tokens_complete:false`, never
+zero. Session totals include resumed work and are not restricted to the lane's lifetime. Only
+reachable hosts contribute records. The command catalog has no standalone `history show`;
+`show` carries the corresponding history records. Text history rendering is unchanged.
+
 **check** (schema `check`) — one shape for `doctor`, `host check`, `framework validate` and
 `move check`: `{id, area, level:"pass|info|warn|wait|fail", title, detail, remedy, command[],
 operator_only, leavable}`. A report's `verdict` is `fail` > `wait` > `warn` > `ok`.
@@ -1066,6 +1077,9 @@ in the service, so every client gets it. `pr-feedback` findings for a runner lan
 
 A queued `send --queue` returns `{unit,result:"queued",message_id,status:"pending",revision,reason}`.
 `queue ls TARGET` and `unit.queue` return `{revision,messages,waiting?}` (the command also includes `unit`).
+Unit rows in `ls`, `show` and `status` carry only messages that are still waiting: `pending`, `delivering` and
+`delivery_unknown`. `queue ls` also returns recent delivered rows, so a client that tracks a message reads it there
+once the message leaves the row. The Mac app does this for its own messages.
 Each message has `{id,text,status,created?,delivered_at?,session_id?,tick?}`. Status is `pending`,
 `delivering`, `delivered` or `delivery_unknown`; at most 20 pending/active, 20 uncertain,
 and 20 recent delivered rows. Active input remains `delivering` through the five-second

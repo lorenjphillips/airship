@@ -13,6 +13,8 @@ type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn move_readiness_preserves_draft_after_authenticated_rollout_turn_end() -> TestResult {
+    let clock = crate::runtimes::paused_clock()?;
+    let _clock = clock.enter();
     use crate::host::process::{NativeStartIdentity, ProcessIdentity};
     use crate::runtimes::{OpenFile, ReadAdapter, ReadInput};
     use std::os::unix::fs::MetadataExt;

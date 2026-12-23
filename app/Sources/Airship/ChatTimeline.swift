@@ -145,16 +145,41 @@ struct InterruptFeedback {
 }
 
 extension ChatSession {
+    func observeRowQueue(_ row: MessageQueue, target: TermTarget) {
+        let scope = key(target), listed = Set((row.messages ?? []).map(\.id))
+        let delivered = (queueSnapshots[scope]?.messages ?? []).filter { $0.status == "delivered" && !listed.contains($0.id) }
+        var snapshot = row
+        snapshot.messages = delivered + (row.messages ?? [])
+        retainQueue(snapshot, target: target, scope: scope, complete: false)
+    }
+    var queueComplete: Bool {
+        guard let draftKey, let snapshot = queueSnapshots[draftKey] else { return true }
+        return (queueReads[draftKey] ?? -1) >= (snapshot.revision ?? 0)
+    }
+    private func deliveryUnread(by unit: String?) -> Bool {
+        guard !queueComplete else { return false }
+        let snapshot = queue(nil)
+        return awaitingFirstTranscript && (snapshot.revision ?? 0) > 0 || inputs.contains { input in
+            input.unitID == unit && ([.accepted, .queued, .attempted, .unknown].contains(input.phase)
+                || input.phase == .delivered && input.nativeEventID == nil && !input.settled && !input.placesDraft) && (input.messageID ?? input.operationID) != nil
+                && (input.queueRevision ?? 0) <= (snapshot.revision ?? 0) && !(snapshot.messages ?? []).contains(where: input.matches)
+        }
+    }
+
     func readOmittedQueue(_ target: TermTarget, store: AirshipStore) {
-        guard queueUnread(target, store: store) else { omittedQueue.stop(); return }
-        let revision = store.unitForDisplay(target)?.queue_revision ?? 0
+        guard queueReadDue(target, store: store) else { omittedQueue.stop(); return }
+        let revision = store.unitForDisplay(target)?.queue_revision ?? queue(nil).revision ?? 0
         omittedQueue.request([target.id, draftKey ?? "", String(revision)].joined(separator: "|")) { [weak self, weak store] in
             guard let self, let store, store.active, let current = store.terminal,
                   store.frames[current.host]?.reachable != false, store.frames[current.host]?.error == nil,
-                  queueUnread(current, store: store) else { return true }
+                  queueReadDue(current, store: store) else { return true }
             await inspectQueue(current, store: store)
-            return store.terminal?.id != current.id || !queueUnread(current, store: store)
+            return store.terminal?.id != current.id || !queueReadDue(current, store: store)
         }
+    }
+
+    private func queueReadDue(_ target: TermTarget, store: AirshipStore) -> Bool {
+        queueUnread(target, store: store) || deliveryUnread(by: store.unitForDisplay(target)?.unit_id)
     }
 
     func queueUnread(_ target: TermTarget, store: AirshipStore) -> Bool {

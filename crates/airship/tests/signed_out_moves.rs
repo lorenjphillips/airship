@@ -105,10 +105,11 @@ exec '{}' _stub-tui --emulate codex --session-on-input "$@"
 fn settled(fixture: &Fixture) -> Outcome<Value> {
     let begun = Instant::now();
     loop {
+        let queue = fixture.run(&["queue", "ls", "probe"]).unwrap_or_default();
         let row = fixture.run(&["show", "probe"]).unwrap_or_default()["data"]["unit"].clone();
         if row["activity"] == "idle"
             && row["observation_complete"] == true
-            && row["queue"]["messages"][0]["status"] == "delivered"
+            && queue["data"]["messages"][0]["status"] == "delivered"
         {
             return Ok(row);
         }

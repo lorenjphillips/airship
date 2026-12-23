@@ -139,6 +139,11 @@ impl Client {
             cleanup: Arc::default(),
         })
     }
+    #[cfg(test)]
+    pub(crate) fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
+    }
     fn configured_path(&self) -> Result<Option<OsString>> {
         let Some(home) = self.environment.get(std::ffi::OsStr::new("AIRSHIP_HOME")) else {
             return Ok(None);

@@ -298,7 +298,7 @@ fn plugin(binary: &Path, check: bool) -> io::Result<()> {
     let home = std::env::temp_dir().join(format!("airship-release-plugin-{}", std::process::id()));
     fs::create_dir(&home)?;
     let output = Command::new(binary)
-        .args(["commands", "--all", "--json"])
+        .args(["commands", "--json"])
         .env_clear()
         .env("HOME", &home)
         .env("AIRSHIP_HOME", home.join("state"))

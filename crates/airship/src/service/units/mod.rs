@@ -45,7 +45,7 @@ pub struct Context {
     pub move_input_gate: Arc<tokio::sync::Mutex<()>>,
     pub inputs: super::delivery::Inputs,
     pub lane_passes: lanes::Passes,
-    pub busy: super::delivery::Busy,
+    pub held: super::delivery::Held,
     pub(super) finished: std::sync::Mutex<settle::Checked>,
     reconciled: std::sync::Mutex<reconciliation::Pace>,
     audit: Arc<std::sync::Mutex<super::audit::Stable>>,
@@ -265,7 +265,7 @@ pub fn initialize(
         move_input_gate: Default::default(),
         inputs: Default::default(),
         lane_passes: Default::default(),
-        busy: Default::default(),
+        held: Default::default(),
         finished: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
@@ -321,6 +321,21 @@ pub(super) async fn history(
         Reply::History(rows) => Ok(rows),
         _ => Err(error("internal", "unexpected unit history")),
     }
+}
+
+pub(super) async fn history_usage(
+    service: &Service,
+    key: Option<&str>,
+) -> Result<Vec<units::History>, ErrorRecord> {
+    let rows = airship_engine::sessions::request(
+        &service.writer,
+        airship_engine::sessions::Request::HistoryUsage {
+            key: key.map(String::from),
+        },
+    )
+    .await
+    .map_err(unit_error)?;
+    serde_json::from_value(rows).map_err(|failure| error("internal", failure.to_string()))
 }
 
 pub(super) async fn background_revision(service: &Service) -> Result<u64, ErrorRecord> {

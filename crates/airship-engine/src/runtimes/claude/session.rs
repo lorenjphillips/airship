@@ -275,6 +275,8 @@ mod first_input_tests {
     #[test]
     fn assigned_session_requires_live_empty_composer_and_completed_discovery()
     -> Result<(), Box<dyn std::error::Error>> {
+        let clock = crate::runtimes::paused_clock()?;
+        let _clock = clock.enter();
         let root = std::env::temp_dir().join(format!(
             "airship-first-input-{}",
             crate::operations::random_hex(8)?

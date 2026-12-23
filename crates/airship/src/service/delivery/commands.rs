@@ -270,7 +270,7 @@ pub async fn dispatch(
         if unit.closed.is_some() {
             return Ok((public_queue(service, &unit).await?, None));
         }
-        let mut shown = observations::public_unit(service, &unit).await?;
+        let mut shown = observations::unit_with_queue(service, &unit).await?;
         return Ok((shown["queue"].take(), None));
     }
     revalidate(service, caller).await?;

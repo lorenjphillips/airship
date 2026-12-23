@@ -122,6 +122,13 @@ fn strings(matches: &ArgMatches, name: &str) -> Vec<String> {
         .map(|v| v.cloned().collect())
         .unwrap_or_default()
 }
+fn parse_message(error: &clap::Error) -> String {
+    let text = error.to_string();
+    text.strip_prefix("error: ")
+        .unwrap_or(&text)
+        .trim_end()
+        .into()
+}
 fn usage(code: &str, message: String, hint: Option<&str>) -> ErrorRecord {
     let mut error =
         ErrorRecord::registered(code, &message).unwrap_or_else(|| ErrorRecord::usage(message));
@@ -344,7 +351,7 @@ fn execute_at(
             .map_err(|e| {
                 usage(
                     "bad_args",
-                    e.to_string(),
+                    parse_message(&e),
                     Some(&format!("airship help {}", spec.id.wire())),
                 )
             })?;
@@ -793,6 +800,8 @@ fn dispatch(
 }
 mod render;
 pub use render::render;
+#[cfg(test)]
+mod render_tests;
 
 #[cfg(test)]
 mod move_render_tests {
@@ -818,25 +827,6 @@ mod move_render_tests {
         envelope.data["hosts"][0]["framework"]["errors"] = json!([]);
         envelope.ok = false;
         assert!(status_framework_choices(&envelope, "fixture-host").is_none());
-    }
-
-    #[test]
-    fn moving_units_explain_waits_and_keep_json_unchanged() -> Result<(), serde_json::Error> {
-        let envelope = Envelope::success(
-            "ls",
-            "fixture-host",
-            serde_json::json!({"units":[{"id":"fixture-host:worker","activity":"working","move":{"state":"active","to":"destination","wait_reason":"workspace operation"}}]}),
-        );
-        assert_eq!(
-            render(&envelope, false, false),
-            "fixture-host:worker  moving → destination (waiting: workspace operation)"
-        );
-        let json: Value = serde_json::from_str(&render(&envelope, true, false))?;
-        assert_eq!(
-            json["data"]["units"][0]["move"]["wait_reason"],
-            "workspace operation"
-        );
-        Ok(())
     }
 }
 
@@ -1035,7 +1025,7 @@ pub fn validate_invocation(
     }
     let matches = parser
         .try_get_matches_from(tokens)
-        .map_err(|e| ErrorRecord::usage(e.to_string()))?;
+        .map_err(|e| ErrorRecord::usage(parse_message(&e)))?;
     validate_globals(spec, &matches)?;
     let mut checked = self::invocation(spec, &matches);
     checked.options.remove("client");

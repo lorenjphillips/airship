@@ -385,6 +385,8 @@ mod discovery_tests {
 
     #[test]
     fn descendant_walk_resumes_across_budgets_and_child_churn() -> io::Result<()> {
+        let clock = crate::runtimes::paused_clock()?;
+        let _clock = clock.enter();
         let inspector = Inspector(RefCell::new(BTreeMap::from([
             (1, snapshot(1, 0)),
             (2, snapshot(2, 1)),
