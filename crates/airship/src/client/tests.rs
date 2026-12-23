@@ -384,7 +384,7 @@ async fn start_sends_the_prompt_file_content_to_the_selected_host()
         })
     };
     let missing = request(&home, start()?).await;
-    std::fs::write(&path, "First line\nSecond line 🌻\n")?;
+    std::fs::write(&path, "First line\nSecond line café\n")?;
     let listener = tokio::net::UnixListener::bind(home.join("run/service.sock"))?;
     let server = async {
         let (mut stream, _) = listener.accept().await?;
@@ -421,7 +421,7 @@ async fn start_sends_the_prompt_file_content_to_the_selected_host()
     assert!(failure.message.contains(&path.display().to_string()));
     let sent = sent?;
     assert_eq!(sent.options["host"], "box-b");
-    assert_eq!(sent.arguments["prompt"], "First line\nSecond line 🌻\n");
+    assert_eq!(sent.arguments["prompt"], "First line\nSecond line café\n");
     assert!(!sent.arguments.contains_key("prompt_file"));
     Ok(())
 }
