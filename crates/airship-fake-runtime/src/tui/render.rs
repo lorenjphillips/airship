@@ -48,14 +48,17 @@ pub(crate) fn folder_trust_frame(path: &str, selected: usize) -> String {
         frame.push_str(&format!("  \x1b[2m{row:76}\x1b[0m\n"));
     }
     frame.push_str("\n  Trust this folder? Codex can read, edit, and run files here, subject to your\n  permission settings. Folder settings can run code automatically, even\n  without a model request. Continue only if you trust these files. Your trust\n  decision will be saved.\n\n");
-    for (index, label) in ["Trust and continue", "Quit"].into_iter().enumerate() {
+    for (index, label) in ["Trust and continue", "Back to Agent Command Center"]
+        .into_iter()
+        .enumerate()
+    {
         if selected == index + 1 {
             frame.push_str(&format!("\x1b[1;7m› {}. {label}\n", index + 1));
         } else {
             frame.push_str(&format!("\x1b[0m  {}. {label}\n", index + 1));
         }
     }
-    frame.push_str("\n  \x1b[1menter\x1b[0;2m continue · \x1b[0;1mesc\x1b[0;2m quit\x1b[0m\n");
+    frame.push_str("\n  \x1b[1menter\x1b[0;2m continue · \x1b[0;1mesc\x1b[0;2m back · \x1b[0;1m⌃c\x1b[0;2m quit\x1b[0m\n");
     frame
 }
 
@@ -94,7 +97,7 @@ impl Tui {
             let labels = if self.startup_trust && self.emulation == Emulation::Claude {
                 ["No, exit", "Yes, I trust this folder"]
             } else if self.emulation == Emulation::Codex && kind == "trust" {
-                ["Trust and continue", "Quit"]
+                ["Trust and continue", "Back to Agent Command Center"]
             } else {
                 ["Yes, proceed", "No, cancel"]
             };
