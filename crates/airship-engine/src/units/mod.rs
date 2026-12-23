@@ -63,7 +63,6 @@ pub struct Spec {
     pub runtime: String,
     pub cwd: String,
     pub tier: Option<String>,
-    pub weight: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub permissions: String,
@@ -159,7 +158,6 @@ pub struct Begin {
     pub spec: Option<Box<Spec>>,
     pub launch_id: String,
     pub slots: u64,
-    pub heavy_slots: u64,
     pub settled: Option<String>,
     pub dry_run: bool,
 }
@@ -324,7 +322,6 @@ pub enum Reply {
     Capacity {
         used: u64,
         reserved: u64,
-        heavy_used: u64,
     },
     Session(session_ops::Reply),
     Runner(Option<Box<steps::Step>>),
@@ -420,7 +417,7 @@ pub fn valid_name(name: &str) -> bool {
 
 pub fn public_unit(unit: &Unit) -> Value {
     let stopped = matches!(unit.phase.as_str(), "stopped" | "closed");
-    let mut value = serde_json::json!({"id":format!("{}:{}",unit.host,unit.name),"name":unit.name,"host":unit.host,"role":unit.spec.role,"runtime":unit.spec.runtime,"model":unit.spec.model,"effort":unit.spec.effort,"ctx_limit":null,"permissions":{"mode":unit.spec.permissions,"read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},"tier":unit.spec.tier,"weight":unit.spec.weight,"activity":if stopped {"stopped"} else if unit.phase == "live" {"starting"} else {"unknown"},"reason":unit.diagnostic.as_deref().unwrap_or(""),"session_id":unit.session_id,"origin":"launched","caps":{"refresh":unit.spec.capabilities.contains("refresh"),"inbox":unit.spec.capabilities.contains("inbox"),"restart":unit.spec.capabilities.contains("restart"),"oneshot":unit.spec.oneshot},"tags":unit.spec.tags,"parent":unit.spec.parent,"dir":unit.spec.cwd,"started":unit.started,"auto":true,"pending":null});
+    let mut value = serde_json::json!({"id":format!("{}:{}",unit.host,unit.name),"name":unit.name,"host":unit.host,"role":unit.spec.role,"runtime":unit.spec.runtime,"model":unit.spec.model,"effort":unit.spec.effort,"ctx_limit":null,"permissions":{"mode":unit.spec.permissions,"read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},"tier":unit.spec.tier,"activity":if stopped {"stopped"} else if unit.phase == "live" {"starting"} else {"unknown"},"reason":unit.diagnostic.as_deref().unwrap_or(""),"session_id":unit.session_id,"origin":"launched","caps":{"refresh":unit.spec.capabilities.contains("refresh"),"inbox":unit.spec.capabilities.contains("inbox"),"restart":unit.spec.capabilities.contains("restart"),"oneshot":unit.spec.oneshot},"tags":unit.spec.tags,"parent":unit.spec.parent,"dir":unit.spec.cwd,"started":unit.started,"auto":true,"pending":null});
     value["owns_worktree"] = Value::Bool(worktree::owned_path(&unit.spec).is_some());
     if let Some(provider) = unit.spec.launch.provider_id() {
         value["provider"] = serde_json::json!(provider);

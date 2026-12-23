@@ -25,7 +25,7 @@ pub fn roles(framework: &Framework, config: &Value) -> Vec<Value> {
         let role = framework.roles.get(name)?;
         let fields = &role.fields;
         let runtime = role.runtime.clone().or_else(|| config["defaults"][format!("{}_runtime", role.kind)].as_str().map(str::to_owned));
-        Some(json!({"name":name,"kind":role.kind,"summary":role.summary,"ref":fields.get("ref").cloned().unwrap_or_else(||json!({"type":"none","pattern":null,"help":""})),"flags":fields.get("flags").cloned().unwrap_or_else(||json!([])),"default_tier":defaults.get(name),"weight":fields.get("weight"),"runtime":runtime,"requires_unattended":fields.get("requires_unattended").and_then(Value::as_str).unwrap_or("no")}))
+        Some(json!({"name":name,"kind":role.kind,"summary":role.summary,"ref":fields.get("ref").cloned().unwrap_or_else(||json!({"type":"none","pattern":null,"help":""})),"flags":fields.get("flags").cloned().unwrap_or_else(||json!([])),"default_tier":defaults.get(name),"runtime":runtime,"requires_unattended":fields.get("requires_unattended").and_then(Value::as_str).unwrap_or("no")}))
     }).collect()
 }
 

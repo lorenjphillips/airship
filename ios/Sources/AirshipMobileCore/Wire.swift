@@ -118,7 +118,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
 }
 
 public struct Capacity: Codable, Equatable, Sendable {
-    var heavy_slots, heavy_used, reserved: Int?
+    var reserved: Int?
     public var slots: Int?
     public var used: Int?
     public var available: Int?
@@ -156,7 +156,7 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     var turn_id: String?
     var result: Completion?
     var move: Move?
-    var moved_from, tier, weight: String?
+    var moved_from, tier: String?
     var moved_at, finished: Double?
     var move_notes: [String]?
     var exit: Int?

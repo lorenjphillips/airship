@@ -166,7 +166,6 @@ async fn start_saved(
             spec: Some(Box::new(spec)),
             launch_id: launch,
             slots: host["slots"].as_u64().unwrap_or(2),
-            heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
             settled: None,
             dry_run: invocation.options.get("dry_run") == Some(&Value::Bool(true)),
         })),

@@ -207,14 +207,14 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
         let config =
             json!({"self":"destination","framework":"none","hosts":{"destination":{"slots":20}}});
         std::fs::write(&path, config.to_string())?;
-        let heavy = || -> TestResult<Value> {
+        let slots = || -> TestResult<Value> {
             let saved: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-            Ok(saved["hosts"]["destination"]["heavy_slots"].clone())
+            Ok(saved["hosts"]["destination"]["slots"].clone())
         };
         let set = |slots: u64| {
             request(
                 CommandId::HostSet,
-                json!({"id":"destination","heavy_slots":slots}),
+                json!({"id":"destination","slots":slots}),
             )
         };
         let answer = |id: &Value, choice: (&str, Value)| {
@@ -235,7 +235,7 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
         let (proposed, _) = config::dispatch(&service, &mut unit, &set(3)?, Some(request_key()?))
             .await
             .map_err(failure)?;
-        let change = "airship host set destination --heavy-slots 3";
+        let change = "airship host set destination --slots 3";
         assert_eq!(proposed["proposed"], true);
         assert_eq!(proposed["change"], change);
         assert_eq!(proposed["decision"]["action"]["summary"], change);
@@ -249,7 +249,7 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
                 .as_str()
                 .is_some_and(|label| label.starts_with("settings-"))
         );
-        assert!(heavy()?.is_null());
+        assert_eq!(slots()?, 20);
         let id = &proposed["decision"]["id"];
         let accept = answer(id, ("accept", json!(true)))?;
         let refused = delivery::dispatch(&service, &mut unit, &accept, Some(request_key()?)).await;
@@ -273,14 +273,14 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
         let refused =
             delivery::dispatch(&service, &mut reader, &accept, Some(request_key()?)).await;
         assert_eq!(refused.err().map(|e| e.code), Some("operator_only".into()));
-        assert!(heavy()?.is_null());
+        assert_eq!(slots()?, 20);
         let once = request_key()?;
         let (approved, _) =
             delivery::dispatch(&service, &mut operator, &accept, Some(once.clone()))
                 .await
                 .map_err(failure)?;
         assert_eq!(approved["decision"]["answer"], format!("Applied: {change}"));
-        assert_eq!(heavy()?, 3);
+        assert_eq!(slots()?, 3);
         let (replayed, _) = delivery::dispatch(&service, &mut operator, &accept, Some(once))
             .await
             .map_err(failure)?;
@@ -294,7 +294,7 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
                 .await
                 .map_err(failure)?;
         assert_eq!(rejected["decision"]["status"], "answered");
-        assert_eq!(heavy()?, 3);
+        assert_eq!(slots()?, 3);
         let secret = request(
             CommandId::ConfigSet,
             json!({"key":"providers.relay","value":"{}"}),
@@ -345,7 +345,7 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
             .await
             .map_err(failure)?;
         assert!(direct["proposed"].is_null());
-        assert_eq!(heavy()?, 4);
+        assert_eq!(slots()?, 4);
         Ok(())
     })
 }
@@ -614,7 +614,7 @@ fn a_worker_forwards_proposals_and_approval_pushes_back_to_it() -> TestResult {
         let enrolled = worker.service.home.join("host.json");
         fs::write(&enrolled, published.to_string())?;
 
-        let set = request(CommandId::HostSet, json!({"id":"box-b","heavy_slots":"3"}))?;
+        let set = request(CommandId::HostSet, json!({"id":"box-b","slots":"3"}))?;
         let mut operator = settings::service_caller(&worker.service)
             .await
             .map_err(failure)?;
@@ -637,7 +637,7 @@ fn a_worker_forwards_proposals_and_approval_pushes_back_to_it() -> TestResult {
                 .map_err(failure)?;
         assert_eq!(proposed["proposed"], true, "{proposed}");
         assert_eq!(proposed["decision"]["asker"]["caller_host"], "box-b");
-        let slots = |document: &Value| document["hosts"]["box-b"]["heavy_slots"].clone();
+        let slots = |document: &Value| document["hosts"]["box-b"]["slots"].clone();
         assert!(slots(&controller.read("config.json")?).is_null());
 
         let accept = request(
@@ -649,7 +649,7 @@ fn a_worker_forwards_proposals_and_approval_pushes_back_to_it() -> TestResult {
             .map_err(failure)?;
         assert_eq!(approved["pushed"], json!(["box-b"]), "{approved}");
         assert_eq!(slots(&controller.read("config.json")?), 3);
-        assert_eq!(worker.read("host.json")?["host"]["heavy_slots"], 3);
+        assert_eq!(worker.read("host.json")?["host"]["slots"], 3);
 
         let push = request(CommandId::ConfigPush, json!({}))?;
         let partial = config::remote(&worker.service, &mut operator, push, "box-a", None)

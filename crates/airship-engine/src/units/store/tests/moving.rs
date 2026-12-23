@@ -74,9 +74,7 @@ fn create_source(db: &mut Connection, unit: &Unit) -> Result<moves::Record> {
         report: json!({"verdict":"ok"}),
         expected_unit_revision: Some(unit.revision),
         destination_name: "moved-conversation".into(),
-        weight: None,
         slots: 10,
-        heavy_slots: 2,
     }));
     let moves::Reply::Record(record) = moves::store::apply(db, request.clone(), 1003)? else {
         return Err(Error::NotFound);
@@ -516,7 +514,6 @@ fn lifecycle_review_matches_phase_and_native_session_at_admission() -> Result<()
     let (mut db, unit) = established()?;
     let mut request = begin_request(&unit.name)?;
     request.dry_run = true;
-    request.heavy_slots = 2;
     for phase in ["live", "stopped"] {
         db.execute("UPDATE units SET phase=?1", [phase])?;
         for command in ["stop", "restart", "close"] {
@@ -535,6 +532,38 @@ fn lifecycle_review_matches_phase_and_native_session_at_admission() -> Result<()
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_weight_neither_limits_nor_blocks_launches() -> Result<()> {
+    let mut connection = database()?;
+    connection.execute_batch(
+        "DROP TABLE unit_reservations;
+         DROP TABLE move_reservations;
+         CREATE TABLE unit_reservations(unit_id TEXT PRIMARY KEY REFERENCES units(id),weight TEXT,created_at INTEGER NOT NULL);
+         CREATE TABLE move_reservations(move_id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,weight TEXT,expires_at INTEGER NOT NULL);",
+    )?;
+    let mut start = |name: &str| -> Result<Reply> {
+        let mut request = begin_request(name)?;
+        request.slots = 3;
+        let reply = apply(&mut connection, Request::Begin(Box::new(request)), 1000);
+        connection.execute_batch(
+            "UPDATE units SET spec=json_set(spec,'$.weight','heavy');
+             UPDATE unit_reservations SET weight='heavy';
+             INSERT OR IGNORE INTO move_reservations VALUES('move','landing','heavy',2000);",
+        )?;
+        reply
+    };
+    start("first")?;
+    start("second")?;
+    assert!(matches!(
+        start("third"),
+        Err(Error::InvalidRequest("no_capacity"))
+    ));
+    for unit in snapshot(&connection)?.units {
+        assert!(serde_json::to_value(unit.spec)?.get("weight").is_none());
     }
     Ok(())
 }

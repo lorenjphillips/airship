@@ -13,7 +13,7 @@ fn units() -> Result<Vec<Unit>, Box<dyn std::error::Error>> {
                 "session_id":null,"pane":null,"phase":"live","diagnostic":null,
                 "revision":1,"started":1,"closed":null,"operation_id":"fixture",
                 "spec":{"role":"fixture","runtime":"stub","cwd":"/fixture",
-                    "tier":null,"weight":null,"model":null,"effort":null,
+                    "tier":null,"model":null,"effort":null,
                     "permissions":"ask","framework":"none","parent":null,
                     "tags":{},"capabilities":[],"oneshot":false,
                     "launch":launch}

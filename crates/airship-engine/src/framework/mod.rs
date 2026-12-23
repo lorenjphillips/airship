@@ -364,20 +364,17 @@ impl<'a> Loader<'a> {
         )?;
         let settings: BTreeMap<String, Setting> = decode(&document["settings"], BTreeMap::new())?;
         let mut values = BTreeMap::new();
-        if self
-            .setting_overrides
-            .as_object()
-            .is_some_and(|object| object.keys().any(|key| !settings.contains_key(key)))
-        {
-            return Err(Failure::invalid("unknown framework setting"));
+        let mut setting_overrides = self.setting_overrides.clone();
+        if let Some(object) = setting_overrides.as_object_mut() {
+            object.retain(|key, _| settings.contains_key(key));
         }
         for (key, schema) in &settings {
-            let value = self.setting_overrides.get(key).unwrap_or(&schema.default);
+            let value = setting_overrides.get(key).unwrap_or(&schema.default);
             validate::setting(schema, value)?;
             values.insert(key.clone(), value.clone());
         }
-        if !self.setting_overrides.is_null() {
-            hash.update(self.setting_overrides.to_string().as_bytes());
+        if !setting_overrides.is_null() {
+            hash.update(setting_overrides.to_string().as_bytes());
         }
         let identity = format!(
             "{}@{}+{}",

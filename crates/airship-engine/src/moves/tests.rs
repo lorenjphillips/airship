@@ -283,9 +283,7 @@ fn create(role: Role) -> Create {
         report: json!({"verdict":"ok"}),
         expected_unit_revision: Some(1),
         destination_name: "sample-moved".into(),
-        weight: None,
         slots: 10,
-        heavy_slots: 2,
     }
 }
 
@@ -1284,15 +1282,10 @@ fn single_writer_installs_move_tables_and_preserves_records_across_restart() -> 
 #[test]
 fn same_service_reservation_reuses_the_source_name_and_capacity() -> TestResult {
     let mut connection = database()?;
-    connection.execute(
-        "INSERT INTO unit_reservations VALUES('u-sample','heavy',1000)",
-        [],
-    )?;
+    connection.execute("INSERT INTO unit_reservations VALUES('u-sample',1000)", [])?;
     let mut source = create(Role::Source);
     source.destination_name = "sample".into();
-    source.weight = Some("heavy".into());
     source.slots = 1;
-    source.heavy_slots = 1;
     store::apply(
         &mut connection,
         Request::Create(Box::new(source.clone())),

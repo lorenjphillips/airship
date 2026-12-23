@@ -163,7 +163,7 @@ extension Inspection {
             Field("Error", host.error?.code), Field("Snapshot age", host.stale_s.map { "\($0.formatted()) s" }),
             Field("Memory free", host.metrics?.mem_free_pct.map { "\($0.formatted())%" }),
             Field("Disk free", host.metrics?.disk_free_gb.map { "\($0.formatted()) GB" }),
-            Field("Slots used", slots(c?.used, c?.slots)), Field("Heavy slots used", slots(c?.heavy_used, c?.heavy_slots)),
+            Field("Slots used", slots(c?.used, c?.slots)),
             Field("Available", c?.available.map(String.init)), Field("Reserved", c?.reserved.map(String.init)),
             Field("Permissions", host.permissions?.displayName), Field("Policy", drift(host.permissions))
         ])]
@@ -225,7 +225,7 @@ extension Inspection {
             Field("Launch ID", unit.launch_id, copy: true), Field("Folder", unit.dir, copy: true),
             Field("Started", timestamp(unit.started)), Field("Parent", unit.parent), Field("Runtime", unit.runtime),
             Field("Model", unit.model), Field("Provider", unit.provider), Field("Effort", unit.effort),
-            Field("Account", unit.account), Field("Tier", unit.tier), Field("Weight", unit.weight),
+            Field("Account", unit.account), Field("Tier", unit.tier),
             Field("Context used", slots(unit.ctx_tokens, unit.ctx_window)), Field("Permissions", policy?.displayName),
             Field("Policy", drift(policy))
         ])]

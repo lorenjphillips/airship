@@ -116,9 +116,6 @@ pub(in crate::service) async fn host_operation(
             ));
         }
         create.slots = raw["hosts"][&service.host]["slots"].as_u64().unwrap_or(2);
-        create.heavy_slots = raw["hosts"][&service.host]["heavy_slots"]
-            .as_u64()
-            .unwrap_or(1);
         match record(service, &scope.move_id, Role::Destination).await {
             Ok(existing) => {
                 if existing.binding != create.binding

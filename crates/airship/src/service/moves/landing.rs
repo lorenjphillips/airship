@@ -354,7 +354,6 @@ pub(super) async fn preflight_destination(
                 "Choose a host that accepts this role",
             ));
             let own = u64::from(selected == saved.host && saved.phase == "live");
-            let heavy = saved.spec.weight.as_deref() == Some("heavy");
             let available = capacity["slots"].as_u64().map(|slots| {
                 slots.saturating_sub(
                     capacity["used"]
@@ -364,27 +363,18 @@ pub(super) async fn preflight_destination(
                         .saturating_add(capacity["reserved"].as_u64().unwrap_or(0)),
                 )
             });
-            let heavy_available = capacity["heavy_slots"].as_u64().map(|slots| {
-                slots.saturating_sub(
-                    capacity["heavy_used"]
-                        .as_u64()
-                        .unwrap_or(0)
-                        .saturating_sub(if heavy { own } else { 0 }),
-                )
-            });
             checks.push(check(
                 "dest.capacity",
-                if available == Some(0) || heavy && heavy_available == Some(0) {
+                if available == Some(0) {
                     "fail"
-                } else if available.is_none() || heavy && heavy_available.is_none() {
+                } else if available.is_none() {
                     "warn"
                 } else {
                     "pass"
                 },
                 format!(
-                    "Destination slots available: {}; heavy: {}; reservations: {}",
+                    "Destination slots available: {}; reservations: {}",
                     available.map_or("unknown".into(), |n| n.to_string()),
-                    heavy_available.map_or("unknown".into(), |n| n.to_string()),
                     capacity["reserved"]
                 ),
                 "Free a destination slot or choose --to auto",

@@ -1,7 +1,15 @@
 use super::{Failure, Result};
 use serde_json::Value;
 
+const REMOVED: [&str; 2] = ["this.weight", "settings.labels.light"];
+
 fn lookup<'a>(context: &'a Value, current: Option<&'a Value>, key: &str) -> Result<&'a Value> {
+    match find(context, current, key) {
+        Err(_) if REMOVED.contains(&key) => Ok(&Value::Null),
+        found => found,
+    }
+}
+fn find<'a>(context: &'a Value, current: Option<&'a Value>, key: &str) -> Result<&'a Value> {
     let (mut value, key) = if key == "this" {
         return current.ok_or_else(|| Failure::invalid("this outside each"));
     } else if let Some(key) = key.strip_prefix("this.") {
