@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 use tokio::{sync::Mutex, task::AbortHandle, time::Instant};
 
 const AT_ONCE: usize = 3;
-const WORTH_IT: u64 = 4 * 1024 * 1024;
+pub(super) const WORTH_IT: u64 = 4 * 1024 * 1024;
 const PAUSE: Duration = Duration::from_secs(2);
 const SAY: Duration = Duration::from_secs(5);
 const STUCK: Duration = Duration::from_secs(2400);
