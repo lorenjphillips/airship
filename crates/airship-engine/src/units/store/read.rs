@@ -1,8 +1,25 @@
 use super::*;
 
-pub(crate) fn units(connection: &Connection) -> Result<Vec<Unit>> {
-    let mut statement = connection.prepare("SELECT id,name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id,coalesce((SELECT revision FROM unit_conversation_generations WHERE unit=units.id),0) FROM units ORDER BY name,id LIMIT 10001")?;
-    let rows = statement.query_map([], |row| {
+pub(super) fn answer(connection: &Connection, request: &Request) -> Result<Option<Reply>> {
+    Ok(Some(match request {
+        Request::VerificationRoots => Reply::VerificationRoots(verification_roots(connection)?),
+        Request::Read => Reply::Snapshot(std::sync::Arc::new(snapshot(connection)?)),
+        Request::History(key) => Reply::History(history(connection, 1000, true, key.as_deref())?),
+        _ => return Ok(None),
+    }))
+}
+
+pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
+    select_units(connection, true)
+}
+
+pub(crate) fn open_units(connection: &Connection) -> Result<Vec<Unit>> {
+    select_units(connection, false)
+}
+
+fn select_units(connection: &Connection, closed: bool) -> Result<Vec<Unit>> {
+    let mut statement = connection.prepare("SELECT id,name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id,coalesce((SELECT revision FROM unit_conversation_generations WHERE unit=units.id),0) FROM units WHERE ?1 OR closed IS NULL ORDER BY name,id LIMIT 10001")?;
+    let rows = statement.query_map([closed], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -64,7 +81,10 @@ pub(crate) fn units(connection: &Connection) -> Result<Vec<Unit>> {
 }
 
 pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
-    let roots = storage::load_launch_roots(connection)?;
+    let roots: std::collections::HashMap<_, _> = storage::load_launch_roots(connection)?
+        .into_iter()
+        .map(|root| (root.launch_id.clone(), root))
+        .collect();
     let mut statement = connection.prepare("SELECT l.id,l.unit_id,l.previous,l.phase,l.client_pid,l.client_start,l.client_boot,l.client_uid,l.root_launch,l.operation_id,s.spec FROM unit_launches l LEFT JOIN unit_launch_specs s ON s.launch=l.id ORDER BY l.created_at,l.id LIMIT 10001")?;
     let mut launches = Vec::new();
     let mut launch_bytes = 0usize;
@@ -110,8 +130,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
             previous: row.get(2)?,
             phase: row.get(3)?,
             client,
-            root: root_launch
-                .and_then(|id| roots.iter().find(|root| root.launch_id == id).cloned()),
+            root: root_launch.and_then(|id| roots.get(&id).cloned()),
         })
     })? {
         if launches.len() >= 10000 {
@@ -124,7 +143,6 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
         }
         launches.push(launch);
     }
-    let history = history(connection, 1000, true)?;
     let mut statement = connection.prepare("SELECT operation,unit,command,launch,spec,phase,CASE WHEN command IN ('stop','close') AND phase NOT IN ('finished','cancelled') THEN COALESCE((SELECT json_extract(CAST(o.payload AS TEXT),'$[1].arguments.with_lanes') FROM operations o WHERE o.id=operation),0) ELSE 0 END FROM unit_jobs ORDER BY operation LIMIT 10001")?;
     let mut jobs = Vec::new();
     let mut job_bytes = 0;
@@ -158,7 +176,6 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
         jobs,
         units: units(connection)?,
         launches,
-        history,
     })
 }
 
@@ -224,13 +241,18 @@ fn outcome(connection: &Connection, row: &mut History) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn history(connection: &Connection, limit: u32, open: bool) -> Result<Vec<History>> {
-    let mut statement = connection.prepare("SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history h WHERE ?2 OR role<>'lane' OR NOT EXISTS(SELECT 1 FROM units u WHERE u.id=h.unit_id AND u.launch_id=h.launch_id AND u.closed IS NULL) ORDER BY closed DESC,id DESC LIMIT ?1")?;
+pub(crate) fn history(
+    connection: &Connection,
+    limit: u32,
+    open: bool,
+    key: Option<&str>,
+) -> Result<Vec<History>> {
+    let mut statement = connection.prepare("SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history h WHERE (?3 IS NULL OR ?3 IN (id,name,launch_id)) AND (?2 OR role<>'lane' OR NOT EXISTS(SELECT 1 FROM units u WHERE u.id=h.unit_id AND u.launch_id=h.launch_id AND u.closed IS NULL)) ORDER BY closed DESC,id DESC LIMIT ?1")?;
     let mut owners = std::collections::BTreeMap::new();
     let mut history = Vec::new();
     let mut history_bytes = 0;
     let mut delivery_states = std::collections::BTreeMap::new();
-    for row in statement.query_map(params![limit, open], |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,String>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let mut row=row?;
+    for row in statement.query_map(params![limit, open, key], |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,String>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let mut row=row?;
         let spec: Option<String> = connection.query_row("SELECT spec FROM unit_launch_specs WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
         let mut parent: Option<Option<String>> = None;
         if let Some(spec) = spec {

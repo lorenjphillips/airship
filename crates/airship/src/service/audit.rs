@@ -122,7 +122,7 @@ fn sweep_due(swept: Option<tokio::time::Instant>) -> bool {
 
 #[derive(Default)]
 pub(super) struct Stable {
-    eligible: Option<(u64, Option<Snapshot>)>,
+    eligible: Option<(u64, Option<Arc<Snapshot>>)>,
     unleased: Option<u64>,
     roots_revision: Option<u64>,
     pub(super) panes: Option<(std::time::Instant, Arc<Vec<Pane>>, u64)>,
@@ -144,6 +144,7 @@ impl Stable {
         else {
             return Err(storage::Error::Closed);
         };
+        let revision = revision.units;
         if self
             .eligible
             .as_ref()
@@ -159,11 +160,11 @@ impl Stable {
             else {
                 return Err(storage::Error::Closed);
             };
-            if revision != after {
+            if revision != after.units {
                 self.eligible = None;
                 return Ok(false);
             }
-            self.eligible = Some((revision, snapshot.map(|snapshot| *snapshot)));
+            self.eligible = Some((revision, snapshot));
         }
         let Some((_, Some(snapshot))) = &self.eligible else {
             return Ok(false);

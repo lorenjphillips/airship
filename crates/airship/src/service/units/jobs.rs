@@ -309,8 +309,8 @@ pub(in crate::service) async fn execute_job(
                     "stopped"
                 } =>
         {
-            let history = current
-                .history
+            let history = history(service, Some(&unit.launch_id)).await?;
+            let history = history
                 .iter()
                 .find(|row| row.unit_id == unit.id && row.launch_id == unit.launch_id)
                 .ok_or_else(|| error("internal", "unit history missing"))?;

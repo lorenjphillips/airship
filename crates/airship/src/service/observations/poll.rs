@@ -113,7 +113,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .is_some_and(|panes| {
             panes.default_binding(
                 context.launcher.server.socket(),
-                service.writer.completed_revision(),
+                service
+                    .writer
+                    .completed_revision()
+                    .map(|revision| revision.units),
             )
         });
     let managed_server = if default_binding {

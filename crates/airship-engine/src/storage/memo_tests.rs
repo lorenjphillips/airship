@@ -21,44 +21,140 @@ fn listings() -> [DbRequest; 4] {
     ]
 }
 
-fn exercise(root: &std::path::Path) -> Result<()> {
+fn open(root: &std::path::Path) -> Result<Database> {
     let paths = Paths::resolve(&root.join("home"), std::fs::metadata(root)?.uid())?;
     let owner = paths.acquire_owner()?;
     paths.prepare_database()?;
-    let mut database = Database::open(
+    Database::open(
         paths,
         "host-test".into(),
         Arc::new(SystemClock),
         owner,
         DecisionLimits::default(),
-    )?;
-    for request in listings() {
-        ask(&mut database, request)?;
-    }
-    assert_eq!(database.read_memo.hits, 0);
-    for request in listings() {
-        ask(&mut database, request)?;
-    }
-    assert_eq!(database.read_memo.hits, 4);
-    database.connection.execute(
-        "UPDATE meta SET clock_floor=clock_floor+1 WHERE singleton=1",
-        [],
-    )?;
-    for request in listings() {
-        ask(&mut database, request)?;
-    }
-    assert_eq!(database.read_memo.hits, 4);
-    Ok(())
+    )
 }
 
-#[test]
-fn unchanged_listings_are_answered_from_memory_until_a_commit() -> Result<()> {
+fn with_database(exercise: impl FnOnce(Database) -> Result<()>) -> Result<()> {
     let root = std::env::temp_dir().join(format!(
         "airship-memo-{}",
         crate::operations::random_hex(16)?
     ));
     std::fs::create_dir(&root)?;
-    let outcome = exercise(&root);
+    let outcome = open(&root).and_then(exercise);
     std::fs::remove_dir_all(&root)?;
     outcome
+}
+
+#[test]
+fn unchanged_listings_are_answered_from_memory_until_a_commit() -> Result<()> {
+    with_database(|mut database| {
+        for request in listings() {
+            ask(&mut database, request)?;
+        }
+        assert_eq!(database.read_memo.hits, 0);
+        for request in listings() {
+            ask(&mut database, request)?;
+        }
+        assert_eq!(database.read_memo.hits, 4);
+        database.connection.execute(
+            "UPDATE meta SET clock_floor=clock_floor+1 WHERE singleton=1",
+            [],
+        )?;
+        for request in listings() {
+            ask(&mut database, request)?;
+        }
+        assert_eq!(database.read_memo.hits, 4);
+        Ok(())
+    })
+}
+
+fn units(database: &mut Database) -> Result<Arc<crate::units::Snapshot>> {
+    match ask(database, DbRequest::Units(crate::units::Request::Read))? {
+        DbReply::Units(crate::units::Reply::Snapshot(snapshot)) => Ok(snapshot),
+        _ => Err(Error::Closed),
+    }
+}
+
+fn roots(database: &mut Database) -> Result<Vec<crate::identity::ManagedRoot>> {
+    let request = crate::units::Request::VerificationRoots;
+    match ask(database, DbRequest::Units(request))? {
+        DbReply::Units(crate::units::Reply::VerificationRoots(roots)) => Ok(roots),
+        _ => Err(Error::Closed),
+    }
+}
+
+#[test]
+fn units_are_read_again_only_after_a_write_that_can_change_them() -> Result<()> {
+    with_database(|mut database| {
+        let first = units(&mut database)?;
+        assert!(roots(&mut database)?.is_empty());
+        let before = database.revision();
+        database.connection.execute_batch(
+            "UPDATE meta SET clock_floor=clock_floor+1;
+             INSERT INTO title_backfill(unit,session,runtime,path) VALUES('u','s','r','p');",
+        )?;
+        assert!(database.revision().all > before.all);
+        assert!(Arc::ptr_eq(&first, &units(&mut database)?));
+
+        let root = LaunchRoot {
+            launch_id: "launch".into(),
+            unit_id: "unit".into(),
+            pid: 42,
+            native_start: "ticks:1".into(),
+            boot_id: "boot".into(),
+            uid: 501,
+            gid: 20,
+            capabilities: None,
+            oneshot: false,
+            read_only: false,
+            created_at: 0,
+        };
+        ask(&mut database, DbRequest::RegisterLaunchRoot(root))?;
+        assert_eq!(roots(&mut database)?.len(), 1);
+        let second = units(&mut database)?;
+        assert!(!Arc::ptr_eq(&first, &second));
+
+        database
+            .connection
+            .execute_batch("CREATE TABLE added_later(value); INSERT INTO added_later VALUES(1);")?;
+        assert!(!Arc::ptr_eq(&second, &units(&mut database)?));
+        Ok(())
+    })
+}
+
+#[test]
+fn unit_and_authority_reads_never_use_a_table_the_unit_revision_ignores() -> Result<()> {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    with_database(|mut database| {
+        let spec = serde_json::json!({"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"weight":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":null,"resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}});
+        database.connection.execute(
+            "INSERT INTO units VALUES('unit','fixture','host',?1,'launch',NULL,NULL,'stopped',NULL,1,1,NULL,'operation')",
+            [spec.to_string()],
+        )?;
+        let read = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+        let tables = read.clone();
+        database
+            .connection
+            .authorizer(Some(move |context: AuthContext<'_>| {
+                if let AuthAction::Read { table_name, .. } = context.action
+                    && let Ok(mut tables) = tables.lock()
+                {
+                    tables.insert(table_name.to_owned());
+                }
+                Authorization::Allow
+            }))?;
+        let snapshot = database.unit_snapshot()?;
+        database.units_read(crate::units::Request::VerificationRoots, 1)?;
+        assert!(crate::units::audit::eligible(
+            &mut database.connection,
+            &snapshot,
+            1
+        )?);
+        let read = read.lock().map_err(|_| Error::Closed)?;
+        assert!(read.contains("units") && read.contains("runner_steps"));
+        for table in revision::OUTSIDE_UNITS {
+            assert!(!read.contains(table), "{table} is read with units");
+        }
+        Ok(())
+    })
 }

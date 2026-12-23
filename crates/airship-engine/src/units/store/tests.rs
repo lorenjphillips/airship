@@ -1,3 +1,4 @@
+use super::read::verification_roots;
 use super::*;
 use crate::operations::InspectionScope;
 mod cascade;
@@ -42,6 +43,9 @@ fn begin_request(name: &str) -> Result<Begin> {
         settled: None,
         dry_run: false,
     })
+}
+fn recorded(connection: &Connection) -> Result<Vec<History>> {
+    history(connection, 1000, true, None)
 }
 #[test]
 fn intent_replay_keeps_launch_and_reservation() -> Result<()> {
@@ -346,7 +350,7 @@ fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()
     );
     assert_eq!(current.units[0].spec.inputs.ctx_limit, Some(100000));
     assert_eq!(public_unit(&current.units[0])["effort"], "high");
-    assert_eq!(current.history[0].record["model"], Value::Null);
+    assert_eq!(recorded(&connection)?[0].record["model"], Value::Null);
     apply(
         &mut connection,
         Request::Transition {
@@ -357,9 +361,8 @@ fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()
         },
         1005,
     )?;
-    let current = snapshot(&connection)?;
-    let history = current
-        .history
+    let rows = recorded(&connection)?;
+    let history = rows
         .iter()
         .find(|row| row.launch_id == next_launch)
         .ok_or(Error::NotFound)?;
@@ -1136,7 +1139,7 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
     history["unit_id"] = "imported".into();
     history["launch_id"] = launch_id.into();
     history["delivery_unsettled"] = false.into();
-    assert_eq!(saved.history[0].record, history);
+    assert_eq!(recorded(&connection)?[0].record, history);
     assert!(saved.launches[0].root.is_none());
     assert!(saved.launches[0].client.is_none());
     Ok(())
@@ -1481,7 +1484,7 @@ fn lifecycle_retry_accepts_existing_unknown_without_releasing_capacity() -> Resu
                 row.get(0)
             })?;
         assert_eq!(reservations, 1);
-        assert!(snapshot(&connection)?.history.is_empty());
+        assert!(recorded(&connection)?.is_empty());
         assert!(
             apply(
                 &mut connection,
@@ -1667,7 +1670,7 @@ fn retired_terminal_reference_is_fenced_and_repeatable_without_losing_history() 
         },
         1003,
     )?;
-    let before = snapshot(&connection)?;
+    let before = recorded(&connection)?;
     assert!(matches!(
         apply(
             &mut connection,
@@ -1684,7 +1687,7 @@ fn retired_terminal_reference_is_fenced_and_repeatable_without_losing_history() 
     let retired = snapshot(&connection)?;
     assert!(retired.units[0].pane.is_none());
     assert_eq!(retired.units[0].session_id, unit.session_id);
-    assert_eq!(retired.history[0].record, before.history[0].record);
+    assert_eq!(recorded(&connection)?[0].record, before[0].record);
     apply(&mut connection, request, 1005)?;
     assert_eq!(
         snapshot(&connection)?.units[0].revision,
@@ -1925,7 +1928,7 @@ fn close_archives_unsettled_queue_without_retargeting_or_confirming_it() -> Resu
         assert_eq!(snapshot.units[0].session_id, unit.session_id);
         assert_eq!(snapshot.units[0].launch_id, unit.launch_id);
         assert_eq!(snapshot.units[0].phase, "closed");
-        let record = &snapshot.history[0].record;
+        let record = &recorded(&connection)?[0].record;
         assert_eq!(record["unit_id"], unit.id);
         assert_eq!(record["delivery_unsettled"], status == "pending");
         let saved: String =

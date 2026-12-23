@@ -5,6 +5,8 @@ pub(crate) use roots::load_launch_roots;
 use roots::register_launch_root;
 pub use roots::{LaunchRoot, read_helper_roots, read_launch_roots};
 mod reader;
+mod revision;
+pub use revision::Revision;
 mod writer;
 use reader::cursor;
 pub(crate) use reader::read_decisions;
@@ -323,8 +325,8 @@ pub enum DbReply {
     Notifications(crate::notifications::Reply),
     Observations(crate::observations::Reply),
     Units(crate::units::Reply),
-    UnitsRevision(u64),
-    UnitsAudit(Option<Box<crate::units::Snapshot>>),
+    UnitsRevision(Revision),
+    UnitsAudit(Option<Arc<crate::units::Snapshot>>),
     Sessions(serde_json::Value),
     Status(Status),
     Operations(Vec<Operation>),
@@ -504,7 +506,7 @@ pub struct Writer {
     sender: Option<mpsc::SyncSender<Envelope>>,
     thread: Option<JoinHandle<()>>,
     pending_bytes: Arc<AtomicUsize>,
-    completed_revision: Arc<Mutex<Option<u64>>>,
+    completed_revision: Arc<Mutex<Option<Revision>>>,
     changes: tokio::sync::watch::Sender<u64>,
     launches: crate::framework::queue::Queue,
 }
@@ -600,7 +602,9 @@ struct Database {
     #[cfg(test)]
     checkpoint_count: usize,
     uncertain_commit: Option<(String, String)>,
-    unit_snapshot: Option<(u64, crate::units::Snapshot)>,
+    unit_changes: revision::UnitChanges,
+    unit_snapshot: Option<(u64, Arc<crate::units::Snapshot>)>,
+    unit_roots: Option<(u64, Vec<crate::identity::ManagedRoot>)>,
     observation_commits: crate::observations::store::CommitCache,
     helper_roots: crate::framework::jobs::RootCache,
     read_memo: ReadMemo,

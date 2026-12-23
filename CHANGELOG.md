@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The service stays quiet on machines with a long history. Any saved change, even a title check once every five
+  seconds, made it read every closed session again. It now does so only when a session itself changes, and reads
+  history when asked for it.
 - Moves send only the project history the destination lacks. Airship finds it in another copy of the project there, or
   in the copy an earlier move left. Large histories no longer stop a move: up to 16 GB goes ahead in parts while the
   session keeps working, and only what was committed since is sent once it stops. `move ls` shows how far the copy is,

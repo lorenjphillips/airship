@@ -1,0 +1,102 @@
+use super::*;
+use std::sync::atomic::AtomicU64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Revision {
+    pub all: u64,
+    pub units: u64,
+}
+
+pub(super) const OUTSIDE_UNITS: [&str; 24] = [
+    "conversation_titles",
+    "cursors",
+    "delivery_attempts",
+    "delivery_controls",
+    "delivery_input_tokens",
+    "delivery_jobs",
+    "delivery_links",
+    "delivery_native_receipts",
+    "delivery_queues",
+    "delivery_receipt_owners",
+    "delivery_receipts",
+    "delivery_turn_tokens",
+    "events",
+    "meta",
+    "notification_app_seen",
+    "notification_dedupe",
+    "notification_dispatch",
+    "notification_projection",
+    "notification_sequence",
+    "retained_account_usage",
+    "retained_sessions",
+    "runtime_observations",
+    "runtime_transcript_events",
+    "title_backfill",
+];
+
+pub(super) struct UnitChanges(Arc<AtomicU64>);
+
+impl UnitChanges {
+    pub(super) fn follow(connection: &mut Connection) -> Result<Self> {
+        let count = Arc::new(AtomicU64::new(0));
+        let changes = count.clone();
+        connection.update_hook(Some(
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                if !OUTSIDE_UNITS.contains(&table) {
+                    changes.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+        ))?;
+        Ok(Self(count))
+    }
+}
+
+impl Database {
+    pub(super) fn revision(&self) -> Revision {
+        Revision {
+            all: self.connection.total_changes(),
+            units: self.unit_changes.0.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(super) fn units_read(
+        &mut self,
+        request: crate::units::Request,
+        now: u64,
+    ) -> Result<crate::units::Reply> {
+        use crate::units::{Reply, Request, store};
+        let revision = self.revision().units;
+        match request {
+            Request::Read => self.unit_snapshot().map(Reply::Snapshot),
+            Request::VerificationRoots => {
+                if let Some((_, roots)) = self
+                    .unit_roots
+                    .as_ref()
+                    .filter(|(saved, _)| *saved == revision)
+                {
+                    return Ok(Reply::VerificationRoots(roots.clone()));
+                }
+                let reply = store::apply(&mut self.connection, request, now)?;
+                if let Reply::VerificationRoots(roots) = &reply {
+                    self.unit_roots = Some((revision, roots.clone()));
+                }
+                Ok(reply)
+            }
+            request => store::apply(&mut self.connection, request, now),
+        }
+    }
+
+    pub(super) fn unit_snapshot(&mut self) -> Result<Arc<crate::units::Snapshot>> {
+        let revision = self.revision().units;
+        if let Some((_, snapshot)) = self
+            .unit_snapshot
+            .as_ref()
+            .filter(|(saved, _)| *saved == revision)
+        {
+            return Ok(snapshot.clone());
+        }
+        let snapshot = Arc::new(crate::units::store::snapshot(&self.connection)?);
+        self.unit_snapshot = Some((revision, snapshot.clone()));
+        Ok(snapshot)
+    }
+}
