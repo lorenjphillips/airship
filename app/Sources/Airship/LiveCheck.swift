@@ -188,7 +188,11 @@ struct LiveConfig {
 
     func transcript(_ unit: LiveUnit, tail: Int = 200) async -> [TranscriptEvent] {
         let result = await store.cli.run(["transcript", unit.name, "--tail", String(tail)], host: unit.host)
-        return result.data(as: TranscriptPage.self)?.events ?? []
+        guard let events = result.data(as: TranscriptPage.self)?.events else {
+            record("transcript.read." + unit.label, ok: false, detail: result.error?.message ?? "no transcript in the reply")
+            return []
+        }
+        return events
     }
 
     func chatLoaded(_ unit: LiveUnit, timeout: Double = 30) async -> Double? {

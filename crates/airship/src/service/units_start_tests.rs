@@ -46,6 +46,16 @@ pub(super) fn local(uid: u32, host: &str, unit: &str, launch: &str) -> TestResul
         ),
     )?)
 }
+#[test]
+fn whoami_reports_what_a_unit_may_do() -> TestResult {
+    let caller = local(42, "host-test", "planner", "launch")?;
+    let shown = super::super::public::public_whoami(&caller, "host-test").map_err(failure)?;
+    let may = |right: &str| shown["may"][right] == true;
+    assert!(may("start") && may("move") && may("send") && may("ask"));
+    assert!(!may("answer") && !may("ask_as") && !may("change_permissions"));
+    Ok(())
+}
+
 pub(in crate::service) async fn delegated(
     root: &Path,
     metadata: bool,
