@@ -355,7 +355,9 @@ that controller remains in the inventory. A configured alias that fails is still
 - Stopping a recorded launch without a terminal reports the failed step. A terminal read failure may use
   verified terminal evidence to complete the stop; if that also fails, the read failure is reported.
   Process-tree confirmation and stopped-state persistence failures return directly because terminal
-  fallback cannot repair them.
+  fallback cannot repair them. Errors retain the cause's code and details, with the failed step prefixed
+  to the cause's message. Raw I/O diagnostics remain visible, and unconfirmed process-tree stops retain
+  the reservation-held guidance.
 - A stop accepted without `--with-lanes` never stops a lane on any host. A lane found later, for example on a host
   that was silent when the stop was checked, keeps running. `left_lanes` lists it as `{unit, reason}`, as it does a
   lane on another host whose stop failed.
