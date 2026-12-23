@@ -47,8 +47,10 @@ Hook-less runtimes include the skill text appended at launch. `--render` cannot 
 with `--resolved` or `--block`; unknown roles return `role_not_found` (exit 4).
 
 Launches, rebuilt briefs and previews read repository metadata from the working directory using
-local Git queries. The origin remote's repository name takes precedence over the common Git
-directory's name, so linked worktrees retain their repository identity. The default branch comes
+local Git queries. Before a planned worktree exists, launches use its source repository for
+metadata and retain the destination as the unit directory. The origin remote's repository name
+takes precedence over the common Git directory's name, so linked worktrees retain their repository
+identity. The default branch comes
 from `refs/remotes/origin/HEAD`; an absent reference stays unknown rather than assuming a branch
 or contacting the remote. Unknown repository names and default branches omit their introducing
 words in the bundled brief.

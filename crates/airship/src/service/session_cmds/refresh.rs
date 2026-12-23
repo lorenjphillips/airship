@@ -58,7 +58,7 @@ async fn refresh_variables(
 }
 
 fn context_usage(variables: &mut Value, inputs: &engine_units::Inputs, observed: &Value) {
-    variables["k"] = observed["ctx_tokens"]
+    variables["k"] = observed["observation"]["ctx_tokens"]
         .as_u64()
         .map(|tokens| json!(tokens / 1000))
         .unwrap_or_else(|| json!("unknown"));
@@ -380,10 +380,10 @@ mod tests {
         };
         for (observed, expected) in [
             (
-                json!({"ctx_tokens":73_500,"ctx_window":400_000}),
+                json!({"observation":{"ctx_tokens":73_500},"ctx_window":400_000}),
                 "Context 73 / 200.",
             ),
-            (json!({"ctx_tokens":0}), "Context 0 / 100."),
+            (json!({"observation":{"ctx_tokens":0}}), "Context 0 / 100."),
             (json!({}), "Context unknown / 100."),
         ] {
             let mut variables = json!({});

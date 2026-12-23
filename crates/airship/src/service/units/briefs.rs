@@ -12,13 +12,23 @@ pub(in crate::service) fn compose(
     context: &Value,
 ) -> Result<String, ErrorRecord> {
     let mut context = context.clone();
-    workspace(&mut context, Path::new(&spec.cwd));
+    spec_workspace(&mut context, spec);
     if spec.runner.is_some() {
         brief::lane(framework, role, &context).map(|lane| lane.system)
     } else {
         brief::compose(framework, role, &spec.role, &context)
     }
     .map_err(failure)
+}
+
+fn spec_workspace(context: &mut Value, spec: &Spec) {
+    let cwd = Path::new(&spec.cwd);
+    let source = spec.worktree.as_ref().filter(|_| !cwd.exists());
+    workspace(
+        context,
+        source.map_or(cwd, |intent| intent.source.as_path()),
+    );
+    context["unit"]["dir"] = json!(cwd);
 }
 
 pub(in crate::service) fn workspace(context: &mut Value, cwd: &Path) {
@@ -76,7 +86,7 @@ pub(in crate::service) fn context(
         }
         worktree_vars(spec, &mut context["vars"]);
     }
-    workspace(&mut context, Path::new(&spec.cwd));
+    spec_workspace(&mut context, spec);
     Ok(context)
 }
 
@@ -94,6 +104,75 @@ pub(in crate::service) fn saved(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_worktree_brief_uses_source_metadata() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-worktree-brief-{}",
+            airship_engine::units::new_launch_id()?
+        ));
+        std::fs::create_dir_all(&root)?;
+        let source = root.join("widget");
+        let destination = root.join("planned");
+        let git = executable("git");
+        airship_engine::units::plain::git(&git, &root, &["init", "-b", "trunk", "widget"])?;
+        airship_engine::units::plain::git(
+            &git,
+            &source,
+            &["remote", "add", "origin", "https://example.test/widget.git"],
+        )?;
+        airship_engine::units::plain::git(
+            &git,
+            &source,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        )?;
+        let mut spec: Spec = serde_json::from_value(json!({
+            "role":"orchestrator","runtime":"stub","cwd":destination,
+            "permissions":"ask","framework":"default","tags":{},"capabilities":[],
+            "oneshot":false,"launch":{"unit":"planner","cwd":destination,
+                "unit_dir":root.join("unit"),"mode":"tui","permission":"ask",
+                "allow":[],"extra_dirs":[],"env":{}}
+        }))?;
+        spec.worktree = Some(serde_json::from_value(json!({
+            "source":source,"path":destination,"branch":"topic","base":"trunk",
+            "git":git,"common":source.join(".git"),"common_identity":[0,0]
+        }))?);
+        let mut context = json!({"repo":{"name":"widget","default_branch":"trunk"}});
+        spec_workspace(&mut context, &spec);
+        assert!(!destination.exists());
+        assert_eq!(context["repo"]["name"], "widget");
+        assert_eq!(context["repo"]["default_branch"], "trunk");
+        assert_eq!(context["unit"]["dir"], json!(destination));
+        let mut loader = airship_engine::framework::Loader::new(&root);
+        loader.bundled = airship_framework_default::RESOURCES
+            .iter()
+            .map(|resource| (resource.path, resource.bytes))
+            .collect();
+        loader.native_modes = airship_framework_default::NATIVE_MODES
+            .iter()
+            .copied()
+            .collect();
+        let framework = loader.active("default", &Value::Null);
+        assert!(framework.failure.is_none(), "{:?}", framework.failure);
+        let config = airship_engine::config::document::defaults("fixture")
+            .map_err(|failure| std::io::Error::other(failure.message))?;
+        let mut full_context = brief::context(&framework, &config, "fixture", &root);
+        full_context["unit"]["dir"] = context["unit"]["dir"].clone();
+        full_context["unit"]["name"] = json!("planner");
+        full_context["repo"] = context["repo"].clone();
+        context = full_context;
+        context["host"]["label"] = json!("Fixture");
+        let rendered = compose(&framework, "orchestrator", &spec, &context)
+            .map_err(|failure| std::io::Error::other(failure.message))?;
+        assert!(rendered.contains("orchestrator for widget on Fixture."));
+        assert!(rendered.contains("merged PRs on trunk."));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
 
     #[test]
     fn bundled_brief_omits_unknown_values_and_formats_lists()
