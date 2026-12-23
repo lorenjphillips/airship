@@ -236,3 +236,36 @@ fn move_response_budgets_cover_the_service_wait_and_render_boundaries() -> TestR
     assert_eq!(response_timeout(CommandId::Send, &arguments)?, None);
     Ok(())
 }
+
+#[test]
+fn a_waiting_move_forgets_a_connection_failure_it_got_over() -> TestResult {
+    let mut db = database()?;
+    setup(&mut db)?;
+    for (now, failed) in [(1000, true), (1001, false)] {
+        let Record {
+            binding,
+            driver,
+            revision,
+            ..
+        } = record(&db, Role::Source)?;
+        let request = if failed {
+            Request::TransportFailure {
+                id: binding.id,
+                driver,
+                message: "connection lost".into(),
+                window: 600,
+            }
+        } else {
+            Request::Wait {
+                id: binding.id,
+                expected_revision: revision,
+                driver,
+                reason: Some("waiting for turn end".into()),
+            }
+        };
+        store::apply(&mut db, request, now)?;
+        let report = record(&db, Role::Source)?.report;
+        assert_eq!(report["transport"].is_object(), failed);
+    }
+    Ok(())
+}

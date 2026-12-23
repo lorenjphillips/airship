@@ -802,6 +802,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 return Err(Error::Refused);
             }
             record.wait_reason = reason;
+            record.report["transport"] = serde_json::Value::Null;
             record.phase = Phase::Quiesce;
             record.updated = now;
             record.revision += 1;

@@ -6,6 +6,8 @@ mod commands;
 pub(super) use commands::dispatch;
 #[cfg(test)]
 use commands::dispatch_request;
+mod ahead;
+pub(super) use ahead::schedule as copy_ahead;
 mod cleanup;
 mod effects;
 use effects::effect;
@@ -62,6 +64,7 @@ pub(super) use host::host_operation;
 use host::phase_command;
 use host::remote;
 use host::remote_data;
+use host::transport_problem;
 mod transfer;
 use transfer::context_socket;
 use transfer::destination_generation;

@@ -306,6 +306,9 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         }
         None => return Ok(()),
     };
+    if ahead::pending(service, &source) {
+        return Ok(());
+    }
     let destination =
         if source.binding.source == service.host && source.binding.destination != service.host {
             remote(
@@ -799,6 +802,7 @@ pub(in crate::service) async fn poll(service: &Service) -> Result<(), ErrorRecor
         }
         if let Err(failure) = Box::pin(advance(service, &id)).await
             && failure.kind == airship_protocol::errors::ExitKind::NotReady
+            && !transport_problem(&failure)
         {
             let source = record(service, &id, Role::Source).await?;
             if source.binding.source == service.host

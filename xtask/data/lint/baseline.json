@@ -37,7 +37,7 @@
     "crates/airship-engine/src/moves/preflight/mod.rs": 947,
     "crates/airship-engine/src/moves/store/mod.rs": 1016,
     "crates/airship-engine/src/moves/tests.rs": 2555,
-    "crates/airship-engine/src/moves/workspace/mod.rs": 888,
+    "crates/airship-engine/src/moves/workspace/mod.rs": 829,
     "crates/airship-engine/src/runtimes/claude/screen.rs": 872,
     "crates/airship-engine/src/runtimes/codex/transcript.rs": 1126,
     "crates/airship-engine/src/runtimes/delivery.rs": 986,
@@ -54,7 +54,7 @@
     "crates/airship/src/service/dispatch.rs": 801,
     "crates/airship/src/service/doctor/mod.rs": 894,
     "crates/airship/src/service/framework_cmds.rs": 1183,
-    "crates/airship/src/service/moves/progress.rs": 840,
+    "crates/airship/src/service/moves/progress.rs": 835,
     "crates/airship/src/service/placement.rs": 838,
     "xtask/src/scrub.rs": 951
   },

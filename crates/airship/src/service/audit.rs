@@ -48,7 +48,7 @@ async fn pending(
 }
 
 impl Background {
-    pub(super) async fn moves(&mut self, service: &Service) -> Result<bool, ErrorRecord> {
+    pub(super) async fn moves(&mut self, service: &Arc<Service>) -> Result<bool, ErrorRecord> {
         let active = pending(
             service,
             &mut self.active,
@@ -72,6 +72,7 @@ impl Background {
         if active || unfinished || sweep_due(self.moves_swept) {
             self.moves_swept = Some(tokio::time::Instant::now());
             super::moves::poll(service).await?;
+            super::moves::copy_ahead(service).await?;
         }
         Ok(active)
     }

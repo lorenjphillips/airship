@@ -31,6 +31,19 @@ pub(crate) fn run_env(
     limit: usize,
     environment: &std::collections::BTreeMap<String, String>,
 ) -> io::Result<Output> {
+    let until = Instant::now() + timeout;
+    let going = || Instant::now() < until;
+    run_while(program, arguments, cwd, &going, limit, environment)
+}
+
+pub(crate) fn run_while(
+    program: &Path,
+    arguments: &[OsString],
+    cwd: Option<&Path>,
+    going: &dyn Fn() -> bool,
+    limit: usize,
+    environment: &std::collections::BTreeMap<String, String>,
+) -> io::Result<Output> {
     #[cfg(test)]
     let git = (program == Path::new("/usr/bin/git"))
         .then(|| std::env::var_os("AIRSHIP_TEST_GIT"))
@@ -87,7 +100,6 @@ pub(crate) fn run_env(
         }
         let mut output = Vec::new();
         let mut errors = Vec::new();
-        let until = Instant::now() + timeout;
         loop {
             let status = child.try_wait()?;
             let mut buffer = [0; 8192];
@@ -116,7 +128,7 @@ pub(crate) fn run_env(
                     stderr: errors,
                 });
             }
-            if Instant::now() >= until {
+            if !going() {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "move helper deadline reached",

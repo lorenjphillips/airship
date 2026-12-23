@@ -448,7 +448,8 @@ pub(super) async fn effect(
                 let manifest = if bundle.join("workspace.json").exists() {
                     moves::workspace::load(&bundle).map_err(adapter_error)?
                 } else {
-                    let base = moves::workspace::history::agreed(&moved).unwrap_or_default();
+                    let settled = moves::workspace::history::settled(&moved);
+                    let base = settled.ok().flatten().unwrap_or_default().base;
                     moves::workspace::snapshot_without(&source_path, &bundle, &leave, &base)
                         .map_err(adapter_error)?
                 };
