@@ -301,21 +301,11 @@ impl Reader {
     pub fn poll_with_budget(&mut self, input: &ReadInput<'_>, budget: &mut ReadBudget) -> ReadTurn {
         let mut turn = self.read_turn(input, budget);
         if !budget.available() {
-            turn.complete = false;
-            turn.continuation = true;
-            turn.observation.ctx_tokens = None;
-            turn.window = None;
-            turn.tokens = None;
-            if matches!(self, Self::Codex { .. }) {
-                turn.first_input_ready = false;
-                turn.events.clear();
-            }
-            turn.retained = None;
-            turn.diagnostic
-                .get_or_insert_with(|| "observation budget exhausted".into());
+            self.defer(&mut turn, "observation budget exhausted");
         }
         turn.title = self.title(input);
         self.reconcile_activity(input, &mut turn);
+        self.hold_unverified(&mut turn);
         turn
     }
     fn read_turn(&mut self, input: &ReadInput<'_>, budget: &mut ReadBudget) -> ReadTurn {

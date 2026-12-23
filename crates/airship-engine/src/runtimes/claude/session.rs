@@ -12,10 +12,12 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 pub fn project_key(cwd: &Path) -> Option<String> {
-    let canonical = fs::canonicalize(cwd).ok()?;
+    path_key(&fs::canonicalize(cwd).ok()?)
+}
+
+pub fn path_key(path: &Path) -> Option<String> {
     Some(
-        canonical
-            .to_str()?
+        path.to_str()?
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect(),

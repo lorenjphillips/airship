@@ -216,35 +216,28 @@ pub fn export(reference: &SessionRef, runtime: &str, out: &Path) -> Result<Sessi
     })
 }
 
-pub fn import(
-    blob: &SessionBlob,
-    bundle: &Path,
-    config: &Path,
-    map: impl Fn(&Path) -> Result<PathBuf>,
-) -> Result<Vec<PathBuf>> {
-    let mut created = Vec::new();
-    let mut total = 0u64;
-    if blob.files.len() > 4096 {
-        return Err(error("session file count exceeds transfer bound"));
+fn log<'a>(
+    id: Option<&'a str>,
+    mut files: impl Iterator<Item = &'a Path> + Clone,
+) -> Option<(&'a str, &'a Path)> {
+    let id = id?;
+    let named = |path: &&Path| {
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.strip_suffix(id))
+            .is_some_and(|lead| lead.is_empty() || lead.ends_with('-'))
+    };
+    let path = files.clone().find(named).or_else(|| files.next())?;
+    Some((id, path))
+}
+
+impl SessionBlob {
+    pub fn log(&self) -> Option<(&str, &Path)> {
+        log(
+            self.id.as_deref(),
+            self.files.iter().map(|file| file.path.as_path()),
+        )
     }
-    for file in &blob.files {
-        relative(&file.path)?;
-        total = total
-            .checked_add(file.bytes)
-            .ok_or_else(|| error("session byte count overflow"))?;
-        if total > 500 * 1024 * 1024 {
-            return Err(error("session transfer exceeds byte bound"));
-        }
-        let bytes = read(bundle, &Path::new("session").join(&file.path))?;
-        if bytes.len() as u64 != file.bytes || crate::operations::hash(&bytes) != file.sha256 {
-            return Err(error("session digest mismatch"));
-        }
-        let target = map(&file.path)?;
-        if put(config, &target, &bytes)? {
-            created.push(target);
-        }
-    }
-    Ok(created)
 }
 
 pub fn verify(
@@ -479,13 +472,17 @@ fn writer_output(bytes: &[u8], paths: &[PathBuf]) -> Result<bool> {
     Ok(writing | check(numeric, access, target)?)
 }
 
+pub fn occupied(reference: &SessionRef) -> Result<bool> {
+    Ok(live_record(reference)? || writers(reference)?)
+}
+
 pub fn quiescent(reference: &SessionRef) -> Result<()> {
     let before: Vec<_> = reference
         .files
         .iter()
         .map(|path| stamp(&reference.config.join(path)))
         .collect::<Result<_>>()?;
-    if live_record(reference)? || writers(reference)? {
+    if occupied(reference)? {
         return Err(error("session still has a live writer"));
     }
     std::thread::sleep(Duration::from_secs(2));
@@ -494,7 +491,7 @@ pub fn quiescent(reference: &SessionRef) -> Result<()> {
         .iter()
         .map(|path| stamp(&reference.config.join(path)))
         .collect::<Result<_>>()?;
-    if before != after || live_record(reference)? || writers(reference)? {
+    if before != after || occupied(reference)? {
         return Err(error("session did not remain quiescent for two seconds"));
     }
     Ok(())
@@ -549,49 +546,6 @@ mod tests {
             &paths
         )?);
         assert!(writer_output(b"p100\0\nf3\0n/fixture/session\0", &paths).is_err());
-        Ok(())
-    }
-    #[test]
-    fn export_import_checks_every_byte_and_never_overwrites_different_history() -> Result<()> {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .map_err(error)?
-            .join(format!(
-                "airship-session-{}",
-                crate::operations::random_hex(8).map_err(error)?
-            ));
-        fs::create_dir(&root).map_err(error)?;
-        let source = directory(&root, Path::new("source"))?;
-        let bundle = directory(&root, Path::new("bundle"))?;
-        let destination = directory(&root, Path::new("destination"))?;
-        put(
-            &source,
-            Path::new("sessions/exact.jsonl"),
-            b"opaque history\n",
-        )?;
-        let reference = SessionRef {
-            id: Some("exact".into()),
-            config: source.clone(),
-            files: vec!["sessions/exact.jsonl".into()],
-            locks: vec![],
-            live_records: None,
-            bytes: 15,
-            warnings: vec![],
-            runtime_version: None,
-        };
-        let blob = export(&reference, "fixture", &bundle)?;
-        assert_eq!(
-            import(&blob, &bundle, &destination, |path| Ok(path.into()))?.len(),
-            1
-        );
-        assert!(import(&blob, &bundle, &destination, |path| Ok(path.into()))?.is_empty());
-        verify(&blob, &destination, |path| Ok(path.into()))?;
-        fs::write(destination.join("sessions/exact.jsonl"), b"changed").map_err(error)?;
-        assert!(import(&blob, &bundle, &destination, |path| Ok(path.into())).is_err());
-        fs::write(bundle.join("session/sessions/exact.jsonl"), b"corrupt").map_err(error)?;
-        assert!(import(&blob, &bundle, &source, |path| Ok(path.into())).is_err());
-        assert!(relative(Path::new("../escape")).is_err());
-        fs::remove_dir_all(root).map_err(error)?;
         Ok(())
     }
 }

@@ -1,4 +1,4 @@
-use super::{ReadAdapter, ReadInput, ReadTurn, Reader, claude, codex};
+use super::{ReadAdapter, ReadInput, ReadTurn, Reader, claude, codex, prefix::UNVERIFIED};
 use serde_json::Value;
 
 impl Reader {
@@ -11,6 +11,38 @@ impl Reader {
             .parser
             .compacted
             .filter(|at| state["state"] == "compacting" && updated.is_none_or(|hook| *at >= hook))
+    }
+
+    fn prefix_unverified(&self) -> bool {
+        match self {
+            Self::Antigravity => false,
+            Self::Claude { reader, .. } => reader.prefix_unverified(),
+            Self::Codex { reader, .. } => reader.prefix_unverified(),
+        }
+    }
+
+    pub(super) fn defer(&self, turn: &mut ReadTurn, reason: &str) {
+        turn.complete = false;
+        turn.continuation = true;
+        turn.observation.ctx_tokens = None;
+        turn.window = None;
+        turn.tokens = None;
+        if matches!(self, Self::Codex { .. }) {
+            turn.first_input_ready = false;
+            turn.events.clear();
+        }
+        turn.retained = None;
+        turn.diagnostic.get_or_insert_with(|| reason.into());
+    }
+
+    pub(super) fn hold_unverified(&self, turn: &mut ReadTurn) {
+        if turn.complete
+            && turn.observation.blocked.is_none()
+            && turn.observation.turn_active == Some(false)
+            && self.prefix_unverified()
+        {
+            self.defer(turn, UNVERIFIED);
+        }
     }
 
     pub(super) fn reconcile_activity(&self, input: &ReadInput<'_>, turn: &mut ReadTurn) {
@@ -78,6 +110,10 @@ impl Reader {
                 .find(|event| matches!(event.kind.as_str(), "user" | "assistant"))
                 .is_some_and(|event| event.kind == "assistant");
         if !ended && !quiet_reply {
+            return;
+        }
+        if !ended && self.prefix_unverified() {
+            self.defer(turn, UNVERIFIED);
             return;
         }
         turn.observation.turn_active = Some(false);

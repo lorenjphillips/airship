@@ -5,6 +5,7 @@ use std::{
     io::{Read, Result, Seek, SeekFrom},
 };
 
+pub(super) const UNVERIFIED: &str = "transcript prefix verification pending";
 const ANCHOR: usize = 1024;
 const SLICE: usize = 8192;
 const QUIET_SLICE: usize = 128 * 1024;

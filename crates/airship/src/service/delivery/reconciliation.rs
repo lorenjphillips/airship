@@ -37,7 +37,8 @@ pub async fn hook(
 pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
     let projection = observations::projection(service, unit).await?;
     let adapter = adapter(service, unit)?;
-    for attempt in attempts(service, &unit.id).await? {
+    let mut read_enough = false;
+    for attempt in attempts(service, &unit.id).await?.into_iter().rev() {
         let current = attempt.fence.launch == unit.launch_id
             && attempt.fence.session == unit.session_id
             && attempt.belongs_to(unit.conversation_revision);
@@ -64,6 +65,9 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
             }
             continue;
         };
+        if read_enough {
+            continue;
+        }
         let session = unit.session_id.clone().unwrap_or_default();
         let cursor = attempt.receipt_position(&source);
         let read =
@@ -88,6 +92,7 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
                 continue;
             }
         };
+        read_enough = read.used_the_pass(cursor);
         let mut handled = false;
         for entry in read.events {
             if attempt.message.is_some()
@@ -122,7 +127,7 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
                 break;
             }
         }
-        if !handled && let Some(issue) = read.issue {
+        if !handled && let Some(issue) = read.issue.filter(|issue| !issue.catching_up()) {
             request(
                 service,
                 Request::ReceiptIssue {

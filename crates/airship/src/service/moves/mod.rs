@@ -67,6 +67,7 @@ use transfer::move_directory;
 use transfer::precopy;
 use transfer::transfer;
 mod continuation;
+mod conversation;
 use continuation::abort_local;
 use continuation::deliver;
 use continuation::empty_session;
