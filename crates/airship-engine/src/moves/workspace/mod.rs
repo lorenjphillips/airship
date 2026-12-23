@@ -1,18 +1,23 @@
+pub mod ahead;
+mod git;
 pub mod history;
 mod prepare;
 mod tracked;
 mod tracking;
 
 use super::{
-    command, landing,
+    landing,
     session::{self, error},
 };
 use crate::runtimes::AdapterError;
+pub(super) use git::git;
+pub(crate) use git::staged;
+use git::{git_output, words};
 pub use prepare::prepare;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs,
     os::unix::ffi::OsStrExt,
     os::unix::fs::MetadataExt,
@@ -382,70 +387,6 @@ fn validate_tracked_links(source: &Path, leave: &BTreeSet<String>) -> Result<()>
         }
     }
     Ok(())
-}
-
-pub(super) fn git(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>> {
-    let output = git_output(cwd, args)?;
-    if !output.status.success() {
-        return Err(error(format!(
-            "workspace git helper failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    Ok(output.stdout)
-}
-
-fn git_output(cwd: &Path, args: &[OsString]) -> Result<std::process::Output> {
-    git_within(cwd, args, Duration::from_secs(30))
-}
-
-fn git_within(cwd: &Path, args: &[OsString], limit: Duration) -> Result<std::process::Output> {
-    let mut arguments = words(&[
-        "--no-pager",
-        "--no-optional-locks",
-        "-c",
-        "diff.noprefix=false",
-        "-c",
-        "diff.mnemonicPrefix=false",
-        "-c",
-        "color.ui=false",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.filemode=true",
-    ]);
-    arguments.extend_from_slice(args);
-    command::run(
-        Path::new("/usr/bin/git"),
-        &arguments,
-        Some(cwd),
-        limit,
-        32 * 1024 * 1024,
-    )
-    .map_err(error)
-}
-
-pub(crate) fn staged(workspace: &Path) -> Result<Vec<u8>> {
-    let directory = git(workspace, &words(&["rev-parse", "--absolute-git-dir"]))?;
-    git(
-        Path::new(OsStr::from_bytes(directory.trim_ascii_end())),
-        &words(&[
-            "diff",
-            "--cached",
-            "--binary",
-            "--full-index",
-            "--no-ext-diff",
-            "--no-textconv",
-            "HEAD",
-            "--",
-        ]),
-    )
-}
-
-fn words(values: &[&str]) -> Vec<OsString> {
-    values.iter().map(Into::into).collect()
 }
 
 fn contained_link(path: &Path, link: &Path) -> Result<()> {

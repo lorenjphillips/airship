@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Moves send only the project history the destination lacks. Airship finds it in another copy of the project there, or
+  in the copy an earlier move left. Large histories no longer stop a move: up to 16 GB goes ahead in parts while the
+  session keeps working, and only what was committed since is sent once it stops. `move ls` shows how far the copy is,
+  and a lost connection or a restart continues it. A move is refused before the session stops if the space is short.
 - A Claude session moved to a Mac that does not trust the home folder starts there. Claude asked whether it could
   use Airship's own launch folder, so the session never started and the move was rolled back. A move that is called
   off no longer leaves a dead terminal on the other Mac.

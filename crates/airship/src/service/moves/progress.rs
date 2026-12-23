@@ -183,6 +183,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let _guard = context.gate.lock().await;
     let view = view(service, id).await?;
+    let asked = view.quiesced();
     let source = view
         .source
         .ok_or_else(|| error("move_not_found", "source move record missing"))?;
@@ -306,6 +307,9 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         }
         None => return Ok(()),
     };
+    if ahead::pending(service, &source) {
+        return Ok(());
+    }
     let destination =
         if source.binding.source == service.host && source.binding.destination != service.host {
             remote(
@@ -450,7 +454,8 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
                         .ok_or_else(|| error("internal", "handoff path missing"))?,
                 );
                 if handoff_stamp(path) == source.spec["handoff_before"] || !path.is_file() {
-                    if airship_engine::awake::elapsed(source.created, SystemClock.now()) > 300 {
+                    let asked = asked.unwrap_or(source.created);
+                    if airship_engine::awake::elapsed(asked, SystemClock.now()) > 300 {
                         cancel_source(service, &source).await?;
                         cancel_destination(service, &destination).await?;
                         return Ok(());
@@ -473,6 +478,9 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
             };
             if !ready && source.spec["request"]["arguments"]["when"] != "now" {
                 return wait_reason(service, &source, "waiting for turn end").await;
+            }
+            if let Err(problem) = ahead::sendable(service, &source, &saved.spec.cwd).await {
+                return refuse_stop(service, &source, problem).await;
             }
             return transition(
                 service,
@@ -799,6 +807,7 @@ pub(in crate::service) async fn poll(service: &Service) -> Result<(), ErrorRecor
         }
         if let Err(failure) = Box::pin(advance(service, &id)).await
             && failure.kind == airship_protocol::errors::ExitKind::NotReady
+            && !transport_problem(&failure)
         {
             let source = record(service, &id, Role::Source).await?;
             if source.binding.source == service.host

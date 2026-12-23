@@ -50,6 +50,39 @@ pub(super) async fn pure_transition(
     Ok(())
 }
 
+pub(super) async fn refuse_stop(
+    service: &Service,
+    source: &Record,
+    problem: ErrorRecord,
+) -> Result<(), ErrorRecord> {
+    let step = moves::Step {
+        key: moves::StepKey {
+            move_id: source.binding.id.clone(),
+            role: source.role,
+            phase: moves::Phase::Freeze,
+            phase_epoch: 1,
+        },
+        driver: source.driver.clone(),
+        expected_revision: source.revision,
+        to: State::Frozen,
+        launch_id: None,
+        evidence: moves::Evidence::None,
+    };
+    let refused = Request::Resolve {
+        key: step.key.clone(),
+        driver: step.driver.clone(),
+        outcome: moves::Outcome::Failed,
+        failure: Some(problem.message.chars().take(1000).collect()),
+        evidence: Box::new(moves::Evidence::None),
+    };
+    for request in [Request::Intent(Box::new(step)), refused] {
+        moves::request(&service.writer, request)
+            .await
+            .map_err(failure)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn cancel_source(service: &Service, source: &Record) -> Result<(), ErrorRecord> {
     pure_transition(
         service,

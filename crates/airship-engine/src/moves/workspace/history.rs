@@ -1,8 +1,9 @@
 use super::{
-    Manifest, Result, git, git_within, repository_root,
+    Manifest, Result, ahead,
+    git::{Going, git, git_while, git_within, words},
+    repository_root,
     session::{self, error},
     tracking::{self, Followed, Tracking},
-    words,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,12 +24,19 @@ const SEARCH: Duration = Duration::from_secs(8);
 const CONFIRM: Duration = Duration::from_secs(15);
 const STORE: &str = "history";
 const UNFINISHED: &str = "history-unfinished";
-const AGREED: &str = "base.json";
+const SETTLED: &str = "base.json";
+const LANDING: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
     pub commits: Vec<String>,
     pub folders: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settled {
+    pub base: Vec<String>,
+    pub problem: Option<String>,
 }
 
 struct Heads {
@@ -89,6 +97,12 @@ fn shared_folder(folder: &Path, until: Instant) -> Result<PathBuf> {
     Path::new(OsStr::from_bytes(path.trim_ascii_end()))
         .canonicalize()
         .map_err(error)
+}
+
+fn without(base: &[String]) -> Vec<OsString> {
+    base.iter()
+        .map(|commit| format!("^{commit}").into())
+        .collect()
 }
 
 fn heads(source: &Path) -> Result<Heads> {
@@ -185,6 +199,28 @@ fn newest(folder: &Path, commits: &[String], until: Instant) -> Result<Vec<Strin
     )?)
 }
 
+fn confirmed(folder: &Path, commits: &[String]) -> Result<Vec<String>> {
+    let until = Instant::now() + CONFIRM;
+    let base = newest(folder, &present(folder, commits, until)?, until)?;
+    if !base.is_empty() {
+        let names: Vec<_> = base.iter().map(OsString::from).collect();
+        ask(folder, &["rev-list", "--objects", "--quiet"], &names, until)?;
+    }
+    Ok(base)
+}
+
+pub fn missing(source: &Path, base: &[String]) -> Result<u64> {
+    if repository_root(source)?.is_none() {
+        return Ok(0);
+    }
+    let mut names = heads(source)?.names;
+    names.extend(without(&present(source, base, Instant::now() + CONFIRM)?));
+    listed(source, &["rev-list", "--objects", "--disk-usage"], &names)?
+        .first()
+        .and_then(|size| size.trim().parse().ok())
+        .ok_or_else(|| error("the size of the project's history is unknown"))
+}
+
 fn whole(folder: &Path, until: Instant) -> Result<PathBuf> {
     let shared = shared_folder(folder, until)?;
     let objects = shared.join("objects");
@@ -204,11 +240,11 @@ pub fn offer(moved: &Path, known: &Known, home: &Path, recent: &[PathBuf]) -> Re
     for folder in &known.folders {
         session::relative(folder)?;
     }
-    let until = Instant::now() + SEARCH;
     let store = moved.join(STORE);
     if store.exists() {
-        return newest(&store, &present(&store, &known.commits, until)?, until);
+        return confirmed(&store, &known.commits);
     }
+    let until = Instant::now() + SEARCH;
     let home = home.canonicalize().map_err(error)?;
     let named = known
         .folders
@@ -247,48 +283,78 @@ pub fn offer(moved: &Path, known: &Known, home: &Path, recent: &[PathBuf]) -> Re
     base
 }
 
-fn keep(objects: &Path, moved: &Path, found: &[String]) -> Result<Vec<String>> {
-    discard(moved)?;
+fn empty(moved: &Path) -> Result<PathBuf> {
+    remove(moved, &[STORE, UNFINISHED])?;
     let unfinished = session::directory(moved, Path::new(UNFINISHED))?;
     git(
         &unfinished,
         &words(&["init", "--quiet", "--bare", "--template="]),
     )?;
+    Ok(unfinished)
+}
+
+fn keep(objects: &Path, moved: &Path, found: &[String]) -> Result<Vec<String>> {
+    let unfinished = empty(moved)?;
     share(objects, &unfinished.join("objects"), false)?;
-    let until = Instant::now() + CONFIRM;
-    let base = newest(&unfinished, &present(&unfinished, found, until)?, until)?;
-    let names: Vec<_> = base.iter().map(OsString::from).collect();
-    ask(
-        &unfinished,
-        &["rev-list", "--objects", "--quiet"],
-        &names,
-        until,
-    )?;
+    let base = confirmed(&unfinished, found)?;
+    if base.is_empty() {
+        return Err(error("this copy of the project changed"));
+    }
     fs::rename(&unfinished, moved.join(STORE)).map_err(error)?;
     Ok(base)
 }
 
-pub fn agree(moved: &Path, known: &Known, base: &[String]) -> Result<()> {
+pub(super) fn store(moved: &Path) -> Result<PathBuf> {
+    let store = moved.join(STORE);
+    if !store.exists() {
+        fs::rename(empty(moved)?, &store).map_err(error)?;
+    }
+    Ok(store)
+}
+
+pub fn agree(known: &Known, base: &[String]) -> Result<()> {
     if base.len() > BASE || !base.iter().all(|commit| known.commits.contains(commit)) {
         return Err(error("the destination answered with unknown commits"));
     }
-    match fs::remove_file(moved.join(AGREED)) {
+    Ok(())
+}
+
+pub fn settle(moved: &Path, settled: &Settled) -> Result<()> {
+    match fs::remove_file(moved.join(SETTLED)) {
         Err(failure) if failure.kind() != io::ErrorKind::NotFound => return Err(error(failure)),
         _ => {}
     }
     session::put(
         moved,
-        Path::new(AGREED),
-        &serde_json::to_vec(base).map_err(error)?,
+        Path::new(SETTLED),
+        &serde_json::to_vec(settled).map_err(error)?,
     )?;
     Ok(())
 }
 
-pub fn agreed(moved: &Path) -> Result<Vec<String>> {
-    if !moved.join(AGREED).exists() {
-        return Ok(Vec::new());
+pub fn settled(moved: &Path) -> Result<Option<Settled>> {
+    if !moved.join(SETTLED).exists() {
+        return Ok(None);
     }
-    serde_json::from_slice(&session::read(moved, Path::new(AGREED))?).map_err(error)
+    serde_json::from_slice(&session::read(moved, Path::new(SETTLED))?).map_err(error)
+}
+
+pub(super) fn bundle(
+    source: &Path,
+    archive: &Path,
+    base: &[String],
+    going: Going,
+) -> Result<Vec<String>> {
+    let mut args = words(&["bundle", "create"]);
+    args.push(archive.into());
+    args.extend(heads(source)?.names);
+    args.extend(without(base));
+    git_while(source, &args, going)?;
+    let tips: BTreeSet<_> = contents(source, archive)?
+        .into_iter()
+        .map(|(_, commit)| commit)
+        .collect();
+    Ok(tips.into_iter().take(BASE).collect())
 }
 
 pub(super) fn pack(source: &Path, bundle: &Path, base: &[String]) -> Result<Packed> {
@@ -299,10 +365,7 @@ pub(super) fn pack(source: &Path, bundle: &Path, base: &[String]) -> Result<Pack
         mut names,
     } = heads(source)?;
     let base = present(source, base, Instant::now() + CONFIRM)?;
-    let without: Vec<OsString> = base
-        .iter()
-        .map(|commit| format!("^{commit}").into())
-        .collect();
+    let without = without(&base);
     names.extend_from_slice(&without);
     let archive = bundle.join("history.bundle");
     let missing =
@@ -356,31 +419,49 @@ pub(super) fn land(bundle: &Path, destination: &Path, manifest: &Manifest) -> Re
             true,
         )?;
     }
+    let archive = bundle.join("history.bundle");
+    let archive = manifest
+        .bundle_sha256
+        .is_some()
+        .then_some(archive.as_path());
+    let until = Instant::now() + LANDING;
+    fetch(destination, archive, base, &|| Instant::now() < until)
+}
+
+pub(super) fn fetch(
+    repository: &Path,
+    archive: Option<&Path>,
+    base: &[String],
+    going: Going,
+) -> Result<()> {
     let held: Vec<_> = (0..base.len())
         .map(|index| format!("refs/airship/base/{index}"))
         .collect();
     for (name, commit) in held.iter().zip(base) {
-        git(destination, &words(&["update-ref", name, commit]))?;
+        git(repository, &words(&["update-ref", name, commit]))?;
     }
-    if manifest.bundle_sha256.is_some() {
-        let archive = bundle.join("history.bundle");
-        let commits: BTreeSet<OsString> = contents(destination, &archive)?
+    if let Some(archive) = archive {
+        let commits: BTreeSet<OsString> = contents(repository, archive)?
             .into_iter()
             .map(|(_, commit)| commit.into())
             .collect();
         let mut args = words(&["fetch", "--no-tags", "--no-auto-maintenance"]);
-        args.push(archive.into_os_string());
+        args.push(archive.into());
         args.extend(commits);
-        git(destination, &args)?;
+        git_while(repository, &args, going)?;
     }
     for name in &held {
-        git(destination, &words(&["update-ref", "-d", name]))?;
+        git(repository, &words(&["update-ref", "-d", name]))?;
     }
     Ok(())
 }
 
 pub fn discard(moved: &Path) -> Result<()> {
-    for name in [STORE, UNFINISHED] {
+    remove(moved, &[STORE, UNFINISHED, ahead::FOLDER])
+}
+
+pub(super) fn remove(moved: &Path, names: &[&str]) -> Result<()> {
+    for name in names {
         match fs::remove_dir_all(moved.join(name)) {
             Err(failure) if failure.kind() != io::ErrorKind::NotFound => {
                 return Err(error(failure));

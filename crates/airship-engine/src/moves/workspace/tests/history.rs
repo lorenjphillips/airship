@@ -1,4 +1,7 @@
-use super::super::history::{agree, agreed, discard, known, offer};
+use super::super::{
+    ahead::{self, Parcel, Stage, accept, gather, part, unpack},
+    history::{agree, discard, known, missing, offer},
+};
 use super::tracking::followed;
 use super::*;
 
@@ -20,8 +23,8 @@ fn exchange(f: &Fixture) -> Result<Vec<String>> {
     let home = f.root.join("home");
     let base = offer(&f.root, &wanted, &home, &[home.join("copy")])?;
     assert_eq!(offer(&f.root, &wanted, &home, &[])?, base);
-    agree(&f.root, &wanted, &base)?;
-    agreed(&f.root)
+    agree(&wanted, &base)?;
+    Ok(base)
 }
 
 fn text(folder: &Path, args: &[&str]) -> Result<String> {
@@ -146,6 +149,106 @@ fn a_move_without_its_agreed_history_never_populates_the_destination() -> Result
     }
     let f = followed()?;
     let wanted = known(&f.source, &f.root)?.ok_or_else(|| error("missing commits"))?;
-    assert!(agree(&f.root, &wanted, &["1".repeat(40)]).is_err());
+    assert!(agree(&wanted, &["1".repeat(40)]).is_err());
     Ok(())
+}
+
+fn on() -> bool {
+    true
+}
+
+fn arrive(source: &Path, moved: &Path, parcel: &Parcel) -> Result<usize> {
+    let mut parts = 0;
+    let mut next = None;
+    loop {
+        match accept(moved, parcel, next.as_ref())? {
+            Stage::Held(held) if held < parcel.content.bytes => {
+                next = Some(part(source, parcel, held, 700)?);
+                parts += 1;
+            }
+            _ => return Ok(parts),
+        }
+    }
+}
+
+#[test]
+fn a_large_history_goes_ahead_in_parts_and_later_commits_follow() -> Result<()> {
+    for shared in [false, true] {
+        let f = followed()?;
+        let moved = session::directory(&f.root, Path::new("arrived"))?;
+        let bundle = session::directory(&moved, Path::new("bundle"))?;
+        let home = f.root.join("home");
+        let base = if shared {
+            copy(&f, &[])?;
+            let wanted = known(&f.source, &f.root)?.ok_or_else(|| error("missing commits"))?;
+            offer(&moved, &wanted, &home, &[home.join("copy")])?
+        } else {
+            Vec::new()
+        };
+        for index in 0..4 {
+            let lines: Vec<_> = (0..20)
+                .map(|line| crate::operations::hash(&[index, line]))
+                .collect();
+            f.put("file", lines.join("\n").as_bytes())?;
+            f.commit()?;
+        }
+        let parcel = gather(&f.root, &f.source, &base, &on)?;
+        assert_eq!(gather(&f.root, &f.source, &base, &on)?, parcel);
+
+        let first = part(&f.root, &parcel, 0, 700)?;
+        assert_eq!(accept(&moved, &parcel, Some(&first))?, Stage::Held(700));
+        for repeated in [Some(&first), None] {
+            assert_eq!(accept(&moved, &parcel, repeated)?, Stage::Held(700));
+        }
+        assert!(arrive(&f.root, &moved, &parcel)? > 2);
+        unpack(&moved, &parcel, &on)?;
+        assert_eq!(accept(&moved, &parcel, None)?, Stage::Unpacked);
+
+        assert_eq!(missing(&f.source, &parcel.tips)?, 0);
+        f.put("file", b"after the copy\n")?;
+        f.commit()?;
+        let manifest = snapshot_without(&f.source, &bundle, &BTreeSet::new(), &parcel.tips)?;
+        assert!(manifest.bundle_sha256.is_some());
+        prepare(&bundle, &f.destination, &digest(&manifest)?)?;
+        discard(&moved)?;
+        git(&f.destination, &words(&["fsck", "--full", "--strict"]))?;
+        let log = &["log", "--format=%H %P %T"];
+        assert_eq!(text(&f.destination, log)?, text(&f.source, log)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_damaged_copy_is_refused_and_a_stopped_one_is_unpacked_later() -> Result<()> {
+    let f = followed()?;
+    let parcel = gather(&f.root, &f.source, &[], &on)?;
+    for (name, damaged) in [("damaged", true), ("whole", false)] {
+        let moved = session::directory(&f.root, Path::new(name))?;
+        arrive(&f.root, &moved, &parcel)?;
+        if damaged {
+            let archive = moved.join("ahead/history.bundle");
+            let mut bytes = fs::read(&archive).map_err(error)?;
+            let last = bytes.len() - 1;
+            bytes[last] ^= 1;
+            fs::write(&archive, bytes).map_err(error)?;
+        }
+        if !damaged {
+            unpack(&moved, &parcel, &|| false)?;
+            let held = Stage::Held(parcel.content.bytes);
+            assert_eq!(accept(&moved, &parcel, None)?, held);
+        }
+        unpack(&moved, &parcel, &on)?;
+        let stage = accept(&moved, &parcel, None)?;
+        assert_eq!(matches!(stage, Stage::Failed(_)), damaged, "{stage:?}");
+        assert_eq!(moved.join("history").exists(), !damaged);
+    }
+    Ok(())
+}
+
+#[test]
+fn too_much_history_and_too_little_space_are_refused() {
+    let gib = 1024 * 1024 * 1024;
+    assert!(ahead::fits(2 * gib, 6 * gib).is_ok());
+    assert!(ahead::fits(2 * gib, 5 * gib - 1).is_err());
+    assert!(ahead::fits(17 * gib, u64::MAX).is_err());
 }

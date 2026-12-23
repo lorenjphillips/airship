@@ -483,10 +483,10 @@ once an hour, up to eight moves at a time. This also clears what earlier moves l
 
 | Finished record on this host | Removed |
 |---|---|
-| Destination, `committed` | `bundle`, `precopy-destination`, `history`; `workspace` always stays |
-| Destination, `aborted` or `expired` | `bundle`, `precopy-destination`, `history`, and `workspace` only when it equals the bundle's manifest |
-| Source, `released` | `precopy`; the bundle stays in `moves/retained/<id>` for `moves.retain_days` |
-| Source, `rolled_back` or `cancelled` | `bundle`, `precopy` |
+| Destination, `committed` | `bundle`, `precopy-destination`, `ahead`, `history`; `workspace` always stays |
+| Destination, `aborted` or `expired` | `bundle`, `precopy-destination`, `ahead`, `history`, and `workspace` only when it equals the bundle's manifest |
+| Source, `released` | `precopy`, `ahead`; the bundle stays in `moves/retained/<id>` for `moves.retain_days` |
+| Source, `rolled_back` or `cancelled` | `bundle`, `precopy`, `ahead` |
 
 - Nothing is removed while a rollback is pending, either role on this host is unfinished, or a step is intended or has an unknown result. A destination fenced by a forced rollback waits until it learns that reconciliation is complete.
 - A `workspace` equals the manifest only without other files, ignored ones included, and without a commit, stash, tag, branch, linked worktree or submodule that exists nowhere else. It stays when it cannot be compared, or when any unit on this host, closed ones included, works in it. It is compared before `bundle` goes, and a difference is recorded in `workspace-kept`. A comparison that fails is tried again on later passes; `bundle` waits for it for at most `moves.retain_days`.

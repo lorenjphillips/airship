@@ -198,6 +198,7 @@ pub(in crate::service) async fn host_operation(
     }
     let mut missing = None;
     let mut base = None;
+    let mut stage = None;
     if invocation.command == CommandId::InternalMoveReserve && body.payload["precopy"] == true {
         let source = record(service, &scope.move_id, Role::Source).await?;
         let destination = record(service, &scope.move_id, Role::Destination).await?;
@@ -217,6 +218,9 @@ pub(in crate::service) async fn host_operation(
                 .map_err(|_| error("delegation_invalid", "invalid list of commits"))?;
             drop(_guard);
             base = Some(Box::pin(offer_history(service, &source, known)).await?);
+        } else if body.payload.get("ahead").is_some() {
+            drop(_guard);
+            stage = Some(ahead::receive(service, &scope.move_id, &body.payload).await?);
         } else {
             let chunks: Vec<airship_engine::transport::move_scope::Chunk> =
                 serde_json::from_value(body.payload["chunks"].clone())
@@ -309,7 +313,7 @@ pub(in crate::service) async fn host_operation(
     }
     let destination = record(service, &scope.move_id, Role::Destination).await?;
     Ok((
-        json!({"record":destination,"missing":missing,"base":base}),
+        json!({"record":destination,"missing":missing,"base":base,"stage":stage}),
         None,
     ))
 }
@@ -419,7 +423,7 @@ pub(super) async fn remote_data(
     Ok((peer, envelope.data))
 }
 
-fn transport_problem(problem: &ErrorRecord) -> bool {
+pub(super) fn transport_problem(problem: &ErrorRecord) -> bool {
     matches!(
         problem.code.as_str(),
         "unreachable" | "service_unavailable" | "operation_outcome_unknown"

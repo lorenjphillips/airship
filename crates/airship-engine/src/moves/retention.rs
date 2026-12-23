@@ -121,10 +121,11 @@ pub fn gc(home: &Path, record: &Record, now: u64, days: u64) -> Result<bool> {
 }
 
 const ASIDE: &str = ".removing-";
-const COPIES: [&str; 6] = [
+const COPIES: [&str; 7] = [
     "bundle",
     "precopy",
     "precopy-destination",
+    "ahead",
     "history",
     "history-unfinished",
     "arrival",
@@ -154,11 +155,12 @@ fn copies(state: State) -> &'static [&'static str] {
         State::Committed | State::Aborted | State::Expired => &[
             "bundle",
             "precopy-destination",
+            "ahead",
             "history",
             "history-unfinished",
         ],
-        State::Released => &["precopy"],
-        State::RolledBack | State::Cancelled => &["bundle", "precopy"],
+        State::Released => &["precopy", "ahead"],
+        State::RolledBack | State::Cancelled => &["bundle", "precopy", "ahead"],
         _ => &[],
     }
 }

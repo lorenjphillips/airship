@@ -319,6 +319,16 @@ pub struct View {
     pub events: Vec<MoveEvent>,
 }
 
+impl View {
+    pub fn quiesced(&self) -> Option<u64> {
+        let done = |attempt: &&Attempt| {
+            attempt.step.key.phase == Phase::Quiesce && attempt.outcome == Outcome::Completed
+        };
+        let attempt = self.attempts.iter().find(done)?;
+        Some(attempt.record.updated)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     DestinationTrust {
