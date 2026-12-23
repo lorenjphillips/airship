@@ -1,0 +1,127 @@
+use super::*;
+use airship_engine::units as engine_units;
+use moves::retention::{self, Cleanup};
+use std::sync::LazyLock;
+use tokio::{sync::Mutex, task::AbortHandle, time::Instant};
+
+const INTERVAL: Duration = Duration::from_secs(3600);
+const MOVES_PER_PASS: usize = 8;
+
+#[derive(Default)]
+struct Pace {
+    worker: Option<AbortHandle>,
+    last: Option<Instant>,
+    seen: u64,
+    cursor: String,
+}
+
+impl Pace {
+    fn take(&mut self, records: &[Record]) -> Option<Vec<String>> {
+        let finished = || records.iter().filter(|record| record.state.terminal());
+        let newest = finished().map(|record| record.updated).max()?;
+        if newest <= self.seen && self.last.is_some_and(|last| last.elapsed() < INTERVAL) {
+            return None;
+        }
+        let order: std::collections::BTreeSet<_> = finished()
+            .map(|record| {
+                let id = &record.binding.id;
+                (record.updated <= self.seen, *id <= self.cursor, id.clone())
+            })
+            .collect();
+        self.seen = self.seen.max(newest);
+        self.last = Some(Instant::now());
+        Some(order.into_iter().map(|(_, _, id)| id).collect())
+    }
+}
+
+static PACE: LazyLock<Mutex<Pace>> = LazyLock::new(Default::default);
+
+fn cleanup(service: &Service, config: &Value) -> Cleanup {
+    Cleanup {
+        home: service.home.clone(),
+        host: service.host.clone(),
+        days: config["moves"]["retain_days"].as_u64().unwrap_or(7).max(1),
+    }
+}
+
+pub(super) async fn schedule(service: &Service, records: &[Record], config: &Value) {
+    let mut pace = PACE.lock().await;
+    let running = pace.worker.as_ref().is_some_and(|job| !job.is_finished());
+    if !running && let Some(ids) = pace.take(records) {
+        let pass = pass(service.writer.clone(), cleanup(service, config), ids);
+        pace.worker = Some(service.jobs.spawn(pass).await);
+    }
+}
+
+async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
+    let found = cleanup.clone();
+    let search = tokio::task::spawn_blocking(move || {
+        ids.retain(|id| found.waiting(id));
+        ids
+    });
+    let mut handled = 0;
+    for id in search.await.unwrap_or_default() {
+        let request = Request::Inspect { id: id.clone() };
+        let Ok(Reply::View(view)) = moves::request(&writer, request).await else {
+            continue;
+        };
+        let (cleanup, writer) = (cleanup.clone(), writer.clone());
+        let runtime = tokio::runtime::Handle::current();
+        let cleaned = tokio::task::spawn_blocking(move || {
+            cleanup.clean(&view, SystemClock.now(), &|path| {
+                let units = engine_units::request(&writer, engine_units::Request::Read);
+                let Ok(engine_units::Reply::Snapshot(units)) = runtime.block_on(units) else {
+                    let (code, message) = ("internal".into(), "units are unavailable".into());
+                    return Err(airship_engine::runtimes::AdapterError { code, message });
+                };
+                Ok(retention::occupied(path, &units.units))
+            })
+        });
+        if !matches!(cleaned.await, Ok(Ok(false))) {
+            handled += 1;
+            if handled == MOVES_PER_PASS {
+                PACE.lock().await.cursor = id;
+                return;
+            }
+        }
+    }
+    PACE.lock().await.cursor.clear();
+}
+
+pub(super) async fn kept(service: &Service, id: &str) -> Option<Value> {
+    let view = view(service, id).await.ok()?;
+    let units = units::snapshot(service).await.ok()?;
+    let config = airship_engine::config::document::Document::load(&service.home)
+        .and_then(|config| config.resolved(Some(&service.host), "", &service.home));
+    let cleanup = cleanup(service, &config.unwrap_or_default());
+    let kept = move || cleanup.kept(&view, |path| retention::occupied(path, &units.units));
+    let kept = tokio::task::spawn_blocking(kept).await.ok()?;
+    serde_json::to_value(kept).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pass_follows_a_finished_move_and_is_otherwise_hourly() {
+        let finished = |id: &str, updated: u64| {
+            let mut record = super::super::tests::record(State::Committed);
+            record.binding.id = id.into();
+            record.updated = updated;
+            record
+        };
+        let mut records = vec![finished("mv-a", 10), finished("mv-b", 20)];
+        let mut pace = Pace::default();
+        let ids = pace.take(&records).unwrap_or_default();
+        assert_eq!(ids, ["mv-a", "mv-b"]);
+        assert_eq!(pace.take(&records), None);
+        records.push(finished("mv-c", 30));
+        assert_eq!(pace.take(&records).unwrap_or_default()[0], "mv-c");
+        assert_eq!(pace.take(&records), None);
+        tokio::time::advance(INTERVAL).await;
+        pace.cursor = "mv-a".into();
+        let ids = pace.take(&records).unwrap_or_default();
+        assert_eq!(ids, ["mv-b", "mv-c", "mv-a"]);
+    }
+}

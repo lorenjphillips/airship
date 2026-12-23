@@ -213,7 +213,7 @@ fn move_futures_fit_the_stack_budget() {
         assert!(bytes < 32 * 1024, "{name} future uses {bytes} bytes");
     }
 }
-fn record(state: State) -> Record {
+pub(super) fn record(state: State) -> Record {
     Record {
         binding: Binding {
             id: "mv-20300101T000000-sample-abcd".into(),
