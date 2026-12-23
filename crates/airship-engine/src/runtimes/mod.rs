@@ -203,6 +203,9 @@ pub trait Runtime: RuntimeRead {
     fn move_trust_dialog(&self) -> bool {
         false
     }
+    fn trusts_at_launch(&self) -> bool {
+        false
+    }
     fn move_trust_probe(
         &self,
         env: &BTreeMap<String, String>,

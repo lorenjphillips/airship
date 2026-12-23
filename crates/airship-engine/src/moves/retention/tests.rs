@@ -494,3 +494,38 @@ fn arrival_is_undone_first_and_outlives_the_move_by_the_retention_days() -> Test
     assert!(empty.left()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn replaced_project_files_go_after_the_retention_days_unless_they_hold_later_work() -> TestResult {
+    for (state, later) in [
+        ("committed", false),
+        ("aborted", false),
+        ("committed", true),
+        ("aborted", true),
+    ] {
+        let fixture = Fixture::landed(state, false)?;
+        let vault = session::directory(&fixture.at(""), Path::new(original::FOLDER))?;
+        let (folder, bundle) = (fixture.root.join("project"), fixture.at("bundle"));
+        let left = original::Left {
+            folder: &folder,
+            bundle: &bundle,
+            digest: &workspace::bundle_digest(&bundle)?,
+        };
+        let arriving = original::Arriving {
+            prepared: &fixture.at("workspace"),
+            bundle: &bundle,
+        };
+        assert_eq!(original::land(&vault, &left, &arriving)?, Ok(()));
+        if later {
+            session::directory(&vault, Path::new("after"))?;
+            session::put(&vault, Path::new("after/notes"), b"later")?;
+        }
+        fixture.clean(DUE - 1)?;
+        assert_eq!(original::landed(&vault)?.is_some(), state == "committed");
+        let until = fixture.kept(original::FOLDER).and_then(|(_, until)| until);
+        assert_eq!(until, (!later).then_some(DUE), "{state}");
+        fixture.clean(DUE)?;
+        assert_eq!(vault.exists(), later, "{state}");
+    }
+    Ok(())
+}

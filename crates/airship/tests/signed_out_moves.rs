@@ -2,6 +2,7 @@ use crate::support::Fixture;
 use serde_json::Value;
 use std::{
     os::unix::fs::PermissionsExt,
+    path::PathBuf,
     process::Command,
     time::{Duration, Instant},
 };
@@ -266,5 +267,61 @@ fn a_sign_in_screen_after_a_move_rolls_back_at_once_and_keeps_the_source() -> Ou
         transcript.to_string().contains("Review notes"),
         "{transcript}"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "slow service test, run by make check-full"]
+fn a_session_that_returns_lands_in_its_original_folder() -> Outcome {
+    let Some(fixture) = synthetic("smo")? else {
+        return Ok(());
+    };
+    let work = fixture.root.join("work").canonicalize()?;
+    let home = work.to_str().ok_or("path")?;
+    let trust = serde_json::json!({"projects":{home:{"hasTrustDialogAccepted":true}}});
+    let settings = fixture.root.join("user/.claude.json");
+    std::fs::write(&settings, trust.to_string())?;
+    std::fs::write(work.join(".git/info/exclude"), "local\n")?;
+    std::fs::write(work.join("local"), "stays")?;
+    let travel = || -> Outcome<PathBuf> {
+        let begun = Instant::now();
+        loop {
+            settled(&fixture)?;
+            let moved = fixture
+                .run(&["move", "probe", "--to", "local"])
+                .ok_or("move")?;
+            if moved["ok"] == true {
+                break;
+            }
+            let waits = moved["error"]["kind"] == "not_ready";
+            assert!(waits && begun.elapsed().as_secs() < 30, "{moved}");
+        }
+        settled(&fixture)?;
+        let shown = fixture.run(&["show", "probe"]).ok_or("show")?;
+        Ok(shown["data"]["spec"]["cwd"].as_str().ok_or("cwd")?.into())
+    };
+    let away = travel()?;
+    assert_ne!(away, work);
+    std::fs::write(away.join("written"), "away")?;
+    let checked = fixture
+        .run(&["move", "check", "probe", "--to", "local"])
+        .ok_or("check")?;
+    let place = check(&checked["data"], "dest.path")?;
+    let title = place["title"].as_str().ok_or("title")?;
+    assert!(title.ends_with(home), "{place}");
+
+    assert_eq!(travel()?, work);
+    assert_eq!(std::fs::read(work.join("written"))?, b"away");
+    assert_eq!(std::fs::read(work.join("local"))?, b"stays");
+    let head = std::fs::read_to_string(work.join(".git/HEAD"))?;
+    assert_eq!(head.trim(), "ref: refs/heads/main");
+
+    let away = travel()?;
+    std::fs::write(work.join("written"), "edited here")?;
+    std::fs::write(away.join("written"), "edited away")?;
+    let elsewhere = travel()?;
+    assert!(elsewhere != work && elsewhere != away, "{elsewhere:?}");
+    assert_eq!(std::fs::read(work.join("written"))?, b"edited here");
+    assert_eq!(std::fs::read(elsewhere.join("written"))?, b"edited away");
     Ok(())
 }

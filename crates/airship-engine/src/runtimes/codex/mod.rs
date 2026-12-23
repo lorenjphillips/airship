@@ -52,6 +52,10 @@ impl Runtime for Codex {
         true
     }
 
+    fn trusts_at_launch(&self) -> bool {
+        self.capabilities.trust_override
+    }
+
     fn launch(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError> {
         self.plan(spec, false)
     }

@@ -1,4 +1,7 @@
-use super::{Outcome, Record, Role, State, View, arrival, rollback, session, workspace};
+use super::{
+    Outcome, Record, Role, State, View, arrival, rollback, session,
+    workspace::{self, original},
+};
 use crate::{runtimes::AdapterError, units::Unit};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -122,7 +125,7 @@ pub fn gc(home: &Path, record: &Record, now: u64, days: u64) -> Result<bool> {
 }
 
 const ASIDE: &str = ".removing-";
-const COPIES: [&str; 7] = [
+const COPIES: [&str; 8] = [
     "bundle",
     "precopy",
     "precopy-destination",
@@ -130,6 +133,7 @@ const COPIES: [&str; 7] = [
     "history",
     "history-unfinished",
     "arrival",
+    original::FOLDER,
 ];
 const VERDICT: &str = "workspace-kept";
 const CHANGED: &str = "has changes that are not in the moved copy";
@@ -294,6 +298,38 @@ fn arrival_keeps(arrival: &Path) -> Result<Option<&'static str>> {
     Ok(None)
 }
 
+fn replaced_keeps(vault: &Path, called_off: bool) -> Result<Option<&'static str>> {
+    let landed = !called_off && original::landed(vault)?.is_some();
+    if !landed && !put_back(vault) {
+        return Ok(Some(
+            "holds files of the project folder that were not put back",
+        ));
+    }
+    let after = vault.join("after");
+    Ok((!absent(&after) && extra_file(&after, &BTreeSet::new())?)
+        .then_some("holds changes made while the session arrived"))
+}
+
+fn remove_replaced(folder: &Path, called_off: bool) -> Result<bool> {
+    let vault = folder.join(original::FOLDER);
+    if !plain(&vault)? || replaced_keeps(&vault, called_off)?.is_some() {
+        return Ok(false);
+    }
+    remove(folder, original::FOLDER)
+}
+
+fn restore_replaced(folder: &Path) -> Result<bool> {
+    let vault = folder.join(original::FOLDER);
+    if !plain(&vault)? || put_back(&vault) {
+        return Ok(false);
+    }
+    original::undo(&vault).map(|()| true)
+}
+
+pub fn discard(folder: &Path, name: &str) -> Result<()> {
+    remove(folder, name).map(|_| ())
+}
+
 fn remove_arrival(folder: &Path) -> Result<bool> {
     let arrival = folder.join("arrival");
     if !plain(&arrival)? || arrival_keeps(&arrival)?.is_some() {
@@ -444,6 +480,7 @@ impl Cleanup {
         let mut compared = true;
         for record in records.iter().filter(|record| called_off(record)) {
             cleaned.note("arrival", undo(&folder));
+            cleaned.note(original::FOLDER, restore_replaced(&folder));
             let settled = settle(&folder, record, in_use);
             compared = settled.is_ok();
             cleaned.note("workspace", settled);
@@ -453,8 +490,9 @@ impl Cleanup {
                 cleaned.note(name, remove(&folder, name));
             }
         }
-        if due && landed(&records).is_some() {
+        if let Some(called_off) = landed(&records).filter(|_| due) {
             cleaned.note("arrival", remove_arrival(&folder));
+            cleaned.note(original::FOLDER, remove_replaced(&folder, called_off));
         }
         cleaned
     }
@@ -533,6 +571,11 @@ impl Cleanup {
             ("workspace", Some(true)) => "could not be compared with the moved copy",
             ("arrival", Some(_)) => match arrival_keeps(path) {
                 Ok(None) => return ("holds files set aside for the session", later),
+                Ok(Some(reason)) => reason,
+                Err(_) => "could not be read",
+            },
+            (original::FOLDER, Some(called_off)) => match replaced_keeps(path, called_off) {
+                Ok(None) => return ("holds the files that were replaced in the project", later),
                 Ok(Some(reason)) => reason,
                 Err(_) => "could not be read",
             },
