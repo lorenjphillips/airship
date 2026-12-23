@@ -72,6 +72,70 @@ fn native_metadata_uses_explicit_model_fields_and_version_scoped_cache()
     Ok(())
 }
 #[test]
+fn a_login_answer_changes_only_the_login_and_keeps_the_age_of_the_row()
+-> Result<(), Box<dyn std::error::Error>> {
+    let connection = rusqlite::Connection::open_in_memory()?;
+    connection.execute_batch(CACHE_SCHEMA)?;
+    let login = |logged_in, now| {
+        cache(
+            &connection,
+            CacheRequest::Login {
+                key: "tools:synthetic".into(),
+                logged_in,
+                remedy: json!("sign in"),
+            },
+            now,
+        )
+    };
+    let read = |now| {
+        cache(
+            &connection,
+            CacheRequest::Get {
+                key: "tools:synthetic".into(),
+                version: Some("1.2.3".into()),
+                max_age: 600,
+            },
+            now,
+        )
+    };
+    let put = |data, now| {
+        cache(
+            &connection,
+            CacheRequest::Put {
+                key: "tools:synthetic".into(),
+                version: "1.2.3".into(),
+                data,
+            },
+            now,
+        )
+    };
+    login(Some(false), 90)?;
+    assert!(read(90)?.is_none());
+    put(Value::Null, 90)?;
+    login(Some(false), 95)?;
+    assert!(read(95)?.is_none());
+    put(
+        json!({"installed":true,"logged_in":true,"remedy":null}),
+        100,
+    )?;
+    for (answer, now, logged_in, login_at) in [
+        (None, 200, json!(true), Value::Null),
+        (Some(false), 300, json!(false), json!(300)),
+        (Some(false), 400, json!(false), json!(400)),
+        (None, 500, Value::Null, json!(500)),
+        (Some(true), 600, json!(true), json!(600)),
+        (Some(true), 700, json!(true), json!(600)),
+    ] {
+        login(answer, now)?;
+        let saved = read(700)?.ok_or("row")?;
+        assert_eq!(saved["logged_in"], logged_in);
+        assert_eq!(saved["login_at"], login_at);
+        assert_eq!(saved["installed"], true);
+        assert!(read(701)?.is_none());
+    }
+    Ok(())
+}
+#[test]
 fn help_metadata_reads_effort_levels_from_wrapped_help() {
     let wrapped = b"  --debug-file <path>   Write debug logs\n  --effort <level>      Effort level for the current session\n                        (low, medium, high, xhigh, max)\n  --environment <id>    Create a session with a high priority\n";
     assert_eq!(

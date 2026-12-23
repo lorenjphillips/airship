@@ -1,4 +1,5 @@
 use super::*;
+use airship_engine::runtimes::accounts::Account;
 
 pub(super) async fn runtime_cache(
     service: &Service,
@@ -14,6 +15,106 @@ pub(super) async fn runtime_cache(
         _ => Err(error("internal", "unexpected runtime cache reply")),
     }
 }
+const SIGNED_OUT_FRESH: u64 = 10;
+const SIGNED_OUT_SHOWN: u64 = 1200;
+
+fn says_signed_out(saved: &Value) -> bool {
+    saved["logged_in"] == false || saved["signed_in"] == false
+}
+
+async fn saved_login(
+    service: &Service,
+    key: &str,
+    max_age: u64,
+    signed_out_age: u64,
+) -> Result<Option<Value>, ErrorRecord> {
+    let get = |max_age| roster::CacheRequest::Get {
+        key: key.to_owned(),
+        version: None,
+        max_age,
+    };
+    let Some(mut saved) = runtime_cache(service, get(max_age)).await? else {
+        return Ok(None);
+    };
+    let login_at = saved
+        .as_object_mut()
+        .and_then(|saved| saved.remove("login_at"))
+        .and_then(|at| at.as_u64());
+    if !says_signed_out(&saved) {
+        return Ok(Some(saved));
+    }
+    match login_at {
+        Some(at) => Ok(now()
+            .checked_sub(at)
+            .is_some_and(|age| age <= signed_out_age)
+            .then_some(saved)),
+        None => runtime_cache(service, get(max_age.min(signed_out_age))).await,
+    }
+}
+
+pub(super) async fn current_login(
+    service: &Service,
+    key: &str,
+    max_age: u64,
+) -> Result<Option<Value>, ErrorRecord> {
+    saved_login(service, key, max_age, SIGNED_OUT_FRESH).await
+}
+
+pub(super) async fn shown_login(
+    service: &Service,
+    key: &str,
+) -> Result<Option<Value>, ErrorRecord> {
+    saved_login(service, key, u64::MAX, SIGNED_OUT_SHOWN).await
+}
+
+pub(super) async fn record_login(
+    service: &Service,
+    runtime: &str,
+    adapter: ReadAdapter,
+    signed_in: Option<bool>,
+) -> Result<(), ErrorRecord> {
+    let remedy = roster::tool_row(adapter, runtime, true, None, signed_in)["remedy"].take();
+    runtime_cache(
+        service,
+        roster::CacheRequest::Login {
+            key: format!("tools:{runtime}"),
+            logged_in: signed_in,
+            remedy,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn record_stored_login(
+    service: &Service,
+    account: &Account,
+    adapter: ReadAdapter,
+) -> Result<(), ErrorRecord> {
+    record_login(service, &account.runtime, adapter, Some(true)).await?;
+    let key = format!("account:{}", account.id);
+    let probed = roster::CacheRequest::Get {
+        key: key.clone(),
+        version: None,
+        max_age: u64::MAX,
+    };
+    if runtime_cache(service, probed)
+        .await?
+        .is_some_and(|saved| says_signed_out(&saved))
+    {
+        runtime_cache(
+            service,
+            roster::CacheRequest::Put {
+                key,
+                version: String::new(),
+                data: Value::Null,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub(super) fn probe_context(
     service: &Service,
 ) -> Result<(&airship_engine::units::Launcher, std::path::PathBuf), ErrorRecord> {
@@ -82,17 +183,7 @@ pub(super) async fn runtime_tools(
     refresh: bool,
 ) -> Result<Value, ErrorRecord> {
     let key = format!("tools:{runtime}");
-    if !refresh
-        && let Some(value) = runtime_cache(
-            service,
-            roster::CacheRequest::Get {
-                key: key.clone(),
-                version: None,
-                max_age: 600,
-            },
-        )
-        .await?
-    {
+    if !refresh && let Some(value) = current_login(service, &key, 600).await? {
         return Ok(value);
     }
     let runtime_adapter = service
@@ -354,7 +445,14 @@ pub(in crate::service) async fn saved_roster(
         );
     }
     let models = saved.pop().unwrap_or(Value::Null);
-    let tools = saved.pop().unwrap_or(Value::Null);
+    let mut tools = saved.pop().unwrap_or(Value::Null);
+    if says_signed_out(&tools)
+        && shown_login(service, &format!("tools:{runtime}"))
+            .await?
+            .is_none()
+    {
+        tools["logged_in"] = Value::Null;
+    }
     let at = models["_roster_at"].as_u64();
     Ok((
         tools,

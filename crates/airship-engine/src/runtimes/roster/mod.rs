@@ -291,6 +291,11 @@ pub enum CacheRequest {
         version: String,
         data: Value,
     },
+    Login {
+        key: String,
+        logged_in: Option<bool>,
+        remedy: Value,
+    },
 }
 pub(crate) fn cache_bytes(request: &CacheRequest) -> crate::storage::Result<usize> {
     let (key, bytes) = match request {
@@ -298,6 +303,7 @@ pub(crate) fn cache_bytes(request: &CacheRequest) -> crate::storage::Result<usiz
         CacheRequest::Put { key, version, data } => {
             (key, version.len() + serde_json::to_vec(data)?.len())
         }
+        CacheRequest::Login { key, remedy, .. } => (key, serde_json::to_vec(remedy)?.len()),
     };
     if key.len() > 1024 || bytes > 2 * 1024 * 1024 {
         return Err(crate::storage::Error::InvalidRequest("runtime_cache"));
@@ -343,6 +349,17 @@ pub(crate) fn cache(
                 connection.execute("DELETE FROM runtime_command_cache WHERE key=(SELECT key FROM runtime_command_cache ORDER BY updated_at,key LIMIT 1)",[])?;
             }
             connection.execute("INSERT INTO runtime_command_cache VALUES(?1,?2,?3,?4) ON CONFLICT(key) DO UPDATE SET version=excluded.version,data=excluded.data,updated_at=excluded.updated_at",params![key,version,data.to_string(),crate::storage::db(now)?])?;
+            Ok(None)
+        }
+        CacheRequest::Login {
+            key,
+            logged_in,
+            remedy,
+        } => {
+            connection.execute(
+                "UPDATE runtime_command_cache SET data=json_set(data,'$.logged_in',json(?2),'$.remedy',json(?3),'$.login_at',?4) WHERE key=?1 AND json_type(data)='object' AND CASE ?2 WHEN 'true' THEN json_extract(data,'$.logged_in') IS NOT 1 WHEN 'false' THEN 1 ELSE json_extract(data,'$.logged_in')=0 END",
+                params![key, json!(logged_in).to_string(), remedy.to_string(), crate::storage::db(now)?],
+            )?;
             Ok(None)
         }
     }

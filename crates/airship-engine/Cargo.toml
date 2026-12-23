@@ -14,6 +14,7 @@ serde_json.workspace = true
 rusqlite = { version = "=0.41.1", features = ["bundled", "backup"] }
 getrandom = "=0.4.3"
 nix = { version = "=0.31.3", default-features = false, features = ["signal", "fs", "time"] }
+sha1 = "=0.11.0"
 sha2 = "=0.11.1"
 tokio = { version = "=1.54.1", default-features = false, features = ["sync", "rt", "net", "io-util", "time", "process"] }
 
@@ -29,7 +30,7 @@ workspace = true
 
 [dev-dependencies]
 rusqlite = { version = "=0.41.1", features = ["hooks"] }
-tokio = { version = "=1.54.1", default-features = false, features = ["time"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["time", "test-util"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"] }

@@ -76,23 +76,11 @@ async fn probed(
         return Ok(Identity::default());
     }
     let key = format!("account:{}", account.id);
-    if !refresh {
-        for (max_age, settled) in [(60, true), (10, false)] {
-            if let Some(saved) = runtime_cache(
-                service,
-                roster::CacheRequest::Get {
-                    key: key.clone(),
-                    version: None,
-                    max_age,
-                },
-            )
-            .await?
-                && let Ok(identity) = serde_json::from_value::<Identity>(saved)
-                && (identity.signed_in == Some(true) || !settled)
-            {
-                return Ok(identity);
-            }
-        }
+    if !refresh
+        && let Some(saved) = probes::current_login(service, &key, 60).await?
+        && let Ok(identity) = serde_json::from_value::<Identity>(saved)
+    {
+        return Ok(identity);
     }
     let program = service
         .units
@@ -116,26 +104,27 @@ async fn probed(
         terminal: false,
         ..Default::default()
     };
-    let output = airship_engine::host::probe::run(
+    let identity = airship_engine::host::probe::run(
         launcher.server.clone(),
         &launcher.paths,
         &executable,
         spec,
     )
     .await
-    .map_err(|_| error("not_ready", "managed runtime probe failed"))?;
-    let identity = adapter.probed_identity(output.exit, &output.stdout, &output.stderr);
-    if identity.signed_in.is_some() {
-        runtime_cache(
-            service,
-            roster::CacheRequest::Put {
-                key,
-                version: String::new(),
-                data: serde_json::to_value(&identity)
-                    .map_err(|_| error("internal", "identity serialization failed"))?,
-            },
-        )
-        .await?;
+    .map(|output| adapter.probed_identity(output.exit, &output.stdout, &output.stderr))
+    .unwrap_or_default();
+    runtime_cache(
+        service,
+        roster::CacheRequest::Put {
+            key,
+            version: String::new(),
+            data: serde_json::to_value(&identity)
+                .map_err(|_| error("internal", "identity serialization failed"))?,
+        },
+    )
+    .await?;
+    if account.home.is_none() {
+        probes::record_login(service, runtime, adapter, identity.signed_in).await?;
     }
     Ok(identity)
 }
@@ -152,11 +141,13 @@ async fn identity(
         .ok()
         .flatten();
     match stored {
-        Some(identity) if identity.signed_in == Some(true) || account.home.is_some() => identity,
-        stored => probed(service, &account.runtime, adapter, account, refresh)
+        Some(identity) if account.home.is_some() => identity,
+        Some(identity) if identity.signed_in == Some(true) => {
+            let _ = probes::record_stored_login(service, account, adapter).await;
+            identity
+        }
+        _ => probed(service, &account.runtime, adapter, account, refresh)
             .await
-            .ok()
-            .or(stored)
             .unwrap_or_default(),
     }
 }
@@ -195,17 +186,10 @@ pub(in crate::service) async fn launch_accounts(
         };
         let signed_in = match stored {
             Some(signed_in) => Some(signed_in),
-            None => runtime_cache(
-                service,
-                roster::CacheRequest::Get {
-                    key: format!("account:{}", account.id),
-                    version: None,
-                    max_age: u64::MAX,
-                },
-            )
-            .await?
-            .and_then(|saved| serde_json::from_value::<Identity>(saved).ok())
-            .and_then(|identity| identity.signed_in),
+            None => probes::shown_login(service, &format!("account:{}", account.id))
+                .await?
+                .and_then(|saved| serde_json::from_value::<Identity>(saved).ok())
+                .and_then(|identity| identity.signed_in),
         };
         listed.push((account.clone(), registry.is_default(account), signed_in));
     }

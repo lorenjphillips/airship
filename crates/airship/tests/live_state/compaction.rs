@@ -94,9 +94,14 @@ fn a_restarted_service_delivers_to_a_conversation_already_compacted() -> TestRes
     delivered_once(&fixture)
 }
 
-#[test]
-fn a_message_waits_out_a_compaction_during_a_turn_and_reaches_that_turn() -> TestResult {
-    let (fixture, row) = replied("compact-turn", LATE_HOOKS)?;
+fn signal_service(fixture: &Fixture, signal: &str) -> TestResult {
+    let service = fixture.children[0].id().to_string();
+    let sent = Command::new("kill").args([signal, &service]).status()?;
+    sent.success().then_some(()).ok_or("signal".into())
+}
+
+fn waits_out_a_compaction(label: &str, lost: bool) -> TestResult {
+    let (fixture, row) = replied(label, LATE_HOOKS)?;
     send(&fixture, "@work turn")?;
     until(&fixture, |row| {
         row["activity"] == "working" && reached(row, "@work turn", "delivered")
@@ -110,11 +115,28 @@ fn a_message_waits_out_a_compaction_during_a_turn_and_reaches_that_turn() -> Tes
         assert!(reached(&row, "After compaction", "pending"), "{row}");
     }
     append(&row, compaction())?;
-    late_hook(&fixture, &row, "SessionStart")?;
+    if lost {
+        signal_service(&fixture, "-STOP")?;
+    }
+    let hook = late_hook(&fixture, &row, "SessionStart");
+    if lost {
+        signal_service(&fixture, "-CONT")?;
+    }
+    hook?;
     held(&fixture, "After compaction")?;
     signal(&fixture, "step")?;
     let taken = |row: &Value| reached(row, "After compaction", "delivered");
     assert_eq!(until(&fixture, taken)?["activity"], "working");
     assert_eq!(received(&fixture)[1..], ["@work turn", "After compaction"]);
     Ok(())
+}
+
+#[test]
+fn a_message_waits_out_a_compaction_during_a_turn_and_reaches_that_turn() -> TestResult {
+    waits_out_a_compaction("compact-turn", false)
+}
+
+#[test]
+fn a_compaction_whose_last_hook_was_lost_still_releases_the_message() -> TestResult {
+    waits_out_a_compaction("compact-lost", true)
 }

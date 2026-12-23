@@ -379,7 +379,8 @@ that controller remains in the inventory. A configured alias that fails is still
 - Reading a transcript keeps a rolling window of the latest events (at most 1,024 events and 4 MiB). A long
   conversation is still fully read, so its length never sets `observation_complete: false` or holds its queue.
 - Compaction is not a turn. An idle conversation stays ready after it; one that compacts during a turn stays
-  `working` until that turn ends.
+  `working` until that turn ends. The transcript's own record of a finished compaction ends it even when the
+  hook that follows is lost, so a message held for the compaction is released either way.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
 - In status and show, `caps.refresh` indicates whether the unit and adapter support Refresh Context. The input gate still applies. Immediate compaction uses normal synchronous delivery and keeps the current session. For a runtime that cannot be refreshed, the service explains why in `caps_reason`, refuses both immediate and queued requests with `no_refresh_cap`, and skips automatic attempts.
 - A handoff refresh moves through `refresh.phase`: `handoff`, `clearing`, `resuming`, then `""`. A phase ending in `_intent` is recorded before its input is submitted, so a restarted service finds the earlier submission instead of repeating it.
@@ -782,6 +783,22 @@ those hosts in `stale`, and the controller's retry delivers them. Read-only call
 `state` (`fresh|stale|unknown|reset_passed`). All times are epoch seconds. Stale means observed
 more than 15 minutes ago or over a minute in the future. A window past its reset reports zero
 percent and a null `resets_at`.
+
+`signed_in` is true or false only when the runtime itself reported it. Null means unknown: the
+runtime has no status command, or the command failed, took over 8 seconds or answered in another
+form. Clients must not show null as signed out. Claude is read from `claude auth status --json`,
+which exits 1 when it reports `loggedIn: false`, and Codex from its own login file or
+`codex login status`. Antigravity has no status command, so it is always unknown.
+
+These commands run for a read and with the launch catalog refresh about every nine minutes; the
+service adds no other schedule. An `accounts ls` answer is kept for 60 seconds. `logged_in` in
+`runtimes ls` and `models ls` is kept for up to 10 minutes. A signed-out answer is read again after
+10 seconds in all three, so a new sign-in shows quickly. `accounts ls --refresh` and
+`models ls --refresh` always read again. Launch options never run a command and show a saved
+signed-out answer for at most 20 minutes, then unknown. An account read of the default
+account updates only the saved `logged_in`, its `remedy` and the age of that answer. A repeated
+signed-out answer renews that age. The saved version and install state keep the age of the probe that read them. The destination check of a move
+gets `logged_in` from `models ls`.
 
 `complete` is false when the store was too busy to return a session's current usage or could not
 return retained readings in time. The command still succeeds with the rows it has. Missing windows then

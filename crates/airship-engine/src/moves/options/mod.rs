@@ -659,10 +659,8 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
                         }
                     } else if metadata.is_file() {
                         bytes = bytes.saturating_add(metadata.len());
-                        if metadata.len() > 10 * 1024 * 1024 {
-                            failure = Some(
-                                "A changed workspace file exceeds the 10 MiB carry bound".into(),
-                            );
+                        if metadata.len() > super::workspace::FILE_LIMIT {
+                            failure = Some(super::workspace::oversized(&path, metadata.len()));
                         }
                     } else if !metadata.file_type().is_symlink() {
                         failure = Some("Workspace contains a special changed file".into());
@@ -838,6 +836,7 @@ pub const CHECKS: &[&str] = &[
     "session.id",
     "session.strategy",
     "session.exclusive",
+    "session.copy",
     "session.dest_cli",
     "session.model",
     "session.ctx_limit",

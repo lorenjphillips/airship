@@ -100,6 +100,16 @@ struct Conversation<'a> {
 }
 
 impl Conversation<'_> {
+    fn name(&self) -> Result<String> {
+        let row = latest(
+            &self.fixture.at("home"),
+            Path::new("session_index.jsonl"),
+            ID,
+        )?;
+        let row: Value = serde_json::from_str(&row.unwrap_or_default()).map_err(error)?;
+        Ok(row["thread_name"].as_str().unwrap_or_default().into())
+    }
+
     fn arrive(&self, vault: &str, contents: [&[u8]; 2], same_host: bool) -> Result<()> {
         let root = &self.fixture.root;
         let _ = fs::remove_dir_all(root.join("bundle/session"));
@@ -396,7 +406,10 @@ fn a_move_can_be_retried_after_the_runtime_wrote_to_a_failed_one() -> Result<()>
         let fixture = Fixture::new()?;
         let conversation = fixture.conversation(codex)?;
         fixture.put(&conversation.landed[0], FIRST)?;
+        let earlier = format!("{{\"id\":\"{ID}\",\"thread_name\":\"before\"}}\n");
+        fixture.put("home/session_index.jsonl", earlier.as_bytes())?;
         conversation.arrive("vault", [SECOND, b"side\n"], false)?;
+        assert_eq!(conversation.name()?, if codex { "after" } else { "before" });
         let reopened = [SECOND, b"{\"reopened\":true}\n"].concat();
         fixture.put(&conversation.landed[0], &reopened)?;
         undo(&fixture.at("vault"), true)?;
@@ -404,18 +417,37 @@ fn a_move_can_be_retried_after_the_runtime_wrote_to_a_failed_one() -> Result<()>
             fs::read(fixture.at(&conversation.landed[0])).map_err(error)?,
             FIRST
         );
+        assert_eq!(conversation.name()?, "before");
+        if codex {
+            let index =
+                fs::read_to_string(fixture.at("home/session_index.jsonl")).map_err(error)?;
+            assert!(index.ends_with(&earlier));
+        }
         conversation.arrive("second", [THIRD, b"side\n"], false)?;
         conversation.arrive("second", [THIRD, b"side\n"], false)?;
         assert_eq!(
             fs::read(fixture.at(&conversation.landed[0])).map_err(error)?,
             THIRD
         );
-        if codex {
-            let names =
-                fs::read_to_string(fixture.at("home/session_index.jsonl")).map_err(error)?;
-            assert_eq!(names.lines().count(), 1);
-        }
+        assert_eq!(conversation.name()?, if codex { "after" } else { "before" });
     }
+    Ok(())
+}
+
+#[test]
+fn a_late_undo_keeps_a_newer_arrival_and_its_name() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let conversation = fixture.conversation(true)?;
+    fixture.put(&conversation.landed[0], FIRST)?;
+    let earlier = format!("{{\"id\":\"{ID}\",\"thread_name\":\"before\"}}\n");
+    fixture.put("home/session_index.jsonl", earlier.as_bytes())?;
+    for vault in ["vault", "second"] {
+        conversation.arrive(vault, [SECOND, b"side\n"], false)?;
+    }
+    let landed = fixture.files("home")?;
+    undo(&fixture.at("vault"), false)?;
+    assert_eq!(fixture.files("home")?, landed);
+    assert_eq!(conversation.name()?, "after");
     Ok(())
 }
 

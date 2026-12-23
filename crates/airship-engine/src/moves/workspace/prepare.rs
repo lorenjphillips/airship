@@ -1,6 +1,7 @@
 use super::{
     Manifest, Result, digest, git, landing, load, paths,
     session::{self, error},
+    tracked::RULES_LIMIT,
     tracking, verify, words,
 };
 use std::{
@@ -47,10 +48,25 @@ fn prepare_contents(bundle: &Path, destination: &Path, manifest: &Manifest) -> R
                 head.into(),
             ],
         )?;
+        let info = session::directory(destination, Path::new(".git/info"))?;
+        let exact = info.join("attributes");
+        fs::write(&exact, "* -text -ident -filter !working-tree-encoding\n").map_err(error)?;
         git(
             destination,
             &words(&["checkout", "--quiet", "--detach", head]),
         )?;
+        match manifest
+            .delta
+            .as_ref()
+            .and_then(|delta| delta.rules.as_ref())
+        {
+            Some(rules) if rules.len() as u64 > RULES_LIMIT => {
+                return Err(error("workspace conversion rules exceed their bound"));
+            }
+            Some(rules) => fs::write(&exact, rules),
+            None => fs::remove_file(&exact),
+        }
+        .map_err(error)?;
         if let Some(delta) = &manifest.delta {
             tracking::restore(destination, bundle, delta, head)?;
         }
@@ -118,6 +134,11 @@ fn prepare_contents(bundle: &Path, destination: &Path, manifest: &Manifest) -> R
             )
             .map_err(error)?;
         }
+    }
+    if manifest.delta.as_ref().is_some_and(|delta| delta.converted) {
+        let tree = git(destination, &words(&["write-tree"]))?;
+        let tree = String::from_utf8(tree).map_err(error)?;
+        git(destination, &words(&["read-tree", tree.trim()]))?;
     }
     verify(destination, manifest)
 }

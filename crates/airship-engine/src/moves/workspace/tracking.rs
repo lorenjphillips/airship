@@ -104,18 +104,40 @@ fn carried(branch: Option<&str>) -> Vec<String> {
     let push = branch
         .and_then(|branch| branch.strip_prefix("refs/heads/"))
         .map(|short| format!("branch.{short}.pushRemote"));
-    ["user.name", "user.email", "remote.pushDefault"]
-        .map(String::from)
-        .into_iter()
-        .chain(push)
-        .collect()
+    [
+        "user.name",
+        "user.email",
+        "remote.pushDefault",
+        "core.autocrlf",
+        "core.eol",
+    ]
+    .map(String::from)
+    .into_iter()
+    .chain(push)
+    .collect()
 }
 
 fn setting(key: &str, value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
         && !value.contains(char::is_control)
-        && (key.starts_with("user.") || remote_name(value))
+        && match key {
+            "core.autocrlf" => matches!(value, "true" | "false" | "input"),
+            "core.eol" => matches!(value, "lf" | "crlf" | "native"),
+            _ => key.starts_with("user.") || remote_name(value),
+        }
+}
+
+fn conversion(source: &Path, key: &str) -> Result<Option<String>> {
+    let value = optional(source, &["config", "--type=bool-or-str", "--get", key])?
+        .map(|value| value.to_ascii_lowercase());
+    match value {
+        Some(value) if !setting(key, &value) => Err(error(format!(
+            "The project setting {key} has a value that cannot travel: {}",
+            value.escape_default()
+        ))),
+        value => Ok(value),
+    }
 }
 
 fn reference(source: &Path, name: &str, prefix: &str) -> Result<bool> {
@@ -246,9 +268,12 @@ pub(super) fn capture(source: &Path, branch: Option<&str>) -> Result<(Tracking, 
     }
     let mut settings = BTreeMap::new();
     for key in carried(branch) {
-        if let Some(value) = values(source, &key)?.pop()
-            && setting(&key, &value)
-        {
+        let value = if key.starts_with("core.") {
+            conversion(source, &key)?
+        } else {
+            values(source, &key)?.pop()
+        };
+        if let Some(value) = value.filter(|value| setting(&key, value)) {
             settings.insert(key, value);
         }
     }

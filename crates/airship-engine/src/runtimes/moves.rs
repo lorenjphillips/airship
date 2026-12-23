@@ -347,48 +347,17 @@ impl ReadAdapter {
                 .ok_or_else(|| error("session file missing"))?;
             session::read(bundle, source)
         })?;
-        let Some(line) = &blob.index_line else {
-            return Ok(());
-        };
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let row: Value = serde_json::from_str(line).map_err(error)?;
-        if line.contains(['\n', '\r']) || row["id"].as_str() != blob.id.as_deref() {
-            return Err(error("session index identity mismatch"));
+        match (&blob.index_line, &blob.id) {
+            (Some(line), Some(id)) => arrival::name(
+                vault,
+                place.config,
+                Path::new("session_index.jsonl"),
+                id,
+                line,
+            ),
+            (Some(_), None) => Err(error("session index identity mismatch")),
+            (None, _) => Ok(()),
         }
-        let path = Path::new("session_index.jsonl");
-        let bytes = if place.config.join(path).try_exists().map_err(error)? {
-            session::read(place.config, path)?
-        } else {
-            Vec::new()
-        };
-        if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
-            return Err(error("session index has an incomplete native write"));
-        }
-        let mut latest = None;
-        for line in bytes
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
-            let native: Value = serde_json::from_slice(line).map_err(error)?;
-            if native["id"].as_str() == blob.id.as_deref() {
-                latest = Some(native);
-            }
-        }
-        if latest.as_ref() != Some(&row) {
-            let mut file = std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .mode(0o600)
-                .custom_flags(nix::libc::O_NOFOLLOW)
-                .open(place.config.join(path))
-                .map_err(error)?;
-            let line = format!("{line}\n");
-            if file.write(line.as_bytes()).map_err(error)? != line.len() {
-                return Err(error("session index append outcome is unknown"));
-            }
-            file.sync_all().map_err(error)?;
-        }
-        Ok(())
     }
 
     pub fn verify_session_files(self, blob: &SessionBlob, config: &Path, cwd: &Path) -> Result<()> {
