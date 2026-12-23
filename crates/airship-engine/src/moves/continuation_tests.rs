@@ -269,3 +269,31 @@ fn a_waiting_move_forgets_a_connection_failure_it_got_over() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_stop_refused_at_the_last_moment_says_why_and_keeps_when_the_session_was_asked() -> TestResult {
+    let mut db = database()?;
+    setup(&mut db)?;
+    let (asked, idle) = (Phase::Quiesce, State::Quiescing);
+    advance(&mut db, Role::Source, asked, idle, Evidence::None)?;
+    let (phase, to) = (Phase::Freeze, State::Frozen);
+    let step = step(&db, Role::Source, phase, to, Evidence::None)?;
+    intent(&mut db, &step)?;
+    let refused = Request::Resolve {
+        key: step.key.clone(),
+        driver: step.driver,
+        outcome: Outcome::Failed,
+        failure: Some("too much history is missing".into()),
+        evidence: Box::new(Evidence::None),
+    };
+    store::apply(&mut db, refused, 1400)?;
+    let source = record(&db, Role::Source)?;
+    assert_eq!(source.state, State::Quiescing);
+    assert_eq!(source.error.as_deref(), Some("too much history is missing"));
+    let id = step.key.move_id;
+    let Reply::View(view) = store::apply(&mut db, Request::Inspect { id }, 1400)? else {
+        return Err("missing view".into());
+    };
+    assert_eq!(view.quiesced(), Some(1002));
+    Ok(())
+}

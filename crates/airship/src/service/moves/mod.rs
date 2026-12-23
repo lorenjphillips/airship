@@ -51,6 +51,7 @@ use recovery::pure_transition;
 use recovery::reconcile_copy;
 use recovery::reconcile_rollback;
 use recovery::recover_rollback_transition;
+use recovery::refuse_stop;
 use recovery::rollback;
 use recovery::rollback_destination_down;
 use recovery::rollback_launch;

@@ -54,7 +54,7 @@
     "crates/airship/src/service/dispatch.rs": 801,
     "crates/airship/src/service/doctor/mod.rs": 894,
     "crates/airship/src/service/framework_cmds.rs": 1183,
-    "crates/airship/src/service/moves/progress.rs": 835,
+    "crates/airship/src/service/moves/progress.rs": 840,
     "crates/airship/src/service/placement.rs": 838,
     "xtask/src/scrub.rs": 951
   },

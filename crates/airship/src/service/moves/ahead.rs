@@ -247,23 +247,22 @@ pub(super) async fn sendable(
 ) -> Result<(), ErrorRecord> {
     let moved = move_directory(service, &source.binding.id, "")?;
     let cwd = PathBuf::from(cwd);
-    let checked = blocking(move || {
+    let (size, problem) = blocking(move || {
         let settled = history::settled(&moved)?.unwrap_or_default();
         Ok((history::missing(&cwd, &settled.base)?, settled.problem))
-    });
-    match checked.await {
-        Ok((size, problem)) if size > ahead::AFTER_THE_STOP => {
-            let problem = problem.unwrap_or_else(|| "it was committed after the copy".into());
-            Err(error(
-                "preflight_failed",
-                format!(
-                    "{} still lacks {} MB of the project's history and at most {} MB can be sent once the session stops: {problem}",
-                    source.binding.destination,
-                    megabytes(size),
-                    megabytes(ahead::AFTER_THE_STOP)
-                ),
-            ))
-        }
-        _ => Ok(()),
+    })
+    .await?;
+    if size <= ahead::AFTER_THE_STOP {
+        return Ok(());
     }
+    let problem = problem.unwrap_or_else(|| "it was committed after the copy".into());
+    Err(error(
+        "preflight_failed",
+        format!(
+            "{} still lacks {} MB of the project's history and at most {} MB can be sent once the session stops: {problem}",
+            source.binding.destination,
+            megabytes(size),
+            megabytes(ahead::AFTER_THE_STOP)
+        ),
+    ))
 }
