@@ -9,6 +9,7 @@ export DEPLOY_HOSTS
 .PHONY: check check-full lint check-app test build app app-mock deploy scrub lint-boundary clean version check-version sync-version release-artifacts
 
 check:
+	sh scripts/test-test-settings.sh
 	$(MAKE) lint
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
@@ -27,6 +28,8 @@ check-app:
 	./app/Tests/check.sh harnesses
 
 test:
+	@limit=$$(ulimit -Sn); \
+	if [ "$$limit" != unlimited ] && [ "$$limit" -lt 4096 ]; then ulimit -Sn 4096 || exit; fi; \
 	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace --lib --bins --tests < /dev/null
 
 build:
