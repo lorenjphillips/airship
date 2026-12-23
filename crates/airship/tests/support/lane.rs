@@ -16,7 +16,8 @@ pub fn prepare(root: &Path, silent: &str, turn: &str) -> std::io::Result<Vec<(St
         format!(
             r#"#!/bin/sh
 if [ "$1" != exec ]; then exec '{}' _stub-tui --emulate codex "$@"; fi
-cat > /dev/null
+cat > '{root}/message'
+printf '%s\n' "$@" > '{root}/arguments'
 echo turn >> '{root}/turns'
 {silent}
 printf '%s\n' '{{"type":"thread.started","thread_id":"11111111-2222-4333-8444-555555555555"}}'

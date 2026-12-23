@@ -1,4 +1,5 @@
 mod checkpoint;
+mod context;
 mod gate_run;
 mod pr_body;
 mod summary;
@@ -327,9 +328,9 @@ impl<H: Host> Runner<'_, H> {
         self.spec["base"] = json!(self.git(&["rev-parse", &base], true)?);
         Ok(())
     }
-    fn agent(&mut self, access: &str) -> Result<Value> {
+    fn agent(&mut self, access: &str, metadata: &Value) -> Result<Value> {
         let bin = self.host.airship_bin().display().to_string();
-        let prompt = string(&self.spec["prompt_file"]);
+        let prompt = context::message(self.dir, text(&self.spec, "prompt_file", ""), metadata)?;
         let last = self.dir.join("last-message.md");
         let argv = [
             bin.as_str(),
@@ -405,16 +406,11 @@ impl<H: Host> Runner<'_, H> {
                 let base = format!("{}...HEAD",text(&r.spec,"base","HEAD~1"));
                 metadata["diff_stat"] = json!(r.git(&["diff",&base,"--stat"],true)?);
             }
-            let prompt = PathBuf::from(text(&r.spec,"prompt_file",""));
-            let mut body = fs::read_to_string(&prompt).map_err(|e|e.to_string())?;
-            let context = serde_json::to_string_pretty(&metadata).map_err(|e|e.to_string())?;
-            body.push_str(&format!("\n\nTask context:\n{}\n",context.chars().take(20000).collect::<String>()));
-            write(&prompt,body.as_bytes(),0o600)?;
             Ok(metadata)
         })?;
         let title = text(&metadata, "title", &reference).to_owned();
         let agent = match self.step("agent", |r| {
-            r.agent(if role == "review" { "read" } else { "write" })
+            r.agent(if role == "review" { "read" } else { "write" }, &metadata)
         }) {
             Err(failure) if role != "review" && failure != SERVICE_LOST => {
                 return Err(self.keep_work(&title, &reference, role, failure));

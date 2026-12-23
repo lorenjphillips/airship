@@ -4,6 +4,15 @@ An orchestrator owns a scope and coordinates build, review, resolve and gate lan
 runs in a git worktree. Trusted runners fetch metadata, invoke a restricted agent turn through
 `airship exec`, then push and post through `gh`; no lane requires Full Access permissions.
 
+A lane's system prompt holds only the brief sections that read the same for every lane on the
+host, so lanes can share a cached prompt. A section meant for one role, or one that uses the unit,
+task, repository, runtime or permission, goes in the first message instead, with the lane's name,
+the role prompt, any extra task text and the task context. The task context is compact JSON
+without empty values or fields no task reads. When it is longer than 20,000 characters, all of it
+is written to `task-context.json` in the unit directory with one field per line, so a lane can
+page through it, and the message gives that path and the first 4,000 characters. `task.md` in the
+same directory is the task part of the message as sent; `prompt.md` keeps the text given at launch.
+
 After a build, review, resolve or gate produces a result, the runner removes the managed
 worktree’s root Rust `target/` before reporting completion, including on failure or blockage.
 Cleanup verifies the canonical worktree path and its device and inode against the runner’s

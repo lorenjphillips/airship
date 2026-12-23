@@ -1,6 +1,7 @@
 mod resolution;
 pub(super) use resolution::adoption_spec;
 use resolution::resolve;
+pub(super) mod briefs;
 mod commands;
 pub use commands::dispatch;
 pub(super) use commands::dispatch_settled;
