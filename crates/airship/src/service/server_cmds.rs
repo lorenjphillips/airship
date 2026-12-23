@@ -29,31 +29,34 @@ pub(super) fn guide(
     invocation: &Invocation,
 ) -> Result<Value, ErrorRecord> {
     let format = text(invocation, "format");
-    let commands = catalog::COMMANDS
-        .iter()
-        .filter(|spec| {
-            if matches!(caller.principal(), Principal::Helper { .. }) {
-                airship_engine::operations::authorize_callback(
-                    caller,
-                    &Invocation {
-                        command: spec.id,
-                        arguments: Default::default(),
-                        options: Default::default(),
-                    },
-                    None,
-                )
-                .is_ok()
-            } else {
-                spec.agent_safe
-            }
-        })
-        .map(|spec| format!("- airship {}: {}", spec.path.join(" "), spec.summary))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let commands = command_list(|spec| {
+        if matches!(caller.principal(), Principal::Helper { .. }) {
+            airship_engine::operations::authorize_callback(
+                caller,
+                &Invocation {
+                    command: spec.id,
+                    arguments: Default::default(),
+                    options: Default::default(),
+                },
+                None,
+            )
+            .is_ok()
+        } else {
+            spec.agent_safe
+        }
+    });
     let content = guide_text(format, &commands);
     Ok(
         json!({"for":text(invocation,"for_"),"format":format,"text":content,"generated_from":{"version":env!("CARGO_PKG_VERSION"),"framework":service.units.as_ref().map(|context|&context.framework)}}),
     )
+}
+fn command_list(allowed: impl Fn(&catalog::CommandSpec) -> bool) -> String {
+    catalog::COMMANDS
+        .iter()
+        .filter(|spec| spec.public() && allowed(spec))
+        .map(|spec| format!("- airship {}: {}", spec.path.join(" "), spec.summary))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 fn guide_text(format: &str, commands: &str) -> String {
     let content = format!(
@@ -175,12 +178,7 @@ pub(super) async fn dispatch(
                 ));
             }
             let target = targets[0];
-            let commands = catalog::COMMANDS
-                .iter()
-                .filter(|spec| spec.agent_safe)
-                .map(|spec| format!("- airship {}: {}", spec.path.join(" "), spec.summary))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let commands = command_list(|spec| spec.agent_safe);
             let content = guide_text("skill", &commands);
             if target == "print" {
                 json!({"target":target,"files":[],"text":content})
@@ -478,7 +476,13 @@ mod tests {
         assert!(!tour_received(&changed, "session-a", message));
     }
     #[test]
-    fn generated_skill_and_agents_guidance_have_distinct_formats() {
+    fn generated_guidance_lists_public_commands_in_distinct_formats() {
+        let commands = command_list(|_| true);
+        assert!(commands.contains("- airship queue ls: "));
+        for spec in catalog::COMMANDS.iter().filter(|spec| !spec.public()) {
+            let line = format!("- airship {}: ", spec.path.join(" "));
+            assert!(!commands.contains(&line), "{line}");
+        }
         let skill = guide_text("skill", "- airship status");
         assert!(skill.starts_with("---\nname: airship\n"));
         assert!(skill.contains("- airship status"));

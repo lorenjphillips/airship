@@ -59,7 +59,7 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
             .collect::<Vec<_>>()
             .join("\n");
     }
-    if envelope.command == "ls"
+    if matches!(envelope.command.as_str(), "ls" | "lane ls")
         && let Some(units) = envelope.data["units"].as_array()
     {
         let shown = units.iter().any(|unit| unit["phase"] == "stopped");
@@ -107,6 +107,17 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
             .chain(counts)
             .collect::<Vec<_>>()
             .join("\n");
+    }
+    if envelope.command == "queue ls"
+        && let Some(messages) = envelope.data["messages"].as_array()
+    {
+        return queue_rows(&envelope.data, messages);
+    }
+    if envelope.command == "history ls"
+        && let Some(records) = envelope.data["records"].as_array()
+    {
+        let rows: Vec<_> = records.iter().map(history_row).collect();
+        return rows.join("\n");
     }
     if envelope.command == "usage"
         && let Some(hosts) = envelope.data["hosts"].as_array()
@@ -166,6 +177,98 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
             .join("\n");
     }
     serde_json::to_string_pretty(&envelope.data).unwrap_or_default()
+}
+
+const CLIP: usize = 160;
+
+fn one_line(value: &Value) -> String {
+    let text = value.as_str().unwrap_or_default();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+        if let Some((end, _)) = line.char_indices().nth(CLIP) {
+            line.truncate(end);
+            line.push('…');
+            break;
+        }
+    }
+    line
+}
+
+fn noted(line: String, notes: &[String]) -> String {
+    if notes.is_empty() {
+        line
+    } else {
+        format!("{line} ({})", notes.join("; "))
+    }
+}
+
+fn queue_rows(queue: &Value, messages: &[Value]) -> String {
+    let mut head = format!(
+        "{}  revision {}",
+        one_line(&queue["unit"]),
+        queue["revision"]
+    );
+    let waiting = one_line(&queue["waiting"]["text"]);
+    if !waiting.is_empty() {
+        head = format!("{head}  {waiting}");
+    }
+    let rows = messages.iter().map(|message| {
+        let [id, status, text] = ["id", "status", "text"].map(|key| one_line(&message[key]));
+        let error = one_line(&message["error"]["message"]);
+        let error = (!error.is_empty()).then_some(error);
+        noted(format!("{id}  {status}  {text}"), error.as_slice())
+    });
+    let lines: Vec<_> = std::iter::once(head).chain(rows).collect();
+    lines.join("\n")
+}
+
+fn history_row(record: &Value) -> String {
+    let [id, host, name, title, role] =
+        ["id", "host", "name", "title", "role"].map(|key| one_line(&record[key]));
+    let mut parts = vec![id];
+    let name = if host.is_empty() {
+        name
+    } else {
+        format!("{host}:{name}")
+    };
+    if title.is_empty() {
+        parts.push(name);
+    } else {
+        parts.extend([title, format!("[{name}]")]);
+    }
+    parts.push(role);
+    let result = &record["result"];
+    let [status, summary] = ["status", "summary"].map(|key| one_line(&result[key]));
+    let moved = one_line(&record["moved_to"]);
+    if !status.is_empty() {
+        let summary = Some(summary).filter(|text| !text.is_empty());
+        parts.push(summary.map_or(status.clone(), |text| format!("{status}: {text}")));
+    } else if !moved.is_empty() {
+        parts.push(format!("moved to {moved}"));
+    } else if let Some(exit) = record["exit"].as_i64() {
+        parts.push(format!("exit {exit}"));
+    }
+    parts.retain(|part| !part.is_empty());
+    let mut notes = Vec::new();
+    if record["resumable"] == true {
+        notes.push("resumable".into());
+    }
+    if record["delivery_unsettled"] == true {
+        notes.push("delivery unsettled".into());
+    }
+    for blocked in result["blocked"].as_array().into_iter().flatten() {
+        notes.push(format!("question: {}", one_line(&blocked["question"])));
+        notes.push(format!("recommend: {}", one_line(&blocked["recommend"])));
+    }
+    let kept = one_line(&record["reason"]);
+    if !kept.is_empty() {
+        notes.push(format!("workspace kept: {kept}"));
+    }
+    noted(parts.join("  "), &notes)
 }
 
 fn usage(host: &Value) -> Vec<String> {

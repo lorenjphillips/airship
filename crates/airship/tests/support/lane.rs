@@ -42,6 +42,22 @@ printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":
     ])
 }
 
+pub fn counted_tmux(root: &Path) -> std::io::Result<()> {
+    let found = Command::new("/bin/sh")
+        .args(["-c", "command -v tmux"])
+        .output()?;
+    let shim = root.join("bin/tmux");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            root.join("commands").display(),
+            String::from_utf8_lossy(&found.stdout).trim()
+        ),
+    )?;
+    std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))
+}
+
 pub fn start(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
     let work = fixture.root.join("work");
     let remote = fixture.root.join("remote.git");
