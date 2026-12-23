@@ -5,6 +5,10 @@
 - A session that moves back to a Mac lands in the project folder it left there, on its branch, with ignored files such as
   build output and local settings in place. If that folder changed meanwhile, is used by another session or is not
   trusted, the session gets a new folder as before and the original stays as it is. `move check` says which.
+- The service does less while sessions work. It saved a session again every second its terminal drew, and sent every
+  retained transcript event with each save; it now saves only when something it shows or uses changed, and sends only
+  new events. It reads a terminal's state and screen with one tmux command instead of two, follows a busy transcript
+  at most twice a second, and checks runners and messages waiting for a turn once a second instead of four times.
 - The service stays quiet on machines with a long history. Any saved change, even a title check once every five
   seconds, made it read every closed session again. It now does so only when a session itself changes, and reads
   history when asked for it.

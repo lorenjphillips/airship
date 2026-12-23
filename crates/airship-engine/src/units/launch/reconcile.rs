@@ -1,5 +1,7 @@
 use super::*;
 
+type Terminals = (Vec<tmux::Pane>, std::collections::BTreeMap<String, String>);
+
 pub(super) fn departed(identity: &crate::host::process::ProcessIdentity) -> storage::Result<bool> {
     match NativeProcessInspector.inspect(identity.pid) {
         Ok(current) => Ok(current.identity != *identity),
@@ -84,6 +86,32 @@ impl Launcher {
         })?;
         Ok(true)
     }
+    fn terminals(&self, snapshot: &Snapshot) -> Result<Terminals, String> {
+        let live: Vec<_> = snapshot
+            .units
+            .iter()
+            .filter(|unit| {
+                unit.closed.is_none() && matches!(unit.phase.as_str(), "live" | "launch_unknown")
+            })
+            .collect();
+        let managed: Vec<_> = live
+            .iter()
+            .filter(|unit| matches!(self.adoption(unit), Ok(None)))
+            .map(|unit| unit.name.as_str())
+            .collect();
+        if let Ok(terminals) = self.server.audit_panes(&managed) {
+            return Ok(terminals);
+        }
+        let failed = |failure: tmux::Error| failure.to_string();
+        let panes = self.server.read().panes().map_err(failed)?;
+        let present: Vec<_> = live
+            .iter()
+            .map(|unit| unit.name.as_str())
+            .filter(|name| panes.iter().any(|pane| pane.session == *name))
+            .collect();
+        let receipts = self.server.launch_receipts(&present).map_err(failed)?;
+        Ok((panes, receipts))
+    }
     pub fn reconcile(&self) -> storage::Result<()> {
         self.reconcile_with_process_check(ManagedServer::verify_process)
     }
@@ -98,8 +126,7 @@ impl Launcher {
         let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
             return Err(storage::Error::Closed);
         };
-        let mut live_panes = None;
-        let mut live_receipts = None;
+        let mut terminals = None;
         for unit in snapshot.units.iter().filter(|unit| unit.closed.is_none()) {
             if super::super::move_hooks::reconciliation_held(&self.writer, &unit.id)? {
                 continue;
@@ -170,44 +197,12 @@ impl Launcher {
                 && launch.phase == "released"
                 && let Some(root) = launch.root.as_ref()
             {
-                let panes = match &live_panes {
-                    Some(panes) => panes,
-                    None => live_panes.insert(
-                        self.server
-                            .read()
-                            .panes()
-                            .map_err(|failure| failure.to_string()),
-                    ),
+                let terminals = match &terminals {
+                    Some(terminals) => terminals,
+                    None => terminals.insert(self.terminals(&snapshot)),
                 };
-                let panes = match panes {
-                    Ok(panes) => panes,
-                    Err(detail) => {
-                        self.probe_unavailable(unit, detail)?;
-                        continue;
-                    }
-                };
-                let receipts = match &live_receipts {
-                    Some(receipts) => receipts,
-                    None => {
-                        let names: Vec<_> = snapshot
-                            .units
-                            .iter()
-                            .filter(|unit| {
-                                unit.closed.is_none()
-                                    && matches!(unit.phase.as_str(), "live" | "launch_unknown")
-                                    && panes.iter().any(|pane| pane.session == unit.name)
-                            })
-                            .map(|unit| unit.name.as_str())
-                            .collect();
-                        live_receipts.insert(
-                            self.server
-                                .launch_receipts(&names)
-                                .map_err(|failure| failure.to_string()),
-                        )
-                    }
-                };
-                let receipts = match receipts {
-                    Ok(receipts) => receipts,
+                let (panes, receipts) = match terminals {
+                    Ok(terminals) => terminals,
                     Err(detail) => {
                         self.probe_unavailable(unit, detail)?;
                         continue;
@@ -250,9 +245,7 @@ impl Launcher {
                             self.recover(unit, root)?;
                         }
                         if let Some(step) = super::super::step_exec::current(self, &unit.id)?
-                            && step.execution.as_ref().is_some_and(|execution| {
-                                execution.dispatching && !execution.stopped
-                            })
+                            && super::super::step_exec::needs_reconciling(&step)
                         {
                             let _ = super::super::step_exec::reconcile(self, unit, &step);
                         }
@@ -280,10 +273,7 @@ impl Launcher {
                 }
                 self.receipt(unit, launch, launch.phase != "released")?;
                 if let Some(step) = super::super::step_exec::current(self, &unit.id)?
-                    && step
-                        .execution
-                        .as_ref()
-                        .is_some_and(|execution| execution.dispatching && !execution.stopped)
+                    && super::super::step_exec::needs_reconciling(&step)
                 {
                     let _ = super::super::step_exec::reconcile(self, unit, &step);
                 }

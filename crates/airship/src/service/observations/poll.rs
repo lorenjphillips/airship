@@ -90,6 +90,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     if readers.len() >= 1024 {
         return Err(error("store_busy", "runtime observation bound reached"));
     }
+    if !transcript_bound || projection.fence.revision == 0 || !projection.data["degraded"].is_null()
+    {
+        reader.events_lost();
+    }
     let root = snapshot
         .launches
         .iter()
@@ -124,8 +128,6 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     } else {
         super::super::session_cmds::server(service, &unit).await?
     };
-    let server = managed_server.read();
-    let socket = managed_server.socket().clone();
     let saved = unit.clone();
     let discovery = context.observers.discovery.clone();
     let terminal = context.observers.terminal.clone();
@@ -171,64 +173,12 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         let mut terminal = terminal
             .lock()
             .map_err(|_| error("internal", "terminal evidence unavailable"))?;
-        let panes = match terminal.panes.as_ref().filter(|panes| {
-            !fresh && panes.socket == socket && panes.checked.elapsed() < Duration::from_secs(5)
-        }) {
-            Some(panes) => panes.rows.clone(),
-            None => {
-                let checked = std::time::Instant::now();
-                let panes = Arc::new(
-                    server
-                        .panes()
-                        .map_err(|_| error("not_running", "runtime pane unavailable"))?,
-                );
-                terminal.panes = Some(PaneEvidence {
-                    checked,
-                    socket,
-                    rows: panes.clone(),
-                    default_revision: None,
-                });
-                panes
-            }
-        };
-        let pane = panes
-            .iter()
-            .find(|pane| {
-                Some(&pane.id) == saved.pane.as_ref()
-                    && pane.launch == saved.launch_id
-                    && pane.unit == saved.name
-            })
-            .ok_or_else(|| error("not_running", "runtime pane unavailable"))?;
-        let running = !pane.dead
-            && root
-                .as_ref()
-                .is_some_and(|root| managed_server.process_matches(pane, &root.process));
-        let frame = match terminal.screens.get(&saved.launch_id).filter(|screen| {
-            !fresh
-                && running
-                && root
-                    .as_ref()
-                    .is_some_and(|root| screen.unchanged(pane, &root.process, now()))
-        }) {
-            Some(screen) => screen.frame.clone(),
-            None => {
-                let frame = server
-                    .capture_screen(&pane.id, true)
-                    .map_err(|_| error("not_running", "runtime screen unavailable"))?;
-                if let Some(root) = &root {
-                    terminal.screens.insert(
-                        saved.launch_id.clone(),
-                        ScreenEvidence {
-                            pane: pane.clone(),
-                            process: root.process.clone(),
-                            frame: frame.clone(),
-                            captured: now(),
-                        },
-                    );
-                }
-                frame
-            }
-        };
+        let Screen {
+            pane,
+            running,
+            frame,
+        } = terminal.read(&managed_server, &saved, root.as_ref(), fresh)?;
+        let pane = &pane;
         drop(terminal);
         let activity_at = pane.activity_at.unwrap_or(0);
         let mut budget = airship_engine::runtimes::ReadBudget::default();
@@ -262,7 +212,6 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 pane.exit_status,
                 pane.dead,
                 None,
-                activity_at,
             ))
         };
         let resuming_read = pending.tree_ready && pending.next == pending.processes.len();
@@ -363,7 +312,6 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 pane.exit_status,
                 pane.dead,
                 None,
-                activity_at,
             )));
         }
         let verifying = pending.verification.is_some();
@@ -485,13 +433,12 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             pane.exit_status,
             pane.dead,
             binding,
-            activity_at,
         )))
     })
     .await
     .map_err(|_| error("internal", "runtime observer failed"))
     .and_then(|result| result);
-    let (reader, mut turn, exit, dead, binding, activity_at) = match result {
+    let (mut reader, mut turn, exit, dead, binding) = match result {
         Ok(Sample::Current(result)) => result,
         Ok(Sample::Verifying(reader)) => {
             readers.insert(unit.launch_id.clone(), reader);
@@ -585,6 +532,11 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .map_err(|_| error("internal", "file watcher state unavailable"))?;
         if let Some(checked) = terminal_checked {
             files.observed_terminal(&unit.launch_id, checked);
+        }
+        if !dead && turn.observation.turn_active == Some(true) {
+            files.working.insert(unit.launch_id.clone());
+        } else {
+            files.working.remove(&unit.launch_id);
         }
         if !dead
             && (turn.observation.blocked.is_some()
@@ -706,7 +658,6 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         projection.data["state"] = json!("idle");
         projection.data["updated"] = json!(at);
     }
-    projection.data["pane_activity_at"] = json!(activity_at);
     projection.data["observation"] = observation;
     projection.data["complete"] = json!(turn.complete);
     projection.data["first_input_ready"] = json!(first_input_ready);
@@ -731,6 +682,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         projection.data["ctx_window"] = json!(window);
         projection.data["window_source"] = json!("observed");
     }
+    let whole = turn.complete && turn.retained.is_some();
     let fallback = projection.clone();
     let committed = observations::request(
         &service.writer,
@@ -745,6 +697,11 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let progressed = matches!(&committed, Ok(Reply::Committed { changed: true, .. }));
     let advanced = followup_progress(&reader, position, turn.continuation, progressed);
     let followup = reader.needs_followup();
+    if committed.is_err() {
+        reader.events_lost();
+    } else if whole {
+        reader.events_saved();
+    }
     readers.insert(unit.launch_id.clone(), reader);
     if let Err(failure) = committed {
         if let Ok(mut files) = context.observers.files.lock() {

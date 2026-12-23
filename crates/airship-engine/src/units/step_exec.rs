@@ -351,6 +351,13 @@ fn retry_conflict(
     }
     attempt(&saved)
 }
+pub(super) fn needs_reconciling(step: &Step) -> bool {
+    step.execution.as_ref().is_some_and(|execution| {
+        execution.dispatching
+            && !execution.stopped
+            && (execution.root.is_none() || !execution.directory.join("release").exists())
+    })
+}
 pub fn reconcile(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step> {
     let mut execution = step.execution.clone().ok_or(storage::Error::NotFound)?;
     if execution.stopped {

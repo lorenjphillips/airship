@@ -150,6 +150,40 @@ pub(crate) fn read(connection: &Connection, unit: &str) -> Result<Option<Project
     .transpose()
 }
 
+fn stored_ids(connection: &Connection, fence: &Fence) -> Result<Vec<String>> {
+    Ok(connection
+        .prepare_cached("SELECT id FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 ORDER BY position,id")?
+        .query_map(params![fence.unit, fence.launch], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn keep(connection: &Connection, fence: &Fence, retain: &[String]) -> Result<bool> {
+    let mut ids = stored_ids(connection, fence)?;
+    if ids == retain {
+        return Ok(false);
+    }
+    let kept: std::collections::BTreeSet<_> = retain.iter().collect();
+    for id in ids.iter().filter(|id| !kept.contains(id)) {
+        connection
+            .prepare_cached(
+                "DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND id=?3",
+            )?
+            .execute(params![fence.unit, fence.launch, id])?;
+    }
+    ids.retain(|id| kept.contains(id));
+    if ids.len() != kept.len() {
+        return Err(Error::RevisionChanged);
+    }
+    if ids != retain {
+        for (position, id) in retain.iter().enumerate() {
+            connection
+                .prepare_cached("UPDATE runtime_transcript_events SET position=?1 WHERE unit=?2 AND launch=?3 AND id=?4 AND position<>?1")?
+                .execute(params![i64::try_from(position).map_err(|_| Error::StoreBusy)?, fence.unit, fence.launch, id])?;
+        }
+    }
+    Ok(true)
+}
+
 pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
         Request::Policy(request) => {
@@ -295,14 +329,10 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             stored |= current.is_none();
             for event in events {
                 let payload = serde_json::to_string(&event)?;
-                stored |= transaction.execute("INSERT INTO runtime_transcript_events(unit,launch,id,payload,position) VALUES(?1,?2,?3,?4,(SELECT coalesce(max(position)+1,0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2)) ON CONFLICT(unit,launch,id) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload",params![fence.unit,fence.launch,event.id,payload])? > 0;
+                stored |= transaction.prepare_cached("INSERT INTO runtime_transcript_events(unit,launch,id,payload,position) VALUES(?1,?2,?3,?4,(SELECT coalesce(max(position)+1,0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2)) ON CONFLICT(unit,launch,id) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload")?.execute(params![fence.unit,fence.launch,event.id,payload])? > 0;
             }
             if let Some(retain) = retain {
-                for (position, id) in retain.iter().enumerate() {
-                    stored |= transaction.execute("UPDATE runtime_transcript_events SET position=?1 WHERE unit=?2 AND launch=?3 AND id=?4 AND position<>?1",params![i64::try_from(position).map_err(|_|Error::StoreBusy)?,fence.unit,fence.launch,id])? > 0;
-                }
-                let ids = serde_json::to_string(&retain)?;
-                stored |= transaction.execute("DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND id NOT IN (SELECT value FROM json_each(?3))",params![fence.unit,fence.launch,ids])? > 0;
+                stored |= keep(&transaction, fence, &retain)?;
             }
             changed |= stored;
             let (mut count, bytes) = super::retained(&transaction, fence, stored, changed)?;

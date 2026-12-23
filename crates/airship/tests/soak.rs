@@ -1,7 +1,11 @@
 mod support;
 
+#[path = "support/lane.rs"]
+mod lane;
+
 use std::{
     io::{Read, Write},
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -15,6 +19,9 @@ const CONNECTIONS_LIMIT: u64 = 33;
 const GROWTH_LIMIT: u64 = 4 * 1024 * 1024;
 const IDLE_WINDOW: Duration = Duration::from_secs(6);
 const IDLE_PROCESSOR_LIMIT: f64 = 0.6;
+const WORKING_WINDOW: Duration = Duration::from_secs(10);
+const WORKING_SAVES_LIMIT: u32 = 30;
+const WORKING_COMMANDS_LIMIT: usize = 160;
 const CLOSED_UNITS: usize = 1200;
 const LARGE_ROWS: usize = 2048;
 const ROUNDS: usize = 9;
@@ -152,6 +159,78 @@ fn seed_history(fixture: &mut Fixture, copies: usize) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+fn counted_tmux(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let found = Command::new("/bin/sh")
+        .args(["-c", "command -v tmux"])
+        .output()?;
+    let shim = root.join("bin/tmux");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            root.join("commands").display(),
+            String::from_utf8(found.stdout)?.trim()
+        ),
+    )?;
+    std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+struct Spent {
+    seconds: f64,
+    saves: u32,
+    commands: usize,
+}
+
+fn spent(fixture: &Fixture) -> Result<Spent, Box<dyn std::error::Error>> {
+    let database = rusqlite::Connection::open_with_flags(
+        fixture.root.join("home/state/control.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    Ok(Spent {
+        seconds: processor_seconds(fixture.children[0].id())?,
+        saves: database.query_row(
+            "SELECT count(*) FROM events WHERE kind='runtime.observed'",
+            [],
+            |row| row.get(0),
+        )?,
+        commands: std::fs::read_to_string(fixture.root.join("commands"))?
+            .lines()
+            .count(),
+    })
+}
+
+fn work_for(
+    fixture: &Fixture,
+    name: &str,
+    window: Duration,
+) -> Result<Spent, Box<dyn std::error::Error>> {
+    let shown = fixture.run(&["show", name]).ok_or("no envelope")?;
+    let unit = &shown["data"]["unit"];
+    let transcript = unit["transcript"].as_str().ok_or("transcript missing")?;
+    let target = format!("={name}:");
+    let terminal = fixture
+        .tmux(&["display-message", "-p", "-t", &target, "#{pane_tty}"])
+        .ok_or("terminal missing")?;
+    let terminal = String::from_utf8(terminal.stdout)?;
+    let mut terminal = std::fs::File::options().write(true).open(terminal.trim())?;
+    let mut transcript = std::fs::File::options().append(true).open(transcript)?;
+    let row = serde_json::json!({"type":"mode","sessionId":unit["session_id"],"mode":"synthetic"});
+    let before = spent(fixture)?;
+    let started = Instant::now();
+    while started.elapsed() < window {
+        terminal.write_all(b"\x1b7\x1b8")?;
+        writeln!(transcript, "{row}")?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let after = spent(fixture)?;
+    Ok(Spent {
+        seconds: after.seconds - before.seconds,
+        saves: after.saves - before.saves,
+        commands: after.commands - before.commands,
+    })
+}
+
 fn idle(fixture: &Fixture) -> bool {
     fixture.run(&["ls"]).is_some_and(|reply| {
         reply["data"]["units"].as_array().is_some_and(|units| {
@@ -163,7 +242,12 @@ fn idle(fixture: &Fixture) -> bool {
 #[test]
 #[ignore = "slow service test, run by make check-full"]
 fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn std::error::Error>> {
-    let mut fixture = Fixture::start("idle", "250")?;
+    let mut fixture = Fixture::start_with("idle", "250", |root| {
+        let turn = "while [ ! -e \"$HOME/go\" ]; do sleep 1; done";
+        let environment = lane::prepare(root, "", turn)?;
+        counted_tmux(root).map_err(|failure| std::io::Error::other(failure.to_string()))?;
+        Ok(environment)
+    })?;
     if fixture.tmux(&["-V"]).is_none() {
         return Ok(());
     }
@@ -208,6 +292,42 @@ fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn s
     assert!(
         spent < IDLE_PROCESSOR_LIMIT,
         "idle service spent {spent:.2}s of processor time in {IDLE_WINDOW:?}"
+    );
+
+    let closed = fixture.run(&["close", "second"]).ok_or("no envelope")?;
+    assert_eq!(closed["ok"], true, "{}", closed["error"]);
+    lane::start(&fixture)?;
+    for text in ["@busy 300", "waits for the turn"] {
+        let sent = fixture
+            .run(&["send", "first", "--text", text, "--queue"])
+            .ok_or("send produced no envelope")?;
+        assert_eq!(sent["ok"], true, "{}", sent["error"]);
+    }
+    let started = Instant::now();
+    while !fixture.root.join("turns").exists()
+        || fixture
+            .run(&["show", "first"])
+            .is_none_or(|shown| shown["data"]["unit"]["activity"] != "working")
+    {
+        if started.elapsed() > Duration::from_secs(30) {
+            return Err("work did not start".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let worked = work_for(&fixture, "first", WORKING_WINDOW)?;
+    println!(
+        "idle {spent:.2}s; working {:.2}s, {} saves, {} tmux commands in {WORKING_WINDOW:?}",
+        worked.seconds, worked.saves, worked.commands
+    );
+    assert!(
+        worked.saves < WORKING_SAVES_LIMIT,
+        "service saved {} observations in {WORKING_WINDOW:?}",
+        worked.saves
+    );
+    assert!(
+        worked.commands < WORKING_COMMANDS_LIMIT,
+        "service ran {} tmux commands in {WORKING_WINDOW:?}",
+        worked.commands
     );
     Ok(())
 }

@@ -130,6 +130,13 @@ pub(super) fn panes(text: &str) -> Result<Vec<Pane>> {
         })
         .collect()
 }
+pub(super) const SCREEN: &str = "airship-screen";
+pub(super) fn panes_with_screen(text: &str) -> Result<(Vec<Pane>, String)> {
+    let (rows, screen) = text
+        .split_once(&format!("\n{SCREEN}\n"))
+        .ok_or(Error::Invalid("missing pane screen"))?;
+    Ok((panes(&format!("{rows}\n"))?, screen.to_owned()))
+}
 pub(super) fn sessions(text: &str) -> Result<Vec<Session>> {
     rows(text, 2)?
         .into_iter()
@@ -187,6 +194,19 @@ mod tests {
         assert_eq!(rows[0].session, "unit name");
         assert_eq!(rows[0].window, "窓\tname|name\\end");
         assert_eq!(sessions("$2|unit\\ name\tλ\n")?[0].name, "unit name\tλ");
+        Ok(())
+    }
+    #[test]
+    fn a_screen_that_shows_the_separator_is_kept_whole() -> Result<()> {
+        let screen = format!("first\n{SCREEN}\n%9|not a pane\n");
+        let (rows, read) = panes_with_screen(&format!(
+            "%1|42|fixture|0||unit|fixture|unit|launch|1000|80|24\n{SCREEN}\n{screen}"
+        ))?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(read, screen);
+        assert!(
+            panes_with_screen("%1|42|fixture|0||unit|fixture|unit|launch|1000|80|24\n").is_err()
+        );
         Ok(())
     }
     #[test]

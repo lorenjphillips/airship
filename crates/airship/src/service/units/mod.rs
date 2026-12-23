@@ -17,7 +17,7 @@ mod reconciliation;
 pub(super) mod settle;
 pub use reconciliation::reconcile;
 #[cfg(test)]
-use reconciliation::{Pace, Urgency, reconciliation_due, urgency};
+use reconciliation::{Pace, Urgency, urgency};
 
 use super::*;
 use airship_engine::{
@@ -44,6 +44,7 @@ pub struct Context {
     pub move_input_gate: Arc<tokio::sync::Mutex<()>>,
     pub inputs: super::delivery::Inputs,
     pub lane_passes: lanes::Passes,
+    pub busy: super::delivery::Busy,
     pub(super) finished: std::sync::Mutex<settle::Checked>,
     reconciled: std::sync::Mutex<reconciliation::Pace>,
     audit: Arc<std::sync::Mutex<super::audit::Stable>>,
@@ -263,6 +264,7 @@ pub fn initialize(
         move_input_gate: Default::default(),
         inputs: Default::default(),
         lane_passes: Default::default(),
+        busy: Default::default(),
         finished: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
