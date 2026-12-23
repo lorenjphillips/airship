@@ -53,6 +53,7 @@ async fn stage_precopy(
     } else {
         None
     };
+    let mut batch = Vec::new();
     for path in moves::transfer::files(cache).map_err(adapter_error)? {
         let digest = path
             .to_str()
@@ -81,23 +82,37 @@ async fn stage_precopy(
                 bytes: Vec::new(),
             });
         }
-        for batch in chunks.chunks(3) {
-            if let Some(local) = &local {
-                for chunk in batch {
-                    moves::transfer::cache_chunk(local, &chunk.sha256, chunk)
-                        .map_err(adapter_error)?;
-                }
-            } else {
-                remote(
-                    service,
-                    source,
-                    CommandId::InternalMoveReserve,
-                    json!({"precopy":true,"chunks":batch}),
-                    None,
-                )
-                .await?;
+        for chunk in chunks {
+            batch.push(chunk);
+            if batch.len() == moves::transfer::BATCH_BLOCKS {
+                send_precopy_batch(service, source, local.as_deref(), &batch).await?;
+                batch.clear();
             }
         }
+    }
+    if !batch.is_empty() {
+        send_precopy_batch(service, source, local.as_deref(), &batch).await?;
+    }
+    Ok(())
+}
+
+async fn send_precopy_batch(
+    service: &Service,
+    source: &Record,
+    local: Option<&Path>,
+    batch: &[airship_engine::transport::move_scope::Chunk],
+) -> Result<(), ErrorRecord> {
+    if let Some(local) = local {
+        moves::transfer::cache_batch(local, batch).map_err(adapter_error)?;
+    } else {
+        remote(
+            service,
+            source,
+            CommandId::InternalMoveReserve,
+            json!({"precopy":true,"chunks":batch}),
+            None,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -114,9 +129,16 @@ pub(super) async fn transfer(service: &Service, source: &Record) -> Result<(), E
         None,
     ))
     .await?;
-    let missing: Vec<moves::transfer::Missing> =
+    let mut missing: Vec<moves::transfer::Missing> =
         serde_json::from_value(reply["missing"].clone())
             .map_err(|_| error("delegation_invalid", "missing transfer inventory receipt"))?;
+    let mut batch = Vec::new();
+    missing.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then(left.offset.cmp(&right.offset))
+    });
+    let mut opened = None;
     for needed in &missing {
         let entry = inventory
             .iter()
@@ -137,22 +159,50 @@ pub(super) async fn transfer(service: &Service, source: &Record) -> Result<(), E
                 "destination requested an unlisted block",
             ));
         }
-        let bytes = moves::session::read(&bundle, &needed.path).map_err(adapter_error)?;
-        let bytes = bytes
-            .get(needed.offset as usize..(needed.offset + needed.bytes) as usize)
-            .ok_or_else(|| error("preflight_failed", "source bundle changed during transfer"))?
-            .to_vec();
+        use std::io::{Read, Seek, SeekFrom};
+        use std::os::unix::fs::OpenOptionsExt;
+        if opened.as_ref().is_none_or(|(path, _)| path != &needed.path) {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(nix::libc::O_NOFOLLOW)
+                .open(bundle.join(&needed.path))
+                .map_err(|e| error("preflight_failed", e.to_string()))?;
+            opened = Some((needed.path.clone(), file));
+        }
+        let file = opened
+            .as_mut()
+            .ok_or_else(|| error("internal", "transfer file missing"))?;
+        let (_, file) = file;
+        file.seek(SeekFrom::Start(needed.offset))
+            .map_err(|e| error("preflight_failed", e.to_string()))?;
+        let mut bytes = vec![0; needed.bytes as usize];
+        file.read_exact(&mut bytes)
+            .map_err(|e| error("preflight_failed", e.to_string()))?;
+        batch.push(Chunk {
+            offset: 0,
+            total: needed.bytes,
+            sha256: needed.sha256.clone(),
+            bytes,
+        });
+        if batch.len() == moves::transfer::BATCH_BLOCKS {
+            remote(
+                service,
+                source,
+                CommandId::InternalMoveRecv,
+                json!({"chunks":batch}),
+                None,
+            )
+            .await?;
+            batch.clear();
+        }
+    }
+    if !batch.is_empty() {
         remote(
             service,
             source,
             CommandId::InternalMoveRecv,
-            json!({"digest":needed.sha256}),
-            Some(Chunk {
-                offset: 0,
-                total: needed.bytes,
-                sha256: airship_engine::operations::hash(&bytes),
-                bytes,
-            }),
+            json!({"chunks":batch}),
+            None,
         )
         .await?;
     }

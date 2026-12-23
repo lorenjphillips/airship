@@ -128,6 +128,7 @@ struct ChatPane: View {
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
                     if chat.history.browsing, let first = ids.first { chat.history.scrollAnchor = first }
                 }
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.000_001) { ids in scroll.visibleRows = ids.count }
                 .onAppear { restorePosition(proxy) }
                 .onChange(of: ObjectIdentifier(chat.history)) { _, _ in restorePosition(proxy) }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -220,11 +221,12 @@ struct ChatPane: View {
         } else { follow(proxy) }
     }
     private func show(_ id: String, _ proxy: ScrollViewProxy) {
-        scroll.aim { proxy.scrollTo(id, anchor: .top) }
+        scroll.show(id, in: chat.history, proxy)
     }
     private func follow(_ proxy: ScrollViewProxy) {
-        guard !pinTop, !chat.history.browsing else { return }
-        scroll.aim { proxy.scrollTo(Self.transcriptID, anchor: .bottom) }
+        scroll.follow(Self.transcriptID, in: chat.history, proxy, while: { !pinTop && !chat.history.browsing }) {
+            chat.visibleInputs(unit).last?.id ?? (chat.interruptNotice == nil ? chat.history.items.last?.id : "interrupt-notice")
+        }
     }
     private func latest(_ proxy: ScrollViewProxy) {
         Task {

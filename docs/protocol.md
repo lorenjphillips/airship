@@ -372,6 +372,10 @@ that controller remains in the inventory. A configured alias that fails is still
   idle or stall limit, as the default `idle` and `stall` checks do.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
+- A lane run by a framework runner has no input box, so its `activity`, `reason`, `blocked` and `turn_active` come
+  from its recorded steps, never from its screen. It is `working` until the runner exits. An open step has
+  `turn_active: true`, an empty `reason`, and `since` set to when the step began. Before, between and after steps
+  `turn_active` is false and `reason` says what the lane is waiting for.
 - Reading a transcript keeps a rolling window of the latest events (at most 1,024 events and 4 MiB). A long
   conversation is still fully read, so its length never sets `observation_complete: false` or holds its queue.
 - Compaction is not a turn. An idle conversation stays ready after it; one that compacts during a turn stays
@@ -381,6 +385,7 @@ that controller remains in the inventory. A configured alias that fails is still
 - A handoff refresh moves through `refresh.phase`: `handoff`, `clearing`, `resuming`, then `""`. A phase ending in `_intent` is recorded before its input is submitted, so a restarted service finds the earlier submission instead of repeating it.
   - The clear is sent only when the session is idle, nothing else is queued, and the handoff file was written during this refresh and after the latest input. Otherwise Airship waits, or asks for the handoff again up to `refresh.max_asks` times. A clear that cannot be sent at once is withdrawn and the handoff is checked again.
   - The resume text is sent only after the clear's `control_receipt` names the session the same process now reports, and only to that session. An unconfirmed clear is never repeated.
+  - A session change schedules a new observation immediately, and about once a second after that until one is saved. A lost or rejected observation does not leave the session `starting` until the 30-second fallback read.
   - A refresh that stops early withdraws its unsent input, records the reason in `refresh.failure` until the next refresh, and adds a `refresh_giveup` event with the same text.
   - Input queued in the moment between the clear being sent and confirmed belongs to the old conversation. It stays in the queue and is not sent to the new one.
 - `caps.auto` controls access to Auto Nudges independently of adapter refresh support. Clients reading older frames fall back to `caps.refresh`. The top-level `auto` field reports the current setting.
@@ -944,7 +949,14 @@ and 20 recent delivered rows. Active input remains `delivering` through the five
 receipt observation window after submit. A matching native user message after the send offset,
 or the runtime's completed-user-message event, confirms delivery. Unknown record kinds and
 metadata are skipped; known injected instructions and environment context are excluded.
-Receipt reads are bounded and resume from their saved position.
+Receipt reads are bounded and resume from their saved position. When the reader learns a new record shape, it
+reads unconfirmed messages again from their send offset.
+
+Claude may record a message, or parts of it, inside `<pasted_content>` tags. The receipt compares the text without
+the tags; every character except whitespace must match. Other input before or after does not end the check, so a
+`delivery_unknown` message becomes `delivered` once its record is found, and is never sent again. A message that was
+pasted but that Airship did not submit is confirmed only from a record tagged as pasted, because a person can type
+the same words, and never while a later send of the same text could own that record.
 
 Messages from the operator and other units are delivered during a turn when the runtime can prove receipt:
 

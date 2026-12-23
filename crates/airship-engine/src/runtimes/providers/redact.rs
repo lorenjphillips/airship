@@ -17,25 +17,7 @@ pub(super) fn key_forms(secret: &str) -> Vec<String> {
         .replace('"', "&quot;")
         .replace('\'', "&#x27;");
     let json = serde_json::to_string(secret).unwrap_or_default();
-    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut base64 = String::new();
-    for chunk in bytes.chunks(3) {
-        let first = chunk[0] as usize;
-        let second = chunk.get(1).copied().unwrap_or(0) as usize;
-        let third = chunk.get(2).copied().unwrap_or(0) as usize;
-        base64.push(alphabet[first >> 2] as char);
-        base64.push(alphabet[((first & 3) << 4) | (second >> 4)] as char);
-        base64.push(if chunk.len() > 1 {
-            alphabet[((second & 15) << 2) | (third >> 6)] as char
-        } else {
-            '='
-        });
-        base64.push(if chunk.len() > 2 {
-            alphabet[third & 63] as char
-        } else {
-            '='
-        });
-    }
+    let base64 = crate::base64::encode(bytes);
     let partial = secret
         .bytes()
         .map(|byte| {

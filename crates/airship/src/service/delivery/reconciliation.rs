@@ -65,10 +65,7 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
             continue;
         };
         let session = unit.session_id.clone().unwrap_or_default();
-        let cursor = attempt.receipt_cursor.unwrap_or(delivery::ReceiptCursor {
-            offset: source.offset,
-            skipping: false,
-        });
+        let cursor = attempt.receipt_position(&source);
         let read =
             tokio::task::spawn_blocking(move || adapter.receipt_page(&source, &session, cursor))
                 .await

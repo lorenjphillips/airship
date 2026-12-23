@@ -622,7 +622,7 @@ pub(super) async fn preflight_destination(
     checks.push(check(
         "dest.branch",
         "info",
-        "Destination reconstructs carried HEAD without checking out a user's working tree",
+        "The project lands on the same commit and branch",
         "",
     ));
     checks.push(check(

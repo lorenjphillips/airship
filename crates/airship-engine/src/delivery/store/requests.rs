@@ -189,9 +189,9 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
                     .source
                     .as_ref()
                     .is_none_or(|source| cursor.offset < source.offset)
-                || attempt
-                    .receipt_cursor
-                    .is_some_and(|previous| cursor.offset <= previous.offset)
+                || attempt.receipt_cursor.is_some_and(|previous| {
+                    previous.reader == cursor.reader && cursor.offset <= previous.offset
+                })
             {
                 return Ok(Reply::Updated(false));
             }

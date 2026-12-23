@@ -74,6 +74,38 @@ fn messages_reach_a_running_turn_once_in_order_across_a_restart_and_its_end() ->
 }
 
 #[test]
+fn a_long_message_recorded_as_a_paste_during_a_turn_is_confirmed_after_other_input() -> TestResult {
+    let (fixture, _) = conversation_with_prompt("paste", "claude", "--collapse-paste", LATE_HOOKS)?;
+    send(&fixture, "@work turn")?;
+    until(&fixture, |row| {
+        reached(row, "@work turn", "delivered") && row["activity"] == "working"
+    })?;
+    let lines: Vec<_> = (0..12)
+        .map(|line| format!("Step {line}: water row {line}."))
+        .collect();
+    let text = lines.join("\n");
+    send(&fixture, &text)?;
+    held(&fixture, &text)?;
+    fixture.tmux(&["send-keys", "-l", "mine"]).ok_or("type")?;
+    until(&fixture, |_| stub(&fixture)["draft"] == "mine")?;
+    fixture.tmux(&["send-keys", "Enter"]).ok_or("enter")?;
+    until(&fixture, |_| {
+        stub(&fixture)["held"] == serde_json::json!([text, "mine"])
+    })?;
+    let row = unit(&fixture);
+    for _ in 0..2 {
+        late_hook(&fixture, &row, "UserPromptSubmit")?;
+    }
+    assert!(!reached(&unit(&fixture), &text, "delivered"));
+    signal(&fixture, "step")?;
+    until(&fixture, |row| reached(row, &text, "delivered"))?;
+    signal(&fixture, "end")?;
+    until(&fixture, |row| row["activity"] == "idle")?;
+    assert_eq!(received(&fixture)[2..], [text, "mine".into()]);
+    Ok(())
+}
+
+#[test]
 fn drafts_and_dialogs_hold_messages_during_a_turn() -> TestResult {
     for runtime in RUNTIMES {
         let fixture = working("guard", runtime)?;

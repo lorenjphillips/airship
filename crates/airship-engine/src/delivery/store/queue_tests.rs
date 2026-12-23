@@ -594,3 +594,105 @@ fn a_message_the_runtime_holds_stays_delivering_until_evidence_or_its_turn_ends(
     }
     Ok(())
 }
+
+fn left_in_composer(db: &mut Connection, text: &str) -> Result<Attempt> {
+    let attempt = unsubmitted_native_attempt(db, text)?;
+    let issue = Request::ReceiptIssue {
+        attempt: attempt.id.clone(),
+        reason: "Composer text mismatch persisted across captures".into(),
+        terminal: true,
+    };
+    apply(db, issue, 1001)?;
+    Ok(attempt)
+}
+
+fn pasted(attempt: &Attempt) -> Evidence {
+    let mut native = evidence(attempt);
+    let body = &attempt.text;
+    native.text = format!("<pasted_content id=\"a1\">\n{body}\n</pasted_content id=\"a1\">");
+    native.native_body = Some(body.clone());
+    native
+}
+
+#[test]
+fn a_paste_left_in_the_box_settles_only_when_the_session_recorded_that_paste() -> Result<()> {
+    let mut db = database()?;
+    own_input(&db)?;
+    let attempt = left_in_composer(&mut db, "water the garden\nthen the roses")?;
+    assert!(attempts(&db, "unit")?[0].can_reconcile());
+    assert!(!confirmed(&mut db, evidence(&attempt))?);
+    let mut other = pasted(&attempt);
+    other.native_body = Some("water the garden\nthen the roses and more".into());
+    assert!(!confirmed(&mut db, other)?);
+    assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+    assert!(confirmed(&mut db, pasted(&attempt))?);
+    assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
+    Ok(())
+}
+
+#[test]
+fn a_paste_left_in_the_box_never_takes_the_receipt_of_the_same_text_sent_again() -> Result<()> {
+    let mut db = database()?;
+    own_input(&db)?;
+    let left = left_in_composer(&mut db, "water the garden\nthen the roses")?;
+    let again = native_attempt(&mut db, "water the garden\nthen the roses")?;
+    let native = pasted(&again);
+    let mut claimed = native.clone();
+    claimed.attempt = left.id;
+    assert!(!confirmed(&mut db, claimed.clone())?);
+    assert!(confirmed(&mut db, native)?);
+    assert!(!confirmed(&mut db, claimed)?);
+    let saved = queue(&db, "unit")?;
+    let statuses: Vec<_> = saved.messages.iter().map(|row| &*row.status).collect();
+    assert_eq!(statuses, ["delivery_unknown", "delivered"]);
+    Ok(())
+}
+
+#[test]
+fn a_dismissed_resend_still_keeps_its_receipt_from_the_paste_left_in_the_box() -> Result<()> {
+    let mut db = database()?;
+    own_input(&db)?;
+    let left = left_in_composer(&mut db, "water the garden\nthen the roses")?;
+    let again = native_attempt(&mut db, "water the garden\nthen the roses")?;
+    let mut native = pasted(&again);
+    expire_receipt(&mut db, &again)?;
+    let revision = queue(&db, "unit")?.revision;
+    mutate(
+        &mut db,
+        Action::Cancel {
+            unit: "unit".into(),
+            revision,
+            id: again.message.ok_or(Error::NotFound)?,
+        },
+        false,
+    )?;
+    assert_eq!(attempts(&db, "unit")?.len(), 1);
+    native.attempt = left.id;
+    assert!(!confirmed(&mut db, native)?);
+    assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+    Ok(())
+}
+
+#[test]
+fn an_unconfirmed_message_is_read_again_after_the_receipt_reader_improves() -> Result<()> {
+    let mut db = database()?;
+    let attempt = native_attempt(&mut db, "water the garden")?;
+    db.execute(
+        "UPDATE delivery_attempts SET payload=json_set(payload,'$.receipt_cursor',json('{\"offset\":900,\"skipping\":false}'))",
+        [],
+    )?;
+    let source = attempt.source.clone().ok_or(Error::NotFound)?;
+    let position = |db: &Connection| -> Result<u64> {
+        Ok(attempts(db, "unit")?[0].receipt_position(&source).offset)
+    };
+    assert_eq!(position(&db)?, source.offset);
+    for (offset, moved) in [(500, true), (400, false), (600, true)] {
+        let progress = Request::ReceiptProgress {
+            attempt: attempt.id.clone(),
+            cursor: ReceiptCursor::at(offset, false),
+        };
+        assert!(matches!(apply(&mut db, progress, 1001)?, Reply::Updated(done) if done == moved));
+    }
+    assert_eq!(position(&db)?, 600);
+    Ok(())
+}

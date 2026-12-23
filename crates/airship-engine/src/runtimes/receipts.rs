@@ -145,11 +145,11 @@ impl ReadAdapter {
         else {
             return Ok(None);
         };
-        let body = claude::transcript::native_body_v1(&event.text);
-        if event.kind != "user" || !submitted.matches(&event.id, offset, &event.text, body)? {
+        let body = claude::paste::submitted_body(&event.text).unwrap_or_else(|| event.text.clone());
+        if event.kind != "user" || !submitted.matches(&event.id, offset, &event.text, &body)? {
             return Ok(None);
         }
-        event.text = body.to_owned();
+        event.text = body;
         Ok(Some(event))
     }
 
@@ -263,14 +263,7 @@ impl ReadAdapter {
     }
 
     pub fn receipt_events(self, source: &Source, session: &str) -> io::Result<ReceiptRead> {
-        self.receipt_page(
-            source,
-            session,
-            ReceiptCursor {
-                offset: source.offset,
-                skipping: false,
-            },
-        )
+        self.receipt_page(source, session, ReceiptCursor::at(source.offset, false))
     }
 
     pub fn receipt_page(
@@ -330,17 +323,14 @@ impl ReadAdapter {
             offset += count as u64;
             if skipping || count as u64 > LINE {
                 skipping = line.last() != Some(&b'\n');
-                result.cursor = Some(ReceiptCursor { offset, skipping });
+                result.cursor = Some(ReceiptCursor::at(offset, skipping));
                 continue;
             }
             if line.last() != Some(&b'\n') {
                 result.issue = Some(ReceiptIssue::PartialRecord);
                 break;
             }
-            result.cursor = Some(ReceiptCursor {
-                offset,
-                skipping: false,
-            });
+            result.cursor = Some(ReceiptCursor::at(offset, false));
             let Ok(record) = serde_json::from_slice::<Value>(&line) else {
                 continue;
             };
@@ -362,10 +352,7 @@ impl ReadAdapter {
                 .filter(|event| event.kind == "user" && !event.truncated)
             {
                 let body_v1 = match self {
-                    Self::Claude => {
-                        let body = claude::transcript::native_body_v1(&event.text);
-                        (body != event.text).then(|| body.to_owned())
-                    }
+                    Self::Claude => claude::paste::submitted_body(&event.text),
                     Self::Codex | Self::Antigravity => None,
                 };
                 let mut observed = source.clone();
@@ -568,8 +555,41 @@ mod tests {
         assert!(read.issue.is_none());
         assert_eq!(read.events[0].event.text, raw);
         assert_eq!(read.events[0].body_v1.as_deref(), Some("body   "));
-        assert!(read.events[1].body_v1.is_none());
+        let around = read.events[1].body_v1.as_deref();
+        assert_eq!(around, Some("prefix\n\nbody   \n"));
         fs::remove_file(source.path)?;
+        Ok(())
+    }
+    #[test]
+    fn a_message_recorded_during_a_turn_is_read_through_its_paste_tags()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let paste = |id: &str, body: &str| {
+            format!("<pasted_content id=\"{id}\">\n{body}\n</pasted_content id=\"{id}\">")
+        };
+        let part = format!("typed \n\n{}\n\n rest", paste("a1", "one\ntwo"));
+        for (prompt, sent) in [
+            (paste("a1", "one\ntwo"), Some("one\ntwo")),
+            (part.clone(), Some("typed one\ntwo rest")),
+            (
+                part + &paste("b2", "three"),
+                Some("typed one\ntwo rest three"),
+            ),
+            (paste("a1", &paste("b2", "one")), Some(&*paste("b2", "one"))),
+            (
+                paste("a1", "one").replace("/pasted_content id=\"a1", "/pasted_content id=\"b2"),
+                None,
+            ),
+            ("about <pasted_content id=\"a1\"> tags".into(), None),
+        ] {
+            let record = json!({"type":"attachment","uuid":"native","sessionId":"session","attachment":{"type":"queued_command","commandMode":"prompt","prompt":prompt}});
+            let source = source(&format!("{record}\n"))?;
+            let read = ReadAdapter::Claude.receipt_events(&source, "session")?;
+            fs::remove_file(source.path)?;
+            assert_eq!(read.events[0].event.text, prompt);
+            let solid = |text: &str| text.split_whitespace().collect::<String>();
+            let body = read.events[0].body_v1.as_deref().map(solid);
+            assert_eq!(body, sent.map(solid), "{prompt}");
+        }
         Ok(())
     }
     #[test]
