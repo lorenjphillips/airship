@@ -65,26 +65,28 @@ pub(in crate::service) async fn settle(
     at: u64,
 ) -> Result<Vec<String>, ErrorRecord> {
     let mut lanes = lineage::stopped(&snapshot.units);
-    let history = if lanes.is_empty() {
-        Vec::new()
-    } else {
-        units::history(service, None).await?
-    };
+    let mut unchecked = BTreeSet::new();
     if let Some(mut checked) = units::settle::checked(service)? {
         checked.retain(|launch, _| lanes.iter().any(|lane| &lane.launch_id == launch));
         lanes.retain(|lane| {
-            let mut stopped = history.iter();
-            let stopped = stopped.find(|row| row.launch_id == lane.launch_id);
-            let stopped = stopped.and_then(|row| row.record["closed"].as_u64());
-            stopped.is_none_or(|stopped| at >= stopped.saturating_add(SETTLED))
-                && checked.get(&lane.launch_id).is_none_or(|(last, held)| {
-                    at >= last.saturating_add(RECHECK)
-                        || held
-                            .as_ref()
-                            .is_some_and(|held| matches!(held.reason, "question" | "interrupted"))
-                })
+            let Some((last, held)) = checked.get(&lane.launch_id) else {
+                unchecked.insert(lane.launch_id.clone());
+                return true;
+            };
+            at >= last.saturating_add(RECHECK)
+                || held
+                    .as_ref()
+                    .is_some_and(|held| matches!(held.reason, "question" | "interrupted"))
         });
         lanes.sort_by_key(|lane| checked.get(&lane.launch_id).map(|(last, _)| *last));
+    }
+    for launch in unchecked {
+        let history = units::history(service, Some(&launch)).await?;
+        let stopped = history.iter().find(|row| row.launch_id == launch);
+        let stopped = stopped.and_then(|row| row.record["closed"].as_u64());
+        if stopped.is_some_and(|stopped| at < stopped.saturating_add(SETTLED)) {
+            lanes.retain(|lane| lane.launch_id != launch);
+        }
     }
     let mut closed = Vec::new();
     if lanes.is_empty() {

@@ -36,7 +36,24 @@ echo '{{"loggedIn":true}}'
         let path = root.join("bin/claude");
         std::fs::write(&path, claude)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
-        std::os::unix::fs::symlink(&tmux, root.join("bin/tmux"))?;
+        let wrapper = format!(
+            r#"#!/bin/sh
+root='{}'
+case "$*" in
+  *new-session*)
+    if test -e "$root/slow-open"; then
+      touch "$root/opening"
+      while test -e "$root/slow-open"; do sleep 0.05; done
+    fi ;;
+esac
+exec '{}' "$@"
+"#,
+            root.display(),
+            tmux.display()
+        );
+        let path = root.join("bin/tmux");
+        std::fs::write(&path, wrapper)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
         let ready = Command::new(&tmux)
             .arg("-S")
             .arg(root.join("tmux.sock"))
@@ -121,8 +138,8 @@ fn settled(fixture: &Fixture) -> Outcome {
     })
 }
 
-fn check(fixture: &mut Fixture) -> Outcome<usize> {
-    let marker = fixture.root.join("checking");
+fn check(fixture: &mut Fixture, marker: &str) -> Outcome<usize> {
+    let marker = fixture.root.join(marker);
     let client = fixture.spawn(
         &["models", "ls", "--runtime", "claude", "--refresh", "--json"],
         Stdio::null(),
@@ -139,9 +156,34 @@ fn a_cancelled_check_removes_its_session_and_socket() -> Outcome {
     };
     settled(&fixture)?;
     std::fs::write(fixture.root.join("slow-check"), "")?;
-    let client = check(&mut fixture)?;
+    let client = check(&mut fixture, "checking")?;
     fixture.children[client].kill()?;
     fixture.children[client].wait()?;
+    removed(&fixture)
+}
+
+#[test]
+fn a_check_cancelled_while_opening_removes_its_session_and_socket() -> Outcome {
+    let Some(mut fixture) = synthetic("pro")? else {
+        return Ok(());
+    };
+    settled(&fixture)?;
+    let connections = |fixture: &Fixture| {
+        let gauges = fixture.gauges().ok_or("no gauges")?;
+        gauges["connections"].as_u64().ok_or("no connection count")
+    };
+    let idle = connections(&fixture)?;
+    let hold = fixture.root.join("slow-open");
+    std::fs::write(&hold, "")?;
+    let client = check(&mut fixture, "opening")?;
+    assert_eq!(connections(&fixture)?, idle + 1);
+    fixture.children[client].kill()?;
+    fixture.children[client].wait()?;
+    until("the service drops the check", || {
+        Ok(connections(&fixture)? == idle)
+    })?;
+    assert_eq!(sessions(&fixture)?, [format!("{IMPOSTOR} 1")]);
+    std::fs::remove_file(hold)?;
     removed(&fixture)
 }
 
@@ -175,7 +217,7 @@ fn a_restarted_service_removes_only_the_checks_it_recorded() -> Outcome {
     };
     let slow = fixture.root.join("slow-check");
     std::fs::write(&slow, "")?;
-    check(&mut fixture)?;
+    check(&mut fixture, "checking")?;
     fixture.children[0].kill()?;
     fixture.children[0].wait()?;
     until("the orphaned helper exits", || {
