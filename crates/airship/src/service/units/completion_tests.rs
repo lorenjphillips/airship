@@ -93,13 +93,30 @@ struct Forge {
 }
 
 impl native::Host for Forge {
-    fn run(&mut self, argv: &[String], _: Option<&Path>) -> native::Result<native::Output> {
+    fn run(&mut self, argv: &[String], cwd: Option<&Path>) -> native::Result<native::Output> {
         let label = || {
             argv.windows(2)
                 .find(|pair| pair[0] == "--label")
                 .map(|pair| pair[1].clone())
         };
         let stdout = match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            [
+                "git",
+                "config",
+                "--get-regexp",
+                r"^hook\..*\.event$",
+                "^commit-msg$",
+            ] => {
+                return Ok(native::Output {
+                    code: 1,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                });
+            }
+            ["git", "rev-parse", "--show-toplevel", "--git-path", "hooks"] => {
+                let tree = cwd.ok_or("missing fixture worktree")?;
+                format!("{}\n.git/hooks\n", tree.display())
+            }
             ["git", "rev-parse", ..] => "fixture-head".into(),
             ["git", "rev-list", ..] => "1".into(),
             ["git", "ls-remote", "--symref", ..] => "ref: refs/heads/main\tHEAD".into(),
