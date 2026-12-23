@@ -11,6 +11,7 @@ pub struct Chunk {
     pub offset: u64,
     pub total: u64,
     pub sha256: String,
+    #[serde(with = "crate::base64")]
     pub bytes: Vec<u8>,
 }
 
@@ -19,7 +20,6 @@ pub struct Chunk {
 pub struct Body {
     pub scope: MoveScope,
     pub payload: Value,
-    pub chunk: Option<Chunk>,
 }
 
 fn token(value: &str) -> bool {
@@ -154,21 +154,16 @@ pub fn admit(request: &DelegatedRequest) -> Result<Body> {
     {
         return Err(Error::Delegation);
     }
-    if let Some(chunk) = &body.chunk
-        && (!matches!(
+    if let Some(chunks) = body.payload.get("chunks") {
+        if !matches!(
             request.invocation.command,
-            CommandId::InternalMoveSend | CommandId::InternalMoveRecv
-        ) || (chunk.bytes.is_empty() && (chunk.total != 0 || chunk.offset != 0))
-            || chunk.bytes.len() > 128 * 1024
-            || chunk.total > 500 * 1024 * 1024
-            || chunk
-                .offset
-                .checked_add(chunk.bytes.len() as u64)
-                .is_none_or(|end| end > chunk.total)
-            || !digest(&chunk.sha256)
-            || crate::operations::hash(&chunk.bytes) != chunk.sha256)
-    {
-        return Err(Error::Delegation);
+            CommandId::InternalMoveReserve | CommandId::InternalMoveRecv
+        ) {
+            return Err(Error::Delegation);
+        }
+        let chunks: Vec<Chunk> =
+            serde_json::from_value(chunks.clone()).map_err(|_| Error::Codec)?;
+        crate::moves::transfer::validate_batch(&chunks).map_err(|_| Error::Delegation)?;
     }
     Ok(body)
 }
@@ -196,13 +191,12 @@ mod tests {
                 role: "destination".into(),
                 manifest_sha256: Some("a".repeat(64)),
             },
-            payload: json!({}),
-            chunk: Some(Chunk {
+            payload: json!({"chunks":[Chunk {
                 offset: 0,
                 total: 3,
                 sha256: crate::operations::hash(b"abc"),
                 bytes: b"abc".to_vec(),
-            }),
+            }]}),
         };
         DelegatedRequest {
             binding: ChannelBinding {
@@ -268,12 +262,10 @@ mod tests {
         request.binding.destination.generation = "destination-generation".into();
         let mut body: Body = serde_json::from_str(request.body.as_deref().ok_or(Error::Codec)?)
             .map_err(|_| Error::Codec)?;
-        if let Some(chunk) = &mut body.chunk {
-            chunk.bytes[0] = b'x';
-        }
+        body.payload["chunks"][0]["bytes"] = json!("eGJj");
         request.body = Some(serde_json::to_string(&body).map_err(|_| Error::Codec)?);
         assert!(admit(&request).is_err());
-        body.chunk = None;
+        body.payload = json!({});
         body.scope.manifest_sha256 = None;
         request.body = Some(serde_json::to_string(&body).map_err(|_| Error::Codec)?);
         assert!(admit(&request).is_err());

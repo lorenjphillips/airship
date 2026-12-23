@@ -1,3 +1,4 @@
+mod base64;
 pub mod awake;
 pub mod checkpoints;
 pub mod config;
