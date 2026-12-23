@@ -462,6 +462,14 @@ impl Reader {
 }
 
 #[cfg(test)]
+pub(crate) fn paused_clock() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+}
+
+#[cfg(test)]
 mod budget_tests;
 
 impl ReadAdapter {
