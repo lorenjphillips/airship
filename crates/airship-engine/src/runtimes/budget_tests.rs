@@ -29,6 +29,8 @@ fn native_conversation_commands_have_adapter_owned_boundaries() {
 #[test]
 fn lost_history_never_becomes_complete_or_first_input_ready()
 -> Result<(), Box<dyn std::error::Error>> {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     use std::{io::Write, os::unix::fs::MetadataExt};
     let root = std::env::temp_dir().join(format!(
         "airship-history-loss-{}",
@@ -124,6 +126,8 @@ fn claude_prefix_observation(
     ready: bool,
     complete: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     use std::os::unix::fs::MetadataExt;
     let root = std::env::temp_dir().join(format!(
         "airship-metadata-read-{}",
@@ -273,6 +277,8 @@ fn conversation_nodes_remain_history_without_a_startup_hook()
 #[test]
 fn bound_headers_require_complete_history_before_first_input()
 -> Result<(), Box<dyn std::error::Error>> {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     use std::os::unix::fs::MetadataExt;
     let root = std::env::temp_dir().join(format!(
         "airship-header-read-{}",
@@ -387,6 +393,8 @@ fn bound_headers_require_complete_history_before_first_input()
 #[test]
 fn deferred_context_requests_followup_after_transcript_changes()
 -> Result<(), Box<dyn std::error::Error>> {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let root = std::env::temp_dir().join(format!(
         "airship-context-read-{}",
         crate::operations::random_hex(8)?
@@ -587,6 +595,8 @@ fn unfamiliar_startup_screen_never_becomes_idle() -> Result<(), Box<dyn std::err
 
 #[test]
 fn discovery_and_transcripts_share_remaining_bytes_and_deadline() -> io::Result<()> {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let token = crate::operations::random_hex(8).map_err(io::Error::other)?;
     let root = std::env::temp_dir().join(format!("airship-read-{token}"));
     fs::create_dir(&root)?;
@@ -654,6 +664,8 @@ fn measured(adapter: ReadAdapter) -> Poll {
 #[test]
 fn appends_to_a_large_transcript_are_read_at_once_and_rewrites_are_still_found()
 -> Result<(), Box<dyn std::error::Error>> {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     use std::io::Write;
     let root = std::env::temp_dir().join(format!(
         "airship-large-read-{}",

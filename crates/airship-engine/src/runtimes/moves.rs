@@ -504,7 +504,10 @@ mod tests {
     }
 
     #[test]
-    fn screen_fallback_requires_absence_of_recorded_turn() -> Result<()> {
+    fn screen_fallback_requires_absence_of_recorded_turn()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let clock = crate::runtimes::paused_clock()?;
+        let _clock = clock.enter();
         assert!(ready(ReadAdapter::Codex, &json!({}), "› ")?);
         assert!(!ready(ReadAdapter::Codex, &json!({}), "")?);
         assert!(ready(
