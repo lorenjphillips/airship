@@ -949,7 +949,14 @@ and 20 recent delivered rows. Active input remains `delivering` through the five
 receipt observation window after submit. A matching native user message after the send offset,
 or the runtime's completed-user-message event, confirms delivery. Unknown record kinds and
 metadata are skipped; known injected instructions and environment context are excluded.
-Receipt reads are bounded and resume from their saved position.
+Receipt reads are bounded and resume from their saved position. When the reader learns a new record shape, it
+reads unconfirmed messages again from their send offset.
+
+Claude may record a message, or parts of it, inside `<pasted_content>` tags. The receipt compares the text without
+the tags; every character except whitespace must match. Other input before or after does not end the check, so a
+`delivery_unknown` message becomes `delivered` once its record is found, and is never sent again. A message that was
+pasted but that Airship did not submit is confirmed only from a record tagged as pasted, because a person can type
+the same words, and never while a later send of the same text could own that record.
 
 Messages from the operator and other units are delivered during a turn when the runtime can prove receipt:
 

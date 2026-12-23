@@ -16,6 +16,7 @@ pub(crate) const ENDPOINT: super::providers::EndpointSpec = super::providers::En
 pub(crate) mod composer;
 mod hooks;
 mod launch;
+pub(super) mod paste;
 pub(crate) mod roster;
 pub mod screen;
 pub mod session;

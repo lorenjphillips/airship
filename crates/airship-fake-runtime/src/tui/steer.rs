@@ -11,9 +11,17 @@ impl Tui {
             append(&received, &json!({"text":text,"via":"turn"}))?;
             let id = new_session();
             if self.emulation == Emulation::Claude {
+                let prompt = if self.collapse_paste && text.contains('\n') {
+                    format!(
+                        "<pasted_content id=\"{0}\">\n{text}\n</pasted_content id=\"{0}\">",
+                        &id[..4]
+                    )
+                } else {
+                    text
+                };
                 for record in [
                     json!({"type":"queue-operation","operation":"remove","sessionId":self.session,"timestamp":timestamp()}),
-                    json!({"type":"attachment","sessionId":self.session,"timestamp":timestamp(),"uuid":id,"isSidechain":false,"attachment":{"type":"queued_command","prompt":text,"commandMode":"prompt","source_uuid":id,"delivery_id":id}}),
+                    json!({"type":"attachment","sessionId":self.session,"timestamp":timestamp(),"uuid":id,"isSidechain":false,"attachment":{"type":"queued_command","prompt":prompt,"commandMode":"prompt","source_uuid":id,"delivery_id":id}}),
                 ] {
                     append(&self.transcript, &record)?;
                 }

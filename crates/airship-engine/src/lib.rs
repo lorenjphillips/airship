@@ -1,5 +1,5 @@
-mod base64;
 pub mod awake;
+mod base64;
 pub mod checkpoints;
 pub mod config;
 pub mod decisions;
