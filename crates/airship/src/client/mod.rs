@@ -4,9 +4,9 @@ use requests::ensure;
 pub use requests::request;
 pub(crate) use requests::request_envelope;
 use requests::request_envelope_key;
-#[cfg(test)]
 pub(crate) use requests::safe_read;
 pub use requests::status;
+#[cfg(test)]
 use requests::{Runner, outlast_restart};
 mod watch;
 pub use watch::watch;
