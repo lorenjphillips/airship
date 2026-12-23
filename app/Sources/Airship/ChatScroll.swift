@@ -33,9 +33,10 @@ final class ChatScroll {
     private var paged = false
     private var pendingTop = false
     private var aiming: Task<Void, Never>?
-    private static let corrections = 30, detourLimit = 5, detourWait = 3
+    private static let corrections = 30, detourLimit = 5, detourWait = 2
     var contentHeight: CGFloat = 0
     var visibleRows: Int?
+    var shortOfBottom = false
 
     @MainActor private func aim(toBottom: Bool, detour: @escaping @MainActor (Int) -> Void, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
@@ -45,16 +46,16 @@ final class ChatScroll {
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                 guard let self else { return }
-                let blank = self.visibleRows == 0, short = toBottom && self.region.awayFromBottom
-                if away, blank, waited < Self.detourWait {
+                let blank = self.visibleRows == 0, short = toBottom && (self.shortOfBottom || self.region.awayFromBottom)
+                if away, waited < Self.detourWait {
                     waited += 1
                 } else if !away, blank, detours < Self.detourLimit {
                     detours += 1
                     waited = 0
                     away = true
-                    detour([8, 32, 128][(detours - 1) % 3])
+                    detour([1, 2, 4, 8, 32][detours - 1])
                 } else if away || returned || short || self.contentHeight != height {
-                    let toRow = detours > 0 && (away || !short)
+                    let toRow = away || blank || !short
                     returned = away
                     away = false
                     height = self.contentHeight
@@ -63,7 +64,7 @@ final class ChatScroll {
             }
             if away { scroll(true) }
         }
-        scroll(false)
+        scroll(toBottom)
     }
 
     @MainActor func show(_ id: String, in history: ChatHistory, _ proxy: ScrollViewProxy) {
@@ -90,6 +91,7 @@ final class ChatScroll {
         aiming?.cancel()
         region = .unavailable
         visibleRows = nil
+        shortOfBottom = false
         pendingTop = false
         interacting = false
         paged = false

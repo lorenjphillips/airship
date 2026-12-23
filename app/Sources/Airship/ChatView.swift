@@ -139,6 +139,7 @@ struct ChatPane: View {
                     scroll.moved(to: region, history: chat.history, page: { page(proxy) })
                 }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in scroll.contentHeight = height }
+                .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 12 } action: { _, short in scroll.shortOfBottom = short }
                 .onScrollGeometryChange(for: CGSize.self) { $0.containerSize } action: { _, _ in follow(proxy) }
                 .onChange(of: chat.visibleInputs(unit)) { _, _ in follow(proxy) }
                 .onChange(of: chat.interruptNotice) { _, _ in follow(proxy) }
