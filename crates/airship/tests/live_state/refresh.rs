@@ -64,20 +64,12 @@ pub(super) fn conversation_with_prompt(
     }
     let sent = fixture.run(&args).ok_or("send")?;
     assert_eq!(sent["ok"], true, "{sent}");
-    let start = Instant::now();
-    loop {
-        let row = unit(&fixture);
-        if row["activity"] == "idle"
+    let row = composer::until(&fixture, |row| {
+        row["activity"] == "idle"
             && row["queue"]["messages"][0]["status"] == "delivered"
             && row["session_id"].is_string()
-        {
-            return Ok((fixture, row));
-        }
-        if start.elapsed() > Duration::from_secs(15) {
-            return Err(format!("input not confirmed: {row}").into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    })?;
+    Ok((fixture, row))
 }
 
 fn transcript(fixture: &Fixture, session: Option<&str>) -> TestResult<Value> {

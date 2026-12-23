@@ -44,29 +44,27 @@ fn stopped(row: &Value) -> bool {
     row["refresh"]["failure"].is_string() && row["refresh"]["phase"] == ""
 }
 
-fn requested(label: &str) -> TestResult<(Fixture, Value)> {
+fn marker(fixture: &Fixture, name: &str) -> std::path::PathBuf {
+    fixture.root.join("home/units/probe").join(name)
+}
+
+fn requested(label: &str, markers: &[&str]) -> TestResult<(Fixture, Value)> {
     let (fixture, row) = conversation_with_prompt(label, "claude", "", "Review notes")?;
     assert_eq!(row["caps"]["refresh"], true, "{row}");
+    for name in markers {
+        std::fs::write(marker(&fixture, name), "")?;
+    }
     let reply = fixture
         .run(&["refresh", "probe", "--queue"])
         .ok_or("refresh")?;
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["data"]["mode"], "handoff");
-    until(&fixture, |row| {
-        asked(&fixture) == 1 && row["activity"] == "idle" && row["refresh"]["phase"] == "handoff"
-    })?;
     Ok((fixture, row))
-}
-
-fn write_handoff(fixture: &Fixture) -> TestResult {
-    let path = fixture.root.join("home/units/probe/handoff.md");
-    Ok(std::fs::write(path, "Continue the synthetic task.")?)
 }
 
 #[test]
 fn refresh_clears_once_and_resumes_only_the_new_conversation() -> TestResult {
-    let (fixture, before) = requested("handoff")?;
-    write_handoff(&fixture)?;
+    let (fixture, before) = requested("handoff", &["write-handoff"])?;
     let after = ticked(&fixture, |row| {
         row["refresh"]["phase"] == "" && resumed(&fixture) == 1
     })?;
@@ -91,11 +89,13 @@ fn refresh_clears_once_and_resumes_only_the_new_conversation() -> TestResult {
 
 #[test]
 fn refresh_never_clears_without_a_current_handoff() -> TestResult {
-    let (fixture, before) = requested("no-handoff")?;
-    write_handoff(&fixture)?;
+    let (fixture, before) = requested("no-handoff", &["hold-prompt-hook"])?;
+    until(&fixture, |_| asked(&fixture) == 1)?;
+    std::fs::write(marker(&fixture, "handoff.md"), "Continue the task.")?;
     let written = seconds()?;
-    until(&fixture, |_| seconds().is_ok_and(|now| now > written))?;
     send(&fixture, "Later work")?;
+    until(&fixture, |_| seconds().is_ok_and(|now| now > written))?;
+    std::fs::remove_file(marker(&fixture, "hold-prompt-hook"))?;
     until(&fixture, |row| {
         reached(row, "Later work", "delivered") && row["activity"] == "idle"
     })?;
@@ -110,10 +110,8 @@ fn refresh_never_clears_without_a_current_handoff() -> TestResult {
 
 #[test]
 fn an_unconfirmed_clear_holds_the_resume_text() -> TestResult {
-    let (fixture, _) = requested("unconfirmed")?;
-    write_handoff(&fixture)?;
-    let marker = "home/units/probe/clear-intervening-user";
-    std::fs::write(fixture.root.join(marker), "")?;
+    let markers = ["write-handoff", "clear-intervening-user"];
+    let (fixture, _) = requested("unconfirmed", &markers)?;
     let after = ticked(&fixture, stopped)?;
     let failure = after["refresh"]["failure"].as_str().ok_or("failure")?;
     assert!(failure.contains("could not confirm"), "{failure}");
@@ -160,8 +158,11 @@ fn a_restart_after_the_clear_sends_the_resume_text_once() -> TestResult {
     let (mut fixture, before) =
         conversation_with_prompt("resume-once", "claude", "", "Review notes")?;
     send(&fixture, "/clear")?;
-    let after = until(&fixture, |row| reached(row, "/clear", "delivered"))?;
-    assert_ne!(after["session_id"], before["session_id"]);
+    let after = until(&fixture, |row| {
+        reached(row, "/clear", "delivered")
+            && row["session_id"].is_string()
+            && row["session_id"] != before["session_id"]
+    })?;
     let messages = after["queue"]["messages"].as_array().ok_or("queue")?;
     let clear = messages
         .iter()

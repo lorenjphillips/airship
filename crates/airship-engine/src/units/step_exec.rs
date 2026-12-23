@@ -321,6 +321,17 @@ fn settle(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step
         |saved| reconcile(launcher, unit, saved),
     )
 }
+fn opened(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match settle(launcher, unit, step) {
+            Err(storage::Error::RevisionChanged) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            settled => return settled,
+        }
+    }
+}
 fn retry_conflict(
     mut read: impl FnMut() -> storage::Result<Step>,
     mut attempt: impl FnMut(&Step) -> storage::Result<Step>,
@@ -518,8 +529,11 @@ pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
         return Ok(());
     }
     if execution.root.is_none() {
-        step = reconcile(launcher, unit, &step)?;
+        step = opened(launcher, unit, &step)?;
         execution = step.execution.clone().ok_or(storage::Error::NotFound)?;
+        if execution.stopped {
+            return close_window(launcher, unit, &execution);
+        }
     }
     if execution.members.is_empty() {
         execution.exit = exit(&step).ok().flatten();
