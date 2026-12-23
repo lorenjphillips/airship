@@ -2,6 +2,7 @@ mod checkpoint;
 mod context;
 mod gate_run;
 mod pr_body;
+mod publish;
 mod summary;
 mod work;
 use super::*;
@@ -68,11 +69,7 @@ impl<H: Host> Runner<'_, H> {
         save(&self.dir.join("runner.json"), &self.state)?;
         Ok(value)
     }
-    fn delivery(
-        &mut self,
-        name: &str,
-        operation: impl FnOnce(&mut Self) -> Result<Value>,
-    ) -> Result<Value> {
+    fn delivery(&mut self, name: &str, op: &str, data: Value) -> Result<Value> {
         if let Some(value) = self.state["steps"].get(name) {
             return Ok(value.clone());
         }
@@ -81,15 +78,12 @@ impl<H: Host> Runner<'_, H> {
                 "{name} delivery is uncertain; inspect the forge outcome before recovery"
             ));
         }
-        self.state["pending_delivery"] = json!({"step":name});
-        save(&self.dir.join("runner.json"), &self.state)?;
-        let value = operation(self)?;
-        self.state["steps"][name] = value.clone();
+        let intent = ("pending_delivery", json!({"step":name}));
+        let value = self.forge(op, data, Some(intent))?;
         if let Some(state) = self.state.as_object_mut() {
             state.remove("pending_delivery");
         }
-        save(&self.dir.join("runner.json"), &self.state)?;
-        Ok(value)
+        self.checkpoint(name, value)
     }
     fn checkpoint(&mut self, name: &str, value: Value) -> Result<Value> {
         self.state["steps"][name] = value.clone();
@@ -186,7 +180,7 @@ impl<H: Host> Runner<'_, H> {
             if intent["head"] != branch || intent["remote"] != self.spec["repo"]["remote"] {
                 return Err("PR creation head changed; inspect before recovery".into());
             }
-            let found = self.forge("pr-list", json!({"head":branch,"state":"all"}))?;
+            let found = self.forge("pr-list", json!({"head":branch,"state":"all"}), None)?;
             let marker = text(&intent, "marker", "");
             let matching = rows(&found)
                 .iter()
@@ -205,7 +199,7 @@ impl<H: Host> Runner<'_, H> {
                 );
             }
         } else {
-            let existing = self.forge("pr-list", json!({"head":branch}))?;
+            let existing = self.forge("pr-list", json!({"head":branch}), None)?;
             if let Some(pr) = rows(&existing).first() {
                 return self.checkpoint_pr(pr.clone());
             }
@@ -223,7 +217,7 @@ impl<H: Host> Runner<'_, H> {
                 return Err("label intent destination changed; inspect before recovery".into());
             }
             self.step("owner-label", |r| {
-                Ok(r.forge("label-create", json!({"label":label})).unwrap_or_else(|_| {
+                Ok(r.forge("label-create", json!({"label":label}), None).unwrap_or_else(|_| {
                     json!({"warnings":[format!("PR opened without owner label {label}: label creation failed.")]})
                 }))
             })?;
@@ -242,9 +236,10 @@ impl<H: Host> Runner<'_, H> {
             "<!-- airship-pr-attempt:{}-{attempt} -->",
             std::process::id()
         );
-        self.state["pr_intent"] =
-            json!({"head":branch,"marker":marker,"remote":self.spec["repo"]["remote"]});
-        save(&self.dir.join("runner.json"), &self.state)?;
+        let intent = (
+            "pr_intent",
+            json!({"head":branch,"marker":marker,"remote":self.spec["repo"]["remote"]}),
+        );
         let mut body = pr_body::render(message, reference, notes, &self.footer(), &marker);
         let title = format!(
             "{title}{}",
@@ -261,7 +256,7 @@ impl<H: Host> Runner<'_, H> {
             .into_iter()
             .collect::<Vec<_>>();
         let mut request = json!({"title":title,"body":body,"head":branch,"base":base,"draft":truth(&self.spec["flags"]["draft"]) || draft,"labels":labels});
-        let record = match self.forge("pr-create", request.clone()) {
+        let record = match self.forge("pr-create", request.clone(), Some(intent.clone())) {
             Err(error)
                 if labels.iter().any(|label| {
                     ["'", "\""]
@@ -277,7 +272,7 @@ impl<H: Host> Runner<'_, H> {
                 request["labels"] = json!([]);
                 pr_body::append_warnings(&mut body, &[json!(warning)]);
                 request["body"] = json!(body);
-                self.forge("pr-create", request)?
+                self.forge("pr-create", request, Some(intent))?
             }
             result => result?,
         };
@@ -295,9 +290,6 @@ impl<H: Host> Runner<'_, H> {
     }
     fn git(&mut self, args: &[&str], check: bool) -> Result<String> {
         git(self.host, &self.spec, args, check)
-    }
-    fn forge(&mut self, op: &str, data: Value) -> Result<Value> {
-        forge::call(self.host, op, &self.spec, data)
     }
     fn execute(&mut self, argv: &[&str], check: bool) -> Result<Output> {
         execute(self.host, &self.spec, argv, check)
@@ -399,8 +391,8 @@ impl<H: Host> Runner<'_, H> {
             });
         let metadata = self.step("fetch",|r| {
             let mut metadata = if role == "build" {
-                if digits(&reference) {r.forge("issue-get",json!({"ref":reference}))?} else {json!({"title":reference,"body":reference})}
-            } else {r.forge("pr-get",json!({"ref":reference,"with_reviews":role == "resolve","with_checks":role == "resolve"}))?};
+                if digits(&reference) {r.forge("issue-get",json!({"ref":reference}), None)?} else {json!({"title":reference,"body":reference})}
+            } else {r.forge("pr-get",json!({"ref":reference,"with_reviews":role == "resolve","with_checks":role == "resolve"}), None)?};
             save(&r.dir.join(if role == "build" {"issue.json"} else {"pr.json"}),&metadata)?;
             if role == "review" {
                 let base = format!("{}...HEAD",text(&r.spec,"base","HEAD~1"));
@@ -421,16 +413,12 @@ impl<H: Host> Runner<'_, H> {
         let denied = agent.get("denied").cloned().unwrap_or(json!([]));
         if role == "review" {
             let body = format!("{message}\n\n{}", self.footer());
-            self.delivery("post", |r| {
-                r.forge(
-                    if r.spec["settings"]["review.post_as"] == "review" {
-                        "pr-review"
-                    } else {
-                        "pr-comment"
-                    },
-                    json!({"ref":reference,"body":body}),
-                )
-            })?;
+            let op = if self.spec["settings"]["review.post_as"] == "review" {
+                "pr-review"
+            } else {
+                "pr-comment"
+            };
+            self.delivery("post", op, json!({"ref":reference,"body":body}))?;
             let mut counts = json!({});
             let mut parts = vec![];
             for severity in ["BLOCKER", "MAJOR", "MINOR", "NIT"] {
@@ -495,9 +483,11 @@ impl<H: Host> Runner<'_, H> {
                     .map_or(message.as_str(), |(_, s)| s),
                 self.footer()
             );
-            self.delivery("comment", |r| {
-                r.forge("pr-comment", json!({"ref":reference,"body":body}))
-            })?;
+            self.delivery(
+                "comment",
+                "pr-comment",
+                json!({"ref":reference,"body":body}),
+            )?;
             metadata
         };
         let number = record.get("number").cloned().unwrap_or(json!(reference));
@@ -626,7 +616,7 @@ impl<H: Host> Runner<'_, H> {
             self.git(&["checkout", "--detach", base], true)?;
         }
         for pr in prs {
-            let fetch = self.forge("pr-fetch-refspec", json!({"ref":string(pr)}))?;
+            let fetch = self.forge("pr-fetch-refspec", json!({"ref":string(pr)}), None)?;
             self.git(&["fetch", "origin", text(&fetch, "refspec", "")], true)?;
             if let Err(error) = self.git(&["merge", "--no-ff", "--no-edit", "FETCH_HEAD"], true) {
                 if initial {
@@ -784,6 +774,7 @@ pub(super) fn run(role: &str, mut spec: Value, dir: &Path, host: &mut impl Host)
         if role == "gate" {
             runner.gate()
         } else {
+            runner.remember_roots()?;
             runner.agent_runner(role)
         }
     })();

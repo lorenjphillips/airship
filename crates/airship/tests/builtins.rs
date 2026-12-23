@@ -412,6 +412,7 @@ struct Commands {
     turns: Vec<Vec<String>>,
     calls: Vec<Vec<String>>,
     before_lease: Vec<String>,
+    lose_post_reply: bool,
 }
 
 impl airship_framework_default::native::Host for Commands {
@@ -435,11 +436,26 @@ impl airship_framework_default::native::Host for Commands {
             })
         };
         match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["gh", "pr", "create" | "comment" | "review", ..] if self.lose_post_reply => {
+                return Err("lost forge response".into());
+            }
             ["gh", "pr", "view", ..] => {
                 return reply(&self.pull);
             }
             ["gh", "issue", "view", ..] => {
                 return reply(r#"{"number":7,"title":"Issue wording"}"#);
+            }
+            ["gh", "pr", "list", "--state", "all", ..] => {
+                let body = self
+                    .calls
+                    .iter()
+                    .find(|call| call.starts_with(&["gh", "pr", "create"].map(String::from)))
+                    .and_then(|call| call.windows(2).find(|pair| pair[0] == "--body"))
+                    .ok_or("no attempted PR to reconcile")?;
+                return reply(
+                    &serde_json::json!([{"number":9,"headRefName":"topic","body":body[1]}])
+                        .to_string(),
+                );
             }
             ["gh", "pr", "list", ..] => return reply("[]"),
             ["gh", "pr", "create", ..] => {
@@ -517,6 +533,7 @@ impl Checkout {
                 turns: vec![],
                 calls: vec![],
                 before_lease: vec![],
+                lose_post_reply: false,
             },
         };
         std::fs::write(
@@ -923,6 +940,208 @@ fn build_pr_uses_the_owner_name_and_commit_subject() -> Result<(), Box<dyn std::
     };
     assert_eq!(value("--title"), Some("Add feature (#7)"));
     assert_eq!(value("--label"), Some("airship:planner"));
+    Ok(())
+}
+
+#[test]
+fn published_text_hides_local_paths_and_passes_the_commit_hook()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut checkout = Checkout::new()?;
+    let source = checkout.source.clone();
+    let root = checkout.host.root.clone();
+    let main = checkout.git(&source, &["rev-parse", "HEAD"])?;
+    let lane = root.join("lane");
+    let path = lane.display().to_string();
+    checkout.git(&source, &["worktree", "add", "-b", "topic", &path])?;
+    std::fs::write(lane.join("feature"), "feature")?;
+    checkout.git(&lane, &["add", "-A"])?;
+    let title = format!("{} /fixture/demo/secret.txt", "x".repeat(106));
+    checkout.git(&lane, &["commit", "-m", &title])?;
+    let hooks = root.join("hooks");
+    std::fs::create_dir(&hooks)?;
+    let hook = hooks.join("commit-msg");
+    let script = "#!/bin/sh\ncp \"${1%/*}/runner.json\" \"${1%/*}/during.json\" || exit 1\n! grep -q forbidden \"$1\" || { cat \"$1\"; exit 3; }\necho edited >> \"$1\"\n";
+    std::fs::write(&hook, script)?;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    let global = hooks.display().to_string();
+    checkout.git(&source, &["config", "--global", "core.hooksPath", &global])?;
+    let plain = "See https://example.invalid/tmp/a and [the guide](docs/guide.md).";
+    for (role, post_as, step) in [
+        ("build", "", "create"),
+        ("review", "comment", "comment"),
+        ("review", "review", "review"),
+        ("resolve", "", "comment"),
+    ] {
+        let unit = root.join(airship_engine::units::new_launch_id()?);
+        std::fs::create_dir(&unit)?;
+        std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+        let mut spec = serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first",
+            "base":main,"branch":"topic","ref":"7","cwd":lane,"settings":{"review.post_as":post_as},
+            "prompt_file":unit.join("prompt.md")});
+        let report = unit.join("report.md").display().to_string();
+        let message = format!(
+            "{plain}\nChanged {path}/src/lib.rs:4, forbidden.\nFull notes: [report]({report})"
+        );
+        checkout.host.turn =
+            serde_json::json!({"ok":true,"data":{"last_message":message}}).to_string();
+        checkout.host.calls.clear();
+        let mode = format!("default.{role}");
+        let run = airship_framework_default::native::runner;
+        let refused = run(&mode, spec.clone(), &unit, &mut checkout.host)?;
+        assert_eq!(refused["status"], "failed", "{role}: {refused}");
+        let summary = refused["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains(step) && summary.contains("commit-msg hook"));
+        assert!(!summary.contains("forbidden"));
+        assert!(
+            !checkout
+                .host
+                .calls
+                .iter()
+                .any(|call| call[0] == "gh" && call[2] == step)
+        );
+        std::fs::copy(unit.join("during.json"), unit.join("runner.json"))?;
+        std::fs::write(&hook, script.replace("forbidden", "absent"))?;
+        spec["resume"] = serde_json::json!(true);
+        spec["launch_id"] = serde_json::json!("second");
+        checkout.host.lose_post_reply = role == "build";
+        let mut done = run(&mode, spec.clone(), &unit, &mut checkout.host)?;
+        std::fs::write(&hook, script)?;
+        if role == "build" {
+            assert_eq!(done["status"], "failed");
+            assert!(
+                !checkout
+                    .host
+                    .calls
+                    .iter()
+                    .any(|call| call.windows(2).any(|args| args == ["--state", "all"]))
+            );
+            checkout.host.lose_post_reply = false;
+            spec["launch_id"] = serde_json::json!("third");
+            done = run(&mode, spec, &unit, &mut checkout.host)?;
+            assert_eq!(done["data"]["pr"], 9);
+        }
+        assert_eq!(done["status"], "done", "{role}: {done}");
+        let mut posted = checkout.host.calls.clone();
+        posted.retain(|call| call[0] == "gh" && call[2] == step);
+        assert_eq!(posted.len(), 1, "{role}: {posted:?}");
+        if step == "create" {
+            let title = posted[0]
+                .windows(2)
+                .find(|pair| pair[0] == "--title")
+                .ok_or("missing title")?;
+            assert_eq!(title[1], format!("{}… (#7)", "x".repeat(106)));
+        }
+        let body = posted[0]
+            .windows(2)
+            .find(|pair| pair[0] == "--body")
+            .map(|pair| pair[1].as_str())
+            .ok_or("missing body")?;
+        assert!(body.contains(plain), "{body}");
+        assert!(body.contains("Changed src/lib.rs:4, forbidden.\nFull notes: report\n"));
+        assert!(!body.contains(&root.display().to_string()) && !body.contains("edited"));
+        assert!(!unit.join("publish-text.md").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn moved_review_screens_source_paths_and_never_replays_an_uncertain_post()
+-> Result<(), Box<dyn std::error::Error>> {
+    use airship_engine::moves::carry;
+    use airship_framework_default::native::runner;
+    use serde_json::json;
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        process::{Command, Stdio},
+    };
+
+    let mut checkout = Checkout::new()?;
+    let root = checkout.host.root.clone();
+    let source = checkout.source.clone();
+    let unit = root.join("unit");
+    fs::create_dir(&unit)?;
+    let mut spec = json!({"unit":"lane","unit_id":"u-lane","launch_id":"first",
+        "base":"HEAD","branch":"topic","ref":"7","cwd":source,"prompt_file":unit.join("prompt.md")});
+    let mode = "default.review";
+    if let Some(bundle) = std::env::var_os("AIRSHIP_TEST_REVIEW_BUNDLE") {
+        fs::write(unit.join("prompt.md"), "Synthetic")?;
+        checkout.host.turn = json!({"ok":true,"data":{"last_message":
+            "See [report](/fixture//demo/units/report.md) and `/state/sample/My Files/private/log.txt`."}}).to_string();
+        checkout.host.pull = json!({"number":7,"isCrossRepository":true}).to_string();
+        let hooks = source.join("hooks");
+        fs::create_dir(&hooks)?;
+        let hook = hooks.join("commit-msg");
+        fs::write(&hook, "#!/bin/sh\ntouch ran\n")?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&hooks, &alias)?;
+        for path in [Path::new("hooks"), &hooks, &alias] {
+            checkout.git(
+                &source,
+                &["config", "core.hooksPath", path.to_str().ok_or("path")?],
+            )?;
+            let refused = runner(mode, spec.clone(), &unit, &mut checkout.host)?;
+            assert!(!source.join("ran").exists());
+            assert_eq!(refused["status"], "failed");
+            assert!(
+                !checkout
+                    .host
+                    .calls
+                    .iter()
+                    .any(|call| call[0] == "gh" && call[2] == "comment")
+            );
+            spec["resume"] = json!(true);
+        }
+        carry::export(&unit, Path::new(&bundle))?;
+        return Ok(());
+    }
+    let bundle = root.join("bundle");
+    let vault = root.join("vault");
+    fs::create_dir(&bundle)?;
+    fs::create_dir(&vault)?;
+    let child = Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "builtins::moved_review_screens_source_paths_and_never_replays_an_uncertain_post",
+        ])
+        .env("AIRSHIP_TEST_REVIEW_BUNDLE", &bundle)
+        .env("HOME", "/fixture/demo")
+        .env("AIRSHIP_HOME", "/state/sample")
+        .env("AIRSHIP_TEST_NO_SERVICES", "1")
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(child.status.success(), "{child:?}");
+    carry::import(
+        &bundle,
+        &unit,
+        &vault,
+        &[
+            ("/fixture/demo", "/fixture/new"),
+            ("/state/sample", "/state/new"),
+        ],
+    )?;
+    spec["resume"] = json!(true);
+    spec["launch_id"] = json!("moved");
+    checkout.host.lose_post_reply = true;
+    let lost = runner(mode, spec.clone(), &unit, &mut checkout.host)?;
+    assert_eq!(lost["status"], "failed");
+    checkout.host.lose_post_reply = false;
+    let retry = runner(mode, spec, &unit, &mut checkout.host)?;
+    assert_eq!(retry["status"], "failed");
+    let posts = checkout
+        .host
+        .calls
+        .iter()
+        .filter(|call| call[0] == "gh" && call[2] == "comment")
+        .collect::<Vec<_>>();
+    assert_eq!(posts.len(), 1);
+    let body = posts[0]
+        .windows(2)
+        .find(|pair| pair[0] == "--body")
+        .ok_or("missing comment")?;
+    assert!(body[1].starts_with("See report and `log.txt`."));
     Ok(())
 }
 

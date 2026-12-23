@@ -9,8 +9,33 @@ pub(super) fn headline(text: &str) -> String {
     if line.chars().count() <= 120 {
         return line.to_owned();
     }
-    let cut = line.chars().take(119).collect::<String>();
-    format!("{}…", cut.trim_end())
+    let limit = line.char_indices().nth(119).map_or(line.len(), |(i, _)| i);
+    format!("{}…", complete_prefix(line, limit))
+}
+
+pub(super) fn complete_prefix(text: &str, limit: usize) -> &str {
+    let mut prefix = &text[..limit];
+    let line = prefix.rsplit('\n').next().unwrap_or("");
+    for quote in ['"', '\'', '`', '<'] {
+        let close = if quote == '<' { '>' } else { quote };
+        if let Some((_, tail)) = line.rsplit_once(quote)
+            && (tail.starts_with(['/', '~', '%']) || tail.starts_with("file:"))
+            && text[limit..]
+                .lines()
+                .next()
+                .is_some_and(|rest| rest.contains(close))
+        {
+            prefix = &prefix[..prefix.len() - tail.len() - 1];
+            break;
+        }
+    }
+    if !text[limit..].starts_with(char::is_whitespace) {
+        let start = prefix.rfind(char::is_whitespace).unwrap_or(0);
+        if prefix[start..].contains(['/', '%', '~']) {
+            prefix = &prefix[..start];
+        }
+    }
+    prefix.trim_end()
 }
 
 pub(super) fn runtime_error(exit: i64, output: &str) -> String {
