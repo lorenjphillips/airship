@@ -54,14 +54,17 @@ pub(crate) fn address(value: &str) -> std::result::Result<(), Refusal> {
     if value.len() > 2048 || value.contains(|c: char| c.is_control() || c.is_whitespace()) {
         return Err(Refusal::Unsupported);
     }
+    if value.contains(['?', '#']) {
+        return Err(Refusal::Credentials);
+    }
     if let Some((scheme, rest)) = value.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let authority = rest.split('/').next().unwrap_or_default();
         let (user, host) = match authority.rsplit_once('@') {
             Some((user, host)) => (Some(user), host),
             None => (None, authority),
         };
         let private = match scheme {
-            "https" => user.is_some() || rest.contains(['?', '#']),
+            "https" => user.is_some(),
             "ssh" => user.is_some_and(|user| user.contains(':')),
             _ => return Err(Refusal::Unsupported),
         };
@@ -188,7 +191,12 @@ fn inspect(source: &Path) -> Result<Vec<(String, std::result::Result<Remote, Ref
     Ok(remotes)
 }
 
-pub(super) fn capture(source: &Path, branch: Option<&str>) -> Result<Tracking> {
+pub(super) struct Followed {
+    pub source: String,
+    landed: String,
+}
+
+pub(super) fn capture(source: &Path, branch: Option<&str>) -> Result<(Tracking, Vec<Followed>)> {
     let remotes: Vec<_> = inspect(source)?
         .into_iter()
         .filter_map(|(_, remote)| remote.ok())
@@ -204,25 +212,36 @@ pub(super) fn capture(source: &Path, branch: Option<&str>) -> Result<Tracking> {
             upstream = Some(Upstream { remote, branch });
         }
     }
-    let mut names: Vec<_> = remotes
+    let mut followed: Vec<_> = remotes
         .iter()
         .filter_map(|remote| remote.head.clone())
-        .chain(upstream.iter().filter_map(followed))
+        .map(|name| Followed {
+            source: name.clone(),
+            landed: name,
+        })
         .collect();
-    names.sort();
-    names.dedup();
-    let mut refs = Vec::new();
-    for name in names {
-        if let Some(commit) = optional(
+    if let (Some(branch), Some(upstream)) = (branch, &upstream) {
+        let tracked = git(
             source,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{name}^{{commit}}"),
-            ],
-        )? {
-            refs.push(Tracked { name, commit });
+            &words(&["for-each-ref", "--format=%(upstream)", branch]),
+        )?;
+        let tracked = String::from_utf8(tracked).map_err(error)?;
+        let landed = format!(
+            "refs/remotes/{}/{}",
+            upstream.remote,
+            upstream.branch.trim_start_matches("refs/heads/")
+        );
+        if !tracked.trim().is_empty() && followed.iter().all(|known| known.landed != landed) {
+            followed.push(Followed {
+                source: tracked.trim().into(),
+                landed,
+            });
+        }
+    }
+    let mut present = Vec::new();
+    for entry in followed {
+        if commit(source, &entry.source)?.is_some() {
+            present.push(entry);
         }
     }
     let mut settings = BTreeMap::new();
@@ -233,20 +252,32 @@ pub(super) fn capture(source: &Path, branch: Option<&str>) -> Result<Tracking> {
             settings.insert(key, value);
         }
     }
-    Ok(Tracking {
+    let tracking = Tracking {
         remotes,
-        refs,
+        refs: Vec::new(),
         upstream,
         settings,
-    })
+    };
+    Ok((tracking, present))
 }
 
-fn followed(upstream: &Upstream) -> Option<String> {
-    let short = upstream.branch.strip_prefix("refs/heads/")?;
-    Some(format!("refs/remotes/{}/{short}", upstream.remote))
+fn commit(source: &Path, name: &str) -> Result<Option<String>> {
+    optional(
+        source,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{name}^{{commit}}"),
+        ],
+    )
 }
 
-pub(super) fn bundled(source: &Path, archive: &Path) -> Result<Vec<Tracked>> {
+pub(super) fn bundled(
+    source: &Path,
+    archive: &Path,
+    followed: &[Followed],
+) -> Result<Vec<Tracked>> {
     let heads = git(
         source,
         &[
@@ -255,14 +286,16 @@ pub(super) fn bundled(source: &Path, archive: &Path) -> Result<Vec<Tracked>> {
             archive.as_os_str().into(),
         ],
     )?;
-    Ok(String::from_utf8(heads)
-        .map_err(error)?
+    let heads = String::from_utf8(heads).map_err(error)?;
+    Ok(heads
         .lines()
         .filter_map(|line| line.split_once(' '))
-        .filter(|(_, name)| name.starts_with("refs/remotes/"))
-        .map(|(commit, name)| Tracked {
-            name: name.into(),
-            commit: commit.into(),
+        .filter_map(|(commit, name)| {
+            let entry = followed.iter().find(|entry| entry.source == name)?;
+            Some(Tracked {
+                name: entry.landed.clone(),
+                commit: commit.into(),
+            })
         })
         .collect())
 }
@@ -275,8 +308,13 @@ fn validate(destination: &Path, tracking: &Tracking, branch: Option<&str>) -> Re
             .iter()
             .any(|remote| name.starts_with(&format!("refs/remotes/{}/", remote.name)))
     };
+    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_hexdigit());
     let mut valid = tracking.remotes.len() <= REMOTES
         && tracking.refs.len() <= REMOTES + 1
+        && tracking
+            .refs
+            .iter()
+            .all(|tracked| matches!(tracked.commit.len(), 40 | 64) && digits(&tracked.commit))
         && tracking.remotes.iter().all(|remote| {
             remote_name(&remote.name)
                 && !remote.fetch.is_empty()
@@ -335,17 +373,11 @@ pub(super) fn restore(destination: &Path, bundle: &Path, delta: &Delta, head: &s
             tracking
                 .refs
                 .iter()
-                .map(|tracked| format!("{0}:{0}", tracked.name).into()),
+                .map(|tracked| format!("{}:{}", tracked.commit, tracked.name).into()),
         );
         git(destination, &args)?;
         for tracked in &tracking.refs {
-            if optional(
-                destination,
-                &["rev-parse", "--verify", "--quiet", &tracked.name],
-            )?
-            .as_ref()
-                != Some(&tracked.commit)
-            {
+            if commit(destination, &tracked.name)?.as_ref() != Some(&tracked.commit) {
                 return Err(error("prepared remote branch differs from its record"));
             }
         }

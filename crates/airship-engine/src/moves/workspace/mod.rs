@@ -760,12 +760,12 @@ pub fn snapshot_with_leaves(
         if let Some(branch) = &branch {
             args.push(branch.into());
         }
-        let mut tracking = tracking::capture(&source, branch.as_deref())?;
-        args.extend(tracking.refs.iter().map(|tracked| (&tracked.name).into()));
+        let (mut tracking, followed) = tracking::capture(&source, branch.as_deref())?;
+        args.extend(followed.iter().map(|entry| (&entry.source).into()));
         if !archive.exists() {
             git(&source, &args)?;
         }
-        tracking.refs = tracking::bundled(&source, &archive)?;
+        tracking.refs = tracking::bundled(&source, &archive, &followed)?;
         let archive_bytes = session::read(&bundle, Path::new("history.bundle"))?;
         manifest.bundle_sha256 = Some(crate::operations::hash(&archive_bytes));
         let index = git(

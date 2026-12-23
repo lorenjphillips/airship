@@ -18,7 +18,18 @@ fn followed() -> Result<Fixture> {
     for args in [
         &["remote", "add", "origin", ADDRESS] as &[&str],
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
-        &["update-ref", "refs/remotes/origin/work", "HEAD"],
+        &["update-ref", "refs/remotes/elsewhere/work", "HEAD"],
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/work:refs/remotes/elsewhere/work",
+        ],
         &[
             "symbolic-ref",
             "refs/remotes/origin/HEAD",
@@ -113,6 +124,14 @@ fn remote_addresses_carry_only_without_sign_in_details() -> Result<()> {
         ),
         (
             "ssh://git:word@example.invalid/project.git",
+            Err(Refusal::Credentials),
+        ),
+        (
+            "ssh://git@example.invalid/project.git?key=word",
+            Err(Refusal::Credentials),
+        ),
+        (
+            "git@example.invalid:project.git?key=word",
             Err(Refusal::Credentials),
         ),
         (
