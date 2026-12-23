@@ -596,15 +596,14 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
         checks.push(check(
             "ws.history",
             "info",
-            "HEAD and the current branch travel directly, including unpushed commits",
+            if git(&["symbolic-ref", "--quiet", "HEAD"]).is_some() {
+                "The current commit and branch travel, including unpushed commits"
+            } else {
+                "The current commit travels, including unpushed commits; the project is not on a branch"
+            },
             "",
         ));
-        checks.push(check(
-            "ws.repo_config",
-            "info",
-            "Source repository configuration and hooks are not executed on the destination",
-            "Reconfigure any needed repository-local settings on the destination",
-        ));
+        checks.push(super::workspace::remote_check(root));
     } else {
         for id in [
             "git.op_in_progress",
