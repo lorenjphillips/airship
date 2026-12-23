@@ -419,7 +419,7 @@ pub(super) async fn remote_data(
     Ok((peer, envelope.data))
 }
 
-pub(super) fn transport_problem(problem: &ErrorRecord) -> bool {
+fn transport_problem(problem: &ErrorRecord) -> bool {
     matches!(
         problem.code.as_str(),
         "unreachable" | "service_unavailable" | "operation_outcome_unknown"

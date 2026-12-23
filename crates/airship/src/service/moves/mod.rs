@@ -62,7 +62,6 @@ pub(super) use host::host_operation;
 use host::phase_command;
 use host::remote;
 use host::remote_data;
-use host::transport_problem;
 mod transfer;
 use transfer::context_socket;
 use transfer::destination_generation;

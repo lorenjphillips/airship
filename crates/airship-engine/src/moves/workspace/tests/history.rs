@@ -81,15 +81,7 @@ fn incomplete_copies_are_never_used() -> Result<()> {
         (&[], |f, copy| {
             let old = text(&f.source, &["rev-parse", "HEAD~1:file"])?;
             let (folder, name) = old.trim().split_at(2);
-            fs::remove_file(copy.join(".git/objects").join(folder).join(name)).map_err(error)?;
-            for args in [
-                &["symbolic-ref", "HEAD", "refs/heads/none"] as &[&str],
-                &["update-ref", "-d", "refs/heads/work"],
-                &["remote", "remove", "origin"],
-            ] {
-                git(copy, &words(args))?;
-            }
-            Ok(())
+            fs::remove_file(copy.join(".git/objects").join(folder).join(name)).map_err(error)
         }),
     ];
     for (options, spoil) in spoil {
@@ -101,6 +93,24 @@ fn incomplete_copies_are_never_used() -> Result<()> {
         let base = offer(&f.root, &wanted, &home, &[copy]).unwrap_or_default();
         assert!(base.is_empty(), "{options:?}");
         assert!(!f.root.join("history").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_folder_the_source_names_must_lie_inside_the_home() -> Result<()> {
+    let f = followed()?;
+    copy(&f, &[])?;
+    let home = f.root.join("home");
+    std::os::unix::fs::symlink(&f.source, home.join("link")).map_err(error)?;
+    let mut args = words(&["worktree", "add", "--quiet", "--detach"]);
+    args.push(home.join("worktree").into());
+    git(&f.source, &args)?;
+    let mut wanted = known(&f.source, &f.root)?.ok_or_else(|| error("missing commits"))?;
+    for (name, used) in [("link", false), ("worktree", false), ("copy", true)] {
+        wanted.folders = vec![name.into()];
+        let base = offer(&f.root, &wanted, &home, &[])?;
+        assert_eq!(!base.is_empty(), used, "{name}");
     }
     Ok(())
 }

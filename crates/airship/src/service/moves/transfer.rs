@@ -52,22 +52,23 @@ async fn agree_on_history(
     let Ok(Ok(Some(known))) = known else {
         return Ok(());
     };
-    let reply = match Box::pin(remote_data(
-        service,
-        source,
-        CommandId::InternalMoveReserve,
-        json!({"precopy":true,"known":known}),
-        None,
-    ))
-    .await
-    {
-        Ok((_, reply)) => reply,
-        Err(problem) if transport_problem(&problem) => return Err(problem),
-        Err(_) => return Ok(()),
-    };
-    if let Ok(base) = serde_json::from_value::<Vec<String>>(reply["base"].clone()) {
-        let moved = move_directory(service, &source.binding.id, "")?;
-        let _ = history::agree(&moved, &known, &base);
+    for attempt in 1..=2 {
+        let source = record(service, &source.binding.id, Role::Source).await?;
+        let reply = Box::pin(remote_data(
+            service,
+            &source,
+            CommandId::InternalMoveReserve,
+            json!({"precopy":true,"known":known,"attempt":attempt}),
+            None,
+        ))
+        .await;
+        if let Ok((_, reply)) = reply {
+            if let Ok(base) = serde_json::from_value::<Vec<String>>(reply["base"].clone()) {
+                let moved = move_directory(service, &source.binding.id, "")?;
+                let _ = history::agree(&moved, &known, &base);
+            }
+            break;
+        }
     }
     Ok(())
 }

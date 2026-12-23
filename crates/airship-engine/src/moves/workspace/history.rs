@@ -20,7 +20,7 @@ pub(super) const BASE: usize = 32;
 const PLACES: usize = 32;
 const OBJECTS: usize = 50_000;
 const SEARCH: Duration = Duration::from_secs(8);
-const CONFIRM: Duration = Duration::from_secs(6);
+const CONFIRM: Duration = Duration::from_secs(15);
 const STORE: &str = "history";
 const UNFINISHED: &str = "history-unfinished";
 const AGREED: &str = "base.json";
@@ -209,19 +209,23 @@ pub fn offer(moved: &Path, known: &Known, home: &Path, recent: &[PathBuf]) -> Re
     if store.exists() {
         return newest(&store, &present(&store, &known.commits, until)?, until);
     }
-    let mut seen = BTreeSet::new();
-    let mut best: Option<(PathBuf, Vec<String>)> = None;
-    for folder in known
+    let home = home.canonicalize().map_err(error)?;
+    let named = known
         .folders
         .iter()
         .map(|folder| home.join(folder))
-        .chain(recent.iter().cloned())
+        .filter(|folder| folder.canonicalize().is_ok_and(|real| real == *folder))
+        .map(|folder| (folder, true));
+    let mut seen = BTreeSet::new();
+    let mut best: Option<(PathBuf, Vec<String>)> = None;
+    for (folder, named) in named
+        .chain(recent.iter().map(|folder| (folder.clone(), false)))
         .take(PLACES)
     {
         let Ok(shared) = whole(&folder, until) else {
             continue;
         };
-        if !seen.insert(shared.clone()) {
+        if named && !shared.starts_with(&home) || !seen.insert(shared.clone()) {
             continue;
         }
         let found = present(&shared, &known.commits, until).unwrap_or_default();
@@ -236,24 +240,14 @@ pub fn offer(moved: &Path, known: &Known, home: &Path, recent: &[PathBuf]) -> Re
     let Some((shared, found)) = best else {
         return Ok(Vec::new());
     };
-    let until = Instant::now() + CONFIRM;
-    let base = newest(&shared, &found, until)?;
-    let mut names: Vec<OsString> = base.iter().map(OsString::from).collect();
-    names.extend(words(&["--not", "--all"]));
-    ask(
-        &shared,
-        &["rev-list", "--objects", "--quiet"],
-        &names,
-        until,
-    )?;
-    if let Err(failure) = keep(&shared.join("objects"), moved) {
+    let base = keep(&shared.join("objects"), moved, &found);
+    if base.is_err() {
         let _ = discard(moved);
-        return Err(failure);
     }
-    Ok(base)
+    base
 }
 
-fn keep(objects: &Path, moved: &Path) -> Result<()> {
+fn keep(objects: &Path, moved: &Path, found: &[String]) -> Result<Vec<String>> {
     discard(moved)?;
     let unfinished = session::directory(moved, Path::new(UNFINISHED))?;
     git(
@@ -261,7 +255,17 @@ fn keep(objects: &Path, moved: &Path) -> Result<()> {
         &words(&["init", "--quiet", "--bare", "--template="]),
     )?;
     share(objects, &unfinished.join("objects"), false)?;
-    fs::rename(&unfinished, moved.join(STORE)).map_err(error)
+    let until = Instant::now() + CONFIRM;
+    let base = newest(&unfinished, &present(&unfinished, found, until)?, until)?;
+    let names: Vec<_> = base.iter().map(OsString::from).collect();
+    ask(
+        &unfinished,
+        &["rev-list", "--objects", "--quiet"],
+        &names,
+        until,
+    )?;
+    fs::rename(&unfinished, moved.join(STORE)).map_err(error)?;
+    Ok(base)
 }
 
 pub fn agree(moved: &Path, known: &Known, base: &[String]) -> Result<()> {
