@@ -125,6 +125,105 @@ fn missing_turn_end_converges_after_quiet_complete_source() -> Result<(), Box<dy
 }
 
 #[test]
+fn quiet_reply_waits_for_its_prefix_and_finds_a_rewrite() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::io::Write;
+    let budget = || ReadBudget::new(1024 * 1024, std::time::Duration::from_secs(10));
+    let adapter = ReadAdapter::Claude;
+    let session = "12345678-1234-4234-8234-123456789abc";
+    let root = std::env::temp_dir().join(format!(
+        "airship-quiet-{}",
+        crate::operations::random_hex(8)?
+    ));
+    fs::create_dir(&root)?;
+    let result = (|| {
+        for (hook, updated, rewritten) in [
+            ("working", 101, false),
+            ("working", 101, true),
+            ("idle", 149, false),
+            ("idle", 149, true),
+        ] {
+            let path = root.join(format!("{session}.jsonl"));
+            let row = |kind: &str, id: usize, text: &str| {
+                let message = json!({"content":[{"type":"text","text":text}]});
+                format!(
+                    "{}\n",
+                    json!({"type":kind,"uuid":format!("m{id}"),"sessionId":session,"timestamp":101,"message":message})
+                )
+            };
+            let mut body = row("user", 0, "original");
+            for id in 1..96 {
+                body.push_str(&row("assistant", id, &"p".repeat(8192)));
+            }
+            fs::write(&path, &body)?;
+            let processes = [crate::host::process::ProcessIdentity {
+                pid: 900001,
+                uid: 501,
+                boot_id: "fixture".into(),
+                start: crate::host::process::NativeStartIdentity::LinuxTicks(42),
+            }];
+            let state =
+                json!({"state":hook,"updated":updated,"session_id":session,"transcript":path});
+            let mut input = ReadInput {
+                config: &root,
+                cwd: &root,
+                launch: "fixture",
+                pane: "%1",
+                pane_pid: 900001,
+                processes: &processes,
+                opened: &[],
+                expected_session: Some(session),
+                frame: frame(adapter),
+                running: true,
+                recent: true,
+                now: 150,
+                state: &state,
+            };
+            let mut reader = adapter.reader(Some(session));
+            let caught_up =
+                (0..64).any(|_| reader.poll_with_budget(&input, &mut budget()).complete);
+            assert!(caught_up, "initial read");
+            if rewritten {
+                fs::write(&path, body.replace("original", "modified"))?;
+            }
+            let mut file = fs::File::options().append(true).open(&path)?;
+            file.write_all(row("user", 96, "[Request interrupted by user]").as_bytes())?;
+            if hook == "working" {
+                let turn = reader.poll_with_budget(&input, &mut budget());
+                assert!(turn.complete && !turn.continuation, "a live turn was held");
+                assert_eq!(turn.observation.activity, "working");
+                input.recent = false;
+            }
+            let (mut waited, mut found, mut idle) = (0, false, false);
+            for _ in 0..64 {
+                let position = reader.read_position();
+                let turn = reader.poll_with_budget(&input, &mut budget());
+                found |= turn.reset;
+                idle = turn.observation.activity == "idle" && (turn.complete || hook == "working");
+                if idle {
+                    assert!(turn.complete && !turn.continuation);
+                    break;
+                }
+                if !turn.reset {
+                    assert!(
+                        turn.continuation && !turn.complete,
+                        "no follow-up requested"
+                    );
+                    assert!(reader.read_position() > position, "the check stopped");
+                    waited += 1;
+                }
+            }
+            assert!(idle, "an interrupted turn never became idle");
+            assert!(waited > 0, "idle was reported before the check finished");
+            assert_eq!(found, rewritten);
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(root)?;
+    result
+}
+
+#[test]
 fn native_turn_end_reconciles_working_without_hook() -> Result<(), Box<dyn std::error::Error>> {
     for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
         let turn = check(adapter, true, true, frame(adapter), "")?;

@@ -277,6 +277,17 @@ fn a_large_growing_transcript_is_followed_with_flat_memory()
             || Path::new(&path).starts_with(fixture.root.canonicalize()?),
         "transcript is outside the fixture"
     );
+    let sent = fixture
+        .run(&["send", "large", "--text", "@busy 300", "--queue"])
+        .ok_or("send produced no envelope")?;
+    assert_eq!(sent["ok"], true, "{}", sent["error"]);
+    let started = Instant::now();
+    while large_unit(&fixture).is_none_or(|unit| unit["activity"] != "working") {
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err("the turn did not start".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let row = |id: usize, text: &str| {
         serde_json::json!({
             "type":"assistant","uuid":format!("large-{id}"),"sessionId":session,
