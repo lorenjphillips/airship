@@ -1,6 +1,6 @@
 use super::*;
 use std::fs;
-use tokio::net::UnixListener;
+use tokio::{io::AsyncWriteExt, net::UnixListener};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -399,42 +399,41 @@ fn read_recovery_is_bounded_and_refuses_a_changed_host() -> TestResult {
         let fixture = Fixture::new()?;
         paused()?.block_on(async {
             let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
+            let mut attempts = 0;
+            let mut refused = None;
             let server = async {
-                for index in 0..if changed_host { 2 } else { 3 } {
+                loop {
                     let (mut stream, _) = listener.accept().await?;
+                    attempts += 1;
                     let _ = wire::receive(&mut stream).await?;
                     let mut greeting = hello();
                     if changed_host
-                        && index == 1
+                        && attempts == 2
                         && let Message::Hello { host_id, .. } = &mut greeting
                     {
                         *host_id = "other-host".into();
+                        wire::send(&mut stream, greeting).await?;
+                        refused = Some(stream);
+                        continue;
                     }
                     wire::send(&mut stream, greeting).await?;
-                    let request = wire::receive(&mut stream).await;
-                    if changed_host && index == 1 {
-                        assert!(request.is_err());
-                    } else {
-                        assert!(matches!(request?, Message::Request { .. }));
-                    }
+                    let request = wire::receive(&mut stream).await?;
+                    assert!(matches!(request, Message::Request { .. }));
+                    stream.shutdown().await?;
                 }
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(350), listener.accept())
-                        .await
-                        .is_err()
-                );
-                Ok::<_, io::Error>(())
             };
             let invocation = Invocation {
                 command: CommandId::Whoami,
                 arguments: Default::default(),
                 options: Default::default(),
             };
-            let (served, response) = tokio::time::timeout(Duration::from_secs(3), async {
-                tokio::join!(server, request_envelope(&fixture.0, invocation))
-            })
-            .await?;
-            served?;
+            let response = tokio::select! {
+                served = server => {
+                    let served: io::Result<()> = served;
+                    return Err(served.err().ok_or("server ended")?.into());
+                }
+                response = request_envelope(&fixture.0, invocation) => response,
+            };
             let failure = response.err().ok_or("unexpected success")?;
             assert_eq!(failure.code, "service_unavailable");
             assert_eq!(
@@ -446,6 +445,15 @@ fn read_recovery_is_bounded_and_refuses_a_changed_host() -> TestResult {
                 }
             );
             assert_eq!(failure.details["retryable"], !changed_host);
+            assert_eq!(attempts, if changed_host { 2 } else { 3 });
+            assert_eq!(refused.is_some(), changed_host);
+            if let Some(stream) = refused {
+                let sent = stream.into_std()?.read(&mut [0]);
+                assert!(match sent {
+                    Ok(count) => count == 0,
+                    Err(failure) => failure.kind() == io::ErrorKind::WouldBlock,
+                });
+            }
             Ok::<_, Box<dyn std::error::Error>>(())
         })?;
     }
