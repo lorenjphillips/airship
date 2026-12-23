@@ -26,6 +26,10 @@ pub struct Projection {
     pub data: Value,
 }
 
+pub fn context_tokens(data: &Value) -> Option<u64> {
+    data["observation"]["ctx_tokens"].as_u64()
+}
+
 pub enum Request {
     Policy(policy::Request),
     Read(String),
@@ -201,7 +205,6 @@ pub fn public_unit(
                 "reason",
                 "since",
                 "blocked",
-                "ctx_tokens",
                 "last_message",
                 "transcript",
                 "model_seen",
@@ -216,6 +219,7 @@ pub fn public_unit(
                 }
             }
         }
+        value["ctx_tokens"] = context_tokens(&projection.data).map_or(Value::Null, Value::from);
         for field in [
             "turn_id",
             "exit",

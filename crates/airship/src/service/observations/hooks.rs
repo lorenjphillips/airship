@@ -32,7 +32,7 @@ pub(super) fn hook_observation(event: &str, data: &Value, session: &str, at: u64
         .as_str()
         .filter(|_| event != "UserPromptSubmit")
         .unwrap_or_default();
-    json!({"activity":activity,"reason":"","session_id":session,"since":at,"turn_active":activity=="working","transcript":data["transcript"],"ctx_tokens":data["ctx_tokens"],"last_message":data["last_message"].as_str().unwrap_or_default(),"blocked":null,"draft":draft})
+    json!({"activity":activity,"reason":"","session_id":session,"since":at,"turn_active":activity=="working","transcript":data["transcript"],"ctx_tokens":observations::context_tokens(data),"last_message":data["last_message"].as_str().unwrap_or_default(),"blocked":null,"draft":draft})
 }
 
 pub async fn hook(

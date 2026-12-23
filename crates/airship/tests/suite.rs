@@ -1,5 +1,8 @@
 mod support;
 
+#[path = "context_counts.rs"]
+mod context_counts;
+
 #[path = "builtins.rs"]
 mod builtins;
 #[path = "callers.rs"]

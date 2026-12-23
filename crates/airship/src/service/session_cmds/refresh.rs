@@ -58,8 +58,7 @@ async fn refresh_variables(
 }
 
 fn context_usage(variables: &mut Value, inputs: &engine_units::Inputs, observed: &Value) {
-    variables["k"] = observed["observation"]["ctx_tokens"]
-        .as_u64()
+    variables["k"] = airship_engine::observations::context_tokens(observed)
         .map(|tokens| json!(tokens / 1000))
         .unwrap_or_else(|| json!("unknown"));
     variables["lim"] = inputs
