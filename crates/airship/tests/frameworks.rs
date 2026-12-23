@@ -177,3 +177,67 @@ fn discovery_matrix_and_native_metadata() -> Result<(), Box<dyn std::error::Erro
     assert_eq!(deleted["warnings"][0]["code"], "framework_missing");
     Ok(())
 }
+
+#[test]
+fn a_lane_setting_reaches_the_gate_or_refuses_the_launch() -> Result<(), Box<dyn std::error::Error>>
+{
+    let service = crate::support::Fixture::start_with("lane-set", "250", |root| {
+        let user = root.join("user");
+        fs::create_dir(&user)?;
+        let script = "git init -q -b main && git commit -q --allow-empty -m Base \
+            && git init -q --bare -b main ../remote.git && git remote add origin ../remote.git \
+            && git push -q origin main";
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .current_dir(root.join("work"))
+            .env("HOME", &user)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .envs(["AUTHOR", "COMMITTER"].map(|who| (format!("GIT_{who}_NAME"), "Fixture")))
+            .envs(
+                ["AUTHOR", "COMMITTER"]
+                    .map(|who| (format!("GIT_{who}_EMAIL"), "fixture@example.invalid")),
+            )
+            .stdin(std::process::Stdio::null())
+            .status()?;
+        assert!(status.success());
+        Ok(vec![("HOME".into(), user.display().to_string())])
+    })?;
+    if service.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    let work = service.root.join("work");
+    let work = work.to_str().ok_or("path")?;
+    let gate = |setting: &str| {
+        service
+            .run(&[
+                "lane", "gate", "--name", "probe", "--cwd", work, "--set", setting,
+            ])
+            .ok_or("lane produced no envelope")
+    };
+    for (setting, code) in [
+        ("gate.commands=true", "unknown_key"),
+        ("gate.timeout_minutes=soon", "invalid_value"),
+        ("gate.command", "invalid_value"),
+    ] {
+        let refused = gate(setting)?;
+        assert_eq!(refused["error"]["code"], code, "{refused}");
+    }
+    let started = gate("gate.command=true")?;
+    assert_eq!(started["ok"], true, "{started}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let unit = service.root.join("home/units/probe");
+    let result: Value = loop {
+        if let Ok(bytes) = fs::read(unit.join("result.json")) {
+            break serde_json::from_slice(&bytes)?;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(
+                format!("gate did not finish: {:?}", service.run(&["show", "probe"])).into(),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(result["status"], "done", "{result}");
+    assert_eq!(result["data"]["command"], json!(["sh", "-c", "true"]));
+    Ok(())
+}

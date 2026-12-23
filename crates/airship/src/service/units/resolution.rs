@@ -22,12 +22,15 @@ pub(super) fn resolve(
     let raw = document.raw;
     let host_config = &raw["hosts"][host];
     let loader = crate::framework_builtin::loader(home, &raw, false);
-    let framework = loader.active(
+    let mut framework = loader.active(
         raw["framework"].as_str().unwrap_or(active_framework),
         &raw["framework_overrides"],
     );
     if let Some(failure) = &framework.failure {
         return Err(error(&failure.code, &failure.message));
+    }
+    if invocation.command == CommandId::Lane {
+        apply_settings(&mut framework, invocation)?;
     }
     let requested = text(invocation, "role");
     let role = framework.roles.get(requested);
@@ -665,6 +668,41 @@ pub(in crate::service) async fn adoption_spec(
     })
     .await
     .map_err(|_| error("internal", "adoption resolution failed"))?
+}
+
+fn apply_settings(
+    framework: &mut airship_engine::framework::Framework,
+    invocation: &Invocation,
+) -> Result<(), ErrorRecord> {
+    let mut values = json!(framework.values);
+    for pair in invocation
+        .arguments
+        .get("set")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let (key, source) = pair
+            .split_once('=')
+            .ok_or_else(|| error("invalid_value", "--set requires key=value"))?;
+        let setting = framework
+            .settings
+            .get(key)
+            .ok_or_else(|| error("unknown_key", format!("unknown setting: {key}")))?;
+        let textual = matches!(setting.kind.as_str(), "string" | "enum");
+        values[key] = serde_json::from_str(source)
+            .ok()
+            .filter(|value: &Value| !textual || value.is_string() || value.is_null())
+            .unwrap_or_else(|| json!(source));
+        framework
+            .setting_values(&values)
+            .map_err(|failure| error("invalid_value", format!("{key}: {}", failure.message)))?;
+    }
+    framework.values = framework
+        .setting_values(&values)
+        .map_err(|failure| error(&failure.code, failure.message))?;
+    Ok(())
 }
 
 fn start_cwd(invocation: &Invocation) -> Option<String> {

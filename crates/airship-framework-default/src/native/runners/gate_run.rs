@@ -15,6 +15,7 @@ pub(super) struct Log {
     tail: VecDeque<String>,
     compiler_refused: bool,
     disk_low: bool,
+    pinned: bool,
 }
 
 fn is_error(line: &str) -> bool {
@@ -94,10 +95,27 @@ pub(super) fn execute<H: Host>(
 ) -> Result<(Option<i32>, Log)> {
     let path = runner.dir.join("gate.log");
     let limit = Duration::from_secs(gates::timeout_minutes(&runner.spec) * 60);
-    let code = runner.host.gate(command, cwd(&runner.spec), &path, limit);
+    let toolchain = pinned_toolchain(runner);
+    let command = match &toolchain {
+        Some(directory) => [
+            "sh",
+            "-c",
+            "PATH=\"$1:$PATH\"; export PATH; shift; exec \"$@\"",
+            "airship-gate",
+            directory,
+        ]
+        .map(String::from)
+        .into_iter()
+        .chain(command.iter().cloned())
+        .collect(),
+        None => command.to_vec(),
+    };
+    let code = runner.host.gate(&command, cwd(&runner.spec), &path, limit);
     let log = code.and_then(|code| {
         let file = fs::File::open(&path).map_err(|e| e.to_string())?;
-        Ok((code, scan(file)?))
+        let mut log = scan(file)?;
+        log.pinned = toolchain.is_some();
+        Ok((code, log))
     });
     let _ = fs::remove_file(&path);
     log
@@ -112,18 +130,49 @@ fn version(value: &str) -> Option<Vec<u32>> {
         .collect()
 }
 
-fn toolchain_problem<H: Host>(runner: &mut Runner<'_, H>, log: &Log) -> Option<String> {
-    if !log.compiler_refused {
-        return None;
-    }
-    let root = Path::new(text(&runner.spec, "cwd", ""));
+fn channel(spec: &Value) -> Option<String> {
+    let root = Path::new(text(spec, "cwd", ""));
     let pinned = fs::read_to_string(root.join("rust-toolchain.toml")).ok()?;
-    let channel = pinned
+    pinned
         .lines()
         .find_map(|line| line.trim().strip_prefix("channel"))?
         .split(['"', '\''])
-        .nth(1)?
-        .to_owned();
+        .nth(1)
+        .map(String::from)
+}
+
+fn pinned_toolchain<H: Host>(runner: &mut Runner<'_, H>) -> Option<String> {
+    let selector = format!("--toolchain={}", channel(&runner.spec)?);
+    let mut stdout = |argv: &[&str]| {
+        let output = runner.execute(argv, false).ok()?;
+        (output.code == 0).then(|| output.stdout.trim().to_owned())
+    };
+    let cargo = stdout(&[
+        "env",
+        "RUSTUP_AUTO_INSTALL=0",
+        "rustup",
+        "which",
+        &selector,
+        "cargo",
+    ])?;
+    let directory = Path::new(&cargo)
+        .parent()
+        .filter(|path| path.is_absolute())?
+        .to_str()?;
+    ["cargo", "rustc"]
+        .into_iter()
+        .any(|tool| {
+            let named = stdout(&[&format!("{directory}/{tool}"), "--version"]);
+            named.is_some() && named != stdout(&[tool, "--version"])
+        })
+        .then(|| directory.to_owned())
+}
+
+fn toolchain_problem<H: Host>(runner: &mut Runner<'_, H>, log: &Log) -> Option<String> {
+    if !log.compiler_refused || log.pinned {
+        return None;
+    }
+    let channel = channel(&runner.spec)?;
     let needed = version(&channel)?;
     let probe = runner.execute(&["rustc", "--version"], false).ok()?;
     let found = probe.stdout.split_whitespace().nth(1)?;
