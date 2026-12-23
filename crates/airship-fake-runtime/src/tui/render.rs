@@ -227,7 +227,10 @@ impl Tui {
                 let arrow = if hidden > 0 { "\x1b[2m↑\x1b[0m" } else { "" };
                 if !marked {
                     let label = format!("─── ↑ {hidden} more ");
-                    write!(output, "{label:─<width$}\r\n", width = self.columns)?;
+                    let name = self.name.as_ref().map(|name| format!(" {name} ─"));
+                    let name = name.unwrap_or_default();
+                    let width = self.columns.saturating_sub(name.chars().count());
+                    write!(output, "{label:─<width$}{name}\r\n")?;
                 }
                 for (index, row) in rows[hidden..].iter().enumerate() {
                     if index == 0 && marked {

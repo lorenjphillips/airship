@@ -16,19 +16,17 @@ pub(super) fn without_suggestion_cursor(frame: &str, drop_dim: bool) -> String {
     output
 }
 
-fn hidden_rows(line: &str) -> Option<usize> {
-    let (left, rest) = line.split_once(" ↑ ")?;
-    let (rows, right) = rest.split_once(" more ")?;
-    let mut border = left.chars().chain(right.chars());
-    (left.starts_with("───") && border.all(|character| character == '─'))
-        .then(|| rows.parse().ok())
-        .flatten()
+fn hidden_label(line: &str) -> Option<&str> {
+    let label = line.strip_prefix("───")?.trim_start_matches('─');
+    label.strip_prefix(" ↑ ")
 }
 
 fn scrolled(frame: &str) -> Option<Composer> {
     let screen = visible(frame, false);
     let lines: Vec<_> = screen.lines().collect();
-    let start = lines.iter().rposition(|line| hidden_rows(line).is_some())?;
+    let start = lines
+        .iter()
+        .rposition(|line| hidden_label(line).is_some())?;
     if lines[start..]
         .iter()
         .any(|line| composer_prefix(line).is_some())
@@ -38,7 +36,10 @@ fn scrolled(frame: &str) -> Option<Composer> {
     let end = (start + 1..lines.len())
         .find(|index| lines[*index].starts_with("───"))
         .filter(|end| composer_footer(&lines[*end..]));
-    let Some(end) = end else {
+    let rows = hidden_label(lines[start])
+        .and_then(|label| label.split_once(" more "))
+        .and_then(|(rows, _)| rows.parse().ok());
+    let (Some(end), Some(rows)) = (end, rows) else {
         return Some(Composer {
             text: lines[start..].join("\n"),
             cleared: screen.clone(),
@@ -50,7 +51,7 @@ fn scrolled(frame: &str) -> Option<Composer> {
         text: lines[start + 1..end].join("\n"),
         cleared: cleared.join("\n") + "\n",
         scrolled: Some(Scrolled::Counted {
-            rows: hidden_rows(lines[start])?,
+            rows,
             columns: lines[end].chars().count().saturating_sub(3),
         }),
     })

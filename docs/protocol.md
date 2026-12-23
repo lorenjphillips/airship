@@ -375,7 +375,12 @@ that controller remains in the inventory. A configured alias that fails is still
 - Compaction is not a turn. An idle conversation stays ready after it; one that compacts during a turn stays
   `working` until that turn ends.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
-- In status and show, `caps.refresh` indicates whether the unit and adapter support Refresh Context. The input gate still applies. Immediate compaction uses normal synchronous delivery and keeps the current session. A handoff that would clear a conversation without a verified input boundary is unavailable. The service explains why in `caps_reason`, refuses both immediate and queued requests with `no_refresh_cap`, and skips automatic attempts.
+- In status and show, `caps.refresh` indicates whether the unit and adapter support Refresh Context. The input gate still applies. Immediate compaction uses normal synchronous delivery and keeps the current session. For a runtime that cannot be refreshed, the service explains why in `caps_reason`, refuses both immediate and queued requests with `no_refresh_cap`, and skips automatic attempts.
+- A handoff refresh moves through `refresh.phase`: `handoff`, `clearing`, `resuming`, then `""`. A phase ending in `_intent` is recorded before its input is submitted, so a restarted service finds the earlier submission instead of repeating it.
+  - The clear is sent only when the session is idle, nothing else is queued, and the handoff file was written during this refresh and after the latest input. Otherwise Airship waits, or asks for the handoff again up to `refresh.max_asks` times. A clear that cannot be sent at once is withdrawn and the handoff is checked again.
+  - The resume text is sent only after the clear's `control_receipt` names the session the same process now reports, and only to that session. An unconfirmed clear is never repeated.
+  - A refresh that stops early withdraws its unsent input, records the reason in `refresh.failure` until the next refresh, and adds a `refresh_giveup` event with the same text.
+  - Input queued in the moment between the clear being sent and confirmed belongs to the old conversation. It stays in the queue and is not sent to the new one.
 - `caps.auto` controls access to Auto Nudges independently of adapter refresh support. Clients reading older frames fall back to `caps.refresh`. The top-level `auto` field reports the current setting.
 - Both tick modes and status reconcile `derived:*` context limits with the best known session window. Observation updates preserve explicit limits and never initiate refresh or restart. If a reduced derived limit is already below usage, automatic handoff refresh waits for the next ordinary Stop hook and its existing cooldown checks.
 - `move`: `{id, role:"source|dest", phase, peer, state:"active|rolled_back|frozen|release_pending|done", outcome, failed_phase, error, hint, warnings, since}`.
@@ -383,8 +388,8 @@ that controller remains in the inventory. A configured alias that fails is still
 
 **blocked** (schema `blocked`): `{kind, text, options[], fingerprint, since, source}`;
 `kind` ∈ `permission question bypass_confirm trust login picker input_held`; `source` ∈
-`hook session screen queue`. `input_held` means pending messages wait because the input box holds
-text; `text` gives the cause and the action to take.
+`hook session screen queue`. `input_held` means the input box of an idle session holds text while a
+message is pending or the latest one is unconfirmed; `text` gives the cause and the action to take.
 Native sign-in-required and expired-authentication screens use `kind: "login"` with
 `activity: "needs_you"`, even if an input composer remains visible. These use the same blocked
 notifications and sign-in recovery UI as other login blocks; authentication words in ordinary
@@ -953,19 +958,24 @@ Text starting with `/` or `!`, and `--draft`, wait for idle and hold later messa
 their Stop hook path. Scheduler messages (`tick`) wait for idle but let others pass during a turn, and a new
 one replaces a pending one from the same check, PR and kind.
 
-`queue.waiting` is `{code,text,fault}` whenever a message is undelivered. `code` ∈ `delivering busy
+`queue.waiting` is `{code,text,fault}` whenever a message is undelivered, or an idle session has
+unsubmitted text in its input box, even with no messages (`draft_in_input`). `code` ∈ `delivering busy
 draft_in_input dialog_open compacting starting limit refreshing unit_moving not_running not_ready
 message_error ready stalled`. `stalled` sets `fault` after a minute idle with a deliverable message, which
 then carries error `delivery_stalled`; delivery keeps being tried.
 
 Expiry or an input failure publishes `delivery_unknown`, which by itself never blocks later
 messages or model/effort changes. Text left in the input box does: nothing is pasted onto it.
+A box that scrolls names its hidden rows on the top border (`↑ 2 more`), which can also carry the
+session's name. Airship matches the visible rows with the end of the message and submits it. A
+scrolled box always counts as occupied, and a screen with no recognizable input box as not ready.
 When the box provably holds only one unconfirmed message that was never submitted, Airship presses
 Return once to complete it. The proof needs a readable transcript with no user message since the
 paste, so text left before a conversation's first turn, when there may be no transcript, is held.
-Airship never clears the box, and any other text (a person's draft, a collapsed paste, unaccounted
+This happens without waiting for another message. Airship never clears the box, and any other text (a person's draft, a collapsed paste, unaccounted
 hidden rows) stays put. Once the earlier input is no longer `delivering`, the hold reports
-`blocked.kind: "input_held"`; its text does not guess who wrote what is in the box.
+`blocked.kind: "input_held"`; its text does not guess who wrote what is in the box. An unconfirmed
+message holds only until a later message is delivered, since that needed an empty box.
 A hold needs a screen read made after the latest submitted message was confirmed. If that read still
 shows the message itself, the hold waits up to 10 seconds for the turn to start, then is reported.
 A runtime hook keeps the last draft read for the same launch and session; only a screen read or a
@@ -1192,10 +1202,10 @@ from the event's `type` and the role and owner of its unit. `level` follows from
 
 | `attention` | Meaning | Events | `level` |
 |---|---|---|---|
-| `needs_you` | Waits for a person | Decision requests; a prompt blocking an orchestrator, an agent or a lane with no orchestrator; restart limit reached for those units; an orchestrator or agent that ended without anyone asking; a permission change to approve | `urgent` |
+| `needs_you` | Waits for a person | Decision requests; a prompt blocking an orchestrator, an agent or a lane with no orchestrator; restart limit reached for those units; an orchestrator or agent that ended without anyone asking; a refresh that cleared one of those units and could not resume it; a permission change to approve | `urgent` |
 | `finished` | Work the operator started has ended | A lane or one-shot agent the operator started directly has ended | `normal` |
 | `machine` | A machine needs a look | Host-level failures: a move that failed, or a framework check's own notice | `normal` |
-| `activity` | Kept in history, never shown as a notification | Everything about a lane that has an orchestrator; restarts, refreshes, routine moves; units stopped or closed on request; framework check failures; `stop_failure` (a turn ended with an error) | `quiet` |
+| `activity` | Kept in history, never shown as a notification | Everything about a lane that has an orchestrator; restarts, other refreshes, routine moves; units stopped or closed on request; framework check failures; `stop_failure` (a turn ended with an error) | `quiet` |
 
 - A prompt blocking a lane that has an orchestrator is `activity`. If the same prompt is still open
   after 10 minutes, the next health tick adds one `needs_you` event of type `blocked` whose title

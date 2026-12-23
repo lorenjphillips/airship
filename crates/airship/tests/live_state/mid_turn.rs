@@ -17,7 +17,7 @@ pub(super) fn signal(fixture: &Fixture, event: &str) -> TestResult {
     Ok(std::fs::write(path.join(format!("turn-{event}")), "")?)
 }
 
-fn waits(fixture: &Fixture, code: &str) -> TestResult {
+pub(super) fn waits(fixture: &Fixture, code: &str) -> TestResult<Value> {
     let row = until(fixture, |row| row["queue"]["waiting"]["code"] == code)?;
     let shown = &row["queue"]["waiting"];
     let status = fixture.run(&["status"]).ok_or("status")?;
@@ -25,7 +25,7 @@ fn waits(fixture: &Fixture, code: &str) -> TestResult {
     assert_eq!(&status["queue"]["waiting"], shown);
     let listed = fixture.run(&["queue", "ls", "probe"]).ok_or("queue")?;
     assert_eq!(&listed["data"]["waiting"], shown);
-    Ok(())
+    Ok(row)
 }
 
 pub(super) fn held(fixture: &Fixture, text: &str) -> TestResult {
@@ -114,9 +114,13 @@ fn an_interrupt_never_sends_a_held_message_twice() -> TestResult {
             continue;
         }
         until(&fixture, |row| reached(row, "First", "delivery_unknown"))?;
-        send(&fixture, "Second")?;
-        until(&fixture, |row| row["blocked"]["kind"] == "input_held")?;
-        waits(&fixture, "draft_in_input")?;
+        for next in ["", "Second"] {
+            if !next.is_empty() {
+                send(&fixture, next)?;
+            }
+            until(&fixture, |row| row["blocked"]["kind"] == "input_held")?;
+            waits(&fixture, "draft_in_input")?;
+        }
         assert_eq!(received(&fixture).len(), 2);
         assert_eq!(stub(&fixture)["draft"], "First");
         fixture.tmux(&["send-keys", "Enter"]).ok_or("submit")?;

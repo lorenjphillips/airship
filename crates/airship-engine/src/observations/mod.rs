@@ -178,6 +178,13 @@ pub fn public_unit(unit: &crate::units::Unit, projection: Option<&Projection>) -
                 value[field] = observed.clone();
             }
         }
+        if let Some(limit) = unit
+            .spec
+            .inputs
+            .context_limit(projection.data["ctx_window"].as_u64())
+        {
+            value["ctx_limit"] = serde_json::json!(limit);
+        }
         value["observation_diagnostic"] = projection.data["diagnostic"].clone();
         value["observation_complete"] = projection.data["complete"].clone();
     }
@@ -262,6 +269,12 @@ mod tests {
             assert_eq!(fenced["reason"], "terminal evidence unavailable");
             assert_eq!(fenced["observation_complete"], false);
             assert!(fenced["wait_reason"].is_null());
+            let mut sized = unit.clone();
+            sized.spec.inputs.ctx_limit = Some(140_000);
+            projection.data["ctx_window"] = json!(1_000_000);
+            assert_eq!(public_unit(&sized, Some(&projection))["ctx_limit"], 140_000);
+            sized.spec.inputs.ctx_limit_source = Some("derived:70%".into());
+            assert_eq!(public_unit(&sized, Some(&projection))["ctx_limit"], 700_000);
             let mut stopped = unit.clone();
             stopped.phase = "stopped".into();
             assert_eq!(

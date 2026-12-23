@@ -119,34 +119,6 @@ fn immediate_compact_preserves_session_and_chat() -> TestResult {
 }
 
 #[test]
-fn unavailable_handoff_preserves_conversation() -> TestResult {
-    let (fixture, row) = conversation("claude", "")?;
-    let before = transcript(&fixture, None)?;
-    assert_eq!(row["caps"]["refresh"], false, "{row}");
-    assert_eq!(row["caps"]["restart"], true);
-    assert_eq!(row["caps"]["auto"], true);
-    assert!(
-        row["caps_reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("cannot verify"))
-    );
-    assert!(before["events"].to_string().contains("Review"));
-    let status = fixture.run(&["status"]).ok_or("status")?;
-    assert_eq!(
-        status["data"]["hosts"][0]["units"][0]["caps"]["refresh"], false,
-        "{status}"
-    );
-    for args in [&["refresh", "probe"][..], &["refresh", "probe", "--queue"]] {
-        let reply = fixture.run(args).ok_or("refresh")?;
-        assert_eq!(reply["error"]["code"], "no_refresh_cap", "{reply}");
-        assert_eq!(reply["error"]["message"], row["caps_reason"]);
-    }
-    assert_eq!(unit(&fixture)["session_id"], row["session_id"]);
-    assert_eq!(transcript(&fixture, None)?["events"], before["events"]);
-    Ok(())
-}
-
-#[test]
 fn confirmed_claude_reminder_examples_survive_chat_reads() -> TestResult {
     for prompt in [
         "before <system-reminder>sample</system-reminder> after",

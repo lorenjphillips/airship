@@ -43,8 +43,7 @@ enum RuntimeName {
     }
     static func refreshUnavailable(_ runtime: String) -> String? {
         switch runtime {
-        case "codex": return nil
-        case "claude": return "Automatic refresh is unavailable because Airship cannot verify where input will go after clearing the conversation. Auto Nudges remain available."
+        case "claude", "codex": return nil
         case "antigravity": return "Antigravity does not report context usage or support automatic refresh in Airship."
         default: return "This runtime does not support automatic refresh in Airship."
         }

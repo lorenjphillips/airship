@@ -51,7 +51,7 @@ fn refresh_variables(
     json!({"unit":public,"host":{"id":service.host},"settings":framework.values,"k":0,"lim":unit.spec.inputs.ctx_limit.unwrap_or(0)/1000})
 }
 
-fn refresh_text(
+pub(super) fn refresh_text(
     service: &Service,
     unit: &engine_units::Unit,
     framework: &airship_engine::framework::Framework,
@@ -162,7 +162,7 @@ pub(super) async fn refresh(
         operation: None,
         handoff_before: handoff_stamp(Path::new(&handoff)),
         handoff,
-        asks: 0,
+        ..Default::default()
     };
     let policy = super::super::framework::policy(service).await?;
     let authorization = Authorization::for_caller(caller, false, None)
@@ -226,7 +226,11 @@ pub(super) async fn refresh(
     next.operation = receipt
         .as_ref()
         .and_then(|receipt| receipt.delivery.clone());
-    transition_refresh(service, &saved, &cycle, Some(next), 0)
+    let next = session_ops::Transition {
+        cycle: Some(next),
+        ..Default::default()
+    };
+    transition(service, &saved, &cycle, next)
         .await
         .map_err(uncertain)?;
     Ok((
@@ -247,186 +251,7 @@ pub(super) fn send_invocation(unit: &engine_units::Unit, text: &str, queue: bool
     }
 }
 
-async fn transition_refresh(
-    service: &Service,
-    unit: &engine_units::Unit,
-    current: &session_ops::Cycle,
-    next: Option<session_ops::Cycle>,
-    cooldown_until: u64,
-) -> Result<(), ErrorRecord> {
-    session_ops::request(
-        &service.writer,
-        Request::Refresh {
-            unit: unit.id.clone(),
-            launch: unit.launch_id.clone(),
-            expected: Some(format!("{}:{}", current.id, current.phase)),
-            cycle: next,
-            cooldown_until,
-        },
-    )
-    .await
-    .map_err(failure)?;
-    Ok(())
-}
-
-pub(super) async fn refresh_pass(
-    service: &Service,
-    unit: &engine_units::Unit,
-) -> Result<(), ErrorRecord> {
-    let Some(cycle) = state(service, &unit.id).await?.refresh else {
-        return Ok(());
-    };
-    if cycle.launch != unit.launch_id {
-        return Err(error("busy", "refresh belongs to an earlier launch"));
-    }
-    let framework = framework_for(service, unit)?;
-    let timeout = framework.document["refresh"]["clear_timeout_s"]
-        .as_u64()
-        .unwrap_or(900);
-    if now() > cycle.started.saturating_add(timeout) {
-        return transition_refresh(
-            service,
-            unit,
-            &cycle,
-            None,
-            now().saturating_add(
-                framework.document["refresh"]["giveup_cooldown_s"]
-                    .as_u64()
-                    .unwrap_or(1800),
-            ),
-        )
-        .await;
-    }
-    if cycle.phase.ends_with("_intent") {
-        return Err(error(
-            "operation_outcome_unknown",
-            "refresh submission intent has no confirmed admission; inspect operation ls",
-        ));
-    }
-    if cycle.phase == "clearing" && unit.session_id != cycle.session {
-        return Err(error(
-            "busy",
-            "The native conversation changed; the original handoff and delivery state are preserved for inspection",
-        ));
-    }
-    let queue = match airship_engine::delivery::request(
-        &service.writer,
-        airship_engine::delivery::Request::Queue(unit.id.clone()),
-    )
-    .await
-    .map_err(storage_error)?
-    {
-        airship_engine::delivery::Reply::Queue(queue) => queue,
-        _ => return Err(error("internal", "refresh queue unavailable")),
-    };
-    let delivered = cycle.operation.as_ref().is_some_and(|operation| {
-        queue
-            .messages
-            .iter()
-            .any(|message| &message.operation == operation && message.status == "delivered")
-    });
-    if !delivered {
-        return Ok(());
-    }
-    if cycle.phase == "resuming" {
-        return transition_refresh(
-            service,
-            unit,
-            &cycle,
-            None,
-            now().saturating_add(
-                framework.document["refresh"]["cooldown_s"]
-                    .as_u64()
-                    .unwrap_or(600),
-            ),
-        )
-        .await;
-    }
-    let (reason, _) = delivery::gate(service, unit).await?;
-    if !reason.is_empty() {
-        return Ok(());
-    }
-    if cycle.phase == "handoff" {
-        let fresh = handoff_stamp(Path::new(&cycle.handoff)) != cycle.handoff_before
-            && std::fs::metadata(&cycle.handoff).is_ok_and(|metadata| {
-                metadata.is_file()
-                    && metadata
-                        .modified()
-                        .ok()
-                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                        .is_some_and(|time| time.as_secs() >= cycle.started)
-            });
-        if !fresh {
-            if cycle.asks
-                >= framework.document["refresh"]["max_asks"]
-                    .as_u64()
-                    .unwrap_or(2)
-            {
-                return transition_refresh(service, unit, &cycle, None, now().saturating_add(1800))
-                    .await;
-            }
-            return refresh_send(
-                service,
-                unit,
-                &cycle,
-                "handoff",
-                &refresh_text(service, unit, &framework, "request", &cycle.handoff)?,
-            )
-            .await;
-        }
-        if framework
-            .entry_point("/refresh/busy_probe/exec")
-            .map_err(|e| error(&e.code, e.message))?
-            .is_some()
-            && refresh_busy(service, unit, &framework).await?
-        {
-            return Ok(());
-        }
-        return Err(error(
-            "busy",
-            "Refresh stopped before replacing the native conversation; the handoff and queued input are preserved",
-        ));
-    }
-    Ok(())
-}
-
-async fn refresh_send(
-    service: &Service,
-    unit: &engine_units::Unit,
-    cycle: &session_ops::Cycle,
-    phase: &str,
-    text: &str,
-) -> Result<(), ErrorRecord> {
-    let mut intent = cycle.clone();
-    intent.phase = format!("{phase}_intent");
-    intent.operation = None;
-    transition_refresh(service, unit, cycle, Some(intent.clone()), 0).await?;
-    let mut caller = service_caller(service)?;
-    let send = send_invocation(unit, text, true);
-    let (_, receipt) = delivery::dispatch(
-        service,
-        &mut caller,
-        &send,
-        Some(airship_protocol::ipc::RequestKey {
-            random: session_key(&cycle.id, &format!("{phase}:{}", cycle.asks)),
-            issued_at: now(),
-        }),
-    )
-    .await?;
-    let mut next = intent.clone();
-    next.phase = phase.into();
-    next.asks += 1;
-    next.operation = receipt
-        .as_ref()
-        .and_then(|receipt| receipt.delivery.clone());
-    transition_refresh(service, unit, &intent, Some(next), 0).await?;
-    if let Some(operation) = receipt.and_then(|receipt| receipt.delivery) {
-        delivery::run_job(service, &operation).await?;
-    }
-    Ok(())
-}
-
-async fn refresh_busy(
+pub(super) async fn refresh_busy(
     service: &Service,
     unit: &engine_units::Unit,
     framework: &airship_engine::framework::Framework,

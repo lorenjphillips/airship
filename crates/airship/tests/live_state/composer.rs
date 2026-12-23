@@ -1,4 +1,4 @@
-use super::{refresh::conversation_with_prompt, *};
+use super::{mid_turn::waits, refresh::conversation_with_prompt, *};
 
 pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -50,8 +50,11 @@ fn long_wrapped_text_over_a_suggested_prompt_is_submitted_exactly_once() -> Test
         )?;
         let text = long_text();
         send(&fixture, &text)?;
-        until(&fixture, |row| reached(row, &text, "delivered"))?;
-        assert_eq!(received(&fixture)[1..], [text]);
+        send(&fixture, "Second message")?;
+        until(&fixture, |row| {
+            reached(row, &text, "delivered") && reached(row, "Second message", "delivered")
+        })?;
+        assert_eq!(received(&fixture)[1..], [text, "Second message".into()]);
     }
     Ok(())
 }
@@ -72,6 +75,9 @@ fn leftover_paste_is_submitted_once_before_the_next_message() -> TestResult {
         )?;
         send(&fixture, &first)?;
         until(&fixture, |row| reached(row, &first, "delivery_unknown"))?;
+        if runtime == "claude" {
+            until(&fixture, |row| reached(row, &first, "delivered"))?;
+        }
         send(&fixture, "Second message")?;
         until(&fixture, |row| {
             reached(row, &first, "delivered") && reached(row, "Second message", "delivered")
@@ -89,6 +95,8 @@ fn typed_draft_is_untouched_and_the_hold_is_visible() -> TestResult {
         "--composer-rows 4",
         &format!("@draft {}", long_text()),
     )?;
+    let idle = waits(&fixture, "draft_in_input")?;
+    assert!(idle["blocked"].is_null(), "{idle}");
     send(&fixture, "First message")?;
     send(&fixture, "Second message")?;
     let held = until(&fixture, |row| row["blocked"]["kind"] == "input_held")?;
@@ -102,6 +110,7 @@ fn typed_draft_is_untouched_and_the_hold_is_visible() -> TestResult {
     let listed = &status["data"]["hosts"][0]["units"][0];
     assert_eq!(listed["blocked"], held["blocked"]);
     assert_eq!(listed["activity"], "needs_you");
+    waits(&fixture, "draft_in_input")?;
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(received(&fixture).len(), 1);
     let screen = fixture.tmux(&["capture-pane", "-p"]).ok_or("capture")?;

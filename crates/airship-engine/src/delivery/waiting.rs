@@ -2,11 +2,27 @@ use serde_json::{Value, json};
 
 pub const STALLED: u64 = 60;
 pub const STALLED_CODE: &str = "delivery_stalled";
+const UNSUBMITTED: &str = "Submit or clear the text in the input box.";
 
-pub(super) fn note_input(value: &mut Value, data: &Value) {
+pub(super) fn note_input(value: &mut Value, data: &Value, follows: bool) {
     let draft = data["observation"]["draft"].as_str().unwrap_or_default();
-    value["queue"]["waiting"] =
-        json!({"compacting":data["state"] == "compacting","draft":!draft.trim().is_empty()});
+    let draft = !draft.trim().is_empty();
+    value["queue"]["waiting"] = json!({"compacting":data["state"] == "compacting","draft":draft,"unsubmitted":draft && follows});
+}
+
+pub(super) fn unconfirmed(value: &Value) -> Option<&Value> {
+    let rows = value["queue"]["messages"].as_array()?;
+    let since = rows.iter().rposition(|row| row["status"] == "delivered");
+    let mut rows = rows[since.map_or(0, |last| last + 1)..].iter().rev();
+    rows.find(|row| row["status"] == "delivery_unknown" && current(value, row))
+}
+
+fn current(value: &Value, row: &Value) -> bool {
+    let (owner, revision) = (
+        &row["conversation_revision"],
+        &value["conversation_revision"],
+    );
+    owner.is_null() || revision.is_null() || owner == revision
 }
 
 fn reason(value: &Value, head: &Value, now: u64) -> (&'static str, String) {
@@ -34,10 +50,7 @@ fn reason(value: &Value, head: &Value, now: u64) -> (&'static str, String) {
         ("working" | "running", _) if input["compacting"] == true => {
             ("compacting", "The conversation is being compacted.")
         }
-        _ if ran && input["draft"] == true => (
-            "draft_in_input",
-            "Submit or clear the text in the input box.",
-        ),
+        _ if ran && input["draft"] == true => ("draft_in_input", UNSUBMITTED),
         ("working" | "running", _) => ("busy", "The agent is working on a turn."),
         _ if ran && now < since.unwrap_or(0).saturating_add(STALLED) => {
             ("ready", "Ready. Airship is delivering this now.")
@@ -60,12 +73,8 @@ fn reason(value: &Value, head: &Value, now: u64) -> (&'static str, String) {
 }
 
 pub fn mark_waiting(value: &mut Value, now: u64) {
-    let revision = &value["conversation_revision"];
     let rows = value["queue"]["messages"].as_array();
-    let current = |row: &&Value| {
-        let owner = &row["conversation_revision"];
-        owner.is_null() || revision.is_null() || owner == revision
-    };
+    let current = |row: &&Value| current(value, row);
     let status = |status: &'static str| {
         let rows = rows.into_iter().flatten();
         rows.filter(move |row| row["status"] == status)
@@ -76,6 +85,14 @@ pub fn mark_waiting(value: &mut Value, now: u64) {
         ("delivering", text.into())
     } else if let Some(head) = head.or_else(|| status("pending").next()) {
         reason(value, head, now)
+    } else if value["blocked"]["kind"] == "input_held" {
+        let text = value["blocked"]["text"].as_str().unwrap_or_default();
+        ("draft_in_input", text.into())
+    } else if value["queue"]["waiting"]["unsubmitted"] == true
+        && value["blocked"].is_null()
+        && matches!(value["activity"].as_str(), Some("idle" | "asked"))
+    {
+        ("draft_in_input", UNSUBMITTED.into())
     } else {
         if let Some(queue) = value["queue"].as_object_mut() {
             queue.remove("waiting");

@@ -45,7 +45,12 @@ fn a_hold_needs_a_screen_read_after_the_last_submitted_message() -> TestResult {
     let data = json!({"observation":{"draft":"typed by a person"}});
     assert!(held(std::slice::from_ref(&waiting), &data));
     let typed = row("typed", "delivered", Some(100), true);
-    assert!(held(&[typed, waiting], &data));
+    assert!(held(&[typed.clone(), waiting], &data));
+
+    let unknown = row("unknown", "delivery_unknown", None, false);
+    assert!(held(std::slice::from_ref(&unknown), &data));
+    assert!(!held(&[unknown, typed.clone()], &data));
+    assert!(!held(&[typed], &data));
     Ok(())
 }
 
@@ -56,7 +61,7 @@ fn every_undelivered_queue_says_why_and_an_idle_one_becomes_a_fault() {
         let row = row("fixture", status, None, false);
         let mut value = json!({"activity":activity,"reason":"","since":100,"blocked":blocked,
             "queue":{"unit":"fixture","revision":1,"messages":[row]}});
-        waiting::note_input(&mut value, data);
+        waiting::note_input(&mut value, data, true);
         mark_waiting(&mut value, now);
         let waiting = &value["queue"]["waiting"];
         assert_eq!(waiting["fault"] == true, value["wait_reason"].is_string());
@@ -77,6 +82,16 @@ fn every_undelivered_queue_says_why_and_an_idle_one_becomes_a_fault() {
         ("idle", "", &none, "pending", 160, "stalled"),
         ("working", "", &none, "delivering", 9000, "delivering"),
         ("idle", "", &none, "delivered", 9000, ""),
+        ("idle", "", &draft, "delivered", 9000, "draft_in_input"),
+        (
+            "idle",
+            "",
+            &draft,
+            "delivery_unknown",
+            9000,
+            "draft_in_input",
+        ),
+        ("working", "", &draft, "delivered", 9000, ""),
     ] {
         assert_eq!(why(activity, blocked, data, status, now), expected);
     }
