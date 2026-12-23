@@ -714,7 +714,7 @@ pub(in crate::service) async fn poll(service: &Service) -> Result<(), ErrorRecor
         "",
         &service.home,
     )?;
-    let days = raw["moves"]["retain_days"].as_u64().unwrap_or(7).max(1);
+    cleanup::schedule(service, &records, &raw).await;
     let mut ids = std::collections::BTreeSet::new();
     for record in records {
         if record.role == Role::Destination
@@ -750,14 +750,6 @@ pub(in crate::service) async fn poll(service: &Service) -> Result<(), ErrorRecor
                 }
             }
             continue;
-        }
-        if record.role == Role::Source && record.state == State::Released {
-            let retained = record.clone();
-            let home = service.home.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                moves::retention::gc(&home, &retained, SystemClock.now(), days)
-            })
-            .await;
         }
         if !record.state.terminal()
             || moves::rollback::pending(&record)

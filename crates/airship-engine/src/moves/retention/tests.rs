@@ -1,0 +1,379 @@
+use super::*;
+use crate::moves::arrival::Arriving;
+use airship_protocol::ipc::bulk::Content;
+use serde_json::{Value, json};
+use std::os::unix::fs::symlink;
+
+type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const ID: &str = "mv-20300101T000000-sample-abcd";
+const FINISHED: u64 = 1000;
+const HERE: &str = "box-a";
+const THERE: &str = "box-b";
+
+struct Fixture {
+    root: PathBuf,
+    view: View,
+}
+
+fn record(role: &str, state: &str, source: &str, destination: &str) -> TestResult<Record> {
+    Ok(serde_json::from_value(json!({
+        "binding":{"id":ID,"unit":"u-sample","source":source,"destination":destination,
+            "source_generation":"g","destination_generation":"g","source_launch":"l"},
+        "role":role,"state":state,"phase":"finalize","name":"sample","revision":1,
+        "driver":{"host":source,"operation":"op","service_generation":"g","epoch":1,"beat":0},
+        "spec":{},"report":{},"created":1,"updated":FINISHED
+    }))?)
+}
+
+impl Fixture {
+    fn new([leaving, arriving]: [&str; 2], [from, to]: [&str; 2]) -> TestResult<Self> {
+        let name = format!("airship-cleanup-{}", crate::operations::random_hex(8)?);
+        let root = std::env::temp_dir().canonicalize()?.join(name);
+        fs::create_dir_all(root.join("moves").join(ID))?;
+        let view = View {
+            source: Some(record("source", leaving, from, to)?),
+            destination: Some(record("destination", arriving, from, to)?),
+            attempts: vec![],
+            events: vec![],
+        };
+        Ok(Self { root, view })
+    }
+
+    fn destination(state: &str) -> TestResult<Self> {
+        Self::new(["leased", state], [THERE, HERE])
+    }
+
+    fn source(state: &str) -> TestResult<Self> {
+        Self::new([state, "live"], [HERE, THERE])
+    }
+
+    fn report(mut self, report: Value) -> Self {
+        let source = self.view.source.iter_mut();
+        for record in source.chain(&mut self.view.destination) {
+            record.report = report.clone();
+        }
+        self
+    }
+
+    fn landed(state: &str, repository: bool) -> TestResult<Self> {
+        let mut fixture = Self::destination(state)?;
+        let source = session::directory(&fixture.root, Path::new("project"))?;
+        session::put(&source, Path::new("tracked"), b"first\n")?;
+        if repository {
+            run(&source, "init --quiet -b work")?;
+            run(&source, "add --all")?;
+            run(&source, "commit --quiet -m first")?;
+        }
+        session::put(&source, Path::new("notes"), b"carried\n")?;
+        let folder = fixture.at("");
+        let bundle = session::directory(&folder, Path::new("bundle"))?;
+        let landing = session::directory(&folder, Path::new("workspace"))?;
+        let manifest = workspace::snapshot(&source, &bundle)?;
+        workspace::prepare(&bundle, &landing, &workspace::digest(&manifest)?)?;
+        let blob = json!({"runtime":"sample","id":null,"files":[],"index_line":null}).to_string();
+        session::put(&bundle, Path::new("session.json"), blob.as_bytes())?;
+        if let Some(record) = &mut fixture.view.destination {
+            record.manifest_sha256 = Some(workspace::bundle_digest(&bundle)?);
+        }
+        Ok(fixture)
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.root.join("moves").join(ID).join(name)
+    }
+
+    fn fill(&self, names: &[&str]) -> TestResult {
+        for name in names {
+            session::put(&self.at(""), &Path::new(name).join("deep/file"), b"copy")?;
+        }
+        Ok(())
+    }
+
+    fn cleanup(&self) -> Cleanup {
+        let (home, host) = (self.root.clone(), HERE.into());
+        Cleanup {
+            home,
+            host,
+            days: 7,
+        }
+    }
+
+    fn clean(&self, now: u64) -> TestResult<bool> {
+        Ok(self.cleanup().clean(&self.view, now, |_| Ok(false))?)
+    }
+
+    fn left(&self) -> TestResult<Vec<String>> {
+        Ok(names(&self.at(""))?)
+    }
+
+    fn kept(&self, name: &str) -> Option<(&'static str, Option<u64>)> {
+        let kept = self.cleanup().kept(&self.view, |_| false);
+        let entry = kept.into_iter().find(|entry| entry.name == name)?;
+        Some((entry.reason, entry.until))
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn run(path: &Path, args: &str) -> TestResult {
+    let user = "-c user.name=F -c user.email=f@example.invalid";
+    git(path, &format!("{user} {args}"))?;
+    Ok(())
+}
+
+fn mine(path: &Path, name: &str) -> TestResult {
+    Ok(fs::write(path.join(name), b"mine\n")?)
+}
+
+const ALL: [&str; 4] = ["bundle", "precopy", "precopy-destination", "workspace"];
+
+#[test]
+fn each_finished_record_removes_only_its_own_copies() -> TestResult {
+    let destination = ["precopy", "workspace"];
+    let source = ["precopy-destination", "workspace"];
+    let released = ["bundle", "precopy-destination", "workspace"];
+    for (fixture, left) in [
+        (Fixture::destination("committed")?, &destination[..]),
+        (Fixture::destination("aborted")?, &destination),
+        (Fixture::destination("expired")?, &destination),
+        (Fixture::destination("live")?, &ALL),
+        (Fixture::source("released")?, &released),
+        (Fixture::source("rolled_back")?, &source),
+        (Fixture::source("cancelled")?, &source),
+        (Fixture::source("committing")?, &ALL),
+    ] {
+        fixture.fill(&ALL)?;
+        assert_eq!(fixture.clean(FINISHED)?, left.len() < ALL.len());
+        assert_eq!(fixture.left()?, left);
+        assert!(!fixture.clean(FINISHED)?);
+        assert_eq!(fixture.left()?, left);
+        let kept = fixture.cleanup().kept(&fixture.view, |_| false);
+        assert_eq!(kept.len(), left.len());
+    }
+    Ok(())
+}
+
+fn stays_after(repository: bool, changes: &[fn(&Path) -> TestResult]) -> TestResult {
+    for (index, change) in changes.iter().enumerate() {
+        let fixture = Fixture::landed("aborted", repository)?;
+        change(&fixture.at("workspace"))?;
+        assert!(fixture.clean(FINISHED)?);
+        assert_eq!(fixture.left()?, ["workspace"], "{index}");
+        assert_eq!(fixture.kept("workspace"), Some((CHANGED, None)), "{index}");
+        assert!(!fixture.clean(FINISHED)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unchanged_called_off_workspace_goes_and_a_changed_plain_one_stays() -> TestResult {
+    for (state, repository) in [("aborted", true), ("expired", false)] {
+        let same = Fixture::landed(state, repository)?;
+        assert!(same.clean(FINISHED)?);
+        assert!(same.left()?.is_empty(), "{state}");
+    }
+    stays_after(
+        false,
+        &[|path| mine(path, "tracked"), |path| mine(path, "extra")],
+    )
+}
+
+#[test]
+fn a_repository_with_an_edited_or_extra_file_stays() -> TestResult {
+    let ignored = |path: &Path| {
+        fs::write(path.join(".git/info/exclude"), b"secret\n")?;
+        mine(path, "secret")
+    };
+    let notes = |path: &Path| mine(path, "notes");
+    stays_after(true, &[|path| mine(path, "tracked"), notes, ignored])
+}
+
+#[test]
+fn a_repository_with_its_own_history_stays() -> TestResult {
+    let stash = |path: &Path| {
+        mine(path, "tracked")?;
+        run(path, "stash --quiet")
+    };
+    let branch = |path: &Path| {
+        run(path, "checkout --quiet -b mine")?;
+        run(path, "commit --quiet --allow-empty -m mine")?;
+        run(path, "checkout --quiet work")
+    };
+    stays_after(
+        true,
+        &[stash, branch, |path| run(path, "init --quiet inner")],
+    )
+}
+
+#[test]
+fn a_workspace_in_use_or_without_a_trusted_copy_stays() -> TestResult {
+    let used = Fixture::landed("aborted", false)?;
+    let clean = |answer: Result<bool>| {
+        let answer = |_: &Path| answer.clone();
+        used.cleanup().clean(&used.view, FINISHED, answer)
+    };
+    assert!(clean(Err(session::error("unit folders are unavailable"))).is_err());
+    assert_eq!(used.left()?, ["bundle", "workspace"]);
+    clean(Ok(true))?;
+    assert_eq!(used.left()?, ["workspace"]);
+    let kept = used.cleanup().kept(&used.view, |_| true);
+    assert_eq!(kept[0].reason, "a session works here");
+
+    let mut foreign = Fixture::landed("aborted", false)?;
+    if let Some(record) = &mut foreign.view.destination {
+        record.manifest_sha256 = Some("0".repeat(64));
+    }
+    foreign.clean(FINISHED)?;
+    assert_eq!(foreign.left()?, ["workspace"]);
+    Ok(())
+}
+
+#[test]
+fn a_unit_folder_is_found_inside_the_workspace_and_through_links() -> TestResult {
+    let fixture = Fixture::destination("aborted")?;
+    fixture.fill(&["workspace"])?;
+    let workspace = fixture.at("workspace");
+    let link = fixture.root.join("link");
+    symlink(&workspace, &link)?;
+    let unit = |cwd: &Path, closed: Value| -> TestResult<Unit> {
+        Ok(serde_json::from_value(json!({
+            "id":"u","name":"sample","host":HERE,"launch_id":"l","session_id":null,"pane":null,
+            "phase":"stopped","diagnostic":null,"revision":1,"started":1,"closed":closed,
+            "operation_id":"op",
+            "spec":{"role":"agent","runtime":"sample","cwd":cwd,"permissions":"ask",
+                "framework":"none","tags":{},"capabilities":[],"oneshot":false,
+                "launch":{"unit":"sample","cwd":cwd,"unit_dir":"/fixture","mode":"tui",
+                    "permission":"ask","allow":[],"extra_dirs":[],"env":{}}}
+        }))?)
+    };
+    for (cwd, closed, expected) in [
+        (workspace.clone(), Value::Null, true),
+        (workspace.join("deep"), json!(5), true),
+        (link.join("deep"), Value::Null, true),
+        (fixture.root.clone(), Value::Null, false),
+    ] {
+        assert_eq!(occupied(&workspace, &[unit(&cwd, closed)?]), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn links_in_place_of_folders_are_never_followed_or_removed() -> TestResult {
+    let linked = ["arrival", "bundle", "precopy-destination", "workspace"];
+    let fixture = Fixture::destination("aborted")?;
+    let outside = session::directory(&fixture.root, Path::new("outside"))?;
+    session::put(&outside, Path::new("unit/journal.json"), b"{}")?;
+    for name in linked {
+        symlink(&outside, fixture.at(name))?;
+    }
+    assert!(!fixture.clean(u64::MAX)?);
+    assert_eq!(fixture.left()?, linked);
+    assert_eq!(fs::read_dir(outside.join("unit"))?.count(), 1);
+
+    let moved = Fixture::destination("aborted")?;
+    moved.fill(&["bundle"])?;
+    let real = moved.root.join("real");
+    fs::rename(moved.at(""), &real)?;
+    symlink(&real, moved.root.join("moves").join(ID))?;
+    assert!(moved.clean(FINISHED).is_err());
+    assert!(real.join("bundle/deep/file").exists());
+    assert_eq!(moved.cleanup().kept(&moved.view, |_| false).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_removal_finishes_on_the_next_pass() -> TestResult {
+    let fixture = Fixture::destination("aborted")?;
+    fixture.fill(&[".removing-workspace", ".removing-bundle", "bundle"])?;
+    assert!(fixture.cleanup().waiting(ID));
+    assert!(fixture.clean(FINISHED)?);
+    assert!(fixture.left()?.is_empty());
+    assert!(!fixture.cleanup().waiting(ID));
+    assert!(!fixture.clean(FINISHED)?);
+    Ok(())
+}
+
+#[test]
+fn an_unsettled_move_keeps_everything_and_says_why() -> TestResult {
+    let forced = json!({"forced_dest_down":THERE,"reconciliation":{"status":"pending"}});
+    let rollback = "a rollback of this move is still pending";
+    let fenced = json!({"quarantined":true});
+    let undoing = Fixture::new(["rolling_back", "aborted"], [HERE, HERE])?;
+    let mut unsettled = vec![
+        (Fixture::source("rolled_back")?.report(forced), rollback),
+        (Fixture::destination("aborted")?.report(fenced), rollback),
+        (undoing, "the move is not finished"),
+    ];
+    for outcome in ["intended", "unknown"] {
+        let mut fixture = Fixture::destination("committed")?;
+        let record = record("destination", "live", THERE, HERE)?;
+        let attempt = json!({"step":{
+            "key":{"move_id":ID,"role":"destination","phase":"go","phase_epoch":1},
+            "driver":record.driver,"expected_revision":1,"to":"live","launch_id":null,
+            "evidence":{"kind":"none"}
+        },"outcome":outcome,"record":record,"failure":null,"receipt":null});
+        fixture.view.attempts.push(serde_json::from_value(attempt)?);
+        unsettled.push((
+            fixture,
+            "an earlier step of this move has an unknown result",
+        ));
+    }
+    for (fixture, reason) in unsettled {
+        fixture.fill(&ALL)?;
+        assert!(!fixture.clean(u64::MAX)?);
+        assert_eq!(fixture.left()?, ALL);
+        assert_eq!(fixture.kept("bundle"), Some((reason, None)));
+    }
+    Ok(())
+}
+
+#[test]
+fn arrival_is_undone_first_and_outlives_the_move_by_the_retention_days() -> TestResult {
+    let due = FINISHED + 7 * DAY;
+    let place = |fixture: &Fixture| -> TestResult<PathBuf> {
+        let config = session::directory(&fixture.root, Path::new("config"))?;
+        fs::write(config.join("log"), b"before")?;
+        let vault = session::directory(&fixture.at(""), Path::new("arrival/session"))?;
+        let arriving = Arriving {
+            path: "log".into(),
+            content: Some(Content::of(b"arrived")),
+        };
+        arrival::place(&vault, &config, &[arriving], |_| Ok(b"arrived".to_vec()))?;
+        Ok(config.join("log"))
+    };
+    let until = |fixture: &Fixture| fixture.kept("arrival").and_then(|(_, until)| until);
+
+    let aborted = Fixture::destination("aborted")?;
+    let log = place(&aborted)?;
+    assert!(aborted.clean(due - 1)?);
+    assert_eq!(fs::read(&log)?, b"before");
+    assert_eq!(until(&aborted), Some(due));
+    assert!(!aborted.clean(due - 1)?);
+    assert!(aborted.clean(due)?);
+    assert!(aborted.left()?.is_empty());
+    assert_eq!(fs::read(&log)?, b"before");
+
+    let committed = Fixture::destination("committed")?;
+    let log = place(&committed)?;
+    assert!(!committed.clean(due)?);
+    assert_eq!(fs::read(&log)?, b"arrived");
+    assert_eq!(until(&committed), None);
+
+    let broken = Fixture::destination("aborted")?;
+    let journal = Path::new("arrival/session/journal.json");
+    session::put(&broken.at(""), journal, b"?")?;
+    assert!(broken.clean(due).is_err());
+    assert_eq!(broken.left()?, ["arrival"]);
+
+    let empty = Fixture::destination("committed")?;
+    session::directory(&empty.at(""), Path::new("arrival/unit"))?;
+    assert!(!empty.clean(due - 1)?);
+    assert!(empty.clean(due)?);
+    assert!(empty.left()?.is_empty());
+    Ok(())
+}

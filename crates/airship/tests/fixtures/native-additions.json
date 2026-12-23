@@ -906,7 +906,10 @@
     "move-show": {
       "/$defs/move_row/properties/unit_id": {
         "type": "string"
-      }
+      },
+      "/properties/kept": {"type": "array", "items": {"$ref": "#/$defs/kept_folder"}},
+      "/$defs/data_move_show/properties/kept": {"type": "array", "items": {"$ref": "#/$defs/kept_folder"}},
+      "/$defs/kept_folder": {"description": "A folder of this move that is still on the answering host.", "type": "object", "properties": {"name": {"type": "string"}, "path": {"type": "string"}, "reason": {"type": "string"}, "until": {"description": "Unix seconds from which it may be removed; null when it stays.", "type": ["integer", "null"]}}, "required": ["name", "path", "reason", "until"]}
     },
     "search": {
       "/$defs/hit/properties/title": {

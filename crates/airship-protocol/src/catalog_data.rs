@@ -1902,7 +1902,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     command! {
         MoveShow, ["move", "show"], "move", Read, Local,
-        "One move: records, report, events, recovery commands";
+        "One move: records, report, events, recovery commands, folders kept";
         args: &[
             arg!("id", [], String, "move id", required: true, dynamic_choices: Some("moves")),
         ],

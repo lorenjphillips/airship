@@ -1623,7 +1623,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: move-sho
 
 ## move show
 
-One move: records, report, events, recovery commands
+One move: records, report, events, recovery commands, folders kept
 
 Agent safe: true. Operator only: false. Internal: false. Output schema: move-show.
 
