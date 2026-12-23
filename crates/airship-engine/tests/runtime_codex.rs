@@ -19,6 +19,12 @@ fn cases(name: &str) -> Result<Vec<Value>> {
         fixtures().join(format!("{name}/codex.json")),
     )?)?)
 }
+fn paused_clock() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+}
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Result<Self> {
@@ -172,6 +178,8 @@ fn codex_screen_fixture_parity() -> Result {
 }
 #[test]
 fn codex_transcript_fixture_parity() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("rollout.jsonl");
     let mut reader = transcript::Reader::new("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
@@ -269,6 +277,8 @@ fn write_records(path: &std::path::Path, rows: &[Value]) -> Result {
 const SID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 #[test]
 fn codex_read_budget_skips_oversized_and_resumes() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("rollout.jsonl");
     let mut file = fs::File::create(&path)?;
@@ -309,6 +319,8 @@ fn codex_read_budget_skips_oversized_and_resumes() -> Result {
 }
 #[test]
 fn codex_unicode_partial_same_length_rewrite() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("rollout.jsonl");
     write_records(&path, &[meta(SID, &scratch.0)])?;
@@ -357,6 +369,8 @@ fn codex_retained_state_bounded_reconciles() {
 }
 #[test]
 fn codex_exact_binding_and_ambiguous_discovery() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     use codex::session::{Binding, BoundRollout, Discovery, OpenRollout};
     let scratch = Scratch::new()?;
     let dir = scratch.0.join("sessions/2000/01/01");
@@ -504,6 +518,8 @@ fn codex_lifecycle_and_usage_only_exact_native_evidence() {
 
 #[test]
 fn codex_compressed_fixture_parity_with_injected_decoder() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     for case in cases("transcripts")?
         .into_iter()
         .filter(|c| c.get("suffix").is_some())
@@ -573,6 +589,8 @@ fn codex_trust_root_checks_worktree_backlink() -> Result {
 
 #[test]
 fn codex_bound_rollout_rejects_unrelated_source_and_rotation() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let dir = scratch.0.join("sessions");
     fs::create_dir(&dir)?;
@@ -755,6 +773,8 @@ fn codex_usage_tail_uses_exact_session_and_ignores_partial_record() -> Result {
 
 #[test]
 fn codex_same_length_middle_rewrite_preserves_anchor() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("rollout.jsonl");
     write_records(
@@ -828,6 +848,8 @@ fn codex_visible_authentication_errors_block_empty_composer() -> Result {
 
 #[test]
 fn codex_growing_middle_rewrite_preserves_anchor() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("rollout.jsonl");
     write_records(
@@ -864,6 +886,8 @@ fn codex_growing_middle_rewrite_preserves_anchor() -> Result {
 
 #[test]
 fn codex_prefix_verification_spans_bounded_polls() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("rollout.jsonl");
     let mut records = vec![meta(SID, &scratch.0), message(1, "Original")];
@@ -909,6 +933,8 @@ fn codex_prefix_verification_spans_bounded_polls() -> Result {
 
 #[test]
 fn codex_decoded_identity_rejects_changed_source_and_session() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let scratch = Scratch::new()?;
     let path = scratch.0.join("decoded-source.zst");
     fs::write(&path, b"synthetic compressed source")?;
@@ -1139,7 +1165,7 @@ impl ObservedRollout {
 }
 
 fn budget(bytes: usize) -> runtimes::ReadBudget {
-    runtimes::ReadBudget::new(bytes, std::time::Duration::from_secs(10))
+    runtimes::ReadBudget::new(bytes, std::time::Duration::from_millis(10))
 }
 
 fn assert_pending(turn: &runtimes::ReadTurn) {
@@ -1153,6 +1179,8 @@ fn assert_pending(turn: &runtimes::ReadTurn) {
 
 #[test]
 fn codex_observation_survives_interrupted_discovery() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let rollout = ObservedRollout::new()?;
     let mut file = rollout.append()?;
     for i in 0..64 {
@@ -1221,6 +1249,8 @@ fn codex_observation_survives_interrupted_discovery() -> Result {
 
 #[test]
 fn codex_observation_growing_prefix_requires_a_stable_verification() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let rollout = ObservedRollout::new()?;
     let mut file = rollout.append()?;
     writeln!(file, "{}", message(0, "original"))?;
@@ -1300,6 +1330,8 @@ fn codex_observation_growing_prefix_requires_a_stable_verification() -> Result {
 
 #[test]
 fn codex_observation_retains_a_bounded_tail_after_long_history() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     let rollout = ObservedRollout::new()?;
     let mut file = rollout.append()?;
     let text = "p".repeat(4096);
@@ -1350,6 +1382,8 @@ fn codex_observation_retains_a_bounded_tail_after_long_history() -> Result {
 
 #[test]
 fn codex_observation_eviction_cannot_hide_a_running_tool() -> Result {
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
     for (evicted, retained) in [(false, false), (true, false), (false, true)] {
         let rollout = ObservedRollout::new()?;
         let mut file = rollout.append()?;
