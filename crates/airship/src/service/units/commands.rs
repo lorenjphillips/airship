@@ -80,6 +80,30 @@ pub(in crate::service) async fn dispatch_settled(
                 let dir = context.launcher.paths.home().join("units").join(&unit.name);
                 let mut spec = serde_json::to_value(&unit.spec.launch)
                     .map_err(|failure| error("internal", failure.to_string()))?;
+                let lean = unit.spec.launch.lean;
+                let execution = units::steps::request(
+                    &service.writer,
+                    units::steps::Request::Current {
+                        unit: unit.id.clone(),
+                    },
+                )
+                .await
+                .map_err(unit_error)?
+                .filter(|step| step.launch_id == unit.launch_id);
+                let runtime = execution
+                    .as_ref()
+                    .map_or(unit.spec.runtime.as_str(), |step| step.runtime.as_str());
+                let supported = context
+                    .runtimes
+                    .get(runtime)
+                    .is_some_and(|runtime| runtime.read_adapter().lean_supported());
+                let lean_status = if !lean {
+                    "off"
+                } else if supported {
+                    "on"
+                } else {
+                    "unsupported"
+                };
                 spec["role"] = json!(unit.spec.role);
                 spec["runtime"] = observed["runtime"].clone();
                 spec["tags"] = json!(unit.spec.tags);
@@ -111,7 +135,7 @@ pub(in crate::service) async fn dispatch_settled(
                     decisions.push(super::super::delivery::public_decision(service, decision).await?);
                 }
                 let history = history_usage(service, Some(name)).await?;
-                json!({"unit":observed,"exit":observed["exit"],"finished":observed["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":observed["result"],"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
+                json!({"lean":lean_status,"unit":observed,"exit":observed["exit"],"finished":observed["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":observed["result"],"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
             }
             CommandId::HistoryLs => {
                 let name = text(invocation, "name");

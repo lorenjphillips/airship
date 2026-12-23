@@ -554,6 +554,9 @@ pub(super) fn resolve(
     } else {
         None
     };
+    let lean = kind == "lane"
+        && runner.is_some()
+        && framework.values.get("launch.lean") == Some(&Value::Bool(true));
     let session_id = runner.is_none().then_some(session_id);
     let mut brief_context = units::brief::context(&framework, &config, host, home);
     brief_context["unit"]["runtime"] = json!(runtime);
@@ -593,6 +596,7 @@ pub(super) fn resolve(
             oneshot: kind == "lane",
             launch: LaunchSpec {
                 move_trust: None,
+                lean,
                 unit: String::new(),
                 cwd: cwd.display().to_string(),
                 unit_dir: String::new(),
@@ -742,6 +746,39 @@ mod caller_cwd_tests {
         invocation.arguments.remove("cwd");
         invocation.command = CommandId::Start;
         assert_eq!(start_cwd(&invocation), None);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lean_lane_override_is_typed_and_does_not_change_the_framework_default()
+    -> super::super::start_tests::TestResult {
+        let fixture = super::super::start_tests::Fixture::new()?;
+        let loader = crate::framework_builtin::loader(&fixture.0, &Value::Null, false);
+        let defaults = loader.load("default", &Value::Null)?;
+        let mut framework = defaults.clone();
+        let mut invocation = super::super::start_tests::invocation(&fixture.0);
+        apply_settings(&mut framework, &invocation).map_err(|e| e.message)?;
+        assert_eq!(framework.values["launch.lean"], false);
+        invocation
+            .arguments
+            .insert("set".into(), json!(["launch.lean=true"]));
+        apply_settings(&mut framework, &invocation).map_err(|e| e.message)?;
+        assert_eq!(framework.values["launch.lean"], true);
+        assert_eq!(defaults.values["launch.lean"], false);
+        invocation
+            .arguments
+            .insert("set".into(), json!(["launch.lean=false"]));
+        apply_settings(&mut framework, &invocation).map_err(|e| e.message)?;
+        assert_eq!(framework.values["launch.lean"], false);
+        invocation
+            .arguments
+            .insert("set".into(), json!(["launch.lean=yes"]));
+        assert!(apply_settings(&mut framework, &invocation).is_err());
         Ok(())
     }
 }

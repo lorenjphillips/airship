@@ -72,3 +72,20 @@ transaction that accepts the message. A refused idle nudge followed by an accept
 nudge therefore leaves idle's repeat count and send time unchanged. The shared last-send
 time still enforces the minimum gap between different checks. Accepted records are capped
 at 256 entries per check; insertion at capacity evicts another key in lexical order.
+
+`launch.lean` defaults to false. Set it for one headless lane with
+`airship lane build 12 --set launch.lean=true`. Interactive units keep their
+normal launch. The choice is retained with the lane, including restarts.
+
+The Claude adapter uses `--strict-mcp-config`, `--disable-slash-commands` and
+`--disallowedTools Agent Workflow ScheduleWakeup ReportFindings ListAgents`,
+and omits the framework skill plugin. Shell and file tools, project instructions
+and memory retain their normal behavior. Fresh prompts still use stdin; resume
+prompts follow `--`, so the variadic tool flag cannot consume them.
+
+The inspected Codex help documents no switch specifically disabling subagents.
+Its adapter therefore stays unchanged. `airship show` reports `lean` as `off`,
+`on`, or `unsupported`; the last means the lane requested lean but its runtime
+cannot apply it. Support follows the current execution's recorded runtime,
+falling back to the lane runtime when no current execution is recorded.
+This is a launch policy, not a measurement of context tokens.

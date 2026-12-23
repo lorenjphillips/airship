@@ -1,6 +1,10 @@
 use super::*;
 
 impl ReadAdapter {
+    pub fn lean_supported(self) -> bool {
+        matches!(self, Self::Claude)
+    }
+
     pub fn move_trust_choice(self, frame: &str, directory: &std::path::Path) -> Option<usize> {
         match self {
             Self::Antigravity | Self::Claude => None,

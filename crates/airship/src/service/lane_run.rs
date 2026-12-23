@@ -211,6 +211,7 @@ fn resolve_input(
         oneshot: true,
         launch: LaunchSpec {
             move_trust: None,
+            lean: false,
             unit: name.into(),
             cwd,
             unit_dir: String::new(),

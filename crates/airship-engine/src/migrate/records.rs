@@ -294,6 +294,7 @@ fn stopped(
         runner: None,
         launch: LaunchSpec {
             move_trust: None,
+            lean: false,
             unit: name.clone(),
             cwd,
             unit_dir: home

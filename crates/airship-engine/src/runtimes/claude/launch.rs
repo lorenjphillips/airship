@@ -132,7 +132,9 @@ impl Claude {
                 directories.push(directory.clone());
             }
         }
-        if let Some(directory) = &spec.skills_dir {
+        if let Some(directory) = &spec.skills_dir
+            && !(exec && spec.lean)
+        {
             argv.extend(["--plugin-dir".into(), directory.clone()]);
         }
         if let Some(model) = &spec.model {
@@ -175,8 +177,23 @@ impl Claude {
         }
         argv.extend(self.permission_argv(&spec.permission, exec)?);
         let read_only = spec.env.get("AIRSHIP_ACCESS").is_some_and(|s| s == "read");
-        if read_only {
-            argv.extend(["--disallowedTools", "Edit", "Write", "NotebookEdit"].map(String::from));
+        if read_only || exec && spec.lean {
+            argv.push("--disallowedTools".into());
+            if read_only {
+                argv.extend(["Edit", "Write", "NotebookEdit"].map(String::from));
+            }
+            if exec && spec.lean {
+                argv.extend(
+                    [
+                        "Agent",
+                        "Workflow",
+                        "ScheduleWakeup",
+                        "ReportFindings",
+                        "ListAgents",
+                    ]
+                    .map(String::from),
+                );
+            }
         }
         if exec && (spec.permission == "ask" || read_only) {
             argv.extend(["--allowedTools", "Read", "Glob", "Grep"].map(String::from));
@@ -184,6 +201,9 @@ impl Claude {
                 argv.extend(["Edit", "Write"].map(String::from));
             }
             argv.extend(spec.allow.iter().map(|s| format!("Bash({s}:*)")));
+        }
+        if exec && spec.lean {
+            argv.extend(["--strict-mcp-config", "--disable-slash-commands"].map(String::from));
         }
         let stdin = if exec && !resume {
             files.insert(path("prompt.md"), spec.prompt.clone().unwrap_or_default());
