@@ -336,7 +336,7 @@ pub struct ReceiptCursor {
     pub reader: u32,
 }
 impl ReceiptCursor {
-    const READER: u32 = 1;
+    const READER: u32 = 2;
 
     pub fn at(offset: u64, skipping: bool) -> Self {
         Self {
