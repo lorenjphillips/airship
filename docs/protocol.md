@@ -298,6 +298,10 @@ that controller remains in the inventory. A configured alias that fails is still
   original delivery operation. Retries wait for the next check, with a minimum check interval of one
   minute. Closed owners receive no message, move-source records are not forwarded, and lanes with
   local owners keep the local path.
+  Forwarding starts one hour before a host first runs a version that keeps this start time. A closed lane that
+  finished earlier is never sent to an owner on another host, because no mark shows whether that owner already
+  knows. The start time is saved once and never moves, so a result that waits for its owner is still sent after
+  a restart, however old it is.
   Each owner retains at most 4096 remote launch receipts. Capacity exhaustion refuses admission and
   leaves the source result eligible; receipts are never evicted to make room for a duplicate wake.
 - The default `idle`, `stall` and `gate-due` checks are timed nudges. The first nudge of each kind keeps
@@ -382,8 +386,8 @@ that controller remains in the inventory. A configured alias that fails is still
   - `close_failed`: closing failed; it is tried again every five minutes.
   `close` releases a held lane and leaves its workspace on disk.
 - `lane-done` also reports results of lanes that already closed, for as long as their owner is open.
-  Unacknowledged completions are paged independently of the closed-history count, with no age limit,
-  so closing never waits for a busy owner.
+  Unacknowledged completions are paged independently of the closed-history count, with no age limit
+  after the start of forwarding, so closing never waits for a busy owner.
   `wait --until exited` also accepts a closed lane.
 - Stopping or closing an orchestrator closes all its finished local lanes (`reaped_lanes`); lanes on other hosts
   follow through their own host's pass. Unsaved work is never deleted: `kept_lanes` lists each closed lane whose

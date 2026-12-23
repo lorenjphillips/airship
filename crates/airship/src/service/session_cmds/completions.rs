@@ -18,8 +18,8 @@ pub(in crate::service) async fn forward(
         }
     }
     let owners = routes.keys().copied().collect();
-    let rows =
-        super::framework_jobs::completion_rows(service, units, &owners, &mut cursor.0).await?;
+    let rows = super::framework_jobs::completion_rows(service, units, &owners, &mut cursor.0, true)
+        .await?;
     let mut batches = BTreeMap::<_, Vec<Value>>::new();
     for row in rows {
         if let Some(route) = row["parent"].as_str().and_then(|parent| routes.get(parent)) {
