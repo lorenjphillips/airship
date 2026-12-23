@@ -92,6 +92,7 @@ pub struct Client {
     output_limit: usize,
     pool: Arc<tokio::sync::Semaphore>,
     supervisors: Option<super::supervisor::Registry>,
+    cleanup: Arc<super::probe::Cleanup>,
 }
 impl Client {
     pub fn new(
@@ -135,6 +136,7 @@ impl Client {
             output_limit: 1024 * 1024,
             pool: Arc::new(tokio::sync::Semaphore::new(4)),
             supervisors: None,
+            cleanup: Arc::default(),
         })
     }
     fn configured_path(&self) -> Result<Option<OsString>> {

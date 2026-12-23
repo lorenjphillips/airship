@@ -39,6 +39,7 @@ mod delivery;
 pub(crate) mod doctor;
 mod framework;
 mod framework_cmds;
+mod helpers;
 pub(crate) mod host_cmds;
 pub(crate) mod install;
 mod lane_run;
