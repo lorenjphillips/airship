@@ -649,6 +649,30 @@ fn a_paste_left_in_the_box_never_takes_the_receipt_of_the_same_text_sent_again()
 }
 
 #[test]
+fn a_dismissed_resend_still_keeps_its_receipt_from_the_paste_left_in_the_box() -> Result<()> {
+    let mut db = database()?;
+    own_input(&db)?;
+    let left = left_in_composer(&mut db, "water the garden\nthen the roses")?;
+    let again = native_attempt(&mut db, "water the garden\nthen the roses")?;
+    let mut native = pasted(&again);
+    expire_receipt(&mut db, &again)?;
+    mutate(
+        &mut db,
+        Action::Cancel {
+            unit: "unit".into(),
+            revision: queue(&db, "unit")?.revision,
+            id: again.message.ok_or(Error::NotFound)?,
+        },
+        false,
+    )?;
+    assert_eq!(attempts(&db, "unit")?.len(), 1);
+    native.attempt = left.id;
+    assert!(!confirmed(&mut db, native)?);
+    assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+    Ok(())
+}
+
+#[test]
 fn an_unconfirmed_message_is_read_again_after_the_receipt_reader_improves() -> Result<()> {
     let mut db = database()?;
     let attempt = native_attempt(&mut db, "water the garden")?;

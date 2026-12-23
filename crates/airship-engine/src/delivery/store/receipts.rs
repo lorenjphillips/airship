@@ -229,6 +229,25 @@ pub(crate) fn close_receipt_owner(
     Ok(())
 }
 
+fn sent_again(db: &Connection, attempt: &Attempt, evidence: &Evidence) -> Result<bool> {
+    let mut statement = db.prepare("SELECT payload FROM delivery_attempts WHERE unit=?1 AND launch=?2 AND id<>?3 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted'")?;
+    let mut rows = statement.query(params![
+        attempt.fence.unit,
+        attempt.fence.launch,
+        attempt.id
+    ])?;
+    let recorded = evidence.source.as_ref().map(|source| source.offset);
+    while let Some(row) = rows.next()? {
+        let other: Attempt = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        if other.source.as_ref().map(|source| source.offset) <= recorded
+            && other.receipt_matches(&evidence.text, evidence.native_body.as_deref())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let payload: Option<String> = tx
@@ -286,16 +305,12 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
         |row| row.get(0),
     )?;
     let left = attempt.left_in_composer();
-    if left {
-        let claimed = attempts(&tx, &attempt.fence.unit)?.iter().any(|other| {
-            let begins = other.source.as_ref().map(|source| source.offset);
-            other.id != attempt.id
-                && begins <= evidence.source.as_ref().map(|source| source.offset)
-                && other.receipt_matches(&evidence.text, evidence.native_body.as_deref())
-        });
-        if evidence.native_body.is_none() || claimed {
-            return Ok(Reply::Updated(false));
-        }
+    if left
+        && (evidence.native_body.is_none()
+            || !attempt.receipt_matches(&evidence.text, evidence.native_body.as_deref())
+            || sent_again(&tx, &attempt, &evidence)?)
+    {
+        return Ok(Reply::Updated(false));
     }
     if !left && !attempt.effect_intended() || attempt.message.is_none() && !owner {
         receipt_diagnostic(
