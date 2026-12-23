@@ -8,6 +8,8 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
 };
 
+const MISSING: &str = "the tmux program is missing";
+
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 struct Fixture {
@@ -65,20 +67,34 @@ fn a_record_is_kept_until_its_terminal_server_is_known_to_be_gone() -> TestResul
     for (says, process, kept) in [
         (
             "error connecting to /s (Connection reset by peer)",
-            &dead,
+            Some(&dead),
             true,
         ),
-        ("no server running on /s", &alive, true),
-        ("no server running on /s", &dead, false),
+        ("no server running on /s", Some(&alive), true),
+        ("no server running on /s", Some(&dead), false),
         (
             "error connecting to /s (No such file or directory)",
-            &dead,
+            Some(&dead),
             false,
         ),
+        (
+            "error connecting to /s (No such file or directory)",
+            None,
+            true,
+        ),
+        ("no server running on /s", None, false),
+        (MISSING, Some(&dead), true),
+        (MISSING, None, true),
     ] {
+        if says == MISSING {
+            absent(&fixture.root.join("tmux"))?;
+        }
         fs::write(fixture.root.join("tmux.says"), says)?;
-        let process = serde_json::to_string(process)?;
-        let socket = fixture.record(&format!("{launch}\n{process}\n"))?;
+        let mut text = format!("{launch}\n");
+        if let Some(process) = process {
+            text += &format!("{}\n", serde_json::to_string(process)?);
+        }
+        let socket = fixture.record(&text)?;
         let failure = fixture.clean()?;
         assert_eq!(failure.is_some(), kept, "{says}: {failure:?}");
         assert_eq!(socket.with_extension(RECORD).exists(), kept, "{says}");

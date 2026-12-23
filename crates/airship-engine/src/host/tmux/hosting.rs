@@ -1,21 +1,20 @@
 use super::*;
 
-fn server_gone(error: &Error) -> bool {
-    match error {
-        Error::Io(error) => error.kind() == io::ErrorKind::NotFound,
-        Error::CommandFailed(message) => {
-            message.contains("no server running")
-                || message.contains("error connecting")
-                    && message.contains("No such file or directory")
-        }
-        _ => false,
+fn server_gone(error: &Error, process: Option<&ProcessIdentity>) -> Result<bool> {
+    let Error::CommandFailed(message) = error else {
+        return Ok(false);
+    };
+    let unlinked =
+        message.contains("error connecting") && message.contains("No such file or directory");
+    if !unlinked && !message.contains("no server running") {
+        return Ok(false);
     }
-}
-
-fn running(process: &ProcessIdentity) -> bool {
-    NativeProcessInspector
-        .inspect_metadata(process.pid)
-        .is_ok_and(|current| current.identity == *process)
+    match process {
+        Some(process) => process_stop::live(process)
+            .map(|live| !live)
+            .map_err(Error::StopUnconfirmed),
+        None => Ok(!unlinked),
+    }
 }
 
 impl ManagedServer {
@@ -311,7 +310,7 @@ impl ManagedServer {
         tmux.0.supervisors = None;
         let find = || -> Result<Option<Pane>> {
             let panes = match tmux.panes() {
-                Err(error) if server_gone(&error) && !process.is_some_and(running) => Vec::new(),
+                Err(error) if server_gone(&error, process)? => Vec::new(),
                 panes => panes?,
             };
             Ok(panes.into_iter().find(|row| {
