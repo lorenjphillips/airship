@@ -4,6 +4,7 @@
 
 - Confirm long messages a working Claude session received. Claude records them inside paste tags that Airship did
   not recognize during a turn, so they stayed unconfirmed. Messages already waiting this way settle by themselves.
+- Several messages sent at the same moment can no longer lock up the service until it is restarted.
 - Moves started at the same moment take turns at the preflight hook instead of failing. If the wait runs out, the
   error says to try again. `whoami` now says that a unit may start and move sessions, as it always could.
 - Codex sessions move to a folder the destination has not trusted yet. Codex renamed the second option of its
