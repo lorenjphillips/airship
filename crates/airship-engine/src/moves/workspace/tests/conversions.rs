@@ -5,6 +5,8 @@ const POINTERS: &[(&str, &str)] = &[
     ("filter.lfs.smudge", "tr A-Z a-z; printf '!!'"),
 ];
 
+const PRIVATE: &str = "*.txt text eol=crlf\n# only here\n";
+
 struct Case {
     rules: &'static str,
     settings: &'static [(&'static str, &'static str)],
@@ -58,7 +60,14 @@ fn converted_files_land_with_the_same_bytes_and_the_same_status() -> Result<()> 
         },
         Case {
             rules: "",
-            settings: &[("core.autocrlf", "true")],
+            settings: &[("core.autocrlf", "TRUE")],
+            elsewhere: false,
+            stored: b"one\ntwo\n",
+            working: b"one\r\ntwo\r\n",
+        },
+        Case {
+            rules: PRIVATE,
+            settings: &[],
             elsewhere: false,
             stored: b"one\ntwo\n",
             working: b"one\r\ntwo\r\n",
@@ -95,7 +104,11 @@ fn converted_files_land_with_the_same_bytes_and_the_same_status() -> Result<()> 
         let f = Fixture::new()?;
         f.init()?;
         configure(&f.source, case.settings)?;
-        f.put(".gitattributes", case.rules.as_bytes())?;
+        if case.rules == PRIVATE {
+            f.put(".git/info/attributes", case.rules.as_bytes())?;
+        } else {
+            f.put(".gitattributes", case.rules.as_bytes())?;
+        }
         let names = ["clean.txt", "folder/staged.txt", "unstaged.txt", "both.txt"];
         for name in names {
             f.put(name, case.working)?;
@@ -148,7 +161,8 @@ fn converted_files_land_with_the_same_bytes_and_the_same_status() -> Result<()> 
                 case.rules
             );
         }
-        assert!(!f.destination.join(".git/info/attributes").exists());
+        let private = f.destination.join(".git/info/attributes");
+        assert_eq!(private.exists(), case.rules == PRIVATE);
         assert_eq!(
             manifest
                 .entries
@@ -164,24 +178,28 @@ fn converted_files_land_with_the_same_bytes_and_the_same_status() -> Result<()> 
 
 #[test]
 fn a_file_changed_by_an_unknown_filter_refuses_before_anything_is_copied() -> Result<()> {
-    for active in [true, false] {
+    for (active, untracked) in [(true, false), (false, false), (false, true)] {
         let f = Fixture::new()?;
         f.init()?;
         if active {
             configure(&f.source, &[("filter.sealed.clean", "tr a-z A-Z")])?;
         }
-        f.put(".gitattributes", b"private filter=sealed\n")?;
+        f.put(".gitattributes", b"private* filter=sealed\n")?;
         f.put("private", b"words\n")?;
         f.commit()?;
+        if untracked {
+            f.put("private.new", b"words\n")?;
+        }
+        let refused = active || untracked;
         let checks = super::super::super::options::workspace_checks(&f.source, &f.root);
         assert_eq!(
             checks
                 .iter()
                 .any(|check| check["id"] == "ws.carry_size" && check["level"] == "fail"),
-            active
+            refused
         );
         let landed = snapshot(&f.source, &f.bundle);
-        assert_eq!(landed.is_err(), active);
+        assert_eq!(landed.is_err(), refused);
         if let Err(failure) = landed {
             assert!(failure.message.contains("sealed"));
             assert!(fs::read_dir(&f.bundle).map_err(error)?.next().is_none());

@@ -480,6 +480,7 @@ fn historic_link_manifest(f: &Fixture, tracked: bool) -> Result<Manifest> {
             ignored_secrets: vec![],
             tracked_sha256: Some(super::tracked(&f.source)?.sha256),
             converted: false,
+            rules: None,
             branch: None,
             tracking: None,
         });

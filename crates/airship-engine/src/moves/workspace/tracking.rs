@@ -128,6 +128,18 @@ fn setting(key: &str, value: &str) -> bool {
         }
 }
 
+fn conversion(source: &Path, key: &str) -> Result<Option<String>> {
+    let value = optional(source, &["config", "--type=bool-or-str", "--get", key])?
+        .map(|value| value.to_ascii_lowercase());
+    match value {
+        Some(value) if !setting(key, &value) => Err(error(format!(
+            "The project setting {key} has a value that cannot travel: {}",
+            value.escape_default()
+        ))),
+        value => Ok(value),
+    }
+}
+
 fn reference(source: &Path, name: &str, prefix: &str) -> Result<bool> {
     Ok(name
         .strip_prefix(prefix)
@@ -256,9 +268,12 @@ pub(super) fn capture(source: &Path, branch: Option<&str>) -> Result<(Tracking, 
     }
     let mut settings = BTreeMap::new();
     for key in carried(branch) {
-        if let Some(value) = values(source, &key)?.pop()
-            && setting(&key, &value)
-        {
+        let value = if key.starts_with("core.") {
+            conversion(source, &key)?
+        } else {
+            values(source, &key)?.pop()
+        };
+        if let Some(value) = value.filter(|value| setting(&key, value)) {
             settings.insert(key, value);
         }
     }

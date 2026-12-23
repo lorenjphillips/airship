@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 pub(crate) use tracked::{FILE_LIMIT, oversized};
-use tracked::{portable_checkout, tracked};
+use tracked::{portable_checkout, require_known_filters, rules, tracked};
 pub use tracking::Tracking;
 pub(crate) use tracking::remote_check;
 
@@ -53,6 +53,8 @@ pub struct Delta {
     pub tracked_sha256: Option<String>,
     #[serde(default)]
     pub converted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracking: Option<Tracking>,
@@ -233,7 +235,6 @@ pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
     visible_index(source)?;
     portable_checkout(source)?;
     let tracked = tracked(source)?;
-    tracked.require_known_filters(source)?;
     let ignored = ignored_paths(source)?;
     let status = git(
         source,
@@ -270,6 +271,8 @@ pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
     }
     changed.extend(tracked.rewritten);
     changed.retain(|path| !ignored.iter().any(|ignored| path.starts_with(ignored)));
+    require_known_filters(source, &changed)?;
+    rules(source)?;
     Ok(changed)
 }
 
@@ -625,6 +628,7 @@ pub fn snapshot_with_leaves(
             .collect(),
             ignored_secrets: ignored_secrets(&source)?,
             converted: tracked.converted(&source)?,
+            rules: rules(&source)?,
             tracked_sha256: Some(tracked.sha256),
             branch,
             tracking: Some(tracking),

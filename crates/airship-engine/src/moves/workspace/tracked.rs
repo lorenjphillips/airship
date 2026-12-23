@@ -1,5 +1,5 @@
 use super::{
-    Result, git, nested_boundary, paths,
+    Result, git, git_output, nested_boundary, paths,
     session::{self, error},
     words,
 };
@@ -19,6 +19,7 @@ use std::{
 };
 
 pub(crate) const FILE_LIMIT: u64 = 10 * 1024 * 1024;
+pub(super) const RULES_LIMIT: u64 = 64 * 1024;
 
 pub(crate) fn oversized(path: &Path, bytes: u64) -> String {
     format!(
@@ -54,49 +55,85 @@ pub(super) struct Tracked {
     pub rewritten: BTreeSet<PathBuf>,
 }
 
-impl Tracked {
-    fn filters(&self, source: &Path) -> Result<BTreeMap<String, PathBuf>> {
-        let mut filters = BTreeMap::new();
-        let rewritten: Vec<_> = self.rewritten.iter().collect();
-        for batch in rewritten.chunks(500) {
-            let mut args = words(&["check-attr", "-z", "filter", "--"]);
-            args.extend(batch.iter().map(|path| path.as_os_str().to_owned()));
-            let output = git(source, &args)?;
-            let mut fields = output.split(|byte| *byte == 0);
-            while let (Some(path), Some(_), Some(name)) =
-                (fields.next(), fields.next(), fields.next())
-            {
-                let name = String::from_utf8_lossy(name).into_owned();
-                if !matches!(name.as_str(), "unspecified" | "unset" | "set") {
-                    filters
-                        .entry(name)
-                        .or_insert_with(|| OsStr::from_bytes(path).into());
-                }
+fn filters(source: &Path, files: &BTreeSet<PathBuf>) -> Result<BTreeMap<String, PathBuf>> {
+    let mut filters = BTreeMap::new();
+    let files: Vec<_> = files
+        .iter()
+        .filter(|path| source.join(path).symlink_metadata().is_ok())
+        .collect();
+    for batch in files.chunks(500) {
+        let mut args = words(&["check-attr", "-z", "filter", "--"]);
+        args.extend(batch.iter().map(|path| path.as_os_str().to_owned()));
+        let output = git(source, &args)?;
+        let mut fields = output.split(|byte| *byte == 0);
+        while let (Some(path), Some(_), Some(name)) = (fields.next(), fields.next(), fields.next())
+        {
+            let name = String::from_utf8_lossy(name).into_owned();
+            if !matches!(name.as_str(), "unspecified" | "unset" | "set") {
+                filters
+                    .entry(name)
+                    .or_insert_with(|| OsStr::from_bytes(path).into());
             }
         }
-        Ok(filters)
     }
+    Ok(filters)
+}
 
-    pub(super) fn require_known_filters(&self, source: &Path) -> Result<()> {
-        match self
-            .filters(source)?
-            .into_iter()
-            .find(|(name, _)| name != "lfs")
-        {
-            Some((name, path)) => Err(error(format!(
-                "{} differs from its stored version and uses the Git filter {}, which the destination may not have. It could be committed there unfiltered. Commit the file or turn the filter off before moving.",
-                path.display(),
-                name.escape_default()
-            ))),
-            None => Ok(()),
+pub(super) fn require_known_filters(source: &Path, carried: &BTreeSet<PathBuf>) -> Result<()> {
+    match filters(source, carried)?
+        .into_iter()
+        .find(|(name, _)| name != "lfs")
+    {
+        Some((name, path)) => Err(error(format!(
+            "{} is not in the project's history as it is and uses the Git filter {}, which the destination may not have. It could be committed there unfiltered. Commit the file or turn the filter off before moving.",
+            path.display(),
+            name.escape_default()
+        ))),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn rules(source: &Path) -> Result<Option<String>> {
+    let output = git_output(source, &words(&["config", "--get", "core.attributesFile"]))?;
+    if !output.stdout.is_empty() {
+        return Err(error(
+            "The project setting core.attributesFile names a file with conversion rules that does not travel. Put the rules in .gitattributes before moving.",
+        ));
+    }
+    let path = git(
+        source,
+        &words(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "info/attributes",
+        ]),
+    )?;
+    let path = PathBuf::from(OsStr::from_bytes(path.trim_ascii_end()));
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(error("invalid Git attributes path"));
+    };
+    match fs::symlink_metadata(&path) {
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(failure) => return Err(error(failure)),
+        Ok(metadata) if !metadata.is_file() || metadata.len() > RULES_LIMIT => {
+            return Err(error(
+                "The project's .git/info/attributes cannot travel. Make it a regular file of at most 64 KiB, or put the rules in .gitattributes, before moving.",
+            ));
         }
+        Ok(_) => {}
     }
+    String::from_utf8(session::read(folder, Path::new(name))?)
+        .map(Some)
+        .map_err(error)
+}
 
+impl Tracked {
     pub(super) fn converted(&self, source: &Path) -> Result<bool> {
         if self.rewritten.is_empty() {
             return Ok(false);
         }
-        if self.filters(source)?.contains_key("lfs") {
+        if filters(source, &self.rewritten)?.contains_key("lfs") {
             return Ok(true);
         }
         let modified = git(

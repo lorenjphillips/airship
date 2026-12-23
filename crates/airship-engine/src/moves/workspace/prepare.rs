@@ -1,6 +1,7 @@
 use super::{
     Manifest, Result, digest, git, landing, load, paths,
     session::{self, error},
+    tracked::RULES_LIMIT,
     tracking, verify, words,
 };
 use std::{
@@ -54,7 +55,18 @@ fn prepare_contents(bundle: &Path, destination: &Path, manifest: &Manifest) -> R
             destination,
             &words(&["checkout", "--quiet", "--detach", head]),
         )?;
-        fs::remove_file(&exact).map_err(error)?;
+        match manifest
+            .delta
+            .as_ref()
+            .and_then(|delta| delta.rules.as_ref())
+        {
+            Some(rules) if rules.len() as u64 > RULES_LIMIT => {
+                return Err(error("workspace conversion rules exceed their bound"));
+            }
+            Some(rules) => fs::write(&exact, rules),
+            None => fs::remove_file(&exact),
+        }
+        .map_err(error)?;
         if let Some(delta) = &manifest.delta {
             tracking::restore(destination, bundle, delta, head)?;
         }
