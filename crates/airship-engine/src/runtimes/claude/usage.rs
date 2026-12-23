@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{session, string};
+use crate::runtimes::sessions::TokenSplit;
 
 pub fn epoch_seconds(value: &Value) -> Option<i64> {
     let at = epoch(value)?;
@@ -257,5 +258,21 @@ impl TokenUsage {
                 .values()
                 .try_fold(self.settled, |a, b| a.checked_add(*b))
         }
+    }
+}
+
+pub fn split(usage: &Value, total: u64) -> TokenSplit {
+    let write = usage["cache_creation_input_tokens"].as_u64();
+    let read = usage["cache_read_input_tokens"].as_u64();
+    TokenSplit {
+        input: usage["input_tokens"].as_u64(),
+        cache_write: write,
+        cache_write_5m: usage["cache_creation"]["ephemeral_5m_input_tokens"].as_u64(),
+        cache_write_1h: usage["cache_creation"]["ephemeral_1h_input_tokens"].as_u64(),
+        cache_read: read,
+        output: usage["output_tokens"].as_u64(),
+        reasoning: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
+        requests: Some(u64::from(total > 0)),
+        cold_requests: write.zip(read).map(|(write, read)| u64::from(write > read)),
     }
 }
