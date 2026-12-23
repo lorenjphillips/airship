@@ -48,6 +48,7 @@ mod observations;
 mod placement;
 mod readings;
 mod repo_cmds;
+mod requests;
 mod retry;
 mod runners;
 mod runtime_cmds;
@@ -160,7 +161,7 @@ struct Service {
     maintenance_owner: bool,
     identity_maintenance: std::sync::atomic::AtomicBool,
     upgrade_maintenance: std::sync::atomic::AtomicBool,
-    connections: std::sync::atomic::AtomicUsize,
+    connections: requests::Connections,
     uninstall: std::sync::Mutex<Option<airship_engine::install::uninstall::Plan>>,
 }
 
@@ -237,7 +238,7 @@ impl Service {
         json!({
             "jobs": self.jobs.reap().await,
             "status_watchers": self.writer.status_watchers(),
-            "connections": self.connections.load(std::sync::atomic::Ordering::Acquire),
+            "connections": self.connections.count.load(std::sync::atomic::Ordering::Acquire),
         })
     }
     async fn current_roots(&self) -> Result<Vec<ManagedRoot>, ErrorRecord> {

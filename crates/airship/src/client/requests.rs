@@ -236,7 +236,7 @@ pub(super) fn runner_step(invocation: &Invocation) -> bool {
     ) && invocation.options.get("dry_run") != Some(&Value::Bool(true))
 }
 
-pub(super) fn safe_read(invocation: &Invocation) -> bool {
+pub(crate) fn safe_read(invocation: &Invocation) -> bool {
     airship_protocol::catalog::find(invocation.command.wire()).is_some_and(|spec| {
         spec.effect_for(&invocation.arguments) == airship_protocol::catalog::Effect::Read
             && !spec.reads_stdin

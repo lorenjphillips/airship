@@ -4,18 +4,38 @@ const CONNECTIONS: usize = 32;
 const TURNS: usize = 64;
 const REFUSALS: usize = 8;
 
+#[derive(Clone)]
+pub(super) struct Control(Arc<std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>);
+impl Control {
+    pub(super) fn release(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+    pub(super) fn held(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+}
+
 pub(super) struct Admission {
-    control: Option<tokio::sync::OwnedSemaphorePermit>,
+    control: Control,
     turns: Arc<Semaphore>,
     turn: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 impl Admission {
     pub(super) fn new(control: tokio::sync::OwnedSemaphorePermit, turns: Arc<Semaphore>) -> Self {
         Self {
-            control: Some(control),
+            control: Control(Arc::new(std::sync::Mutex::new(Some(control)))),
             turns,
             turn: None,
         }
+    }
+    pub(super) fn control(&self) -> Control {
+        self.control.clone()
     }
     pub(super) fn hold(&mut self, invocation: &Invocation) -> Result<(), ErrorRecord> {
         if !matches!(
@@ -34,17 +54,25 @@ impl Admission {
             failure
         })?;
         self.turn = Some(permit);
-        self.control = None;
+        drop(self.control.release());
         Ok(())
     }
 }
 
-pub(crate) fn overloaded(host: &str) -> Message {
+pub(crate) fn overloaded(host: &str, slow: &[Value]) -> Message {
+    let longest = if slow.is_empty() {
+        String::new()
+    } else {
+        format!(". Open longest: {}", requests::describe(slow))
+    };
     let mut failure = error(
         "service_unavailable",
-        format!("All {CONNECTIONS} connections on this host are in use; try again in a moment"),
+        format!(
+            "All {CONNECTIONS} connections on this host are in use; try again in a moment{longest}"
+        ),
     );
-    failure.details = json!({"stage":"admission","reason":"busy","retryable":true});
+    failure.details =
+        json!({"stage":"admission","reason":"busy","retryable":true,"open_requests":slow});
     let envelope = Envelope::failure("hello", host, failure);
     Message::Reply {
         id: "hello".into(),
@@ -54,10 +82,14 @@ pub(crate) fn overloaded(host: &str) -> Message {
     }
 }
 
-async fn refuse_connection(mut stream: UnixStream, host: &str) {
+async fn refuse_connection(mut stream: UnixStream, service: &Service) {
     let _ = tokio::time::timeout(Duration::from_secs(1), async {
         wire::receive(&mut stream).await?;
-        wire::send(&mut stream, overloaded(host)).await
+        wire::send(
+            &mut stream,
+            overloaded(&service.host, &service.connections.slow()),
+        )
+        .await
     })
     .await;
 }
@@ -253,7 +285,7 @@ pub(crate) async fn run_inner(
         maintenance_owner,
         identity_maintenance: std::sync::atomic::AtomicBool::new(identity_pending),
         upgrade_maintenance: std::sync::atomic::AtomicBool::new(upgrade_pending),
-        connections: std::sync::atomic::AtomicUsize::new(0),
+        connections: Default::default(),
         uninstall: std::sync::Mutex::new(None),
         stop,
     });
@@ -396,6 +428,7 @@ pub(crate) async fn run_inner(
                 let (stream, _) = accepted.map_err(|e| error("internal", e.to_string()))?;
                 service
                     .connections
+                    .count
                     .store(tasks.len(), std::sync::atomic::Ordering::Release);
                 if let Ok(permit) = admission.clone().try_acquire_owned() {
                     let service = service.clone();
@@ -409,10 +442,10 @@ pub(crate) async fn run_inner(
                         };
                     });
                 } else if !delegated && let Ok(permit) = refusals.clone().try_acquire_owned() {
-                    let host = service.host.clone();
+                    let service = service.clone();
                     tasks.spawn(async move {
                         let _permit = permit;
-                        refuse_connection(stream, &host).await;
+                        refuse_connection(stream, &service).await;
                     });
                 }
             }
