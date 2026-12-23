@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use super::super::TranscriptEvent;
 use super::super::codex::transcript::{EVENT_LIMIT, RETAIN_LIMIT, event_size};
 use super::{paste::native_body_v1, session, string, text, usage};
-use crate::runtimes::prefix::{Check, Prefix, Source};
+use crate::runtimes::prefix::{Check, Prefix, Source, UNVERIFIED};
 
 fn tagged<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
@@ -545,8 +545,6 @@ impl Parser {
 
 type Stamp = (u64, i64, i64, i64, i64);
 
-const UNVERIFIED: &str = "transcript prefix verification pending";
-
 #[derive(Clone, Debug)]
 pub struct Reader {
     pub parser: Parser,
@@ -762,6 +760,9 @@ impl Reader {
         } else {
             self.loss
         }
+    }
+    pub(crate) fn prefix_unverified(&self) -> bool {
+        self.prefix.unverified()
     }
     pub(crate) fn progress(&self) -> (u64, u64) {
         (self.cursor, self.prefix.audited())

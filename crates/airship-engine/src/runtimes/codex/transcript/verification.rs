@@ -34,6 +34,10 @@ impl Reader {
         self.offset
     }
 
+    pub(crate) fn prefix_unverified(&self) -> bool {
+        self.prefix.unverified()
+    }
+
     pub(crate) fn progress(&self) -> (u64, u64) {
         (self.cursor, self.prefix.audited())
     }
