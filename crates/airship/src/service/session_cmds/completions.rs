@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, future::Future};
 pub(in crate::service) async fn forward(
     service: &Service,
     units: &[Unit],
-    cursor: &mut usize,
+    cursor: &mut (usize, usize),
     actions: &mut Vec<Value>,
 ) -> Result<(), ErrorRecord> {
     let mut routes = BTreeMap::new();
@@ -18,7 +18,8 @@ pub(in crate::service) async fn forward(
         }
     }
     let owners = routes.keys().copied().collect();
-    let rows = super::framework_jobs::completion_rows(service, units, &owners, cursor).await?;
+    let rows =
+        super::framework_jobs::completion_rows(service, units, &owners, &mut cursor.0).await?;
     let mut batches = BTreeMap::<_, Vec<Value>>::new();
     for row in rows {
         if let Some(route) = row["parent"].as_str().and_then(|parent| routes.get(parent)) {
@@ -28,63 +29,68 @@ pub(in crate::service) async fn forward(
             }
         }
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let capacity = Arc::new(Semaphore::new(8));
-    let mut pending = Vec::new();
-    for ((host, owner), rows) in batches {
-        let capacity = capacity.clone();
-        pending.push(Box::pin(async move {
-            let request = async {
-                let _permit = capacity
-                    .acquire()
-                    .await
-                    .map_err(|_| error("internal", "completion capacity unavailable"))?;
-                let mut caller = service_caller(service)?;
-                let invocation = units::lanes::targeting(CommandId::InternalLaneDone, owner);
-                super::super::config::remote(
-                    service,
-                    &mut caller,
-                    invocation,
-                    host,
-                    Some(json!(rows).to_string()),
-                )
-                .await
-            };
-            let response = tokio::time::timeout_at(deadline, request).await;
-            (host, rows, response)
-        }));
+    let mut batches = batches.into_iter().collect::<Vec<_>>();
+    if batches.is_empty() {
+        return Ok(());
     }
-    while !pending.is_empty() {
-        let (index, (host, rows, response)) = std::future::poll_fn(|context| {
-            for (index, request) in pending.iter_mut().enumerate() {
-                if let std::task::Poll::Ready(result) = request.as_mut().poll(context) {
-                    return std::task::Poll::Ready((index, result));
+    let offset = cursor.1 % batches.len();
+    batches.rotate_left(offset);
+    cursor.1 = (offset + 8) % batches.len();
+    let attempt = Duration::from_secs(5) / batches.len().div_ceil(8) as u32;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    for chunk in batches.chunks(8) {
+        let mut pending = Vec::new();
+        for ((host, owner), rows) in chunk {
+            pending.push(Box::pin(async move {
+                let request = async {
+                    let mut caller = service_caller(service)?;
+                    let invocation = units::lanes::targeting(CommandId::InternalLaneDone, owner);
+                    super::super::config::remote(
+                        service,
+                        &mut caller,
+                        invocation,
+                        host,
+                        Some(json!(rows).to_string()),
+                    )
+                    .await
+                };
+                let until = deadline.min(tokio::time::Instant::now() + attempt);
+                let response = tokio::time::timeout_at(until, request).await;
+                (host, rows, response)
+            }));
+        }
+        while !pending.is_empty() {
+            let (index, (host, rows, response)) = std::future::poll_fn(|context| {
+                for (index, request) in pending.iter_mut().enumerate() {
+                    if let std::task::Poll::Ready(result) = request.as_mut().poll(context) {
+                        return std::task::Poll::Ready((index, result));
+                    }
                 }
-            }
-            std::task::Poll::Pending
-        })
-        .await;
-        drop(pending.swap_remove(index));
-        let accepted = match response {
-            Ok(Ok(value)) => value,
-            response => {
-                actions.push(json!({"step":"framework","check":"lane-done","host":host,
-                    "result":"deferred","error":response.ok().and_then(Result::err)}));
-                continue;
-            }
-        };
-        let receipts: Vec<(String, String)> =
-            serde_json::from_value(accepted["completions"].clone()).unwrap_or_default();
-        let receipts = receipts
-            .into_iter()
-            .filter(|(id, launch)| {
-                rows.iter()
-                    .any(|row| row["unit_id"] == *id && row["launch_id"] == *launch)
+                std::task::Poll::Pending
             })
-            .collect();
-        session_ops::request(&service.writer, Request::Reported(receipts))
-            .await
-            .map_err(failure)?;
+            .await;
+            drop(pending.swap_remove(index));
+            let accepted = match response {
+                Ok(Ok(value)) => value,
+                response => {
+                    actions.push(json!({"step":"framework","check":"lane-done","host":host,
+                    "result":"deferred","error":response.ok().and_then(Result::err)}));
+                    continue;
+                }
+            };
+            let receipts: Vec<(String, String)> =
+                serde_json::from_value(accepted["completions"].clone()).unwrap_or_default();
+            let receipts = receipts
+                .into_iter()
+                .filter(|(id, launch)| {
+                    rows.iter()
+                        .any(|row| row["unit_id"] == *id && row["launch_id"] == *launch)
+                })
+                .collect();
+            session_ops::request(&service.writer, Request::Reported(receipts))
+                .await
+                .map_err(failure)?;
+        }
     }
     Ok(())
 }

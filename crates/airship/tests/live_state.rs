@@ -597,9 +597,9 @@ fn tier_overrides_role_selection_and_brief() -> Result<(), Box<dyn std::error::E
     assert_eq!(listing["tiers"][4]["options"][1]["provider"], "relay");
     let preview = run(&["framework", "show", "--render", "orchestrator"]);
     let brief = preview["brief"].as_str().ok_or("missing brief")?;
-    assert!(brief.contains(r#""agent":"review""#));
+    assert!(brief.contains("agent review"));
     assert!(brief.contains("inspect patches"));
-    assert!(brief.contains(&listing["tiers"][4]["options"].to_string()));
+    assert!(brief.contains("model m-2"));
     if fixture.tmux(&["-V"]).is_some() {
         let work = fixture.root.join("work");
         let cwd = work.to_str().ok_or("cwd")?;

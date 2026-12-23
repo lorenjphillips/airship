@@ -286,7 +286,8 @@ that controller remains in the inventory. A configured alias that fails is still
   delivery operation and cannot trigger a second wake for that launch. The pass
   continues with other owners and maintenance even if delivery is unconfirmed.
   Remote reports use the authenticated service bridge, with at most eight requests in flight under
-  one five-second deadline. The lane host retains the result until the owner host acknowledges queue
+  one five-second deadline. Attempt order rotates between passes, and each request gets a bounded
+  share of that deadline. The lane host retains the result until the owner host acknowledges queue
   admission. The owner records each remote lane launch atomically with that admission; a lost reply or
   service restart therefore repeats only the acknowledgment. Unconfirmed input remains attached to the
   original delivery operation. Retries wait for the next check, with a minimum check interval of one
@@ -369,8 +370,9 @@ that controller remains in the inventory. A configured alias that fails is still
   - `unsaved_work`: uncommitted or unpushed work, checked again every five minutes.
   - `close_failed`: closing failed; it is tried again every five minutes.
   `close` releases a held lane and leaves its workspace on disk.
-- `lane-done` also reports results of lanes that already closed, for as long as their owner is open, covering the
-  128 lanes of each owner that closed last. There is no age limit, so closing never waits for a busy owner.
+- `lane-done` also reports results of lanes that already closed, for as long as their owner is open.
+  Unacknowledged completions are paged independently of the closed-history count, with no age limit,
+  so closing never waits for a busy owner.
   `wait --until exited` also accepts a closed lane.
 - Stopping or closing an orchestrator closes all its finished local lanes (`reaped_lanes`); lanes on other hosts
   follow through their own host's pass. Unsaved work is never deleted: `kept_lanes` lists each closed lane whose

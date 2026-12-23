@@ -212,14 +212,13 @@ pub(super) async fn completion_rows(
     let mut rows = vec![];
     let mut page = engine_units::lineage::reportable(units, owners)
         .into_iter()
-        .filter_map(|lane| Some((lane, owners.get(lane.spec.parent.as_deref()?)?)))
         .skip(*cursor)
         .take(129)
         .collect::<Vec<_>>();
     *cursor = if page.len() > 128 { *cursor + 128 } else { 0 };
     page.truncate(128);
     for chunk in page.chunks(8) {
-        let ids = chunk.iter().map(|(lane, _)| lane.id.clone()).collect();
+        let ids = chunk.iter().map(|lane| lane.id.clone()).collect();
         let Reply::Completions(results) =
             session_ops::request(&service.writer, Request::Completions(ids))
                 .await
@@ -227,7 +226,7 @@ pub(super) async fn completion_rows(
         else {
             return Err(error("internal", "missing completion batch"));
         };
-        for &(lane, _) in chunk {
+        for &lane in chunk {
             let Some(saved) = results.get(&lane.launch_id) else {
                 continue;
             };
@@ -374,7 +373,7 @@ pub(super) async fn framework_pass(
     service: &Service,
     dry_run: bool,
     actions: &mut Vec<Value>,
-    cursor: &mut (usize, usize),
+    cursor: &mut (usize, (usize, usize)),
 ) -> Result<(), ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
     let framework = match load_framework(service, None) {

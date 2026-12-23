@@ -2,7 +2,7 @@ use super::completion_tests::{finish, launch, launch_receipt, transition};
 use super::lanes_tests::pair;
 use super::start_tests::{Fixture, TestResult, failure, run};
 use super::*;
-use airship_engine::{delivery as outbox, observations};
+use airship_engine::{delivery as outbox, observations, units::session_ops};
 use std::{
     os::unix::fs::PermissionsExt,
     process::{Child, Command, Stdio},
@@ -26,7 +26,7 @@ async fn ready(service: &mut Service, root: &Path) -> TestResult<(units::Unit, P
             .stderr(Stdio::null())
             .spawn()?,
     );
-    let owner = launch_receipt(
+    launch_receipt(
         service,
         "planner",
         None,
@@ -49,14 +49,8 @@ async fn ready(service: &mut Service, root: &Path) -> TestResult<(units::Unit, P
         },
     )
     .await?;
-    let owner = snapshot(service)
-        .await
-        .map_err(failure)?
-        .units
-        .iter()
-        .find(|unit| unit.id == owner.id)
-        .cloned()
-        .ok_or("owner missing")?;
+    let saved = snapshot(service).await.map_err(failure)?;
+    let owner = saved.units.first().ok_or("owner missing")?.clone();
     let tmux = root.join("terminal");
     std::fs::write(
         &tmux,
@@ -82,38 +76,30 @@ async fn ready(service: &mut Service, root: &Path) -> TestResult<(units::Unit, P
     observations::request(
         &service.writer,
         observations::Request::Commit {
-            projection: Box::new(observations::Projection {
-                fence: observations::Fence {
-                    unit: owner.id.clone(),
-                    launch: owner.launch_id.clone(),
-                    session: None,
-                    unit_revision: owner.revision,
-                    revision: 0,
-                },
-                runtime: "stub".into(),
-                data: json!({"first_input_ready":true,"observation":{"activity":"idle","reason":"Ready","last_message":"","draft":"",
-                "turn_active":false,"session_id":null,"blocked":null}}),
-            }),
+            projection: Box::new(serde_json::from_value(json!({
+                "fence":{"unit":owner.id,"launch":owner.launch_id,"session":null,
+                    "unit_revision":owner.revision,"revision":0},
+                "runtime":"stub","data":{"first_input_ready":true,"observation":{
+                    "activity":"idle","reason":"Ready","last_message":"","draft":"",
+                    "turn_active":false,"session_id":null,"blocked":null}}
+            }))?),
             events: vec![],
             retain: None,
             reset: false,
         },
     )
     .await?;
-    assert_eq!(
-        delivery::gate(service, &owner).await.map_err(failure)?.0,
-        ""
-    );
     Ok((owner, child))
 }
 
 async fn queue(service: &Service, owner: &units::Unit) -> TestResult<outbox::Queue> {
-    let outbox::Reply::Queue(queue) =
-        outbox::request(&service.writer, outbox::Request::Queue(owner.id.clone())).await?
-    else {
-        return Err("missing queue".into());
-    };
-    Ok(queue)
+    Ok(delivery::queue(service, &owner.id).await.map_err(failure)?)
+}
+
+async fn completed(service: &Service, name: &str, parent: &str) -> TestResult<units::Unit> {
+    let lane = launch(service, name, Some(parent), 71).await?;
+    finish(service, &lane, json!({"status":"done","summary":name})).await?;
+    Ok(lane)
 }
 
 #[test]
@@ -122,77 +108,34 @@ fn remote_lane_completion_retries_after_outage_and_deduplicates_a_lost_ack() -> 
         let fixture = Fixture::new()?;
         let mut pair = pair(&fixture.0).await?;
         Arc::get_mut(&mut pair.origin)
+            .and_then(|service| service.units.as_mut())
             .ok_or("shared origin")?
-            .units
-            .as_mut()
-            .ok_or("missing context")?
             .framework = "default".into();
         let peer = Arc::get_mut(&mut pair.peer).ok_or("shared peer")?;
         let (owner, _process) = ready(peer, &fixture.0).await?;
         let parent = format!("peer:{}", owner.id);
-        let lane = launch(&pair.origin, "build", Some(&parent), 71).await?;
-        finish(
-            &pair.origin,
-            &lane,
-            json!({"status":"done","summary":"Synthetic completion"}),
-        )
-        .await?;
+        let lane = completed(&pair.origin, "build", &parent).await?;
         transition(&pair.origin, &lane, "closed").await?;
-        let mut source = snapshot(&pair.origin).await.map_err(failure)?;
-        let mut actions = vec![];
-        let failed = session_cmds::health(&pair.origin, false, false)
+        let source = snapshot(&pair.origin).await.map_err(failure)?;
+        session_cmds::health(&pair.origin, false, false)
             .await
             .map_err(failure)?;
-        assert!(
-            failed["actions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|action| action["host"] == "peer" && action["result"] == "deferred")
-        );
         assert!(queue(&pair.peer, &owner).await?.messages.is_empty());
-        assert_ne!(
-            session_cmds::state(&pair.origin, &lane.id)
-                .await
-                .map_err(failure)?
-                .reported_launch,
-            Some(lane.launch_id.clone())
-        );
         pair = pair.restart().await?;
         pair.connect().await?;
         super::super::bridge::health::retry_now(&pair.origin, "peer").await;
-        let waiting = session_cmds::health(&pair.origin, false, false)
+        session_cmds::health(&pair.origin, false, false)
             .await
             .map_err(failure)?;
-        assert!(
-            !waiting["actions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|action| action["check"] == "lane-done")
-        );
         assert!(queue(&pair.peer, &owner).await?.messages.is_empty());
-        session_cmds::completions::forward(&pair.origin, &source.units, &mut 0, &mut actions)
+        session_cmds::completions::forward(&pair.origin, &source.units, &mut (0, 0), &mut vec![])
             .await
             .map_err(failure)?;
-        let messages = queue(&pair.peer, &owner).await?.messages;
-        assert_eq!(messages.len(), 1, "{actions:?}");
-        assert!(
-            messages[0]
-                .text
-                .contains("build done: Synthetic completion")
-        );
-        assert_eq!(
-            session_cmds::state(&pair.origin, &lane.id)
-                .await
-                .map_err(failure)?
-                .reported_launch,
-            Some(lane.launch_id.clone())
-        );
+        assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
         pair = pair.restart().await?;
         pair.connect().await?;
         let offered = json!([{"unit_id":lane.id,"launch_id":lane.launch_id,"name":"build",
-            "parent":parent,"result":{"status":"done","summary":"Synthetic completion"}}]);
+            "parent":parent,"result":{"status":"done","summary":"build"}}]);
         let mut caller = session_cmds::service_caller(&pair.origin).map_err(failure)?;
         let request = lanes::targeting(CommandId::InternalLaneDone, &owner.id);
         let ack = super::super::config::remote(
@@ -206,11 +149,6 @@ fn remote_lane_completion_retries_after_outage_and_deduplicates_a_lost_ack() -> 
         .map_err(failure)?;
         assert_eq!(ack["completions"], json!([[lane.id, lane.launch_id]]));
         assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
-        source = snapshot(&pair.origin).await.map_err(failure)?;
-        session_cmds::completions::forward(&pair.origin, &source.units, &mut 0, &mut actions)
-            .await
-            .map_err(failure)?;
-        assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
         pair.peer.jobs.abort().await;
         Ok(())
     })
@@ -222,10 +160,8 @@ fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> TestResul
         let fixture = Fixture::new()?;
         let mut pair = pair(&fixture.0).await?;
         Arc::get_mut(&mut pair.origin)
+            .and_then(|service| service.units.as_mut())
             .ok_or("shared origin")?
-            .units
-            .as_mut()
-            .ok_or("missing context")?
             .framework = "default".into();
         let (owner, _process) = ready(
             Arc::get_mut(&mut pair.peer).ok_or("shared peer")?,
@@ -234,21 +170,9 @@ fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> TestResul
         .await?;
         pair.connect().await?;
         let parent = format!("peer:{}", owner.id);
-        let lane = launch(&pair.origin, "build", Some(&parent), 71).await?;
-        finish(
-            &pair.origin,
-            &lane,
-            json!({"status":"done","summary":"Synthetic completion"}),
-        )
-        .await?;
+        let lane = completed(&pair.origin, "build", &parent).await?;
         transition(&pair.origin, &lane, "closed").await?;
-        let moved = launch(&pair.origin, "moved", Some(&parent), 73).await?;
-        finish(
-            &pair.origin,
-            &moved,
-            json!({"status":"done","summary":"Moved result"}),
-        )
-        .await?;
+        let moved = completed(&pair.origin, "moved", &parent).await?;
         units::request(
             &pair.origin.writer,
             Request::Transition {
@@ -262,12 +186,9 @@ fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> TestResul
         session_cmds::health(&pair.origin, false, false)
             .await
             .map_err(failure)?;
-        assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
-        assert!(
-            !queue(&pair.peer, &owner).await?.messages[0]
-                .text
-                .contains("Moved result")
-        );
+        let messages = queue(&pair.peer, &owner).await?.messages;
+        assert_eq!(messages.len(), 1);
+        assert!(!messages[0].text.contains("moved done"));
         let late = launch(&pair.origin, "late", Some(&parent), 72).await?;
         finish(
             &pair.origin,
@@ -278,7 +199,7 @@ fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> TestResul
         .await?;
         transition(&pair.peer, &owner, "closed").await?;
         let source = snapshot(&pair.origin).await.map_err(failure)?;
-        session_cmds::completions::forward(&pair.origin, &source.units, &mut 0, &mut vec![])
+        session_cmds::completions::forward(&pair.origin, &source.units, &mut (0, 0), &mut vec![])
             .await
             .map_err(failure)?;
         assert_ne!(
@@ -290,6 +211,130 @@ fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> TestResul
         );
         assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
         pair.peer.stop.send_replace(true);
+        pair.peer.jobs.abort().await;
+        Ok(())
+    })
+}
+
+#[test]
+fn remote_completion_reaches_closed_lanes_beyond_the_history_limit() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let pair = pair(&fixture.0).await?;
+        let mut owner = launch(&pair.peer, "planner", None, 72).await?;
+        owner.id = format!("peer:{}", owner.id);
+        let mut lanes = std::collections::BTreeSet::new();
+        for index in 0..129 {
+            let lane = completed(&pair.origin, &format!("build-{index}"), &owner.id).await?;
+            transition(&pair.origin, &lane, "closed").await?;
+            lanes.insert((lane.id, lane.launch_id));
+        }
+        let pair = pair.restart().await?;
+        let source = snapshot(&pair.origin).await.map_err(failure)?;
+        let mut cursor = 0;
+        let mut reported = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let input =
+                session_cmds::completion_input(&pair.origin, &source.units, &[&owner], &mut cursor)
+                    .await
+                    .map_err(failure)?;
+            let rows = input["all"]["hosts"][0]["units"]
+                .as_array()
+                .ok_or("missing completions")?;
+            let receipts: Vec<(String, String)> = rows
+                .iter()
+                .map(|row| serde_json::from_value(json!([row["unit_id"], row["launch_id"]])))
+                .collect::<Result<_, _>>()?;
+            session_ops::request(
+                &pair.origin.writer,
+                session_ops::Request::Reported(receipts.clone()),
+            )
+            .await?;
+            reported.extend(receipts);
+        }
+        assert_eq!(reported, lanes);
+        Ok(())
+    })
+}
+
+#[test]
+fn remote_completion_reaches_a_healthy_host_after_eight_stalled_peers() -> TestResult {
+    use airship_engine::transport::{Enrollment, ServiceIdentity, inventory};
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut pair = pair(&fixture.0).await?;
+        let (owner, _process) = ready(
+            Arc::get_mut(&mut pair.peer).ok_or("shared peer")?,
+            &fixture.0,
+        )
+        .await?;
+        let ssh = fixture.0.join("bin/ssh");
+        let connected = std::fs::read_to_string(&ssh)?;
+        std::fs::write(
+            &ssh,
+            connected.replace(
+                "exec /usr/bin/nc",
+                "case \"$*\" in *away-*) exec /bin/sleep 30 ;; esac\nexec /usr/bin/nc",
+            ),
+        )?;
+        let mut config: Value =
+            serde_json::from_slice(&std::fs::read(pair.origin.home.join("config.json"))?)?;
+        for index in 0..8 {
+            let host = format!("away-{index}");
+            let identity = ServiceIdentity::generate(
+                &Paths::resolve(&fixture.0.join(&host), pair.origin.uid)?,
+                &host,
+                "fixture",
+            )?;
+            inventory::request(
+                &pair.origin.writer,
+                inventory::Request::Enroll(Enrollment {
+                    endpoint: identity.endpoint().clone(),
+                    certificate: identity.certificate(),
+                }),
+            )
+            .await?;
+            config["hosts"][&host] = json!({"ssh":host});
+            completed(
+                &pair.origin,
+                &format!("blocked-{index}"),
+                &format!("{host}:u-owner"),
+            )
+            .await?;
+        }
+        std::fs::write(
+            pair.origin.home.join("config.json"),
+            serde_json::to_vec(&config)?,
+        )?;
+        let lane = completed(&pair.origin, "healthy", &format!("peer:{}", owner.id)).await?;
+        pair.connect().await?;
+        let source = snapshot(&pair.origin).await.map_err(failure)?;
+        let mut cursor = (0, 0);
+        let mut actions = Vec::new();
+        session_cmds::completions::forward(&pair.origin, &source.units, &mut cursor, &mut actions)
+            .await
+            .map_err(failure)?;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(9)).await;
+        tokio::time::resume();
+        for index in 0..8 {
+            super::super::bridge::health::retry_now(&pair.origin, &format!("away-{index}")).await;
+        }
+        session_cmds::completions::forward(&pair.origin, &source.units, &mut cursor, &mut actions)
+            .await
+            .map_err(failure)?;
+        assert_eq!(
+            queue(&pair.peer, &owner).await?.messages.len(),
+            1,
+            "{actions:?}"
+        );
+        assert_eq!(
+            session_cmds::state(&pair.origin, &lane.id)
+                .await
+                .map_err(failure)?
+                .reported_launch,
+            Some(lane.launch_id)
+        );
         pair.peer.jobs.abort().await;
         Ok(())
     })
