@@ -1,5 +1,28 @@
 use super::*;
 
+const TYPING: usize = 4;
+
+pub(in crate::service) struct Inputs(tokio::sync::Semaphore);
+
+impl Default for Inputs {
+    fn default() -> Self {
+        Self(tokio::sync::Semaphore::new(TYPING))
+    }
+}
+
+impl Inputs {
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, ErrorRecord> {
+        let stopped = || error("internal", "input worker stopped");
+        let _permit = self.0.acquire().await.map_err(|_| stopped())?;
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(|_| stopped())
+    }
+}
+
 pub(in crate::service) async fn input(
     service: &Service,
     unit: &Unit,
@@ -73,7 +96,7 @@ async fn input_from(
     let effect_gate = context.gate.clone();
     let inspection_retry = context.observers.retrying.clone();
     let fault_home = service.home.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<bool, ErrorRecord> {
+    let result = context.inputs.run(move || -> Result<bool, ErrorRecord> {
         use airship_engine::host::tmux::Error::GateClosed;
         use airship_engine::observations::{Reply as ObservationReply, Request as ObservationRequest};
         let refused = |reason: &str| error("not_submitted", reason);
@@ -369,5 +392,41 @@ async fn await_receipt(
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_waiting_for_the_unit_lock_leave_threads_for_its_holder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = crate::client::runtime().map_err(|failure| failure.message)?;
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let inputs = Arc::new(Inputs::default());
+        let outcome = runtime.block_on(async {
+            let held = gate.clone().lock_owned().await;
+            let waiting: Vec<_> = (0..32)
+                .map(|_| {
+                    let (gate, inputs) = (gate.clone(), inputs.clone());
+                    tokio::spawn(
+                        async move { inputs.run(move || drop(gate.blocking_lock())).await },
+                    )
+                })
+                .collect();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let holder =
+                tokio::time::timeout(Duration::from_secs(5), tokio::task::spawn_blocking(|| ()))
+                    .await;
+            drop(held);
+            for message in waiting {
+                message.await?.map_err(|failure| failure.message)?;
+            }
+            holder??;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        });
+        runtime.shutdown_background();
+        outcome
     }
 }
