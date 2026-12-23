@@ -38,19 +38,10 @@ pub(super) async fn precopy(service: &Service, source: &Record) -> Result<(), Er
     ahead::sendable(service, source, &saved.spec.cwd).await
 }
 
-pub(super) async fn offer_history(
-    service: &Service,
-    source: &Record,
-    known: moves::workspace::history::Known,
-) -> Result<Vec<String>, ErrorRecord> {
+pub(super) async fn folders(service: &Service, first: &str) -> Result<Vec<PathBuf>, ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
     let mut recent: Vec<_> = snapshot.units.iter().collect();
-    recent.sort_by_key(|unit| {
-        (
-            unit.id != source.binding.unit,
-            std::cmp::Reverse(unit.started),
-        )
-    });
+    recent.sort_by_key(|unit| (unit.id != first, std::cmp::Reverse(unit.started)));
     let mut folders: Vec<PathBuf> = Vec::new();
     for unit in recent {
         let folder = PathBuf::from(&unit.spec.cwd);
@@ -58,6 +49,15 @@ pub(super) async fn offer_history(
             folders.push(folder);
         }
     }
+    Ok(folders)
+}
+
+pub(super) async fn offer_history(
+    service: &Service,
+    source: &Record,
+    known: moves::workspace::history::Known,
+) -> Result<Vec<String>, ErrorRecord> {
+    let folders = folders(service, &source.binding.unit).await?;
     let home = destination_home()?;
     let moved = move_directory(service, &source.binding.id, "")?;
     tokio::task::spawn_blocking(move || {

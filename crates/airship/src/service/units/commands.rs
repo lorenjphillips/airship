@@ -110,7 +110,8 @@ pub(in crate::service) async fn dispatch_settled(
                 for decision in status.decisions.iter().filter(|decision| matches!(&decision.input.asker,Asker::Unit {unit:asker} if asker==&unit.id || asker==&unit.name)) {
                     decisions.push(super::super::delivery::public_decision(service, decision).await?);
                 }
-                json!({"unit":observed,"exit":observed["exit"],"finished":observed["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":observed["result"],"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":snapshot.history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
+                let history = history(service, Some(name)).await?;
+                json!({"unit":observed,"exit":observed["exit"],"finished":observed["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":observed["result"],"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
             }
             CommandId::HistoryLs => {
                 let name = text(invocation, "name");
@@ -124,7 +125,8 @@ pub(in crate::service) async fn dispatch_settled(
                     .filter(|unit| unit.spec.role == "lane")
                     .map(|unit| &unit.launch_id)
                     .collect();
-                let shown = snapshot.history.iter().filter(|row| {
+                let history = history(service, Some(name).filter(|name| !name.is_empty())).await?;
+                let shown = history.iter().filter(|row| {
                     let owned = row.record["owner"].as_str().map(units::lineage::unit_id);
                     (name.is_empty() || row.record["name"] == name)
                         && (owner.is_empty() || owned == Some(owner))
@@ -316,7 +318,7 @@ pub(in crate::service) async fn dispatch_settled(
         {
             return Err(unit_error(storage::Error::InvalidRequest("unit_exists")));
         }
-        super::super::placement::admit(service, &spec.role, spec.weight.as_deref()).await?;
+        super::super::placement::admit(service, &spec.role).await?;
         workspace = Some(super::super::worktrees::fetch(service, name, spec, request).await?);
     }
     let _guard = context.gate.lock().await;
@@ -503,7 +505,7 @@ pub(in crate::service) async fn dispatch_settled(
     if command == "start"
         && let Some(spec) = spec.as_ref()
     {
-        super::super::placement::admit(service, &spec.role, spec.weight.as_deref()).await?;
+        super::super::placement::admit(service, &spec.role).await?;
     }
     let begin = Begin {
         authorization,
@@ -516,7 +518,6 @@ pub(in crate::service) async fn dispatch_settled(
         spec: spec.map(Box::new),
         launch_id: launch.clone(),
         slots: host["slots"].as_u64().unwrap_or(2),
-        heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
         settled: settled.map(String::from),
         dry_run,
     };

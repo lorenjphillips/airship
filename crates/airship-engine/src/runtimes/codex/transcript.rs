@@ -43,6 +43,7 @@ pub struct Parser {
     pub reconcile: bool,
     pub history_seen: bool,
     checkpoint: messages::Checkpoint,
+    pub(crate) unsaved: crate::runtimes::unsaved::Unsaved,
 }
 impl Parser {
     pub fn new(sid: &str) -> Self {
@@ -58,6 +59,7 @@ impl Parser {
             reconcile: false,
             history_seen: false,
             checkpoint: messages::Checkpoint::default(),
+            unsaved: Default::default(),
         }
     }
     pub fn for_transcript(sid: &str) -> Self {
@@ -147,6 +149,7 @@ impl Parser {
         if !self.full {
             bound_event(&mut event);
         }
+        self.unsaved.touch(&event.id);
         if let Some(i) = self.events.iter().position(|e| e.id == event.id) {
             if let Some(old) = self.events.remove(i) {
                 self.retained_bytes = self.retained_bytes.saturating_sub(event_size(&old));

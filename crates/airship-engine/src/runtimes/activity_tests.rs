@@ -95,7 +95,16 @@ fn check_state(
             now: 150,
             state: &state,
         };
-        let turn = adapter.reader(Some(session)).poll(&input);
+        let mut reader = adapter.reader(Some(session));
+        let turn = reader.poll(&input);
+        if turn.complete {
+            reader.events_saved();
+            let saved = reader.poll(&input);
+            assert!(saved.complete && saved.events.is_empty());
+            assert_eq!(saved.retained, turn.retained);
+            reader.events_lost();
+            assert_eq!(reader.poll(&input).events, turn.events);
+        }
         if adapter.ready(&turn.observation, &state) && turn.complete {
             let state = json!({"state":"working","complete":true,"observation":turn.observation});
             assert!(adapter.move_ready(&ReadInput {
@@ -193,6 +202,7 @@ fn quiet_reply_waits_for_its_prefix_and_finds_a_rewrite() -> Result<(), Box<dyn 
             let caught_up =
                 (0..64).any(|_| reader.poll_with_budget(&input, &mut budget()).complete);
             assert!(caught_up, "initial read");
+            reader.events_saved();
             if rewritten {
                 fs::write(&path, body.replace("original", "modified"))?;
             }
@@ -202,6 +212,8 @@ fn quiet_reply_waits_for_its_prefix_and_finds_a_rewrite() -> Result<(), Box<dyn 
                 let turn = reader.poll_with_budget(&input, &mut budget());
                 assert!(turn.complete && !turn.continuation, "a live turn was held");
                 assert_eq!(turn.observation.activity, "working");
+                assert_eq!(turn.events.len(), 1, "saved events were sent again");
+                assert_eq!(turn.retained.map(|ids| ids.len()), Some(97));
                 input.recent = false;
             }
             let (mut waited, mut found, mut idle) = (0, false, false);
@@ -212,6 +224,8 @@ fn quiet_reply_waits_for_its_prefix_and_finds_a_rewrite() -> Result<(), Box<dyn 
                 idle = turn.observation.activity == "idle" && (turn.complete || hook == "working");
                 if idle {
                     assert!(turn.complete && !turn.continuation);
+                    let sent = if rewritten { 97 } else { 1 };
+                    assert_eq!(turn.events.len(), sent);
                     break;
                 }
                 if !turn.reset {

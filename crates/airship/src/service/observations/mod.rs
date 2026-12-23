@@ -7,7 +7,9 @@ use hooks::hook_activity;
 #[cfg(test)]
 use hooks::hook_observation;
 mod poll;
+mod terminal;
 pub use poll::poll;
+use terminal::{PaneEvidence, Screen, TerminalEvidence};
 
 pub(super) mod fault;
 pub(super) mod policy;
@@ -52,58 +54,8 @@ pub struct Observers {
     foreign_scan: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
+const TRANSCRIPT_FLOOR: Duration = Duration::from_millis(500);
 const FOREIGN_SCAN: Duration = Duration::from_secs(10);
-
-#[derive(Default)]
-struct TerminalEvidence {
-    panes: Option<PaneEvidence>,
-    screens: BTreeMap<String, ScreenEvidence>,
-}
-
-struct PaneEvidence {
-    checked: std::time::Instant,
-    socket: airship_engine::host::tmux::Socket,
-    rows: Arc<Vec<airship_engine::host::tmux::Pane>>,
-    default_revision: Option<u64>,
-}
-
-impl PaneEvidence {
-    fn default_binding(
-        &self,
-        socket: &airship_engine::host::tmux::Socket,
-        revision: Option<u64>,
-    ) -> bool {
-        self.socket == *socket
-            && self.default_revision.is_some()
-            && self.default_revision == revision
-    }
-}
-
-struct ScreenEvidence {
-    pane: airship_engine::host::tmux::Pane,
-    process: airship_engine::host::process::ProcessIdentity,
-    frame: String,
-    captured: u64,
-}
-
-impl ScreenEvidence {
-    fn unchanged(
-        &self,
-        pane: &airship_engine::host::tmux::Pane,
-        process: &airship_engine::host::process::ProcessIdentity,
-        time: u64,
-    ) -> bool {
-        !pane.dead
-            && self.pane == *pane
-            && self.process == *process
-            && pane.width > 0
-            && pane.height > 0
-            && time >= self.captured
-            && pane
-                .activity_at
-                .is_some_and(|activity| activity < self.captured)
-    }
-}
 
 impl Observers {
     pub(super) fn foreign_scan_due(&self) -> bool {
@@ -176,6 +128,7 @@ struct FileWatches {
     stamps: BTreeMap<String, FileStamp>,
     dirty: BTreeSet<String>,
     attention: BTreeSet<String>,
+    working: BTreeSet<String>,
     unseen: BTreeSet<String>,
     stalls: BTreeMap<String, u32>,
     retry: BTreeMap<String, tokio::time::Instant>,
@@ -231,7 +184,7 @@ impl FileWatches {
 
     fn retry_soon(&self) -> bool {
         let horizon = tokio::time::Instant::now() + Duration::from_secs(1);
-        self.retry.values().any(|at| *at < horizon)
+        !self.dirty.is_empty() || self.retry.values().any(|at| *at < horizon)
     }
 
     fn observed_terminal(&mut self, launch: &str, checked: tokio::time::Instant) {
@@ -284,6 +237,7 @@ impl FileWatches {
             stamps: BTreeMap::new(),
             dirty: BTreeSet::new(),
             attention: BTreeSet::new(),
+            working: BTreeSet::new(),
             unseen: BTreeSet::new(),
             stalls: BTreeMap::new(),
             retry: BTreeMap::new(),
@@ -316,6 +270,7 @@ impl FileWatches {
             self.stamps.retain(|launch, _| self.active.contains(launch));
             self.dirty.retain(|launch| self.active.contains(launch));
             self.attention.retain(|launch| self.active.contains(launch));
+            self.working.retain(|launch| self.active.contains(launch));
             self.unseen.retain(|launch| self.active.contains(launch));
             self.stalls.retain(|launch, _| self.active.contains(launch));
             self.retry.retain(|launch, _| self.active.contains(launch));
@@ -382,7 +337,17 @@ impl FileWatches {
         let order = || (0..units.len()).map(|offset| (start + offset) % units.len());
         let index = pending
             .and_then(|pending| units.iter().position(|unit| &unit.launch_id == pending))
-            .or_else(|| order().find(|index| self.dirty.contains(&units[*index].launch_id)))
+            .or_else(|| {
+                order().find(|index| {
+                    let launch = &units[*index].launch_id;
+                    self.dirty.contains(launch)
+                        && (!self.working.contains(launch)
+                            || self
+                                .checked
+                                .get(launch)
+                                .is_none_or(|last| last.elapsed() >= TRANSCRIPT_FLOOR))
+                })
+            })
             .or_else(|| {
                 order().find(|index| {
                     let unit = units[*index];
@@ -705,6 +670,7 @@ pub(super) fn request_input_observation(service: &Service, unit: &Unit) -> Resul
         .map_err(|_| error("internal", "file watcher state unavailable"))?;
     files.dirty.insert(unit.launch_id.clone());
     files.attention.insert(unit.launch_id.clone());
+    files.checked.remove(&unit.launch_id);
     drop(files);
     context.observers.changed.notify_one();
     Ok(())

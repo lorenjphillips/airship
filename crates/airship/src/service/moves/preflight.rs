@@ -138,18 +138,6 @@ pub(super) async fn preflight_probe(
         .as_str()
         .ok_or_else(|| error("invalid_value", "Probe move identity missing"))?;
     let requested = request["workspace"].as_str();
-    let workspace = match requested {
-        Some(path) => moves::landing::inspect(&service.home, &destination_home()?, path)
-            .map_err(adapter_error),
-        None => artifact(service, id, "workspace").map(|path| moves::landing::Landing {
-            missing: !path.exists(),
-            path,
-        }),
-    };
-    let landing = workspace
-        .as_ref()
-        .ok()
-        .map(|workspace| workspace.path.clone());
     let raw = units::raw_config(&service.home)?;
     let mut loader = airship_engine::framework::Loader::new(&service.home);
     loader.native_modes = airship_framework_default::NATIVE_MODES
@@ -192,8 +180,52 @@ pub(super) async fn preflight_probe(
             runtime.read_adapter().config_home(&environment)
         })
         .unwrap_or_else(|| service.home.clone());
-    let trust_check = match (&workspace, context.runtimes.get(&saved.spec.runtime)) {
-        (Ok(workspace), Some(runtime)) if !airship_engine::units::plain::is_plain(&saved.spec) => {
+    let runtime = context.runtimes.get(&saved.spec.runtime);
+    let arriving = async {
+        let runtime = runtime.map(|runtime| &**runtime);
+        let original = match requested {
+            None => original::candidate(service, &saved, runtime, &environment).await,
+            Some(_) => None,
+        };
+        let original = match original {
+            Some(original) => Some(original.compared().await),
+            None => None,
+        };
+        let returns = original.as_ref().filter(|it| it.refused.is_none());
+        let workspace = match (requested, returns) {
+            (Some(path), _) => destination_home().and_then(|home| {
+                moves::landing::inspect(&service.home, &home, path).map_err(adapter_error)
+            }),
+            (None, Some(original)) => Ok(moves::landing::Landing {
+                missing: false,
+                path: original.path.clone(),
+            }),
+            (None, None) => {
+                artifact(service, id, "workspace").map(|path| moves::landing::Landing {
+                    missing: !path.exists(),
+                    path,
+                })
+            }
+        };
+        let landing = workspace.as_ref().ok().map(|it| it.path.clone());
+        let earlier_copy = conversation::earlier(
+            runtime.map(|runtime| runtime.read_adapter()),
+            &config,
+            landing.as_deref(),
+            saved.host == service.host,
+            &request["conversation"],
+        );
+        let earlier_copy = earlier_copy.await;
+        (original, workspace, landing, earlier_copy)
+    };
+    let held = size::held(service, &saved.id, &request["history"]);
+    let ((original, workspace, landing, earlier_copy), history) =
+        Box::pin(async { tokio::join!(arriving, held) }).await;
+    let returns = original.as_ref().filter(|it| it.refused.is_none());
+    let trust_check = match (&workspace, runtime) {
+        (Ok(workspace), Some(runtime))
+            if returns.is_none() && !airship_engine::units::plain::is_plain(&saved.spec) =>
+        {
             let inspected = runtime
                 .move_trust_probe(&environment, &workspace.path, workspace.missing)
                 .map_err(adapter_error);
@@ -212,6 +244,12 @@ pub(super) async fn preflight_probe(
                 ),
             }
         }
+        _ if returns.is_some() => moves::options::check(
+            "session.trust",
+            "pass",
+            "The session ran in this folder before",
+            "",
+        ),
         _ if airship_engine::units::plain::is_plain(&saved.spec) => moves::options::check(
             "session.trust",
             "pass",
@@ -230,17 +268,6 @@ pub(super) async fn preflight_probe(
         .get(&saved.spec.runtime)
         .map(|runtime| runtime.read_adapter().mcp_config_files(&config))
         .unwrap_or_default();
-    let earlier_copy = Box::pin(conversation::earlier(
-        context
-            .runtimes
-            .get(&saved.spec.runtime)
-            .map(|runtime| runtime.read_adapter()),
-        &config,
-        landing.as_deref(),
-        saved.host == service.host,
-        &request["conversation"],
-    ))
-    .await;
     let home = service.home.clone();
     let requirements = framework.document["requires"]["commands"].clone();
     let mut facts = tokio::task::spawn_blocking(move || {
@@ -250,15 +277,19 @@ pub(super) async fn preflight_probe(
     .map_err(|failure| error("internal", failure.to_string()))?;
     facts["trust_check"] = trust_check;
     facts["earlier_copy"] = earlier_copy;
+    facts["history"] = history;
     facts["lands_at"] = json!(landing);
     facts["workspace_missing"] = json!(workspace.as_ref().ok().map(|workspace| workspace.missing));
     facts["workspace_explicit"] = json!(requested.is_some());
-    facts["workspace_check"] = match workspace {
-        Ok(workspace) => moves::options::check(
+    let note = original.as_ref().filter(|it| it.refused.is_some());
+    let note = note.map(original::Original::note).unwrap_or_default();
+    facts["workspace_check"] = match (workspace, returns) {
+        (Ok(_), Some(original)) => original.check(),
+        (Ok(workspace), None) => moves::options::check(
             "dest.path",
             "info",
             format!(
-                "Destination checkout: {}{}",
+                "Destination checkout: {}{}{note}",
                 workspace.path.display(),
                 if workspace.missing {
                     " (created during prepare)"
@@ -268,7 +299,7 @@ pub(super) async fn preflight_probe(
             ),
             moves::landing::REMEDY,
         ),
-        Err(failure) => {
+        (Err(failure), _) => {
             moves::options::check("dest.path", "fail", failure.message, moves::landing::REMEDY)
         }
     };
@@ -488,6 +519,10 @@ pub(in crate::service) async fn inspect_preflight(
     .await
     .map_err(|failure| error("internal", failure.to_string()))?
     .map_err(adapter_error)?;
+    let folder = PathBuf::from(&saved.spec.cwd);
+    let user_home = destination_home()?;
+    let known = move || moves::workspace::history::known(&folder, &user_home);
+    let history = size::within(known).await.flatten();
     let framework_checks = if framework.document["move"]["preflight"]["exec"].is_object()
         || framework.document["move"]["preflight"]["exec"].is_string()
     {
@@ -560,6 +595,7 @@ pub(in crate::service) async fn inspect_preflight(
         projection,
         workspace: workspace_checks,
         auxiliary,
+        history,
         framework_checks,
         move_id,
     })

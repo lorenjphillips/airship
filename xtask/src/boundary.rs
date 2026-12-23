@@ -96,7 +96,6 @@ impl<'ast> Visit<'ast> for Check<'_> {
             "gate.host_tags",
             "gate.timeout_minutes",
             "labels.owner_prefix",
-            "labels.light",
             "tests.allow",
             "tick.idle_minutes",
             "tick.idle_minutes_with_lanes",

@@ -284,6 +284,7 @@ pub async fn hook(
             }
         } else {
             files.attention.remove(&unit.launch_id);
+            files.working.remove(&unit.launch_id);
         }
     }
     let response = delivery::hook(service, &unit, event, payload).await?;

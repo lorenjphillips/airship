@@ -243,8 +243,16 @@ fn strict_templates_nested_and_unknown() -> std::result::Result<(), Box<dyn std:
         "ab ask"
     );
     assert_eq!(render("{{#unless yes}}no{{/unless}}", &context)?, "");
+    assert_eq!(
+        render(
+            "{{#each items}}{{this.name}}[{{this.weight}}]{{/each}} [{{settings.labels.light}}]",
+            &context
+        )?,
+        "a[]b[] []"
+    );
     for source in [
         "{{missing}}",
+        "{{settings.labels.other}}",
         "{{#if yes}}x",
         "{{#each items}}{{this.unknown}}{{/each}}",
         "{{#if yes}}{{/each}}",
@@ -321,6 +329,10 @@ fn base_paths_templates_and_setting_values() -> std::result::Result<(), Box<dyn 
     let changed = loader.load("child", &Value::Null)?;
     assert_ne!(framework.identity, changed.identity);
     assert_eq!(changed.values["choice"], "b");
+    loader.setting_overrides = json!({"choice":"b","removed.setting":"saved"});
+    let retired = loader.load("child", &Value::Null)?;
+    assert_eq!(retired.identity, changed.identity);
+    assert_eq!(retired.values, changed.values);
     loader.setting_overrides = json!({"choice":"bad"});
     assert!(loader.load("child", &Value::Null).is_err());
     fixture.layer(

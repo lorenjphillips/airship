@@ -354,7 +354,6 @@ pub(super) async fn preflight_destination(
                 "Choose a host that accepts this role",
             ));
             let own = u64::from(selected == saved.host && saved.phase == "live");
-            let heavy = saved.spec.weight.as_deref() == Some("heavy");
             let available = capacity["slots"].as_u64().map(|slots| {
                 slots.saturating_sub(
                     capacity["used"]
@@ -364,27 +363,18 @@ pub(super) async fn preflight_destination(
                         .saturating_add(capacity["reserved"].as_u64().unwrap_or(0)),
                 )
             });
-            let heavy_available = capacity["heavy_slots"].as_u64().map(|slots| {
-                slots.saturating_sub(
-                    capacity["heavy_used"]
-                        .as_u64()
-                        .unwrap_or(0)
-                        .saturating_sub(if heavy { own } else { 0 }),
-                )
-            });
             checks.push(check(
                 "dest.capacity",
-                if available == Some(0) || heavy && heavy_available == Some(0) {
+                if available == Some(0) {
                     "fail"
-                } else if available.is_none() || heavy && heavy_available.is_none() {
+                } else if available.is_none() {
                     "warn"
                 } else {
                     "pass"
                 },
                 format!(
-                    "Destination slots available: {}; heavy: {}; reservations: {}",
+                    "Destination slots available: {}; reservations: {}",
                     available.map_or("unknown".into(), |n| n.to_string()),
-                    heavy_available.map_or("unknown".into(), |n| n.to_string()),
                     capacity["reserved"]
                 ),
                 "Free a destination slot or choose --to auto",
@@ -549,7 +539,7 @@ pub(super) async fn preflight_destination(
         "Choose --rename NEW for an unused destination name",
     ));
     let conversation = conversation::subject(&reference);
-    let probe_request = json!({"schema":"airship/move-probe/v1","conversation":conversation,"source":source.auxiliary,"unit":saved,"move_id":source.move_id,"workspace":invocation.arguments.get("workspace")});
+    let probe_request = json!({"schema":"airship/move-probe/v1","conversation":conversation,"source":source.auxiliary,"history":source.history,"unit":saved,"move_id":source.move_id,"workspace":invocation.arguments.get("workspace")});
     let auxiliary_facts = if selected == service.host {
         preflight_probe(service, &probe_request).await
     } else {
@@ -661,12 +651,15 @@ pub(super) async fn preflight_destination(
         "The project lands on the same commit and branch",
         "",
     ));
-    checks.push(check(
-        "dest.repo",
-        "info",
-        "Destination reconstructs the repository from the verified bundle",
-        "",
-    ));
+    let (size, bytes) = Box::pin(size::check(
+        service,
+        caller,
+        source,
+        &selected,
+        &auxiliary_facts["history"],
+    ))
+    .await;
+    checks.push(size);
     if text(invocation, "carry") == "resume"
         && strategy.strategy != moves::session::CarryStrategy::Resume
         && saved.spec.runner.is_none()
@@ -702,6 +695,6 @@ pub(super) async fn preflight_destination(
             .map(String::from);
         return Err(failure);
     }
-    let report = json!({"schema":"airship/move-check/v1","unit":format!("{}:{}",saved.host,saved.name),"from":saved.host,"to":selected,"when":if text(invocation,"when").is_empty(){"idle"}else{text(invocation,"when")},"verdict":verdict,"checks":checks,"plan":{"session":{"runtime":saved.spec.runtime,"id":reference.id,"strategy":strategy.strategy,"bytes":reference.bytes},"workspace":{"lands_at":landing,"provisional":invocation.command==CommandId::MoveCheck,"missing":auxiliary_facts["workspace_missing"],"explicit":auxiliary_facts["workspace_explicit"]},"model":{"value":target_spec.model,"provider":target_spec.launch.provider.as_ref().and_then(|provider| provider["id"].as_str()),"source":target_spec.inputs.model_source,"changed":target_spec.model!=saved.spec.model},"ctx_limit":target_spec.inputs.ctx_limit,"permissions":{"source":saved.spec.permissions,"dest":permissions}},"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
+    let report = json!({"schema":"airship/move-check/v1","unit":format!("{}:{}",saved.host,saved.name),"from":saved.host,"to":selected,"when":if text(invocation,"when").is_empty(){"idle"}else{text(invocation,"when")},"verdict":verdict,"checks":checks,"plan":{"session":{"runtime":saved.spec.runtime,"id":reference.id,"strategy":strategy.strategy,"bytes":reference.bytes},"workspace":{"lands_at":landing,"provisional":invocation.command==CommandId::MoveCheck,"missing":auxiliary_facts["workspace_missing"],"explicit":auxiliary_facts["workspace_explicit"],"history_mb":bytes.map(|bytes| bytes as f64 / 1048576.0)},"model":{"value":target_spec.model,"provider":target_spec.launch.provider.as_ref().and_then(|provider| provider["id"].as_str()),"source":target_spec.inputs.model_source,"changed":target_spec.model!=saved.spec.model},"ctx_limit":target_spec.inputs.ctx_limit,"permissions":{"source":saved.spec.permissions,"dest":permissions}},"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
     Ok((saved, reference, identity, report))
 }

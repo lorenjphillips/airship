@@ -192,7 +192,7 @@ Exit codes are stable within `airship/v1`. New conditions get new codes, never n
 an existing exit.
 
 Capacity objects include optional `occupants` with `units_by_role` (named live units
-with weight, origin and in-place status) and active `reservations`. `no_capacity`
+with origin and in-place status) and active `reservations`. `no_capacity`
 error details include `hosts` reasons and `capacity` objects keyed by host; a local
 rejection also includes `host`. Dry-run slot preflight `detail` includes `host` and
 `capacity`. Explicit-host placement reports only the requested destination.
@@ -246,7 +246,7 @@ that controller remains in the inventory. A configured alias that fails is still
  "origin":"launched","activity":"working","reason":"running tests","since":1792000000,
  "blocked":null,"last_message":"Opened PR for the login fix.",
  "session_id":"5b7e…","model":"<model>","model_source":"config:models.claude.orchestrator","model_warning":null,
- "effort":"high","tier":"balanced","weight":null,
+ "effort":"high","tier":"balanced",
  "ctx_tokens":182000,"ctx_window":1000000,"window_source":"observed","ctx_limit":700000,"ctx_limit_source":"derived:70%",
  "permissions":{"mode":"ask","read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},
  "pending":null,"auto":true,"parent":null,"owner":"operator","dir":"/home/you/.airship/worktrees/app/planner","started":1791990000,
@@ -476,6 +476,38 @@ Other schemas: `manifest` (a move bundle manifest), `config` (the `config.json` 
 `framework` (the `framework.json` file, API 1), `hook-events` (normalized runtime hook events),
 `audit` (one `audit.jsonl` record).
 
+### How a project's history travels
+
+`dest.repo` in `move check` says how much of the project's Git history the destination lacks, and
+`plan.workspace.history_mb` is that size, null when it is unknown. Above 100 MB the check fails when it is over 16 GB,
+or when either host has less free space than twice that size plus 1 GB.
+
+- The destination looks for commits it already has: in the same path, in the main checkout of a linked worktree, and in the folders of its units. It uses only complete copies.
+- From 4 MB on, the missing history goes ahead in parts while the session keeps working, and `move show` says how far it is. A lost connection or a service restart continues it.
+- Once the session stops, only commits made since then are sent, at most 100 MB. More than that is refused before the stop.
+
+### Where a returning session lands
+
+A session that moves back to a host lands in the folder it last left there, on its branch, instead of in a new
+`moves/<id>/workspace`. Only files that differ are replaced. Ignored files, other branches and the stash stay.
+`dest.path` in `move check` names the folder, or says why it cannot be used. `--workspace` always wins.
+
+The session gets a new folder, and the original stays as it is, when:
+
+- a file, the commit or a staged change differs from the copy kept when the session left. That copy is `moves/retained/<id>`, kept for `moves.retain_days`; without it the folder cannot be compared;
+- the folder was removed or replaced, is on another disk than `~/.airship`, or is reached through a link;
+- another open session works in it, or the runtime does not trust it;
+- a Git operation is unfinished there, the session's branch is open in another linked worktree, or that branch has commits the session lacks;
+- the session brings a file where the folder has an ignored one of its own, or one renamed only in letter case.
+
+The original is changed only after everything is on its disk, and Git's own `HEAD.lock` and `index.lock` are held
+meanwhile. Replaced files are kept in `moves/<id>/original`. When a step fails or the move is called off, every file,
+branch and staged change is put back, and a file that was changed since is kept in `original/after`. A project that got
+new commits, another branch or other staged changes since, or that another open session works in by then, stays as it
+is; `kept` says so and cleanup tries again. A folder that is replaced by another one before the session starts there
+fails the move. A session started outside Airship in the same folder is not noticed; what it changed before the return
+is.
+
 ### Folders a finished move leaves
 
 Each host cleans only its own `~/.airship/moves/<id>`, after a move finishes and otherwise at most
@@ -484,17 +516,20 @@ once an hour, up to eight moves at a time. This also clears what earlier moves l
 | Finished record on this host | Removed |
 |---|---|
 | Destination, `committed` | `bundle`, `precopy-destination`, `ahead`, `history`; `workspace` always stays |
-| Destination, `aborted` or `expired` | `bundle`, `precopy-destination`, `ahead`, `history`, and `workspace` only when it equals the bundle's manifest |
+| Destination, `aborted` or `expired` | `bundle`, `precopy-destination`, `ahead`, `history`, and `workspace` only when it is empty or equals the bundle's manifest |
 | Source, `released` | `precopy`, `ahead`; the bundle stays in `moves/retained/<id>` for `moves.retain_days` |
 | Source, `rolled_back` or `cancelled` | `bundle`, `precopy`, `ahead` |
 
 - Nothing is removed while a rollback is pending, either role on this host is unfinished, or a step is intended or has an unknown result. A destination fenced by a forced rollback waits until it learns that reconciliation is complete.
 - A `workspace` equals the manifest only without other files, ignored ones included, and without a commit, stash, tag, branch, linked worktree or submodule that exists nowhere else. It stays when it cannot be compared, or when any unit on this host, closed ones included, works in it. It is compared before `bundle` goes, and a difference is recorded in `workspace-kept`. A comparison that fails is tried again on later passes; `bundle` waits for it for at most `moves.retain_days`.
+- An empty `workspace` of an aborted or expired move goes without a comparison, even when `bundle` is already gone, unless a unit works in it. Only an empty folder can be removed this way.
 - `arrival` is undone first for an aborted or expired move. It goes `moves.retain_days` after the move finished, and only if every part was put back or placed no file. It always stays while a file remains in `arrival/*/before`, even if the undo is marked as finished: a file that changed after the move is not overwritten, so that is the only copy of the original.
+- `original` is put back first for an aborted or expired move. It goes `moves.retain_days` after the move finished, and stays while the folder could not be put back, or while `original/after` holds files that were changed before that.
 - A folder is renamed to `.removing-<name>` before it is deleted, so the next pass finishes an interrupted removal. Links are neither followed nor removed.
 
-`kept` in `move show` lists each folder still on the answering host as `{name, path, reason, until}`.
+`kept` in `move show` lists each folder still on the answering host as `{name, path, reason, until, error?}`.
 `until` is the Unix time from which it may be removed, or null when it stays. `kept` is absent if the list cannot be made.
+`error` says why the last cleanup of that folder failed and goes once a cleanup succeeds. The next pass also drops it when the move has nothing left to clean up. It is held in memory: after a service restart it is absent until a cleanup fails again.
 
 ### Models and tiers
 

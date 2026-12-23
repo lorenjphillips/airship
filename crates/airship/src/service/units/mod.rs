@@ -18,7 +18,7 @@ mod reconciliation;
 pub(super) mod settle;
 pub use reconciliation::reconcile;
 #[cfg(test)]
-use reconciliation::{Pace, Urgency, reconciliation_due, urgency};
+use reconciliation::{Pace, Urgency, urgency};
 
 use super::*;
 use airship_engine::{
@@ -45,6 +45,7 @@ pub struct Context {
     pub move_input_gate: Arc<tokio::sync::Mutex<()>>,
     pub inputs: super::delivery::Inputs,
     pub lane_passes: lanes::Passes,
+    pub busy: super::delivery::Busy,
     pub(super) finished: std::sync::Mutex<settle::Checked>,
     reconciled: std::sync::Mutex<reconciliation::Pace>,
     audit: Arc<std::sync::Mutex<super::audit::Stable>>,
@@ -264,6 +265,7 @@ pub fn initialize(
         move_input_gate: Default::default(),
         inputs: Default::default(),
         lane_passes: Default::default(),
+        busy: Default::default(),
         finished: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
@@ -286,19 +288,19 @@ pub fn initialize(
 }
 pub(super) async fn snapshot(service: &Service) -> Result<Arc<Snapshot>, ErrorRecord> {
     let Some(context) = service.units.as_ref() else {
-        return read_snapshot(service).await.map(Arc::new);
+        return read_snapshot(service).await;
     };
     let mut cached = context.snapshot.lock().await;
-    let revision = background_revision(service).await?;
+    let revision = revision(service).await?.units;
     if let Some((_, snapshot)) = cached.as_ref().filter(|(saved, _)| *saved == revision) {
         return Ok(snapshot.clone());
     }
-    let snapshot = Arc::new(read_snapshot(service).await?);
+    let snapshot = read_snapshot(service).await?;
     *cached = Some((revision, snapshot.clone()));
     Ok(snapshot)
 }
 
-async fn read_snapshot(service: &Service) -> Result<Snapshot, ErrorRecord> {
+async fn read_snapshot(service: &Service) -> Result<Arc<Snapshot>, ErrorRecord> {
     match units::request(&service.writer, Request::Read)
         .await
         .map_err(unit_error)?
@@ -308,7 +310,24 @@ async fn read_snapshot(service: &Service) -> Result<Snapshot, ErrorRecord> {
     }
 }
 
+pub(super) async fn history(
+    service: &Service,
+    key: Option<&str>,
+) -> Result<Vec<units::History>, ErrorRecord> {
+    match units::request(&service.writer, Request::History(key.map(String::from)))
+        .await
+        .map_err(unit_error)?
+    {
+        Reply::History(rows) => Ok(rows),
+        _ => Err(error("internal", "unexpected unit history")),
+    }
+}
+
 pub(super) async fn background_revision(service: &Service) -> Result<u64, ErrorRecord> {
+    Ok(revision(service).await?.all)
+}
+
+async fn revision(service: &Service) -> Result<storage::Revision, ErrorRecord> {
     if let Some(revision) = service.writer.completed_revision() {
         return Ok(revision);
     }

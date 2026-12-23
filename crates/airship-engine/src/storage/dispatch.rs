@@ -22,6 +22,7 @@ impl Database {
                     | DbRequest::Install(_)
                     | DbRequest::Units(
                         crate::units::Request::Read
+                            | crate::units::Request::History(_)
                             | crate::units::Request::View
                             | crate::units::Request::VerificationRoots
                     )
@@ -64,6 +65,7 @@ impl Database {
                     | DbRequest::UninstallHandoff
                     | DbRequest::Units(
                         crate::units::Request::Read
+                            | crate::units::Request::History(_)
                             | crate::units::Request::View
                             | crate::units::Request::VerificationRoots
                     )
@@ -515,20 +517,20 @@ impl Database {
             DbRequest::UnitsAudit => {
                 let result = (|| {
                     self.reconcile_commit()?;
-                    let snapshot = crate::units::store::snapshot(&self.connection)?;
+                    let snapshot = self.unit_snapshot()?;
                     let eligible = crate::units::audit::eligible(
                         &mut self.connection,
                         &snapshot,
                         self.clock.now(),
                     )?;
-                    Ok(DbReply::UnitsAudit(eligible.then(|| Box::new(snapshot))))
+                    Ok(DbReply::UnitsAudit(eligible.then_some(snapshot)))
                 })();
                 reply.send(result);
             }
             DbRequest::UnitsRevision => {
                 let result = self
                     .reconcile_commit()
-                    .map(|()| DbReply::UnitsRevision(self.connection.total_changes()));
+                    .map(|()| DbReply::UnitsRevision(self.revision()));
                 reply.send(result);
             }
             DbRequest::Units(request) => {
@@ -547,22 +549,7 @@ impl Database {
                         |row| unsigned(row, 0),
                     )?;
                     let now = self.clock.now().max(floor);
-                    let read = matches!(request, crate::units::Request::Read);
-                    let revision = self.connection.total_changes();
-                    let reply = if let Some((_, snapshot)) = self
-                        .unit_snapshot
-                        .as_ref()
-                        .filter(|(saved, _)| read && *saved == revision)
-                    {
-                        crate::units::Reply::Snapshot(snapshot.clone())
-                    } else {
-                        let reply = crate::units::store::apply(&mut self.connection, request, now)?;
-                        if let crate::units::Reply::Snapshot(snapshot) = &reply {
-                            self.unit_snapshot =
-                                Some((self.connection.total_changes(), snapshot.clone()));
-                        }
-                        reply
-                    };
+                    let reply = self.units_read(request, now)?;
                     changed = before.as_ref().is_ok_and(|before| {
                         cursor(&self.connection).is_ok_and(|value| value.0.seq > *before)
                     });

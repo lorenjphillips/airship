@@ -1,7 +1,8 @@
 mod read;
+pub(crate) use read::history;
+pub(super) use read::open_units;
 pub use read::snapshot;
-use read::verification_roots;
-pub(super) use read::{history, units};
+use read::units;
 
 mod import;
 pub(crate) use import::{Stopped, import_stopped};
@@ -175,10 +176,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             return Err(Error::InvalidRequest("unit_exists"));
         }
         let spec = *request.spec.clone().ok_or(Error::InvalidRequest("spec"))?;
-        let (used, heavy) = super::move_hooks::capacity(&transaction, now)?;
-        if used >= request.slots
-            || (spec.weight.as_deref() == Some("heavy") && heavy >= request.heavy_slots)
-        {
+        if super::move_hooks::capacity(&transaction, now)? >= request.slots {
             return Err(Error::InvalidRequest("no_capacity"));
         }
         Unit {
@@ -240,13 +238,11 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
                 return Err(Error::InvalidRequest("conversation_unbound"));
             }
         }
-        if request.command == "restart" && unit.phase == "stopped" {
-            let (used, heavy) = super::move_hooks::capacity(&transaction, now)?;
-            if used >= request.slots
-                || (unit.spec.weight.as_deref() == Some("heavy") && heavy >= request.heavy_slots)
-            {
-                return Err(Error::InvalidRequest("no_capacity"));
-            }
+        if request.command == "restart"
+            && unit.phase == "stopped"
+            && super::move_hooks::capacity(&transaction, now)? >= request.slots
+        {
+            return Err(Error::InvalidRequest("no_capacity"));
         }
         unit.operation_id = operation_id.clone();
         unit.revision += 1;
@@ -324,8 +320,8 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             ],
         )?;
         transaction.execute(
-            "INSERT INTO unit_reservations VALUES(?1,?2,?3)",
-            params![unit.id, unit.spec.weight, db(now)?],
+            "INSERT INTO unit_reservations(unit_id,created_at) VALUES(?1,?2)",
+            params![unit.id, db(now)?],
         )?;
         transaction.execute(
             "INSERT INTO unit_launches(id,unit_id,phase,created_at,operation_id) VALUES(?1,?2,'intent',?3,?4)",
@@ -362,8 +358,8 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
     } else {
         if request.command == "restart" {
             transaction.execute(
-                "INSERT OR IGNORE INTO unit_reservations VALUES(?1,?2,?3)",
-                params![unit.id, unit.spec.weight, db(now)?],
+                "INSERT OR IGNORE INTO unit_reservations(unit_id,created_at) VALUES(?1,?2)",
+                params![unit.id, db(now)?],
             )?;
         }
         transaction.execute(
@@ -413,8 +409,8 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
     if let Request::Cascade { operation, reap } = request {
         return cascade::apply(connection, &operation, &reap, now);
     }
-    if matches!(request, Request::VerificationRoots) {
-        return Ok(Reply::VerificationRoots(verification_roots(connection)?));
+    if let Some(reply) = read::answer(connection, &request)? {
+        return Ok(reply);
     }
     if let Request::Begin(request) = request {
         return begin(connection, *request, now);
@@ -477,7 +473,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         )?));
     }
     if matches!(request, Request::Capacity) {
-        let (occupied, heavy_used) = super::move_hooks::capacity(connection, now)?;
+        let occupied = super::move_hooks::capacity(connection, now)?;
         let used: u64 = connection.query_row(
             "SELECT count(*) FROM unit_reservations r JOIN units u ON u.id=r.unit_id WHERE u.phase='live' AND u.closed IS NULL",
             [], |row| unsigned(row, 0),
@@ -485,7 +481,6 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         return Ok(Reply::Capacity {
             used,
             reserved: occupied.saturating_sub(used),
-            heavy_used,
         });
     }
     if matches!(request, Request::View) {
@@ -493,9 +488,6 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         let view = super::view::read(&transaction)?;
         transaction.commit()?;
         return Ok(Reply::View(view));
-    }
-    if matches!(request, Request::Read) {
-        return Ok(Reply::Snapshot(snapshot(connection)?));
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match request {
@@ -930,8 +922,8 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             }
             transaction.execute("INSERT INTO unit_launches(id,unit_id,previous,phase,created_at,operation_id) VALUES(?1,?2,?3,'intent',?4,?5)",params![launch,unit,if was_adopted || saved.pane.is_none(){None}else{Some(&saved.launch_id)},db(now)?,operation])?;
             transaction.execute(
-                "INSERT OR IGNORE INTO unit_reservations VALUES(?1,?2,?3)",
-                params![unit, saved.spec.weight, db(now)?],
+                "INSERT OR IGNORE INTO unit_reservations(unit_id,created_at) VALUES(?1,?2)",
+                params![unit, db(now)?],
             )?;
             let payload: String = transaction.query_row("SELECT spec FROM unit_jobs WHERE operation=?1 AND unit=?2 AND launch=?3 AND command='restart'",params![operation,unit,launch],|row|row.get(0))?;
             let mut spec: Spec = serde_json::from_str(&payload)?;
@@ -1160,6 +1152,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::Recents
         | Request::JobResult { .. }
         | Request::Read
+        | Request::History(_)
         | Request::View => return Err(Error::InvalidRequest("request")),
     }
     transaction.execute(

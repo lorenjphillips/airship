@@ -120,7 +120,7 @@ mod tests {
     use super::*;
     fn unit() -> Result<Unit, serde_json::Error> {
         serde_json::from_value(
-            serde_json::json!({"id":"fixture-unit","name":"fixture","host":"local","spec":{"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"weight":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":["restart"],"oneshot":false,"launch":{"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"fixture-session","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}},"launch_id":"fixture-launch","session_id":"fixture-session","pane":"%1","phase":"live","diagnostic":null,"revision":1,"started":1,"closed":null,"operation_id":"fixture-operation"}),
+            serde_json::json!({"id":"fixture-unit","name":"fixture","host":"local","spec":{"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":["restart"],"oneshot":false,"launch":{"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"fixture-session","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}},"launch_id":"fixture-launch","session_id":"fixture-session","pane":"%1","phase":"live","diagnostic":null,"revision":1,"started":1,"closed":null,"operation_id":"fixture-operation"}),
         )
     }
     #[test]

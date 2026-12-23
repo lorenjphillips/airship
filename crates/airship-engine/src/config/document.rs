@@ -62,7 +62,6 @@ impl Document {
                 "accepts",
                 "tags",
                 "slots",
-                "heavy_slots",
                 "evacuate_target",
             ] {
                 if let Some(value) = entry.get(key) {
@@ -107,7 +106,7 @@ impl Document {
             "host.json"
         });
         let raw = read(&path)?;
-        let raw = if controller {
+        let mut raw = if controller {
             raw
         } else {
             let mut settings = raw["settings"].clone();
@@ -131,6 +130,7 @@ impl Document {
             settings["hosts"] = inventory;
             settings
         };
+        super::drop_retired(&mut raw);
         validate(&raw).map_err(|mut failure| {
             failure.details["path"] = json!(path);
             failure
@@ -377,7 +377,7 @@ pub fn validation(home: &Path) -> Value {
 }
 
 pub fn host_defaults(id: &str, home: &Path) -> Value {
-    json!({"label":id,"slots":2,"heavy_slots":1,"min_free_pct":10,"min_disk_gb":5,"accepts":["orchestrator","lane","agent"],"tags":[],"evacuate_target":true,"permissions":{"mode":"ask"},"repos":{},"worktree_root":home.join("worktrees"),"extra_path":[],"python":null,"terminal":{"backend":"tmux","units":{}}})
+    json!({"label":id,"slots":2,"min_free_pct":10,"min_disk_gb":5,"accepts":["orchestrator","lane","agent"],"tags":[],"evacuate_target":true,"permissions":{"mode":"ask"},"repos":{},"worktree_root":home.join("worktrees"),"extra_path":[],"python":null,"terminal":{"backend":"tmux","units":{}}})
 }
 
 pub fn host_list(document: &Document, operator: &str, home: &Path) -> Result<Value, ErrorRecord> {
@@ -406,7 +406,7 @@ pub fn host_list(document: &Document, operator: &str, home: &Path) -> Result<Val
         let host = &resolved["hosts"][&id];
         let mode =
             super::permissions::Mode::parse(host["permissions"]["mode"].as_str().unwrap_or("ask"))?;
-        hosts.push(json!({"id":id,"label":host["label"],"ssh":host["ssh"],"local":resolved["self"] == id,"slots":host["slots"],"heavy_slots":host["heavy_slots"],"accepts":host["accepts"],"tags":host["tags"],"permissions":{"mode":mode,"label":mode.label()},"evacuate_target":host["evacuate_target"]}));
+        hosts.push(json!({"id":id,"label":host["label"],"ssh":host["ssh"],"local":resolved["self"] == id,"slots":host["slots"],"accepts":host["accepts"],"tags":host["tags"],"permissions":{"mode":mode,"label":mode.label()},"evacuate_target":host["evacuate_target"]}));
     }
     Ok(json!({"hosts":hosts}))
 }

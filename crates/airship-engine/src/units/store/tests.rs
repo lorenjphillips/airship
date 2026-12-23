@@ -1,3 +1,4 @@
+use super::read::verification_roots;
 use super::*;
 use crate::operations::InspectionScope;
 mod cascade;
@@ -21,7 +22,7 @@ fn database() -> Result<Connection> {
 }
 fn begin_request(name: &str) -> Result<Begin> {
     let spec: Spec = serde_json::from_value(
-        serde_json::json!({"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"weight":"heavy","model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":name,"cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"session-fixture","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
+        serde_json::json!({"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":name,"cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"session-fixture","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
     )?;
     Ok(Begin {
         authorization: Authorization {
@@ -38,10 +39,12 @@ fn begin_request(name: &str) -> Result<Begin> {
         spec: Some(Box::new(spec)),
         launch_id: crate::units::new_launch_id()?,
         slots: 2,
-        heavy_slots: 1,
         settled: None,
         dry_run: false,
     })
+}
+fn recorded(connection: &Connection) -> Result<Vec<History>> {
+    history(connection, 1000, true, None)
 }
 #[test]
 fn intent_replay_keeps_launch_and_reservation() -> Result<()> {
@@ -82,12 +85,10 @@ fn intent_replay_keeps_launch_and_reservation() -> Result<()> {
         ),
         Err(Error::InvalidRequest("unit_exists"))
     ));
+    let mut other = begin_request("other")?;
+    other.slots = 1;
     assert!(matches!(
-        apply(
-            &mut connection,
-            Request::Begin(Box::new(begin_request("other")?)),
-            1001
-        ),
+        apply(&mut connection, Request::Begin(Box::new(other)), 1001),
         Err(Error::InvalidRequest("no_capacity"))
     ));
     Ok(())
@@ -346,7 +347,7 @@ fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()
     );
     assert_eq!(current.units[0].spec.inputs.ctx_limit, Some(100000));
     assert_eq!(public_unit(&current.units[0])["effort"], "high");
-    assert_eq!(current.history[0].record["model"], Value::Null);
+    assert_eq!(recorded(&connection)?[0].record["model"], Value::Null);
     apply(
         &mut connection,
         Request::Transition {
@@ -357,9 +358,8 @@ fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()
         },
         1005,
     )?;
-    let current = snapshot(&connection)?;
-    let history = current
-        .history
+    let rows = recorded(&connection)?;
+    let history = rows
         .iter()
         .find(|row| row.launch_id == next_launch)
         .ok_or(Error::NotFound)?;
@@ -1136,7 +1136,7 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
     history["unit_id"] = "imported".into();
     history["launch_id"] = launch_id.into();
     history["delivery_unsettled"] = false.into();
-    assert_eq!(saved.history[0].record, history);
+    assert_eq!(recorded(&connection)?[0].record, history);
     assert!(saved.launches[0].root.is_none());
     assert!(saved.launches[0].client.is_none());
     Ok(())
@@ -1481,7 +1481,7 @@ fn lifecycle_retry_accepts_existing_unknown_without_releasing_capacity() -> Resu
                 row.get(0)
             })?;
         assert_eq!(reservations, 1);
-        assert!(snapshot(&connection)?.history.is_empty());
+        assert!(recorded(&connection)?.is_empty());
         assert!(
             apply(
                 &mut connection,
@@ -1667,7 +1667,7 @@ fn retired_terminal_reference_is_fenced_and_repeatable_without_losing_history() 
         },
         1003,
     )?;
-    let before = snapshot(&connection)?;
+    let before = recorded(&connection)?;
     assert!(matches!(
         apply(
             &mut connection,
@@ -1684,7 +1684,7 @@ fn retired_terminal_reference_is_fenced_and_repeatable_without_losing_history() 
     let retired = snapshot(&connection)?;
     assert!(retired.units[0].pane.is_none());
     assert_eq!(retired.units[0].session_id, unit.session_id);
-    assert_eq!(retired.history[0].record, before.history[0].record);
+    assert_eq!(recorded(&connection)?[0].record, before[0].record);
     apply(&mut connection, request, 1005)?;
     assert_eq!(
         snapshot(&connection)?.units[0].revision,
@@ -1925,7 +1925,7 @@ fn close_archives_unsettled_queue_without_retargeting_or_confirming_it() -> Resu
         assert_eq!(snapshot.units[0].session_id, unit.session_id);
         assert_eq!(snapshot.units[0].launch_id, unit.launch_id);
         assert_eq!(snapshot.units[0].phase, "closed");
-        let record = &snapshot.history[0].record;
+        let record = &recorded(&connection)?[0].record;
         assert_eq!(record["unit_id"], unit.id);
         assert_eq!(record["delivery_unsettled"], status == "pending");
         let saved: String =
@@ -1946,7 +1946,6 @@ fn superseded_jobs_are_retired_and_runnable_jobs_are_kept() -> Result<()> {
     for name in ["orphan", "runnable", "inert"] {
         let mut request = begin_request(name)?;
         request.slots = 3;
-        request.heavy_slots = 3;
         let Reply::Accepted { unit, .. } =
             apply(&mut connection, Request::Begin(Box::new(request)), 1000)?
         else {

@@ -200,11 +200,6 @@ fn resolve_input(
         runtime: "none".into(),
         cwd: cwd.clone(),
         tier: None,
-        weight: invocation
-            .arguments
-            .get("weight")
-            .and_then(Value::as_str)
-            .map(String::from),
         model: None,
         effort: None,
         permissions: permissions.clone(),

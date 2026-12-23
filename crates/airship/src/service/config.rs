@@ -117,7 +117,6 @@ pub async fn dispatch(
                 "ssh",
                 "label",
                 "slots",
-                "heavy_slots",
                 "min_free_pct",
                 "min_disk_gb",
                 "tags",
@@ -141,9 +140,7 @@ pub async fn dispatch(
                         )
                     } else if name == "evacuate_target" {
                         json!(value == "on")
-                    } else if ["slots", "heavy_slots", "min_free_pct", "min_disk_gb"]
-                        .contains(&name)
-                    {
+                    } else if ["slots", "min_free_pct", "min_disk_gb"].contains(&name) {
                         let number = value
                             .as_i64()
                             .or_else(|| value.as_str().and_then(|value| value.parse().ok()))

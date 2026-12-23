@@ -438,7 +438,7 @@ async fn sign_in(
     let directory = account.home.clone().unwrap_or_else(|| service.home.clone());
     let run = Invocation {
         command: CommandId::LaneRun,
-        arguments: json!({"name":name,"cwd":directory,"argv":argv,"weight":"light","tag":[format!("account={}",account.id),"kind=sign-in"]})
+        arguments: json!({"name":name,"cwd":directory,"argv":argv,"tag":[format!("account={}",account.id),"kind=sign-in"]})
             .as_object()
             .cloned()
             .unwrap_or_default(),

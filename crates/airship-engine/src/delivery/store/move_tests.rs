@@ -27,9 +27,7 @@ fn move_input_fixture(db: &mut Connection) -> Result<(crate::moves::Step, Intent
             report: json!({}),
             expected_unit_revision: Some(1),
             destination_name: "fixture".into(),
-            weight: None,
             slots: 10,
-            heavy_slots: 2,
         })),
         1000,
     )?;

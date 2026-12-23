@@ -12,7 +12,6 @@ final class InspectionTests {
         await store.startDemo()
         let host = Inspection(store: store, host: "workshop")
         try expectEqual(values(host, "Slots used"), ["3 of 6"])
-        try expectEqual(values(host, "Heavy slots used"), ["Unavailable"])
         try expectEqual(host.sections.last?.fields.first?.session?.unit, "review-ui")
         await host.retry()
         try expectNil(host.failure)

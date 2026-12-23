@@ -66,12 +66,13 @@ pub fn fits(bytes: u64, free: u64) -> Result<()> {
     Ok(())
 }
 
-fn room(folder: &Path, bytes: u64) -> Result<()> {
+pub fn free(folder: &Path) -> Result<u64> {
     let disk = nix::sys::statvfs::statvfs(folder).map_err(error)?;
-    fits(
-        bytes,
-        u64::from(disk.blocks_available()).saturating_mul(disk.fragment_size()),
-    )
+    Ok(u64::from(disk.blocks_available()).saturating_mul(disk.fragment_size()))
+}
+
+fn room(folder: &Path, bytes: u64) -> Result<()> {
+    fits(bytes, free(folder)?)
 }
 
 fn folder(moved: &Path) -> Result<PathBuf> {

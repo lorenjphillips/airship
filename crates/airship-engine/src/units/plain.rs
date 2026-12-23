@@ -445,7 +445,7 @@ mod tests {
 
     fn specification(argv: Vec<String>) -> Result<Spec, serde_json::Error> {
         serde_json::from_value(json!({
-            "role":"lane","runtime":"none","cwd":"/fixture/project","tier":null,"weight":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":true,
+            "role":"lane","runtime":"none","cwd":"/fixture/project","tier":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":true,
             "launch":{"unit":"command-a","cwd":"/fixture/project","unit_dir":"","mode":"command","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":null,"resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{"AIRSHIP_TEST_NO_SERVICES":"1"}},
             "runner":runner(argv,Value::Null)
         }))

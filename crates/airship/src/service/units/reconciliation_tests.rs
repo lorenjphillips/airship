@@ -39,6 +39,7 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         move_input_gate: Default::default(),
         inputs: Default::default(),
         lane_passes: Default::default(),
+        busy: Default::default(),
         finished: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
@@ -79,21 +80,21 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let authorization = Authorization::for_caller(&caller, false, Some("fixture"))?;
         let generation = service.status().await.map_err(|failure| io::Error::other(failure.message))?.cursor.generation;
         let spec: Spec = serde_json::from_value(json!({
-            "role":"fixture","runtime":"stub","cwd":root,"tier":null,"weight":null,
+            "role":"fixture","runtime":"stub","cwd":root,"tier":null,
             "model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,
             "launch":{"unit":"fixture","cwd":root,"unit_dir":root,"mode":"tui","model":null,"effort":null,"permission":"ask",
                 "allow":[],"brief":null,"prompt":null,"session_id":null,"resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}
         }))?;
         let Reply::Accepted { unit, .. } = units::request(&service.writer, Request::Begin(Box::new(Begin {
             authorization, generation, key: RequestKey::generate(now())?, command: "start".into(), payload: json!({"name":"fixture"}),
-            name: "fixture".into(), spec: Some(Box::new(spec)), launch_id: units::new_launch_id()?, slots: 10, heavy_slots: 10, settled: None, dry_run: false,
+            name: "fixture".into(), spec: Some(Box::new(spec)), launch_id: units::new_launch_id()?, slots: 10, settled: None, dry_run: false,
         }))).await? else { return Err("unit missing".into()); };
         units::request(&service.writer, Request::Receipt { launch: unit.launch_id.clone(), pane: "%1".into(), root: storage::LaunchRoot {
             launch_id: unit.launch_id.clone(), unit_id: unit.id.clone(), pid: 42, native_start: "ticks:1".into(), boot_id: "fixture-boot".into(),
             uid, gid: uid, capabilities: None, oneshot: false, read_only: false, created_at: now(),
         }}).await?;
         let accepted = snapshot(&service).await.map_err(|failure| io::Error::other(failure.message))?;
-        assert!(matches!(urgency(&accepted), Urgency::Waiting(_)));
+        assert!(urgency(&accepted).waiting.is_some());
         let mut job = accepted.jobs[0].clone();
         assert!(!runnable(&job, &accepted.units));
         job.phase = "stopping".into();
@@ -119,68 +120,39 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn unfinished_work_bypasses_the_stable_audit_interval() {
-    let start = std::time::Instant::now();
-    let mut last = None;
-    assert!(reconciliation_due(&mut last, false, start));
-    assert!(!reconciliation_due(
-        &mut last,
-        false,
-        start + Duration::from_millis(250)
-    ));
-    assert!(reconciliation_due(
-        &mut last,
-        true,
-        start + Duration::from_millis(250)
-    ));
-    assert!(reconciliation_due(
-        &mut last,
-        true,
-        start + Duration::from_millis(500)
-    ));
-    assert!(!reconciliation_due(
-        &mut last,
-        false,
-        start + Duration::from_secs(5)
-    ));
-    assert!(reconciliation_due(
-        &mut last,
-        false,
-        start + Duration::from_millis(5500)
-    ));
-}
-
-#[test]
-fn unchanged_waiting_work_stops_being_urgent_and_polling_never_does() {
+fn waiting_work_is_urgent_until_it_stalls_and_runners_keep_a_floor() {
     let start = std::time::Instant::now();
     let mut pace = Pace::default();
-    assert_eq!(pace.due(Urgency::Calm, start), (true, false));
-    assert_eq!(
-        pace.due(Urgency::Calm, start + Duration::from_millis(250)),
-        (false, false)
-    );
-    assert_eq!(
-        pace.due(Urgency::Waiting(1), start + Duration::from_millis(500)),
-        (true, true)
-    );
-    assert_eq!(
-        pace.due(Urgency::Waiting(1), start + Duration::from_secs(29)),
-        (true, true)
-    );
-    assert_eq!(
-        pace.due(Urgency::Waiting(1), start + Duration::from_secs(31)),
-        (false, false)
-    );
-    assert_eq!(
-        pace.due(Urgency::Waiting(1), start + Duration::from_secs(35)),
-        (true, false)
-    );
-    assert_eq!(
-        pace.due(Urgency::Waiting(2), start + Duration::from_secs(36)),
-        (true, true)
-    );
-    assert_eq!(
-        pace.due(Urgency::Polling, start + Duration::from_secs(600)),
-        (true, true)
-    );
+    let calm = Urgency::default();
+    let runners = Urgency {
+        runners: true,
+        ..calm
+    };
+    let waiting = |cause, runners| Urgency {
+        waiting: Some(cause),
+        runners,
+    };
+    for (milliseconds, urgency, expected) in [
+        (0, calm, (true, false)),
+        (250, calm, (false, false)),
+        (500, waiting(1, false), (true, true)),
+        (750, waiting(1, false), (true, true)),
+        (29_000, waiting(1, false), (true, true)),
+        (31_000, waiting(1, false), (false, false)),
+        (35_000, waiting(1, false), (true, false)),
+        (36_000, waiting(2, false), (true, true)),
+        (36_250, runners, (false, false)),
+        (37_000, runners, (true, false)),
+        (37_250, runners, (false, false)),
+        (37_500, waiting(3, true), (true, true)),
+        (68_000, waiting(3, true), (true, false)),
+        (68_500, waiting(3, true), (false, false)),
+        (69_000, waiting(3, true), (true, false)),
+    ] {
+        assert_eq!(
+            pace.due(urgency, start + Duration::from_millis(milliseconds)),
+            expected,
+            "at {milliseconds} ms"
+        );
+    }
 }

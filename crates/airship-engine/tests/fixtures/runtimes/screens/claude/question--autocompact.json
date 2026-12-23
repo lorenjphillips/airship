@@ -1,0 +1,3 @@
+{
+  "screen": " Autocompact now defaults to 400k tokens\n\n Conversations are summarized sooner, which uses less of your limit.\n\n ❯ Apply (all models)\n   Apply (Opus 5.6 only)\n   Keep 1M\n\n enter to confirm · esc to close\n"
+}

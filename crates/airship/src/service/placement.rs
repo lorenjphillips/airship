@@ -16,13 +16,11 @@ fn strings(value: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-fn capacity(config: &Value, used: u64, reserved: u64, heavy_used: u64) -> Capacity {
+fn capacity(config: &Value, used: u64, reserved: u64) -> Capacity {
     Capacity {
         slots: config["slots"].as_u64().unwrap_or(2),
         used,
         reserved,
-        heavy_slots: config["heavy_slots"].as_u64().unwrap_or(1),
-        heavy_used,
         accepts: config.get("accepts").map(strings).unwrap_or_else(|| {
             BTreeSet::from(["agent".into(), "lane".into(), "orchestrator".into()])
         }),
@@ -42,12 +40,7 @@ async fn local_with_metrics(service: &Service, metrics: Metrics) -> Result<Candi
         airship_engine::units::request(&service.writer, airship_engine::units::Request::Capacity)
             .await
             .map_err(storage_error)?;
-    let airship_engine::units::Reply::Capacity {
-        used,
-        reserved,
-        heavy_used,
-    } = reply
-    else {
+    let airship_engine::units::Reply::Capacity { used, reserved } = reply else {
         return Err(error("internal", "unexpected capacity reply"));
     };
     Ok(Candidate {
@@ -56,7 +49,6 @@ async fn local_with_metrics(service: &Service, metrics: Metrics) -> Result<Candi
             &document.raw["hosts"][&service.host],
             used,
             reserved,
-            heavy_used,
         )),
         metrics,
         reasons: Vec::new(),
@@ -90,8 +82,6 @@ pub(super) async fn publish(service: &Service, data: &mut Value) -> Result<(), E
     data["metrics"] = json!(candidate.metrics);
     data["capacity"] = json!(&capacity);
     data["capacity"]["available"] = json!(capacity.available());
-    data["capacity"]["heavy_available"] =
-        json!(capacity.heavy_slots.saturating_sub(capacity.heavy_used));
     data["version"] = json!(env!("CARGO_PKG_VERSION"));
     data["move_api"] = json!(airship_protocol::MOVE_API);
     let document = Document::load(&service.home)?;
@@ -154,15 +144,6 @@ pub(super) fn requirements(
     let kind = role.map_or(requested, |role| role.kind.as_str());
     let mut request = Requirements {
         role: kind.into(),
-        weight: invocation
-            .arguments
-            .get("weight")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                role.and_then(|role| role.fields.get("weight"))
-                    .and_then(Value::as_str)
-            })
-            .map(String::from),
         tags: role
             .map(|role| strings(&role.fields.get("needs").unwrap_or(&Value::Null)["host_tags"]))
             .unwrap_or_default(),
@@ -289,14 +270,9 @@ pub(super) async fn select(
     choose(&candidates(service, caller, None, false).await?, &request)
 }
 
-pub(super) async fn admit(
-    service: &Service,
-    role: &str,
-    weight: Option<&str>,
-) -> Result<(), ErrorRecord> {
+pub(super) async fn admit(service: &Service, role: &str) -> Result<(), ErrorRecord> {
     let mut request = Requirements {
         role: role.into(),
-        weight: weight.map(String::from),
         ..Requirements::default()
     };
     if role == "lane" {
@@ -311,7 +287,7 @@ mod tests {
 
     #[test]
     fn remote_status_requires_matching_host_and_complete_capacity() {
-        let valid = json!({"hosts":[{"id":"box-a","reachable":true,"capacity":capacity(&json!({}),1,1,1),"metrics":{"mem_free_pct":40.0,"disk_free_gb":20.0}}]});
+        let valid = json!({"hosts":[{"id":"box-a","reachable":true,"capacity":capacity(&json!({}),1,1),"metrics":{"mem_free_pct":40.0,"disk_free_gb":20.0}}]});
         let envelope = Envelope::success("status", "box-a", valid);
         assert!(remote("box-a", envelope.clone()).is_ok());
         assert!(remote("box-b", envelope).is_err());
@@ -332,7 +308,7 @@ mod tests {
     fn refused_candidates_report_all_reasons_and_operator_lane_policy() {
         let candidate = Candidate {
             host: "box-a".into(),
-            capacity: Some(capacity(&json!({"tags":["operator"],"slots":2}), 0, 0, 0)),
+            capacity: Some(capacity(&json!({"tags":["operator"],"slots":2}), 0, 0)),
             metrics: Metrics {
                 mem_free_pct: Some(50.0),
                 disk_free_gb: Some(20.0),
@@ -358,7 +334,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(capacity(&json!({"slots":4}), 1, 2, 0).available(), 1);
+        assert_eq!(capacity(&json!({"slots":4}), 1, 2).available(), 1);
     }
 }
 
@@ -375,7 +351,6 @@ fn moving_requirements(
         .and_then(|role| active.roles.get(role));
     let mut request = Requirements {
         role: unit.spec.role.clone(),
-        weight: unit.spec.weight.clone(),
         tags: role
             .map(|role| strings(&role.fields.get("needs").unwrap_or(&Value::Null)["host_tags"]))
             .unwrap_or_default(),
@@ -413,9 +388,6 @@ fn assign(candidates: &mut [Candidate], request: &Requirements) -> Result<String
         .and_then(|candidate| candidate.capacity.as_mut())
     {
         capacity.reserved = capacity.reserved.saturating_add(1);
-        if request.weight.as_deref() == Some("heavy") {
-            capacity.heavy_used = capacity.heavy_used.saturating_add(1);
-        }
     }
     Ok(host)
 }
@@ -502,12 +474,7 @@ fn evacuation_plan(
                 || only.contains(unit.name.as_str())
                 || only.contains(format!("{}:{}", source, unit.name).as_str()))
     });
-    units.sort_by_key(|unit| {
-        (
-            unit.spec.weight.as_deref() != Some("heavy"),
-            unit.name.clone(),
-        )
-    });
+    units.sort_by(|left, right| left.name.cmp(&right.name));
     candidates.retain(|candidate| {
         candidate.host != source && (explicit.is_empty() || explicit.contains(&candidate.host))
     });
@@ -574,11 +541,11 @@ mod evacuation_tests {
         }
     }
 
-    fn remote_unit(name: &str, role: &str, weight: &str) -> Value {
+    fn remote_unit(name: &str, role: &str) -> Value {
         let launch = json!({"unit":name,"cwd":"/fixture/work","unit_dir":"/fixture/unit","mode":"tui",
             "model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,
             "session_id":null,"resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}});
-        let spec = json!({"role":role,"runtime":"stub","cwd":"/fixture/work","tier":null,"weight":weight,
+        let spec = json!({"role":role,"runtime":"stub","cwd":"/fixture/work","tier":null,
             "model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,
             "tags":{},"capabilities":[],"oneshot":false,"launch":launch});
         json!({
@@ -591,7 +558,7 @@ mod evacuation_tests {
     fn host(name: &str, slots: u64) -> Candidate {
         Candidate {
             host: name.into(),
-            capacity: Some(capacity(&json!({"slots":slots,"heavy_slots":1}), 0, 0, 0)),
+            capacity: Some(capacity(&json!({"slots":slots}), 0, 0)),
             metrics: Metrics {
                 mem_free_pct: Some(50.0),
                 disk_free_gb: Some(20.0),
@@ -660,7 +627,7 @@ mod evacuation_tests {
     }
 
     #[test]
-    fn remote_evacuation_plans_to_controller_and_reserves_heavy_capacity() -> TestResult {
+    fn remote_evacuation_plans_to_controller_and_fills_its_slots() -> TestResult {
         let fixture = Fixture::new()?;
         let request = invocation(json!({"source":"box-b","to":"box-a"}));
         let destinations =
@@ -668,10 +635,10 @@ mod evacuation_tests {
         let inventory = evacuation_inventory(
             "box-b",
             json!({"units":[
-                remote_unit("light", "agent", "light"),
-                remote_unit("heavy-b", "agent", "heavy"),
-                remote_unit("heavy-a", "agent", "heavy"),
-                remote_unit("leader", "orchestrator", "light")
+                remote_unit("worker-b", "agent"),
+                remote_unit("worker-c", "agent"),
+                remote_unit("worker-a", "agent"),
+                remote_unit("leader", "orchestrator")
             ]}),
         )
         .map_err(|failure| failure.message)?;
@@ -685,16 +652,16 @@ mod evacuation_tests {
         )
         .map_err(|failure| failure.message)?;
         assert_eq!(plan.len(), 3);
-        assert_eq!(plan[0]["unit"], "heavy-a");
+        assert_eq!(plan[0]["unit"], "worker-a");
         assert_eq!(plan[0]["to"], "box-a");
-        assert_eq!(plan[1]["unit"], "heavy-b");
-        assert!(plan[1]["to"].is_null());
+        assert_eq!(plan[1]["unit"], "worker-b");
+        assert_eq!(plan[1]["to"], "box-a");
+        assert_eq!(plan[2]["unit"], "worker-c");
+        assert!(plan[2]["to"].is_null());
         assert_eq!(
-            plan[1]["details"]["hosts"]["box-a"],
-            json!(["no heavy slots"])
+            plan[2]["details"]["hosts"]["box-a"],
+            json!(["no free slots"])
         );
-        assert_eq!(plan[2]["unit"], "light");
-        assert_eq!(plan[2]["to"], "box-a");
         assert_eq!(candidates.len(), 1);
         assert_eq!(
             candidates[0].capacity.as_ref().map(Capacity::available),
@@ -710,15 +677,15 @@ mod evacuation_tests {
             json!({"source":"box-b","only":"box-b:leader,closed,starting,other:light",
             "include_orchestrators":true}),
         );
-        let mut closed = remote_unit("closed", "agent", "light");
+        let mut closed = remote_unit("closed", "agent");
         closed["closed"] = json!(2);
-        let mut starting = remote_unit("starting", "agent", "light");
+        let mut starting = remote_unit("starting", "agent");
         starting["phase"] = json!("starting");
         let inventory = evacuation_inventory(
             "box-b",
             json!({"units":[
-                remote_unit("leader", "orchestrator", "light"),
-                remote_unit("light", "agent", "light"), closed, starting
+                remote_unit("leader", "orchestrator"),
+                remote_unit("light", "agent"), closed, starting
             ]}),
         )
         .map_err(|failure| failure.message)?;
@@ -770,7 +737,7 @@ mod evacuation_tests {
                     .is_err_and(|failure| failure.code == "delegation_invalid")
             );
         }
-        let mut foreign = remote_unit("sample", "agent", "light");
+        let mut foreign = remote_unit("sample", "agent");
         foreign["host"] = json!("box-c");
         assert!(
             evacuation_inventory("box-b", json!({"units":[foreign]}))
@@ -783,11 +750,9 @@ mod evacuation_tests {
     fn remote_evacuation_keeps_unreachable_destination_as_per_unit_failure() -> TestResult {
         let fixture = Fixture::new()?;
         let request = invocation(json!({"source":"box-b","to":"box-c"}));
-        let inventory = evacuation_inventory(
-            "box-b",
-            json!({"units":[remote_unit("sample", "agent", "light")]}),
-        )
-        .map_err(|failure| failure.message)?;
+        let inventory =
+            evacuation_inventory("box-b", json!({"units":[remote_unit("sample", "agent")]}))
+                .map_err(|failure| failure.message)?;
         let mut unavailable = host("box-c", 2);
         unavailable.capacity = None;
         unavailable.reasons.push("unreachable".into());
@@ -806,10 +771,10 @@ mod evacuation_tests {
     }
 
     #[test]
-    fn planned_assignments_consume_slots_and_heavy_capacity_without_writes() {
+    fn planned_assignments_consume_slots_without_writes() {
         let mut candidates = [Candidate {
             host: "box-a".into(),
-            capacity: Some(capacity(&json!({"slots":2,"heavy_slots":1}), 0, 0, 0)),
+            capacity: Some(capacity(&json!({"slots":2}), 0, 0)),
             metrics: Metrics {
                 mem_free_pct: Some(50.0),
                 disk_free_gb: Some(20.0),
@@ -817,19 +782,13 @@ mod evacuation_tests {
             },
             reasons: Vec::new(),
         }];
-        let heavy = Requirements {
+        let request = Requirements {
             role: "agent".into(),
-            weight: Some("heavy".into()),
             ..Requirements::default()
         };
-        assert!(assign(&mut candidates, &heavy).is_ok());
-        assert!(assign(&mut candidates, &heavy).is_err());
-        let light = Requirements {
-            weight: Some("light".into()),
-            ..heavy
-        };
-        assert!(assign(&mut candidates, &light).is_ok());
-        assert!(assign(&mut candidates, &light).is_err());
+        assert!(assign(&mut candidates, &request).is_ok());
+        assert!(assign(&mut candidates, &request).is_ok());
+        assert!(assign(&mut candidates, &request).is_err());
         assert_eq!(
             candidates[0].capacity.as_ref().map(Capacity::available),
             Some(0)

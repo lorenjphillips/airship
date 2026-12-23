@@ -39,6 +39,7 @@ mod delivery;
 pub(crate) mod doctor;
 mod framework;
 mod framework_cmds;
+mod helpers;
 pub(crate) mod host_cmds;
 pub(crate) mod install;
 mod lane_run;
@@ -307,7 +308,7 @@ impl Service {
     }
     async fn units_revision(&self) -> Result<u64, ErrorRecord> {
         match self.writer.submit(DbRequest::UnitsRevision).await {
-            Ok(DbReply::UnitsRevision(revision)) => Ok(revision),
+            Ok(DbReply::UnitsRevision(revision)) => Ok(revision.units),
             Ok(_) => Err(error("internal", "unexpected authority revision")),
             Err(failure) => Err(storage_error(failure)),
         }

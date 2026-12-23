@@ -293,7 +293,7 @@ fn served_helper_ask_requires_current_inbox_and_ask_capabilities() -> Result<()>
     let mut connection = database()?;
     let mut spec: crate::units::Spec = serde_json::from_value(serde_json::json!({
         "role":"orchestrator","runtime":"fixture","cwd":"/fixture","tier":null,
-        "weight":null,"model":null,"effort":null,"permissions":"ask","framework":"fixture",
+        "model":null,"effort":null,"permissions":"ask","framework":"fixture",
         "parent":null,"tags":{},"capabilities":["ask","inbox"],"oneshot":false,
         "launch":{"unit":"served","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui",
             "model":null,"effort":null,"permission":"ask","allow":[],"brief":null,

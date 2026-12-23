@@ -7,7 +7,7 @@ use crate::{
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-const SUMMARY: &str = "airship host set box-b --heavy-slots 3";
+const SUMMARY: &str = "airship host set box-b --slots 3";
 
 struct Fixture {
     root: std::path::PathBuf,
@@ -20,7 +20,8 @@ impl Fixture {
         let root = std::env::temp_dir().join(format!("airship-settings-{}", random_hex(12)?));
         std::fs::DirBuilder::new().mode(0o700).create(&root)?;
         let paths = Paths::resolve(&root.join("home"), std::fs::metadata(&root)?.uid())?;
-        let config = json!({"self":"box-a","hosts":{"box-a":{},"box-b":{"ssh":"box-b"}}});
+        let config =
+            json!({"self":"box-a","hosts":{"box-a":{},"box-b":{"ssh":"box-b","heavy_slots":1}}});
         std::fs::write(paths.home().join("config.json"), config.to_string())?;
         let clock = std::sync::Arc::new(SystemClock);
         let limits = DecisionLimits::default();
@@ -36,10 +37,13 @@ impl Fixture {
             generation,
         })
     }
-    fn heavy_slots(&self) -> TestResult<Value> {
+    fn host(&self) -> TestResult<Value> {
         let config = std::fs::read(self.paths.home().join("config.json"))?;
         let config: Value = serde_json::from_slice(&config)?;
-        Ok(config["hosts"]["box-b"]["heavy_slots"].clone())
+        Ok(config["hosts"]["box-b"].clone())
+    }
+    fn slots(&self) -> TestResult<Value> {
+        Ok(self.host()?["slots"].clone())
     }
     fn count(&self, table: &str, kind: &str) -> TestResult<u64> {
         let query = format!("SELECT count(*) FROM {table} WHERE kind=?1");
@@ -125,7 +129,7 @@ impl Drop for Fixture {
     }
 }
 fn host_set(id: &str) -> Value {
-    json!({"Host":{"action":"Set","id":id,"fields":{"heavy_slots":3}}})
+    json!({"Host":{"action":"Set","id":id,"fields":{"slots":3}}})
 }
 fn approved(id: &str, revision: u64, key: &str, pending: &[&str]) -> Delivery {
     Delivery::SettingsApproved {
@@ -206,11 +210,11 @@ fn approval_applies_once_and_answers_with_its_events() -> TestResult {
     let denied = fixture.approve(id, opened, false);
     assert!(matches!(denied, Err(storage::Error::Refused)));
     assert!(fixture.approve(id, opened + 1, true).is_err());
-    assert!(fixture.heavy_slots()?.is_null());
+    assert!(fixture.slots()?.is_null());
     let first = fixture.approve(id, opened, true)?;
     assert!(first["error"].is_null());
     assert_eq!(first["revision"], opened + 2);
-    assert_eq!(fixture.heavy_slots()?, 3);
+    assert_eq!(fixture.host()?, json!({"ssh":"box-b","slots":3}));
     assert!(fixture.approve(id, opened, true).is_err());
     let retry = fixture.approve(id, opened + 2, true)?;
     assert_eq!(
@@ -247,7 +251,7 @@ fn a_crash_after_publishing_cannot_be_rejected_and_resumes_on_accept() -> TestRe
     let cut = Some(write::Cutpoint::Published);
     let crashed = fixture.approve_until(id, opened, true, cut);
     assert!(matches!(crashed, Err(storage::Error::Closed)));
-    assert_eq!(fixture.heavy_slots()?, 3);
+    assert_eq!(fixture.slots()?, 3);
     assert!(fixture.answer(reply(id, Some("Not now"))).is_err());
     let batch = Delivery::AnswerBatch {
         ids: vec![id.into()],
@@ -299,7 +303,7 @@ fn rejection_and_failed_changes_leave_configuration_untouched() -> TestResult {
         open.map(|open| open.input.action.clone()),
         Some(loosen.input.action)
     );
-    assert!(fixture.heavy_slots()?.is_null());
+    assert!(fixture.slots()?.is_null());
     assert_eq!(fixture.count("operations", "host set")?, 0);
     assert_eq!(fixture.count("events", "settings.proposal_applied")?, 0);
     Ok(())
