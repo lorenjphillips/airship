@@ -37,7 +37,7 @@
     "crates/airship-engine/src/moves/preflight/mod.rs": 955,
     "crates/airship-engine/src/moves/store/mod.rs": 1016,
     "crates/airship-engine/src/moves/tests.rs": 2555,
-    "crates/airship-engine/src/moves/workspace/mod.rs": 1176,
+    "crates/airship-engine/src/moves/workspace/mod.rs": 1081,
     "crates/airship-engine/src/runtimes/claude/screen.rs": 872,
     "crates/airship-engine/src/runtimes/claude/transcript.rs": 809,
     "crates/airship-engine/src/runtimes/codex/transcript.rs": 1126,
