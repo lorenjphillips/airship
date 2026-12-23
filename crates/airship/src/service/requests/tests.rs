@@ -1,0 +1,169 @@
+use super::*;
+use crate::service::units::start_tests::{
+    Fixture, TestResult, failure, invocation, request_key, run, service,
+};
+
+struct Client {
+    stream: UnixStream,
+    served: tokio::task::JoinHandle<io::Result<()>>,
+}
+
+async fn ask(
+    service: &Arc<Service>,
+    connections: &Arc<Semaphore>,
+    invocation: Invocation,
+    timeout_ms: u64,
+) -> TestResult<Client> {
+    let (stream, mut server) = UnixStream::pair()?;
+    let mut admission = Admission::new(
+        connections.clone().try_acquire_owned()?,
+        Arc::new(Semaphore::new(1)),
+    );
+    let mut caller = settings::service_caller(service).await.map_err(failure)?;
+    let incoming = Incoming {
+        id: "request".into(),
+        generation: service.generation.clone(),
+        request_key: Some(request_key()?),
+        timeout_ms,
+        invocation,
+        secret_input: None,
+    };
+    let service = service.clone();
+    let served = tokio::spawn(async move {
+        serve(&mut server, &service, &mut caller, &mut admission, incoming).await
+    });
+    Ok(Client { stream, served })
+}
+
+fn whoami() -> Invocation {
+    Invocation {
+        command: CommandId::Whoami,
+        arguments: Default::default(),
+        options: Default::default(),
+    }
+}
+
+async fn block_jobs(service: &Arc<Service>) -> tokio::task::JoinHandle<()> {
+    service.jobs.spawn(std::future::pending()).await;
+    let blocked = service.clone();
+    let holder = tokio::spawn(async move { blocked.jobs.drain().await });
+    tokio::task::yield_now().await;
+    holder
+}
+
+async fn free(connections: &Semaphore, expected: usize) -> TestResult {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while connections.available_permits() != expected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[test]
+fn stuck_reads_release_their_connections_when_clients_leave() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = Arc::new(service(&fixture.0).await?);
+        let connections = Arc::new(Semaphore::new(4));
+        let holder = block_jobs(&service).await;
+        let mut clients = Vec::new();
+        for _ in 0..4 {
+            clients.push(ask(&service, &connections, whoami(), 30000).await?);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(clients.iter().all(|client| !client.served.is_finished()));
+        assert_eq!(connections.available_permits(), 0);
+        drop(clients);
+        free(&connections, 4).await?;
+        assert!(service.connections.open().requests.is_empty());
+        holder.abort();
+        let _ = holder.await;
+        let mut next = ask(&service, &connections, whoami(), 30000).await?;
+        let Message::Reply { envelope, .. } = wire::receive(&mut next.stream).await? else {
+            return Err("reply missing".into());
+        };
+        assert!(envelope.ok);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_stuck_read_ends_at_its_time_limit_and_doctor_names_it() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = Arc::new(service(&fixture.0).await?);
+        let connections = Arc::new(Semaphore::new(1));
+        assert_eq!(check(&service).level, Level::Pass);
+        let _holder = block_jobs(&service).await;
+        let mut client = ask(&service, &connections, whoami(), 300).await?;
+        let Message::Reply { envelope, .. } = wire::receive(&mut client.stream).await? else {
+            return Err("reply missing".into());
+        };
+        let refused = envelope.error.ok_or("error missing")?;
+        assert_eq!(refused.code, "timeout");
+        assert_eq!(refused.details["command"], "whoami");
+        free(&connections, 1).await?;
+        let row = check(&service);
+        assert_eq!(row.level, Level::Warn);
+        assert!(row.detail.contains("`whoami`"), "{}", row.detail);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_started_write_outlives_its_client_without_holding_a_connection() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = Arc::new(service(&fixture.0).await?);
+        let connections = Arc::new(Semaphore::new(1));
+        let gate = service
+            .units
+            .as_ref()
+            .ok_or("units missing")?
+            .gate
+            .lock()
+            .await;
+        let Client { stream, served } =
+            ask(&service, &connections, invocation(&fixture.0), 30000).await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(connections.available_permits(), 0);
+        drop(stream);
+        free(&connections, 1).await?;
+        assert!(!served.is_finished());
+        assert_eq!(
+            service.connections.departed.available_permits(),
+            DEPARTED - 1
+        );
+        drop(gate);
+        let _ = served.await?;
+        assert_eq!(service.connections.departed.available_permits(), DEPARTED);
+        assert!(
+            units::snapshot(&service)
+                .await
+                .map_err(failure)?
+                .units
+                .iter()
+                .any(|unit| !unit.id.is_empty())
+        );
+        Ok(())
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_service_names_the_requests_open_longest() -> TestResult {
+    let connections = Connections::default();
+    let _old = connections.enter("send");
+    tokio::time::advance(Duration::from_secs(61)).await;
+    let _new = connections.enter("status");
+    let slow = connections.slow();
+    assert_eq!(slow, [json!({"command":"send","seconds":61})]);
+    let Message::Reply { envelope, .. } = lifecycle::overloaded("fixture", &slow) else {
+        return Err("reply missing".into());
+    };
+    let refused = envelope.error.ok_or("error missing")?;
+    assert!(refused.message.contains("`send` for 61 s"));
+    assert_eq!(refused.details["open_requests"][0]["command"], "send");
+    Ok(())
+}

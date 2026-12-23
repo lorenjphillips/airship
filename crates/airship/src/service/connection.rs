@@ -197,95 +197,15 @@ pub(super) async fn connection(
             invocation,
             secret_input,
         } => {
-            let command = invocation.command.wire();
-            if invocation.command == CommandId::Status
-                && invocation.options.get("dry_run") != Some(&Value::Bool(true))
-                && !service
-                    .maintenance
-                    .load(std::sync::atomic::Ordering::Acquire)
-            {
-                let worker = service.clone();
-                service
-                    .jobs
-                    .spawn(async move {
-                        let _ = session_cmds::collect_status(&worker).await;
-                    })
-                    .await;
-            }
-            if timeout_ms > 0
-                && timeout_ms <= 30000
-                && generation == service.generation
-                && bridge::route(
-                    &service,
-                    &mut caller,
-                    &invocation,
-                    request_key.clone(),
-                    secret_input.as_ref(),
-                    &id,
-                    &mut stream,
-                )
-                .await?
-            {
-                return Ok(());
-            }
-            let result = if timeout_ms == 0 || timeout_ms > 30000 {
-                Err(error("invalid_value", "request timeout outside bounds"))
-            } else if generation != service.generation {
-                let mut failure = error("idempotency_conflict", "database generation changed");
-                failure.details = json!({"reason": "generation"});
-                Err(failure)
-            } else if let Err(failure) = admission.hold(&invocation) {
-                Err(failure)
-            } else {
-                dispatch_secret(
-                    &service,
-                    &mut caller,
-                    &invocation,
-                    request_key,
-                    None,
-                    secret_input,
-                )
-                .await
+            let incoming = requests::Incoming {
+                id,
+                generation,
+                request_key,
+                timeout_ms,
+                invocation,
+                secret_input,
             };
-            if invocation.command == CommandId::InternalProviderExec && result.is_ok() {
-                match runtime_cmds::provider_execution(&service, &caller, &invocation).await {
-                    Ok(permit) => {
-                        wire::send(
-                            &mut stream,
-                            Message::ProviderExecution {
-                                id,
-                                argv: permit.argv,
-                                key_env: permit.key_env,
-                                env: permit.env,
-                                secret_input: permit.secret,
-                            },
-                        )
-                        .await?
-                    }
-                    Err(failure) => {
-                        let envelope = Envelope::failure(command, &service.host, failure);
-                        wire::send(
-                            &mut stream,
-                            Message::Reply {
-                                id,
-                                exit: envelope.exit_code(),
-                                envelope,
-                                operation_id: None,
-                            },
-                        )
-                        .await?;
-                    }
-                }
-            } else {
-                finish(
-                    &service,
-                    result,
-                    id,
-                    command,
-                    &mut ReplySink::Local(&mut stream),
-                )
-                .await?;
-            }
+            requests::serve(&mut stream, &service, &mut caller, &mut admission, incoming).await?;
         }
         Message::Subscribe {
             id,
