@@ -182,7 +182,7 @@ fn an_undone_arrival_leaves_every_file_as_it_was_and_keeps_later_writes() -> Res
             .and_then(|mut file| file.write_all(b"later\n"))
             .map_err(error)?;
     }
-    undo(&fixture.at("vault"))?;
+    undo(&fixture.at("vault"), true)?;
     assert_eq!(fixture.files("home")?, before);
     assert!(!fixture.at("home/new").exists());
     assert_eq!(
@@ -195,7 +195,7 @@ fn an_undone_arrival_leaves_every_file_as_it_was_and_keeps_later_writes() -> Res
     );
 
     fixture.put("home/kept/older", b"one\nafterwards\n")?;
-    undo(&fixture.at("vault"))?;
+    undo(&fixture.at("vault"), true)?;
     assert!(fixture.place(arriving).is_err());
     assert_eq!(
         fs::read(fixture.at("home/kept/older")).map_err(error)?,
@@ -245,9 +245,90 @@ fn an_interrupted_arrival_finishes_or_unwinds_from_any_point() -> Result<()> {
         if finish {
             fixture.place(arriving)?;
         }
-        undo(&vault)?;
+        undo(&vault, stop % 2 == 0)?;
         assert_eq!(fixture.files("home")?, before);
     }
+    Ok(())
+}
+
+#[test]
+fn an_expired_arrival_leaves_files_alone_that_are_no_longer_its_own() -> Result<()> {
+    let arriving = [
+        Arriving {
+            path: "log".into(),
+            content: Some(Content::of(SECOND)),
+        },
+        Arriving {
+            path: "side".into(),
+            content: Some(Content::of(b"side\n")),
+        },
+    ];
+    let contents = [SECOND, b"side\n"];
+    for later in ["nothing", "written", "arrived", "removed"] {
+        let fixture = Fixture::new()?;
+        fs::create_dir(fixture.at("second")).map_err(error)?;
+        fixture.put("home/log", FIRST)?;
+        let before = fixture.files("home")?;
+        let arrive = |vault: &str| {
+            super::place(
+                &fixture.at(vault),
+                &fixture.at("home"),
+                &arriving,
+                |index| Ok(contents[index].to_vec()),
+            )
+        };
+        arrive("vault")?;
+        match later {
+            "written" => {
+                fixture.put("home/log", THIRD)?;
+                fixture.put("home/side", b"by hand\n")?;
+            }
+            "arrived" => arrive("second")?,
+            "removed" => {
+                fs::remove_file(fixture.at("home/log")).map_err(error)?;
+                fs::remove_file(fixture.at("home/side")).map_err(error)?;
+            }
+            _ => {}
+        }
+        let expected = if later == "nothing" {
+            before
+        } else {
+            fixture.files("home")?
+        };
+        undo(&fixture.at("vault"), false)?;
+        assert_eq!(fixture.files("home")?, expected, "{later}");
+        assert!(arrive("vault").is_err());
+        if later == "arrived" {
+            undo(&fixture.at("second"), true)?;
+            assert_eq!(fs::read(fixture.at("home/log")).map_err(error)?, SECOND);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_that_cannot_be_put_back_does_not_hold_up_the_others() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.put("home/first", b"one\n")?;
+    fixture.put("home/second", b"two\n")?;
+    let before = fixture.files("home")?;
+    let arriving: &[(&str, Option<&[u8]>)] = &[
+        ("first", Some(b"one\nmore\n")),
+        ("second", Some(b"two\nmore\n")),
+    ];
+    fixture.place(arriving)?;
+    let first = fixture.at("home/first");
+    fs::remove_file(&first).map_err(error)?;
+    fs::create_dir(&first).map_err(error)?;
+    assert!(undo(&fixture.at("vault"), true).is_err());
+    assert_eq!(
+        fs::read(fixture.at("home/second")).map_err(error)?,
+        b"two\n"
+    );
+    fs::remove_dir(&first).map_err(error)?;
+    assert!(fixture.place(arriving).is_err());
+    undo(&fixture.at("vault"), true)?;
+    assert_eq!(fixture.files("home")?, before);
     Ok(())
 }
 
@@ -255,7 +336,7 @@ fn an_interrupted_arrival_finishes_or_unwinds_from_any_point() -> Result<()> {
 fn a_session_that_arrives_after_its_move_was_called_off_changes_nothing() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.put("home/log", b"one\n")?;
-    undo(&fixture.at("vault"))?;
+    undo(&fixture.at("vault"), true)?;
     assert!(fixture.place(&[("log", Some(b"one\ntwo\n"))]).is_err());
     assert_eq!(fs::read(fixture.at("home/log")).map_err(error)?, b"one\n");
     Ok(())
@@ -318,7 +399,7 @@ fn a_move_can_be_retried_after_the_runtime_wrote_to_a_failed_one() -> Result<()>
         conversation.arrive("vault", [SECOND, b"side\n"], false)?;
         let reopened = [SECOND, b"{\"reopened\":true}\n"].concat();
         fixture.put(&conversation.landed[0], &reopened)?;
-        undo(&fixture.at("vault"))?;
+        undo(&fixture.at("vault"), true)?;
         assert_eq!(
             fs::read(fixture.at(&conversation.landed[0])).map_err(error)?,
             FIRST
@@ -378,7 +459,7 @@ fn a_conversation_that_is_open_linked_or_already_here_is_left_alone() -> Result<
         .open(fixture.at(&conversation.landed[0]))
         .map_err(error)?;
     conversation.arrive("vault", [SECOND, b"side\n"], true)?;
-    undo(&fixture.at("vault"))?;
+    undo(&fixture.at("vault"), true)?;
     let after = fs::metadata(fixture.at(&conversation.landed[0])).map_err(error)?;
     assert_eq!((after.ino(), after.len()), (source.ino(), source.len()));
     Ok(())

@@ -13,6 +13,7 @@ type Result<T> = std::result::Result<T, AdapterError>;
 
 const JOURNAL: &str = "journal.json";
 const CALLED_OFF: &str = "called-off";
+const PUT_BACK: &str = "put-back";
 
 pub struct Place<'a> {
     pub config: &'a Path,
@@ -73,14 +74,23 @@ pub fn head(root: &Path, path: &Path, bytes: u64) -> Result<Option<Content>> {
         .transpose()
 }
 
-fn same_file(left: &Path, right: &Path) -> Result<bool> {
-    let identity = |path: &Path| match fs::symlink_metadata(path) {
+fn identity(path: &Path) -> Result<Option<(u64, u64)>> {
+    match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some((metadata.dev(), metadata.ino()))),
         Err(failure) if failure.kind() == ErrorKind::NotFound => Ok(None),
         Err(failure) => Err(error(failure)),
-    };
+    }
+}
+
+fn same_file(left: &Path, right: &Path) -> Result<bool> {
     let left = identity(left)?;
     Ok(left.is_some() && left == identity(right)?)
+}
+
+fn still_placed(target: &Path, mark: &Path) -> Result<bool> {
+    Ok(identity(target)?
+        .zip(identity(mark)?)
+        .is_some_and(|(target, mark)| target == mark || target.0 != mark.0))
 }
 
 fn folder(root: &Path, path: &Path) -> Result<PathBuf> {
@@ -96,7 +106,23 @@ fn settle(folder: &Path) -> Result<()> {
         .map_err(error)
 }
 
-fn write(root: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+fn create(path: &Path, bytes: &[u8]) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(failure) if failure.kind() != ErrorKind::NotFound => return Err(error(failure)),
+        _ => {}
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(error)?;
+    file.write_all(bytes).map_err(error)?;
+    file.sync_all().map_err(error)
+}
+
+fn swap(root: &Path, path: &Path, fill: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     session::relative(path)?;
     let folder = folder(root, path)?;
     let mut name = std::ffi::OsString::from(".");
@@ -106,21 +132,13 @@ fn write(root: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     );
     name.push(".arriving");
     let staged = folder.join(name);
-    match fs::remove_file(&staged) {
-        Err(failure) if failure.kind() != ErrorKind::NotFound => return Err(error(failure)),
-        _ => {}
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(&staged)
-        .map_err(error)?;
-    file.write_all(bytes).map_err(error)?;
-    file.sync_all().map_err(error)?;
+    fill(&staged)?;
     fs::rename(&staged, root.join(path)).map_err(error)?;
     settle(&folder)
+}
+
+fn write(root: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    swap(root, path, |staged| create(staged, bytes))
 }
 
 fn keep(root: &Path, path: &Path, vault: &Path, kind: &str) -> Result<()> {
@@ -232,49 +250,73 @@ pub fn place(
         if Content::of(&bytes) != *after {
             return Err(error("session digest mismatch"));
         }
-        write(root, &file.path, &bytes)?;
+        let mark = Path::new("placed").join(&file.path);
+        folder(vault, &mark)?;
+        let mark = vault.join(mark);
+        create(&mark, &bytes)?;
+        swap(root, &file.path, |staged| {
+            let _ = fs::remove_file(staged);
+            fs::hard_link(&mark, staged).or_else(|_| create(staged, &bytes))
+        })?;
     }
     Ok(())
 }
 
-pub fn undo(vault: &Path) -> Result<()> {
+pub fn undo(vault: &Path, ran: bool) -> Result<()> {
     let _held = hold(vault)?;
-    if vault.join(CALLED_OFF).try_exists().map_err(error)? {
+    let mut outcome = if vault.join(CALLED_OFF).try_exists().map_err(error)? {
+        Ok(())
+    } else {
+        write(vault, Path::new(CALLED_OFF), b"")
+    };
+    if vault.join(PUT_BACK).try_exists().map_err(error)? {
+        return outcome;
+    }
+    let journal = journal(vault)?.unwrap_or_default();
+    for file in &journal.files {
+        outcome = outcome.and(put_back(vault, &journal.root, file, ran));
+    }
+    outcome?;
+    write(vault, Path::new(PUT_BACK), b"")
+}
+
+fn put_back(vault: &Path, root: &Path, file: &Placed, ran: bool) -> Result<()> {
+    let target = root.join(&file.path);
+    let kept = Path::new("before").join(&file.path);
+    let set_aside = vault.join(&kept).try_exists().map_err(error)?;
+    if file.before.is_some() && !set_aside {
         return Ok(());
     }
-    let placed = journal(vault)?.unwrap_or_default();
-    for file in &placed.files {
-        let target = placed.root.join(&file.path);
-        let kept = Path::new("before").join(&file.path);
-        let set_aside = vault.join(&kept).try_exists().map_err(error)?;
-        if file.before.is_some() && !set_aside {
-            continue;
+    let current = content(root, &file.path)?;
+    let untouched = current == file.after
+        && (current.is_none() || still_placed(&target, &vault.join("placed").join(&file.path))?);
+    if !ran && !untouched {
+        return Ok(());
+    }
+    if current.is_some() && current != file.before && current != file.after {
+        keep(root, &file.path, vault, "after")?;
+    }
+    if set_aside {
+        if fs::rename(vault.join(&kept), &target).is_err() {
+            write(root, &file.path, &session::read(vault, &kept)?)?;
+            fs::remove_file(vault.join(&kept)).map_err(error)?;
         }
-        let current = content(&placed.root, &file.path)?;
-        if current.is_some() && current != file.before && current != file.after {
-            keep(&placed.root, &file.path, vault, "after")?;
+        return settle(&folder(root, &file.path)?);
+    }
+    if current.is_some() {
+        fs::remove_file(&target).map_err(error)?;
+        let mut parent = target.parent();
+        while let Some(folder) = parent.filter(|folder| *folder != root) {
+            if fs::remove_dir(folder).is_err() {
+                break;
+            }
+            parent = folder.parent();
         }
-        if set_aside {
-            if fs::rename(vault.join(&kept), &target).is_err() {
-                write(&placed.root, &file.path, &session::read(vault, &kept)?)?;
-                fs::remove_file(vault.join(&kept)).map_err(error)?;
-            }
-            settle(&folder(&placed.root, &file.path)?)?;
-        } else if current.is_some() {
-            fs::remove_file(&target).map_err(error)?;
-            let mut parent = target.parent();
-            while let Some(folder) = parent.filter(|folder| *folder != placed.root) {
-                if fs::remove_dir(folder).is_err() {
-                    break;
-                }
-                parent = folder.parent();
-            }
-            if let Some(folder) = parent {
-                settle(folder)?;
-            }
+        if let Some(folder) = parent {
+            settle(folder)?;
         }
     }
-    write(vault, Path::new(CALLED_OFF), b"")
+    Ok(())
 }
 
 #[cfg(test)]

@@ -738,7 +738,7 @@ pub(in crate::service) async fn poll(service: &Service) -> Result<(), ErrorRecor
                 }) {
                     let _ = abort_local(service, &record).await;
                 } else if Box::pin(trust::cleanup(service, &record)).await.is_ok() {
-                    let _ = conversation::withdraw(service, &record.binding.id).await;
+                    let _ = conversation::withdraw(service, &record).await;
                     let _ = pure_transition(
                         service,
                         &record,

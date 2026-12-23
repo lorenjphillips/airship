@@ -1,16 +1,15 @@
 use super::*;
 use moves::arrival;
 
-pub(super) async fn withdraw(service: &Service, id: &str) -> Result<(), ErrorRecord> {
-    let vaults = [
-        move_directory(service, id, "arrival/unit")?,
-        move_directory(service, id, "arrival/session")?,
-    ];
+pub(super) async fn withdraw(service: &Service, destination: &Record) -> Result<(), ErrorRecord> {
+    let ran = destination.destination_launch.is_some();
+    let vaults = ["arrival/unit", "arrival/session"]
+        .map(|name| move_directory(service, &destination.binding.id, name));
     tokio::task::spawn_blocking(move || {
-        for vault in vaults {
-            arrival::undo(&vault).map_err(adapter_error)?;
-        }
-        Ok(())
+        vaults
+            .into_iter()
+            .map(|vault| arrival::undo(&vault?, ran).map_err(adapter_error))
+            .fold(Ok(()), Result::and)
     })
     .await
     .map_err(|failure| error("internal", failure.to_string()))?
