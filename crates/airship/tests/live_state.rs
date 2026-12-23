@@ -345,7 +345,11 @@ fn codex_composer_model_changes_apply_to_a_running_session()
     Ok(())
 }
 
-fn lane_fixture(label: &str, turn: &str) -> Result<Fixture, Box<dyn std::error::Error>> {
+fn lane_fixture(
+    label: &str,
+    silent: &str,
+    turn: &str,
+) -> Result<Fixture, Box<dyn std::error::Error>> {
     let fixture = Fixture::start_with(label, "250", |root| {
         let root = root.canonicalize()?;
         std::fs::create_dir_all(root.join("bin"))?;
@@ -358,6 +362,7 @@ fn lane_fixture(label: &str, turn: &str) -> Result<Fixture, Box<dyn std::error::
 if [ "$1" != exec ]; then exec '{}' _stub-tui --emulate codex "$@"; fi
 cat > /dev/null
 echo turn >> '{root}/turns'
+{silent}
 printf '%s\n' '{{"type":"thread.started","thread_id":"11111111-2222-4333-8444-555555555555"}}'
 {turn}
 printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":"SUMMARY: synthetic turn"}}}}'
@@ -447,7 +452,59 @@ fn lane_runner_receives_an_agent_turn_with_large_output() -> Result<(), Box<dyn 
         r#"{{"type":"item.completed","item":{{"type":"command_execution","text":"{}"}}}}"#,
         "x".repeat(960)
     );
-    let fixture = lane_fixture("lane-step", &format!("yes '{row}' | head -n 9216"))?;
+    let fixture = lane_fixture("lane-step", "", &format!("yes '{row}' | head -n 9216"))?;
+    finished_turn(&fixture).map(|_| ())
+}
+
+#[test]
+fn a_working_lane_reports_its_step_in_every_view() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = lane_fixture(
+        "lane-activity",
+        "while [ ! -e \"$HOME/speak\" ]; do sleep 0.05; done",
+        "echo plain text >&2; while [ ! -e \"$HOME/go\" ]; do sleep 0.05; done",
+    )?;
+    let user = fixture.root.join("user");
+    let views = || -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        let listed = fixture.run(&["ls"]).ok_or("ls")?;
+        let status = fixture.run(&["status"]).ok_or("status")?;
+        let mut rows = vec![unit(&fixture)];
+        for data in [&listed["data"], &status["data"]["hosts"][0]] {
+            let mut units = data["units"].as_array().ok_or("units")?.iter();
+            let row = units.find(|unit| unit["name"] == "probe");
+            rows.push(row.ok_or_else(|| format!("lane missing: {data}"))?.clone());
+        }
+        Ok(rows)
+    };
+    let check = |row: &Value| {
+        let reason = row["reason"].as_str().unwrap_or_default();
+        let activity = row["activity"].as_str().unwrap_or("unknown");
+        assert!(!["unknown", "starting"].contains(&activity), "{row}");
+        assert!(!reason.contains("input box"), "{row}");
+        assert!(!reason.contains("session start"), "{row}");
+    };
+    for row in views()? {
+        check(&row);
+    }
+    wait_until("the turn", || fixture.root.join("turns").exists())?;
+    for signal in ["speak", "go"] {
+        let reading = Instant::now();
+        while reading.elapsed() < Duration::from_secs(2) {
+            for row in views()? {
+                check(&row);
+                assert_eq!(row["activity"], "working", "{row}");
+                assert_eq!(row["turn_active"], true, "{row}");
+                assert_eq!(row["lane"]["status"], "working", "{row}");
+            }
+        }
+        std::fs::write(user.join(signal), "")?;
+    }
+    let result = fixture.root.join("home/units/probe/result.json");
+    wait_until("the lane result", || {
+        unit(&fixture).as_object().is_some_and(|_| {
+            check(&unit(&fixture));
+            result.exists()
+        })
+    })?;
     finished_turn(&fixture).map(|_| ())
 }
 
@@ -457,6 +514,7 @@ fn interrupted_lane(
 ) -> Result<(String, Value), Box<dyn std::error::Error>> {
     let mut fixture = lane_fixture(
         label,
+        "",
         "while [ ! -e \"$HOME/go\" ]; do sleep 0.05; done; touch \"$HOME/ended\"",
     )?;
     let (turns, user) = (fixture.root.join("turns"), fixture.root.join("user"));

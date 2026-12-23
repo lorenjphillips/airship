@@ -2,7 +2,11 @@ pub mod policy;
 pub mod process;
 pub(crate) mod store;
 
-use crate::{runtimes::TranscriptEvent, storage};
+use crate::{
+    runtimes::TranscriptEvent,
+    storage,
+    units::steps::{Progress, Stage},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -25,6 +29,7 @@ pub struct Projection {
 pub enum Request {
     Policy(policy::Request),
     Read(String),
+    Progress(Box<crate::units::Unit>),
     Events {
         unit: String,
         launch: String,
@@ -41,6 +46,7 @@ pub enum Request {
 pub enum Reply {
     Policy(policy::Reply),
     Projection(Option<Projection>),
+    Progress(Option<Progress>),
     Events(Vec<Value>),
     Committed { revision: u64, changed: bool },
 }
@@ -50,6 +56,7 @@ impl Request {
         let bytes = match self {
             Self::Policy(request) => request.bytes()?,
             Self::Read(unit) => unit.len(),
+            Self::Progress(unit) => serde_json::to_vec(unit)?.len(),
             Self::Events { unit, launch } => unit.len() + launch.len(),
             Self::Commit {
                 projection,
@@ -135,7 +142,47 @@ pub async fn request(writer: &storage::Writer, mut request: Request) -> storage:
     }
 }
 
-pub fn public_unit(unit: &crate::units::Unit, projection: Option<&Projection>) -> Value {
+pub async fn progress(
+    writer: &storage::Writer,
+    unit: &crate::units::Unit,
+) -> storage::Result<Option<Progress>> {
+    if !unit.spec.framework_runner() {
+        return Ok(None);
+    }
+    match request(writer, Request::Progress(Box::new(unit.clone()))).await? {
+        Reply::Progress(progress) => Ok(progress),
+        _ => Err(storage::Error::InvalidRequest("observation reply")),
+    }
+}
+
+fn show_progress(unit: &crate::units::Unit, progress: Progress, value: &mut Value) {
+    let failed = unit
+        .spec
+        .runner
+        .as_ref()
+        .is_some_and(|r| r.failure.is_some());
+    if failed || matches!(unit.phase.as_str(), "stopped" | "closed") {
+        return;
+    }
+    value["turn_active"] = serde_json::json!(false);
+    if !value["finished"].is_null() {
+        value["activity"] = serde_json::json!("stopped");
+    } else if unit.phase == "launch_intent" {
+        value["activity"] = serde_json::json!("starting");
+        value["reason"] = serde_json::json!("Waiting for the runner to start.");
+    } else {
+        value["activity"] = serde_json::json!("working");
+        value["reason"] = serde_json::json!(progress.reason());
+        value["since"] = serde_json::json!(progress.since);
+        value["turn_active"] = serde_json::json!(progress.stage == Stage::Open);
+    }
+}
+
+pub fn public_unit(
+    unit: &crate::units::Unit,
+    projection: Option<&Projection>,
+    progress: Option<Progress>,
+) -> Value {
     let mut value = crate::units::public_unit(unit);
     value["wait_reason"] = Value::Null;
     if unit.phase == "launch_unknown" || unit.phase == "live" && unit.diagnostic.is_some() {
@@ -160,6 +207,10 @@ pub fn public_unit(unit: &crate::units::Unit, projection: Option<&Projection>) -
                 "model_seen",
                 "turn_active",
             ] {
+                let screen = ["activity", "reason", "blocked", "turn_active"].contains(&field);
+                if screen && progress.is_some() {
+                    continue;
+                }
                 if let Some(observed) = fields.get(field) {
                     value[field] = observed.clone();
                 }
@@ -187,6 +238,9 @@ pub fn public_unit(unit: &crate::units::Unit, projection: Option<&Projection>) -
         }
         value["observation_diagnostic"] = projection.data["diagnostic"].clone();
         value["observation_complete"] = projection.data["complete"].clone();
+    }
+    if let Some(progress) = progress {
+        show_progress(unit, progress, &mut value);
     }
     if !matches!(
         value["activity"].as_str(),
@@ -257,14 +311,14 @@ mod tests {
                     "blocked":{"kind":kind,"text":reason,"source":"screen"}
                 }}),
             };
-            let public = public_unit(&unit, Some(&projection));
+            let public = public_unit(&unit, Some(&projection), None);
             assert_eq!(public["activity"], "needs_you");
             assert_eq!(public["reason"], reason);
             assert_eq!(public["wait_reason"], reason);
             assert_eq!(public["turn_active"], false);
             let mut unavailable = unit.clone();
             unavailable.diagnostic = Some("terminal evidence unavailable".into());
-            let fenced = public_unit(&unavailable, Some(&projection));
+            let fenced = public_unit(&unavailable, Some(&projection), None);
             assert_eq!(fenced["activity"], "unknown");
             assert_eq!(fenced["reason"], "terminal evidence unavailable");
             assert_eq!(fenced["observation_complete"], false);
@@ -272,19 +326,25 @@ mod tests {
             let mut sized = unit.clone();
             sized.spec.inputs.ctx_limit = Some(140_000);
             projection.data["ctx_window"] = json!(1_000_000);
-            assert_eq!(public_unit(&sized, Some(&projection))["ctx_limit"], 140_000);
+            assert_eq!(
+                public_unit(&sized, Some(&projection), None)["ctx_limit"],
+                140_000
+            );
             sized.spec.inputs.ctx_limit_source = Some("derived:70%".into());
-            assert_eq!(public_unit(&sized, Some(&projection))["ctx_limit"], 700_000);
+            assert_eq!(
+                public_unit(&sized, Some(&projection), None)["ctx_limit"],
+                700_000
+            );
             let mut stopped = unit.clone();
             stopped.phase = "stopped".into();
             assert_eq!(
-                public_unit(&stopped, Some(&projection))["activity"],
+                public_unit(&stopped, Some(&projection), None)["activity"],
                 "stopped"
             );
-            assert!(public_unit(&stopped, Some(&projection))["wait_reason"].is_null());
+            assert!(public_unit(&stopped, Some(&projection), None)["wait_reason"].is_null());
             projection.data["observation"] =
                 json!({"activity":"working","reason":"","blocked":null});
-            assert!(public_unit(&unit, Some(&projection))["wait_reason"].is_null());
+            assert!(public_unit(&unit, Some(&projection), None)["wait_reason"].is_null());
         }
         Ok(())
     }

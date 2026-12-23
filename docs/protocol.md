@@ -372,6 +372,10 @@ that controller remains in the inventory. A configured alias that fails is still
   idle or stall limit, as the default `idle` and `stall` checks do.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
+- A lane run by a framework runner has no input box, so its `activity`, `reason`, `blocked` and `turn_active` come
+  from its recorded steps, never from its screen. It is `working` until the runner exits. An open step has
+  `turn_active: true`, an empty `reason`, and `since` set to when the step began. Before, between and after steps
+  `turn_active` is false and `reason` says what the lane is waiting for.
 - Reading a transcript keeps a rolling window of the latest events (at most 1,024 events and 4 MiB). A long
   conversation is still fully read, so its length never sets `observation_complete: false` or holds its queue.
 - Compaction is not a turn. An idle conversation stays ready after it; one that compacts during a turn stays

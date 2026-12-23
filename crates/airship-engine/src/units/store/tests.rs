@@ -3,6 +3,7 @@ use crate::operations::InspectionScope;
 mod cascade;
 mod conversation_cost;
 mod moving;
+mod progress;
 mod trust;
 fn database() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;

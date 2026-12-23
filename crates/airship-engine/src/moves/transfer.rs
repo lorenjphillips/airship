@@ -97,7 +97,6 @@ pub fn receive(root: &Path, path: &Path, chunk: &Chunk) -> Result<()> {
         }
     } else {
         file.write_all(&chunk.bytes).map_err(session::error)?;
-        file.sync_all().map_err(session::error)?;
     }
     Ok(())
 }
@@ -140,6 +139,34 @@ pub fn inventory(root: &Path) -> Result<Vec<File>> {
         .collect()
 }
 
+pub const BATCH_BYTES: usize = 4 * 1024 * 1024;
+pub const BATCH_BLOCKS: usize = 32;
+
+pub fn validate_batch(chunks: &[Chunk]) -> Result<()> {
+    if chunks.is_empty()
+        || chunks.len() > BATCH_BLOCKS
+        || chunks.iter().map(|chunk| chunk.bytes.len()).sum::<usize>() > BATCH_BYTES
+        || chunks.iter().any(|chunk| {
+            chunk.offset != 0
+                || chunk.total != chunk.bytes.len() as u64
+                || chunk.bytes.len() > 128 * 1024
+                || crate::operations::hash(&chunk.bytes) != chunk.sha256
+        })
+    {
+        return Err(session::error("invalid transfer batch"));
+    }
+    Ok(())
+}
+
+pub fn cache_batch(cache: &Path, chunks: &[Chunk]) -> Result<()> {
+    validate_batch(chunks)?;
+    for chunk in chunks {
+        cache_chunk(cache, &chunk.sha256, chunk)?;
+    }
+    files(cache)?;
+    Ok(())
+}
+
 pub fn cache_chunk(cache: &Path, digest: &str, chunk: &Chunk) -> Result<()> {
     if digest.len() != 64
         || !digest
@@ -154,7 +181,6 @@ pub fn cache_chunk(cache: &Path, digest: &str, chunk: &Chunk) -> Result<()> {
     {
         return Err(session::error("pre-copy content digest mismatch"));
     }
-    files(cache)?;
     Ok(())
 }
 
@@ -244,12 +270,13 @@ pub fn reconcile(root: &Path, cache: &Path, inventory: &[File]) -> Result<Vec<Mi
             if cache.join(cached).try_exists().map_err(session::error)? {
                 let bytes = session::read(cache, cached)?;
                 if bytes.len() as u64 != length || crate::operations::hash(&bytes) != *digest {
-                    return Err(session::error(
-                        "retained pre-copy block differs from final inventory",
-                    ));
+                    fs::remove_file(cache.join(cached)).map_err(session::error)?;
+                } else {
+                    assembled.extend_from_slice(&bytes);
+                    continue;
                 }
-                assembled.extend_from_slice(&bytes);
-            } else {
+            }
+            {
                 complete = false;
                 if requested.insert(digest.clone()) {
                     missing.push(Missing {
@@ -286,6 +313,35 @@ pub fn reconcile(root: &Path, cache: &Path, inventory: &[File]) -> Result<Vec<Mi
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batches_enforce_bounds_and_encoded_blocks_round_trip()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let bytes = vec![42; 128 * 1024];
+        let chunk = Chunk {
+            offset: 0,
+            total: bytes.len() as u64,
+            sha256: crate::operations::hash(&bytes),
+            bytes,
+        };
+        let encoded = serde_json::to_value(&chunk)?;
+        assert!(encoded["bytes"].is_string());
+        assert_eq!(serde_json::from_value::<Chunk>(encoded)?, chunk);
+        assert!(validate_batch(&vec![chunk.clone(); BATCH_BLOCKS]).is_ok());
+        let empty = Chunk {
+            offset: 0,
+            total: 0,
+            sha256: crate::operations::hash(&[]),
+            bytes: Vec::new(),
+        };
+        assert!(validate_batch(&vec![empty; BATCH_BLOCKS + 1]).is_err());
+        let oversized = Chunk {
+            bytes: vec![0; BATCH_BYTES + 1],
+            ..chunk
+        };
+        assert!(validate_batch(&[oversized]).is_err());
+        Ok(())
+    }
+
     #[test]
     fn final_inventory_reuses_unchanged_bytes_and_removes_deleted_content()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -341,7 +397,7 @@ mod tests {
             session::read(&destination, Path::new("session/turns"))?,
             b"history"
         );
-        for entry in missing {
+        for (index, entry) in missing.iter().enumerate() {
             let bytes = session::read(&source, &entry.path)?;
             let bytes =
                 bytes[entry.offset as usize..(entry.offset + entry.bytes) as usize].to_vec();
@@ -355,6 +411,9 @@ mod tests {
                     bytes,
                 },
             )?;
+            let remaining = reconcile(&destination, &cache, &final_files)?;
+            assert_eq!(remaining.len(), missing.len() - index - 1);
+            assert!(remaining.iter().all(|needed| needed.sha256 != entry.sha256));
         }
         assert!(reconcile(&destination, &cache, &final_files)?.is_empty());
         assert_eq!(inventory(&destination)?, final_files);
@@ -438,8 +497,28 @@ mod tests {
             bytes: 8,
             blocks: vec![digest],
         };
-        assert!(reconcile(&destination, &cache, std::slice::from_ref(&file)).is_err());
-        assert!(!destination.join("file").exists());
+        assert_eq!(
+            reconcile(&destination, &cache, std::slice::from_ref(&file))?.len(),
+            1
+        );
+        assert!(!cache.join(&file.sha256).exists());
+        session::put(&cache, Path::new(&file.sha256), b"short")?;
+        assert_eq!(
+            reconcile(&destination, &cache, std::slice::from_ref(&file))?.len(),
+            1
+        );
+        assert!(!cache.join(&file.sha256).exists());
+        cache_batch(
+            &cache,
+            &[Chunk {
+                offset: 0,
+                total: 8,
+                sha256: file.sha256.clone(),
+                bytes: b"original".to_vec(),
+            }],
+        )?;
+        assert!(reconcile(&destination, &cache, std::slice::from_ref(&file))?.is_empty());
+        assert_eq!(session::read(&destination, Path::new("file"))?, b"original");
         session::put(&destination, Path::new("sentinel"), b"retained")?;
         assert!(
             reconcile(

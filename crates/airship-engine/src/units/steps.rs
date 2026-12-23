@@ -32,6 +32,60 @@ impl Step {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Preparing,
+    Open,
+    Between,
+    Finished,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub stage: Stage,
+    pub since: u64,
+}
+impl Progress {
+    pub fn reason(&self) -> &'static str {
+        match self.stage {
+            Stage::Preparing => "Preparing its first step.",
+            Stage::Open => "",
+            Stage::Between => "Waiting for the runner to act on its last step.",
+            Stage::Finished => "Waiting for the runner to exit.",
+        }
+    }
+}
+
+pub(crate) fn progress(connection: &Connection, unit: &Unit) -> Result<Option<Progress>> {
+    if !unit.spec.framework_runner() {
+        return Ok(None);
+    }
+    let mut statement = connection.prepare("SELECT s.key,s.unfinished,s.created_at,(SELECT max(created_at) FROM runner_steps WHERE unit=s.unit AND key=s.key AND json_extract(payload,'$.phase')='intent') FROM runner_steps s WHERE s.unit=?1 AND s.launch=?2 AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key)")?;
+    let mut rows = statement.query(params![unit.id, unit.launch_id])?;
+    let mut progress = Progress {
+        stage: Stage::Preparing,
+        since: unit.started,
+    };
+    while let Some(row) = rows.next()? {
+        let saved = unsigned(row, 2)?;
+        if row.get::<_, bool>(1)? {
+            let begun: Option<i64> = row.get(3)?;
+            let since = begun.and_then(|at| u64::try_from(at).ok()).unwrap_or(saved);
+            return Ok(Some(Progress {
+                stage: Stage::Open,
+                since,
+            }));
+        }
+        if row.get::<_, String>(0)? == "_finish" {
+            progress.stage = Stage::Finished;
+        } else if progress.stage == Stage::Preparing {
+            progress.stage = Stage::Between;
+        }
+        progress.since = progress.since.max(saved);
+    }
+    Ok(Some(progress))
+}
+
 #[derive(Clone, Debug)]
 pub enum Request {
     MoveHold {

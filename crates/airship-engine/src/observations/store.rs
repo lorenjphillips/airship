@@ -156,6 +156,9 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             super::policy::apply(connection, request, now).map(Reply::Policy)
         }
         Request::Read(unit) => Ok(Reply::Projection(read(connection, &unit)?)),
+        Request::Progress(unit) => Ok(Reply::Progress(crate::units::steps::progress(
+            connection, &unit,
+        )?)),
         Request::Events { unit, launch } => {
             let mut statement = connection.prepare("SELECT payload FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 ORDER BY position,id LIMIT 1025")?;
             let mut events = Vec::new();
