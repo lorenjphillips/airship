@@ -121,7 +121,14 @@ pub fn gc(home: &Path, record: &Record, now: u64, days: u64) -> Result<bool> {
 }
 
 const ASIDE: &str = ".removing-";
-const COPIES: [&str; 4] = ["bundle", "precopy", "precopy-destination", "arrival"];
+const COPIES: [&str; 6] = [
+    "bundle",
+    "precopy",
+    "precopy-destination",
+    "history",
+    "history-unfinished",
+    "arrival",
+];
 const VERDICT: &str = "workspace-kept";
 const CHANGED: &str = "has changes that are not in the moved copy";
 const SET_ASIDE: &str = "holds files from before the session arrived that were not put back";
@@ -144,7 +151,12 @@ pub struct Kept {
 
 fn copies(state: State) -> &'static [&'static str] {
     match state {
-        State::Committed | State::Aborted | State::Expired => &["bundle", "precopy-destination"],
+        State::Committed | State::Aborted | State::Expired => &[
+            "bundle",
+            "precopy-destination",
+            "history",
+            "history-unfinished",
+        ],
         State::Released => &["precopy"],
         State::RolledBack | State::Cancelled => &["bundle", "precopy"],
         _ => &[],

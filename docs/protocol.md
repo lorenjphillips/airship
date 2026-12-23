@@ -483,8 +483,8 @@ once an hour, up to eight moves at a time. This also clears what earlier moves l
 
 | Finished record on this host | Removed |
 |---|---|
-| Destination, `committed` | `bundle`, `precopy-destination`; `workspace` always stays |
-| Destination, `aborted` or `expired` | `bundle`, `precopy-destination`, and `workspace` only when it equals the bundle's manifest |
+| Destination, `committed` | `bundle`, `precopy-destination`, `history`; `workspace` always stays |
+| Destination, `aborted` or `expired` | `bundle`, `precopy-destination`, `history`, and `workspace` only when it equals the bundle's manifest |
 | Source, `released` | `precopy`; the bundle stays in `moves/retained/<id>` for `moves.retain_days` |
 | Source, `rolled_back` or `cancelled` | `bundle`, `precopy` |
 

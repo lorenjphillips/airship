@@ -131,13 +131,20 @@ fn mine(path: &Path, name: &str) -> TestResult {
     Ok(fs::write(path.join(name), b"mine\n")?)
 }
 
-const ALL: [&str; 4] = ["bundle", "precopy", "precopy-destination", "workspace"];
+const ALL: [&str; 6] = [
+    "bundle",
+    "history",
+    "history-unfinished",
+    "precopy",
+    "precopy-destination",
+    "workspace",
+];
 
 #[test]
 fn each_finished_record_removes_only_its_own_copies() -> TestResult {
     let destination = ["precopy", "workspace"];
-    let source = ["precopy-destination", "workspace"];
-    let released = ["bundle", "precopy-destination", "workspace"];
+    let source = [&ALL[1..3], &ALL[4..]].concat();
+    let released = [&ALL[..3], &ALL[4..]].concat();
     for (fixture, left) in [
         (Fixture::destination("committed")?, &destination[..]),
         (Fixture::destination("aborted")?, &destination),
