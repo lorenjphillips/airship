@@ -730,10 +730,14 @@ fn notes(message: &str, diff: &str, denied: &Value) -> (Vec<Value>, Vec<String>,
     (blocked, assumed, notes.join("\n"))
 }
 
-pub(super) fn run(role: &str, mut spec: Value, dir: &Path, host: &mut impl Host) -> Result<Value> {
-    if !spec.is_object() {
-        return Err("runner spec must be a JSON object".into());
+struct RunnerLock(fs::File);
+impl Drop for RunnerLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
     }
+}
+
+fn lock_runner(dir: &Path) -> Result<RunnerLock> {
     let lock = OpenOptions::new()
         .write(true)
         .create(true)
@@ -743,6 +747,14 @@ pub(super) fn run(role: &str, mut spec: Value, dir: &Path, host: &mut impl Host)
         .map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|e| format!("runner already active or unavailable: {e}"))?;
+    Ok(RunnerLock(lock))
+}
+
+pub(super) fn run(role: &str, mut spec: Value, dir: &Path, host: &mut impl Host) -> Result<Value> {
+    if !spec.is_object() {
+        return Err("runner spec must be a JSON object".into());
+    }
+    let _lock = lock_runner(dir)?;
     let metadata = spec.get("worktree").cloned().unwrap_or(json!({}));
     for key in ["ref", "flags", "vars", "repo", "branch", "base", "mode"] {
         if spec.get(key).is_none() {

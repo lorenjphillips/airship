@@ -392,6 +392,32 @@ mod tests {
     }
 
     #[test]
+    fn resume_excludes_active_runners_and_releases_retained_descriptors() -> Result<()> {
+        let directory = Directory::new("runner-lock")?;
+        let mut host = host(
+            vec![(Some(0), String::new())],
+            (0, "rustc 1.99.1 (fixture)"),
+        );
+        let result = directory.0.join("result.json");
+        fs::create_dir(&result).map_err(|e| e.to_string())?;
+        assert!(directory.gate(&mut host, false, json!({})).is_err());
+        assert_eq!(host.limits.len(), 1);
+        fs::remove_dir(&result).map_err(|e| e.to_string())?;
+
+        let active = lock_runner(&directory.0)?;
+        let _retained = active.0.try_clone().map_err(|e| e.to_string())?;
+        assert!(directory.gate(&mut host, true, json!({})).is_err());
+        assert!(!result.exists());
+        drop(active);
+
+        let resumed = directory.gate(&mut host, true, json!({}))?;
+        assert_eq!(resumed["status"], "done");
+        assert_eq!(directory.gate(&mut host, true, json!({}))?, resumed);
+        assert_eq!(host.limits.len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn failure_names_the_first_error_when_the_tail_is_only_compile_lines() -> Result<()> {
         let directory = Directory::new("error")?;
         let compiling = "   Compiling fixture v1.0.0\n".repeat(100);
