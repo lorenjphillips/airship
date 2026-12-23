@@ -174,6 +174,17 @@ pub(super) fn prepare_input(invocation: &mut Invocation) -> Result<(), ErrorReco
         invocation.options.insert("caller_cwd".into(), json!(cwd));
     }
 
+    if invocation.command == CommandId::Start
+        && let Some(path) = invocation
+            .arguments
+            .get("prompt_file")
+            .and_then(Value::as_str)
+    {
+        let text = service::read_prompt(Path::new(path))?;
+        invocation.arguments.remove("prompt_file");
+        invocation.arguments.insert("prompt".into(), json!(text));
+    }
+
     if invocation.command == CommandId::Send {
         let path = invocation
             .arguments

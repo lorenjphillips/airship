@@ -93,14 +93,7 @@ fn prompt_file(unit: &Unit, value: &str) -> Result<String, ErrorRecord> {
     } else {
         Path::new(&unit.spec.cwd).join(path)
     };
-    let mut body = String::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_string(&mut body))
-        .map_err(|failure| error("invalid_value", failure.to_string()))?;
-    if body.len() > 16 * 1024 * 1024 {
-        return Err(error("content_too_large", "runner prompt exceeds 16 MiB"));
-    }
-    Ok(body)
+    read_prompt(&path)
 }
 fn launch_input(
     service: &Service,
