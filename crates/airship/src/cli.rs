@@ -775,6 +775,7 @@ fn dispatch(
         | CommandId::Tick
         | CommandId::InternalClear
         | CommandId::InternalFinish
+        | CommandId::InternalLaneDone
         | CommandId::InternalRehydrate
         | CommandId::InternalHostApply
         | CommandId::InternalUpload

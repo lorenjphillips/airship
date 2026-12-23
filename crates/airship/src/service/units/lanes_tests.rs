@@ -8,16 +8,19 @@ use airship_engine::{
 };
 use std::os::unix::fs::PermissionsExt;
 
-struct Pair {
-    origin: Arc<Service>,
-    peer: Arc<Service>,
+pub(super) struct Pair {
+    pub(super) origin: Arc<Service>,
+    pub(super) peer: Arc<Service>,
     link: PathBuf,
+    route: SearchPath,
 }
 
-impl Drop for Pair {
+struct SearchPath(PathBuf);
+
+impl Drop for SearchPath {
     fn drop(&mut self) {
         if let Ok(mut paths) = SEARCH_PATHS.lock() {
-            paths.remove(&self.origin.home);
+            paths.remove(&self.0);
         }
     }
 }
@@ -31,7 +34,7 @@ async fn enrollment(service: &Service) -> TestResult<airship_engine::transport::
     Ok(identity)
 }
 
-async fn pair(root: &Path) -> TestResult<Pair> {
+pub(super) async fn pair(root: &Path) -> TestResult<Pair> {
     let mut services = Vec::new();
     for host in ["origin", "peer"] {
         let home = root.join(host);
@@ -66,11 +69,60 @@ async fn pair(root: &Path) -> TestResult<Pair> {
         .lock()
         .map_err(|_| "search paths poisoned")?
         .insert(origin.home.clone(), root.join("bin"));
-    Ok(Pair { origin, peer, link })
+    let route = SearchPath(origin.home.clone());
+    Ok(Pair {
+        origin,
+        peer,
+        link,
+        route,
+    })
 }
 
 impl Pair {
-    async fn connect(&self) -> TestResult {
+    pub(super) async fn restart(self) -> TestResult<Self> {
+        self.origin.stop.send_replace(true);
+        self.peer.stop.send_replace(true);
+        self.origin.jobs.abort().await;
+        self.peer.jobs.abort().await;
+        for _ in 0..1000 {
+            if Arc::strong_count(&self.origin) == 1 && Arc::strong_count(&self.peer) == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        async fn reopen(service: Arc<Service>) -> TestResult<Arc<Service>> {
+            let service = Arc::try_unwrap(service).map_err(|_| "service still shared")?;
+            let root = service.home.parent().ok_or("fixture root")?.to_owned();
+            let raw = std::fs::read(service.home.join("config.json"))?;
+            let context = service.units.as_ref().ok_or("missing context")?;
+            let server = context.launcher.server.clone();
+            let adapters = context.read_adapters.clone();
+            let framework = context.framework.clone();
+            let host = service.host.clone();
+            drop(service);
+            let mut service = service_on(&root, &host).await?;
+            std::fs::write(service.home.join("config.json"), raw)?;
+            service.generation = enrollment(&service).await?.endpoint.generation;
+            let context = service.units.as_mut().ok_or("missing context")?;
+            context.launcher.server = server;
+            context.read_adapters = adapters;
+            context.framework = framework;
+            Ok(Arc::new(service))
+        }
+        let origin = reopen(self.origin).await?;
+        let peer = reopen(self.peer).await?;
+        if self.link.exists() {
+            std::fs::remove_file(&self.link)?;
+        }
+        Ok(Self {
+            origin,
+            peer,
+            link: self.link,
+            route: self.route,
+        })
+    }
+
+    pub(super) async fn connect(&self) -> TestResult {
         let listener = UnixListener::bind(&self.link)?;
         let peer = self.peer.clone();
         self.peer

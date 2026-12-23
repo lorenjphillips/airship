@@ -11,15 +11,7 @@ async fn dispatch_inner(
     input: Option<&str>,
     secret_input: Option<airship_protocol::ipc::SecretInput>,
 ) -> DispatchResult {
-    if input.is_some()
-        && invocation.command != CommandId::InternalHostApply
-        && invocation.command != CommandId::Evacuate
-        && !matches!(
-            invocation.command,
-            CommandId::Move | CommandId::MoveCheck | CommandId::InternalMoveCheckSource
-        )
-        && !airship_engine::transport::move_scope::is_host_operation(invocation.command)
-    {
+    if input.is_some() && !entry::accepts_input(invocation.command) {
         return Err(error(
             "delegation_invalid",
             "command does not accept delegated input",
@@ -169,6 +161,7 @@ async fn dispatch_inner(
             | CommandId::CheckpointRestore
             | CommandId::Init
             | CommandId::InternalHostApply
+            | CommandId::InternalLaneDone
             | CommandId::Uninstall
             | CommandId::HostAdd
             | CommandId::HostSet
@@ -295,6 +288,10 @@ async fn dispatch_inner(
             | CommandId::InternalCheckpointExport
     ) {
         return boxed(|| checkpoints::dispatch(service, caller, invocation)).await;
+    }
+    if invocation.command == CommandId::InternalLaneDone {
+        return boxed(|| session_cmds::remote_completions(service, caller, invocation, input))
+            .await;
     }
     if invocation.command == CommandId::InternalHostApply {
         return boxed(|| config::apply_host(service, caller, invocation, key, input)).await;

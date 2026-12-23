@@ -1,8 +1,6 @@
 use super::{Snapshot, Unit};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
-
-const REPORTABLE: usize = 128;
+use std::collections::BTreeSet;
 
 pub fn reportable<'a>(units: &'a [Unit], owners: &BTreeSet<&str>) -> Vec<&'a Unit> {
     let mut lanes: Vec<_> = units.iter().collect();
@@ -11,15 +9,10 @@ pub fn reportable<'a>(units: &'a [Unit], owners: &BTreeSet<&str>) -> Vec<&'a Uni
         unit.spec.role == "lane"
             && unit.spec.runner.is_some()
             && unit.phase != "stop_intent"
+            && super::move_hooks::moved_to(unit).is_none()
             && owner.is_some_and(|owner| owners.contains(owner))
     });
     lanes.sort_by_key(|unit| std::cmp::Reverse(unit.closed.unwrap_or(u64::MAX)));
-    let mut closed = BTreeMap::new();
-    lanes.retain(|unit| {
-        let count = closed.entry(&unit.spec.parent).or_insert(0);
-        *count += usize::from(unit.closed.is_some());
-        unit.closed.is_none() || *count <= REPORTABLE
-    });
     lanes
 }
 

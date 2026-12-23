@@ -34,3 +34,15 @@ pub(in crate::service) async fn dispatch_secret(
     }
     Ok(reply)
 }
+
+pub(super) fn accepts_input(command: CommandId) -> bool {
+    matches!(
+        command,
+        CommandId::InternalHostApply
+            | CommandId::InternalLaneDone
+            | CommandId::Evacuate
+            | CommandId::Move
+            | CommandId::MoveCheck
+            | CommandId::InternalMoveCheckSource
+    ) || airship_engine::transport::move_scope::is_host_operation(command)
+}

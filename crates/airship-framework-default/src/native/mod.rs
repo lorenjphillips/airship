@@ -1,5 +1,5 @@
 mod completions;
-pub use completions::{COMPLETION_BATCH, completion_check, completion_result};
+pub use completions::{COMPLETION_BATCH, completion_check, completion_message, completion_result};
 mod feedback;
 pub use feedback::feedback_check;
 mod forge;

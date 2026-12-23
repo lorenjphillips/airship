@@ -23,6 +23,24 @@ pub(super) async fn launch_with(
     pid: u32,
     configure: impl FnOnce(&mut Value),
 ) -> TestResult<Unit> {
+    launch_receipt(service, name, parent, pid, configure, |unit| {
+        Ok(serde_json::from_value(json!({
+            "launch_id":unit.launch_id,"unit_id":unit.id,"pid":pid,"native_start":"ticks:1",
+            "boot_id":"fixture-boot","uid":service.uid,"gid":service.uid,
+            "oneshot":parent.is_some(),"read_only":false,"created_at":now()
+        }))?)
+    })
+    .await
+}
+
+pub(super) async fn launch_receipt(
+    service: &Service,
+    name: &str,
+    parent: Option<&str>,
+    pid: u32,
+    configure: impl FnOnce(&mut Value),
+    root: impl FnOnce(&Unit) -> TestResult<storage::LaunchRoot>,
+) -> TestResult<Unit> {
     let caller = local(service.uid, &service.host, "fixture", "launch")?;
     let mut spec = json!({
         "role":if parent.is_some() {"lane"} else {"orchestrator"},
@@ -53,11 +71,7 @@ pub(super) async fn launch_with(
     let receipt = Request::Receipt {
         launch: unit.launch_id.clone(),
         pane: format!("%{pid}"),
-        root: serde_json::from_value(json!({
-            "launch_id":unit.launch_id,"unit_id":unit.id,"pid":pid,"native_start":"ticks:1",
-            "boot_id":"fixture-boot","uid":service.uid,"gid":service.uid,
-            "oneshot":parent.is_some(),"read_only":false,"created_at":now()
-        }))?,
+        root: root(&unit)?,
     };
     units::request(&service.writer, receipt).await?;
     Ok(*unit)
@@ -552,6 +566,30 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         assert_eq!(queue.messages.len(), 1);
         assert_eq!(queue.messages[0].text, text);
         assert_eq!(queue.messages[0].status, "pending");
+        let remote_launch = units::new_launch_id()?;
+        let remote = |revision| -> TestResult<outbox::Request> {
+            let mut request = send(&owner, revision)?;
+            if let outbox::Request::FrameworkSend(_, message) = &mut request {
+                message.completions = vec![("peer:u-synthetic".into(), remote_launch.clone())];
+            }
+            Ok(request)
+        };
+        assert!(outbox::request(writer, remote(1)?).await.is_err());
+        assert!(
+            session_cmds::state(&service, &owner.id)
+                .await
+                .map_err(failure)?
+                .remote_reported
+                .is_empty()
+        );
+        outbox::request(writer, remote(0)?).await?;
+        assert!(outbox::request(writer, remote(0)?).await.is_err());
+        let outbox::Reply::Queue(queue) =
+            outbox::request(writer, outbox::Request::Queue(owner.id.clone())).await?
+        else {
+            return Err("no queue".into());
+        };
+        assert_eq!(queue.messages.len(), 2);
         Ok(())
     })
 }

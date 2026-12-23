@@ -1748,6 +1748,16 @@ Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 |---|---|---|
 | `unit` | true | unit name |
 
+## _lane-done
+
+Queue remote lane completions for their owner
+
+Agent safe: true. Operator only: false. Internal: true. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | owner unit ID |
+
 ## _rehydrate
 
 Rebuild dependencies in a workspace
