@@ -47,7 +47,9 @@ fn message(text: &str) -> bool {
 }
 
 fn border(text: &str) -> bool {
-    text.starts_with(['╰', '└']) || !text.is_empty() && text.chars().all(|c| "╭╮┌┐─━═▔".contains(c))
+    text.starts_with(['╭', '┌', '╰', '└'])
+        || text.starts_with("───")
+        || !text.is_empty() && text.chars().all(|c| "╭╮┌┐─━═▔".contains(c))
 }
 
 fn logo(text: &str) -> bool {
@@ -68,6 +70,12 @@ pub(super) fn unnumbered_question(screen: &str) -> Option<UnnumberedQuestion> {
     let confirm = rows
         .iter()
         .rposition(|(_, text)| text.to_lowercase().starts_with("enter to confirm"))?;
+    if rows[confirm..]
+        .iter()
+        .any(|(_, text)| text.starts_with(['─', '━']))
+    {
+        return None;
+    }
     let hints = rows[confirm..]
         .iter()
         .flat_map(|(_, text)| text.split_whitespace())
@@ -127,6 +135,9 @@ pub(super) fn unnumbered_question(screen: &str) -> Option<UnnumberedQuestion> {
     let top = rows[..start]
         .iter()
         .rposition(|(indent, text)| message(text) || *indent < 2 && border(text) || logo(text));
+    if top.is_some_and(|top| rows[top].1.trim_start_matches('─').starts_with(" ↑ ")) {
+        return None;
+    }
     let quoting = top.is_some_and(|top| message(rows[top].1));
     if quoting && margin >= 2 {
         return None;
@@ -307,6 +318,27 @@ mod tests {
                 assert_eq!((found.kind.as_str(), found.text.as_str()), (kind, title));
                 assert!(!has_composer(&frame) && !first_input_ready(&frame));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_is_never_a_question() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = screen(include_str!(
+            "../../../../tests/fixtures/runtimes/screens/claude/question--new-directory.json"
+        ))?;
+        let rule = "─".repeat(40);
+        let choices = "❯ No, start without it\n  Yes, add it\n\n  enter to confirm · esc to exit";
+        for composer in [
+            format!("─── ↑ 5 more {rule}\n{}", directory.trim_end()),
+            format!("Earlier reply.\n\n{rule} fixture-session ──\n{choices}"),
+        ] {
+            assert!(detect(&composer, 1).is_none(), "{composer}");
+            let frame = format!("{composer}\n{rule}\n");
+            assert!(detect(&frame, 1).is_none(), "{frame}");
+            assert!(has_composer(&frame));
+            assert!(input_draft(&frame).contains("No, start without it"));
+            assert_eq!(dialog_key(&frame, 1), None);
         }
         Ok(())
     }
