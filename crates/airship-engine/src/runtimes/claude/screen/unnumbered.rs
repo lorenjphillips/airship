@@ -42,6 +42,18 @@ pub(super) struct UnnumberedQuestion {
     pub(super) selected: usize,
 }
 
+fn message(text: &str) -> bool {
+    text.starts_with(['⏺', '●', '⎿', '❯', '›', '>'])
+}
+
+fn border(text: &str) -> bool {
+    text.starts_with(['╰', '└']) || !text.is_empty() && text.chars().all(|c| "╭╮┌┐─━═▔".contains(c))
+}
+
+fn logo(text: &str) -> bool {
+    text.starts_with(['▐', '▛', '▜', '▌', '▝', '▘', '▗', '▖', '▟', '▙'])
+}
+
 pub(super) fn unnumbered_question(screen: &str) -> Option<UnnumberedQuestion> {
     let rows: Vec<(usize, &str)> = screen
         .lines()
@@ -112,11 +124,10 @@ pub(super) fn unnumbered_question(screen: &str) -> Option<UnnumberedQuestion> {
     {
         return None;
     }
-    let top = rows[..start].iter().rposition(|(indent, text)| {
-        text.starts_with(['⏺', '●', '⎿', '❯', '›', '>'])
-            || *indent < 2 && !text.is_empty() && text.chars().all(|c| "╭╮┌┐─━═▔".contains(c))
-    });
-    let quoting = top.is_some_and(|top| rows[top].1.starts_with(['⏺', '●', '⎿', '❯', '›', '>']));
+    let top = rows[..start]
+        .iter()
+        .rposition(|(indent, text)| message(text) || *indent < 2 && border(text) || logo(text));
+    let quoting = top.is_some_and(|top| message(rows[top].1));
     if quoting && margin >= 2 {
         return None;
     }
@@ -255,6 +266,25 @@ mod tests {
         let wrapped = directory.replace("edit, and", "edit,\n and");
         let wrapped = detect(&wrapped, 1).ok_or("wrapped dialog")?;
         assert_eq!(wrapped.fingerprint, seen.fingerprint);
+        Ok(())
+    }
+
+    #[test]
+    fn a_startup_banner_is_not_part_of_the_question() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = screen(include_str!(
+            "../../../../tests/fixtures/runtimes/screens/claude/question--new-directory.json"
+        ))?;
+        let seen = detect(&directory, 1).ok_or("directory")?;
+        for banner in [
+            "╭─── Claude Code v2.1.354 ───╮\n│ Welcome back!              │\n│ /fixture/start             │\n╰────────────────────────────╯",
+            " ▐▛███▜▌   Claude Code v2.1.354\n▝▜█████▛▘  Opus 5.6\n  ▘▘ ▝▝    /fixture/start",
+        ] {
+            for gap in ["\n", "\n\n"] {
+                let shown = format!("{banner}{gap}{directory}");
+                let found = detect(&shown, 1).ok_or("question under banner")?;
+                assert_eq!(found, seen, "{shown}");
+            }
+        }
         Ok(())
     }
 }
