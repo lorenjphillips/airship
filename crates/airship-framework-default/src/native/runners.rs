@@ -2,6 +2,7 @@ mod checkpoint;
 mod context;
 mod gate_run;
 mod pr_body;
+mod publish;
 mod summary;
 mod work;
 use super::*;
@@ -295,9 +296,6 @@ impl<H: Host> Runner<'_, H> {
     }
     fn git(&mut self, args: &[&str], check: bool) -> Result<String> {
         git(self.host, &self.spec, args, check)
-    }
-    fn forge(&mut self, op: &str, data: Value) -> Result<Value> {
-        forge::call(self.host, op, &self.spec, data)
     }
     fn execute(&mut self, argv: &[&str], check: bool) -> Result<Output> {
         execute(self.host, &self.spec, argv, check)

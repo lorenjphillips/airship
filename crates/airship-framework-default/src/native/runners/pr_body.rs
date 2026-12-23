@@ -11,7 +11,15 @@ fn bounded(text: &str, bytes: usize, lines: usize, marker: &str) -> String {
     if end == text.len() && end <= bytes {
         return text.to_owned();
     }
-    let cut = text.floor_char_boundary(end.min(bytes.saturating_sub(marker.len())));
+    let limit = text.floor_char_boundary(end.min(bytes.saturating_sub(marker.len())));
+    let cut = if text[limit..].starts_with(char::is_whitespace) {
+        limit
+    } else {
+        text[..limit]
+            .rfind(char::is_whitespace)
+            .filter(|space| limit - space <= 1024)
+            .unwrap_or(limit)
+    };
     format!("{}{marker}", text[..cut].trim_end())
 }
 
@@ -168,7 +176,8 @@ mod tests {
             {"status":"denied","exit_code":0,"command":"private"},
             {"item":{"status":"completed","command":"private"}},
             "private output", "{'item': {'aggregated_output': 'private'}}",
-            {"status":"denied","command":"λ".repeat(1000)}]);
+            {"status":"denied","command":"λ".repeat(1000)},
+            {"status":"denied","command":format!("{} /srv/sample/reports/a.md", "x".repeat(185))}]);
         let (_, _, notes) = super::super::notes("", "", &denied);
         let commands = notes
             .lines()
@@ -178,7 +187,8 @@ mod tests {
             &commands[..4],
             &["make test", "make lint", "cargo check", "git status"]
         );
-        assert_eq!(commands.len(), 5);
+        assert_eq!(commands.len(), 6);
+        assert_eq!(commands[5], format!("{}…", "x".repeat(185)));
         assert!(commands[4].ends_with('…') && commands[4].len() <= 200);
         assert_eq!(notes.matches("tests.allow").count(), 1);
         assert!(!notes.contains("private"));

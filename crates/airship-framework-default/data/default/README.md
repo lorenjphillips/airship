@@ -63,3 +63,14 @@ the PR opens without that label, with a note in its body and an `owner label mis
 warning chip in the lane result. Other PR errors still fail the step. Rerunning after a
 PR failure reuses completed fetch, agent, commit and push checkpoints and retries only
 the PR step; a completed PR checkpoint also retains any label warning.
+
+Titles, descriptions, comments and reviews are cleaned before a runner posts them. A path inside the
+lane's worktree becomes relative to the repository. A path under the user's home, the Airship home,
+the unit directory or a temporary directory keeps only its file name, and a markdown link to one
+keeps only its text, as does any `file://` link. Web links, relative paths and system paths stay as
+written. The text must then no longer contain either home and must pass the repository's `commit-msg`
+hook, run with `git hook run` (Git 2.36 or later) on the title, a blank line and the body, or on the
+body alone for a comment or review. The hook's edits to that text are ignored, and a repository
+without the hook posts as before. A refusal fails the lane without posting; its error names the
+operation and the reason but not the matched text. The branch and commits stay, so a resumed lane
+retries the post once the hook accepts the text.

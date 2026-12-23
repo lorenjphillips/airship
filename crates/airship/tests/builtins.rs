@@ -927,6 +927,78 @@ fn build_pr_uses_the_owner_name_and_commit_subject() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn published_text_hides_local_paths_and_passes_the_commit_hook()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut checkout = Checkout::new()?;
+    let source = checkout.source.clone();
+    let root = checkout.host.root.clone();
+    let main = checkout.git(&source, &["rev-parse", "HEAD"])?;
+    let lane = root.join("lane");
+    let path = lane.display().to_string();
+    checkout.git(&source, &["worktree", "add", "-b", "topic", &path])?;
+    std::fs::write(lane.join("feature"), "feature")?;
+    checkout.git(&lane, &["add", "-A"])?;
+    checkout.git(&lane, &["commit", "-m", "Add feature"])?;
+    let hooks = root.join("hooks");
+    std::fs::create_dir(&hooks)?;
+    let hook = hooks.join("commit-msg");
+    let script =
+        "#!/bin/sh\n! grep -q forbidden \"$1\" || { cat \"$1\"; exit 3; }\necho edited >> \"$1\"\n";
+    std::fs::write(&hook, script)?;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    let global = hooks.display().to_string();
+    checkout.git(&source, &["config", "--global", "core.hooksPath", &global])?;
+    let plain = "See https://example.invalid/tmp/a and [the guide](docs/guide.md).";
+    for (role, post_as, step) in [
+        ("build", "", "create"),
+        ("review", "comment", "comment"),
+        ("review", "review", "review"),
+        ("resolve", "", "comment"),
+    ] {
+        let unit = root.join(airship_engine::units::new_launch_id()?);
+        std::fs::create_dir(&unit)?;
+        std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+        let mut spec = serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first",
+            "base":main,"branch":"topic","ref":"7","cwd":lane,"settings":{"review.post_as":post_as},
+            "prompt_file":unit.join("prompt.md")});
+        let report = unit.join("report.md").display().to_string();
+        let message = format!(
+            "{plain}\nChanged {path}/src/lib.rs:4, forbidden.\nFull notes: [report]({report})"
+        );
+        checkout.host.turn =
+            serde_json::json!({"ok":true,"data":{"last_message":message}}).to_string();
+        checkout.host.calls.clear();
+        let mode = format!("default.{role}");
+        let run = airship_framework_default::native::runner;
+        let refused = run(&mode, spec.clone(), &unit, &mut checkout.host)?;
+        assert_eq!(refused["status"], "failed", "{role}: {refused}");
+        let summary = refused["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains(step) && summary.contains("commit-msg hook"));
+        assert!(!summary.contains("forbidden"));
+        std::fs::write(&hook, script.replace("forbidden", "absent"))?;
+        spec["resume"] = serde_json::json!(true);
+        spec["launch_id"] = serde_json::json!("second");
+        let done = run(&mode, spec, &unit, &mut checkout.host)?;
+        assert_eq!(done["status"], "done", "{role}: {done}");
+        std::fs::write(&hook, script)?;
+        let mut posted = checkout.host.calls.clone();
+        posted.retain(|call| call[0] == "gh" && call[2] == step);
+        assert_eq!(posted.len(), 1, "{role}: {posted:?}");
+        let body = posted[0]
+            .windows(2)
+            .find(|pair| pair[0] == "--body")
+            .map(|pair| pair[1].as_str())
+            .ok_or("missing body")?;
+        assert!(body.contains(plain), "{body}");
+        assert!(body.contains("Changed src/lib.rs:4, forbidden.\nFull notes: report\n"));
+        assert!(!body.contains(&root.display().to_string()) && !body.contains("edited"));
+        assert!(!unit.join("publish-text.md").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn a_lane_never_pushes_the_default_branch() -> Result<(), Box<dyn std::error::Error>> {
     for (branch, head, refusal) in [
         ("topic", "trunk", ""),
