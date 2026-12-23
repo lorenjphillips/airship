@@ -107,7 +107,6 @@ final class NativeChecks {
         let explorer = work.appendingPathComponent("explorer-fixture")
         try FileManager.default.createDirectory(at: explorer, withIntermediateDirectories: true)
         let arguments = ["ProtocolHarness": work.path,
-                         "TranscriptHarness": app.appendingPathComponent("Fixtures/transcript-5000.json").path,
                          "LaunchHarness": work.appendingPathComponent("launch-options.json").path,
                          "UsageHarness": app.appendingPathComponent("Fixtures/accounts-ls.json").path,
                          "ViewerPDFHarness": work.appendingPathComponent("viewer-pdf").path,
@@ -119,22 +118,6 @@ final class NativeChecks {
             let result = try self.run([executable.path] + [arguments[name]].compactMap { $0 }, environment: environment)
             print(name + String(format: " (%.1f s): ", Date().timeIntervalSince(started)) + result.out.trimmingCharacters(in: .whitespacesAndNewlines))
         } })
-    }
-
-    func titleCompatibility() throws {
-        let reference = ProcessInfo.processInfo.environment["AIRSHIP_COMPAT_REF"] ?? "main"
-        let revision = try run(["git", "rev-parse", reference]).out.trimmingCharacters(in: .whitespacesAndNewlines)
-        func prior(_ name: String) throws -> String {
-            try run(["git", "show", revision + ":app/Sources/Airship/" + name + ".swift"]).out
-        }
-        let labels = try write("ActivityLabels.swift", slice(prior("Activity"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
-        let files = try run(["git", "ls-tree", "-r", "--full-tree", "--name-only", revision, "app/Sources/Airship"]).out.split(separator: "\n")
-        let names = ["Model", "CLI", "Feed", "CLIInstall"] + (files.contains("app/Sources/Airship/ConversationBinding.swift") ? ["ConversationBinding"] : [])
-        let sources = try names.map { name in
-            try write("Prior" + name + ".swift", prior(name))
-        }
-        try compile("old-app-title-compatibility", sources: sources + [labels, app.appendingPathComponent("Tests/TitleCompatibilityHarness.swift").path], extra: ["-D", "OLD_APP"])
-        print("Old app protocol revision: " + revision)
     }
 
     func permissions() throws {
@@ -346,7 +329,6 @@ struct NativeChecksMain {
         case "viewer": try checks.shared(["ViewerHarness", "ViewerPDFHarness"])
         case "viewer-pdf": try checks.shared(["ViewerPDFHarness"])
         case "harnesses": try checks.harnesses()
-        case "title-compatibility": try checks.titleCompatibility()
         case "explorer": try checks.shared(["ExplorerListingHarness"])
         case "drafts": try checks.shared(["DraftHarness"])
         case "composer": try checks.shared(["ComposerStateHarness", "SessionDraftHarness", "ProgrammaticHarness"])

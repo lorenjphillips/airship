@@ -552,10 +552,4 @@ selection and 674 conversation lifecycle checks. SDK 26 rendering remains
 unverified; the captures and rendering measurements use SDK 15.5.
 
 `Tests/check.sh harnesses` includes four status and watch compatibility cases with
-absent, null, present and unknown title metadata. `Tests/check.sh title-compatibility`
-compiles the same cases against a historical decoder from `main`; set
-`AIRSHIP_COMPAT_REF` to choose a specific revision. The follow-up verified the old
-app at `d8c8afcf61097d6805e882195d6aae407ac11c05` against title-bearing snapshots and
-the new app against snapshots without title fields. Unit and session identifiers
-remain stable in both directions. All checks use disposable homes and synthetic
-responses, and successful runs remove their builds.
+absent, null, present and unknown title metadata.

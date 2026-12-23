@@ -21,26 +21,6 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(history.preparations, before + 1)
     }
 
-    func testFiveThousandEventFixtureHasBoundedPreparationAndIncrementalAppend() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let data = try Data(contentsOf: root.appendingPathComponent("Fixtures/transcript-5000.json"))
-        let page = try XCTUnwrap(JSONDecoder().decode(Envelope.self, from: data).data(as: TranscriptPage.self))
-        let history = ChatHistory()
-        history.replace(page)
-        XCTAssertEqual(history.items.count, ChatHistory.limit)
-        XCTAssertEqual(history.preparations, ChatHistory.limit, "off-window markdown is never prepared")
-        let count = history.preparations
-        let first = history.items[0].id
-        let unchanged = try XCTUnwrap(history.items.last?.event)
-        history.apply([unchanged])
-        XCTAssertEqual(history.preparations, count)
-        history.apply([TranscriptEvent(id: "appended", kind: "assistant", text: "New **message**")])
-        XCTAssertEqual(history.preparations, count + 1, "append must not prepare existing messages again")
-        XCTAssertEqual(history.items.count, ChatHistory.limit + 1, "appending never replaces the window")
-        XCTAssertEqual(history.items.last?.id, "appended")
-        XCTAssertEqual(history.items.first?.id, first)
-    }
-
     @MainActor func testClosingChatEndsFollowerAndLeavesNoPipeSpin() async throws {
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-transcript-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

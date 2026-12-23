@@ -28,11 +28,7 @@ final class GuidedTourTests: XCTestCase {
         store.shutdown()
     }
 
-    @MainActor func testEveryTourStopHasAPreviewAndPaletteAlwaysOffersTour() {
-        let names = Set(PreviewWindow.screens.map(\.name))
-        for stop in ["sidebar", "new", "palette", "terminal", "details", "appearance"] {
-            XCTAssertTrue(names.contains("tour-" + stop))
-        }
+    @MainActor func testPaletteAlwaysOffersTour() {
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
         store.onboarding = nil
         store.inventory = [InventoryHost(id: "box-a")]

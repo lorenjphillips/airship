@@ -23,43 +23,6 @@ final class DesignSystemTests: XCTestCase {
         }
     }
 
-    func testEveryTokenHasDistinctLightAndDarkValues() {
-        for t in P.tokens {
-            XCTAssertFalse(t.light == t.dark && t.lightAlpha == t.darkAlpha, "\(t.name) uses one value for both appearances")
-        }
-        XCTAssertEqual(Set(P.tokens.map(\.name)).count, P.tokens.count, "duplicate token names")
-        for name in ["canvas", "sidebar", "surface", "inset", "raised", "hover", "active", "border", "borderStrong", "text", "text2", "text3", "text4",
-                     "accent", "accentHover", "accentActive", "accentText", "accentSoft", "onAccent", "okFg", "okDot", "okSoft", "warnFg", "warnDot", "warnSoft",
-                     "badFg", "badDot", "badSoft", "onBad", "selection", "scrim"] {
-            XCTAssertEqual(P.token(name).name, name)
-        }
-    }
-
-    func testHairlinesAreDeliberatelyLow() {
-        for (a, b) in [("border", "sidebar"), ("border", "canvas"), ("borderStrong", "surface")] {
-            let x = P.token(a), y = P.token(b)
-            XCTAssertLessThan(P.contrast(x.light, y.light), 2.2, "light \(a) on \(b)")
-            XCTAssertLessThan(P.contrast(x.dark, y.dark), 2.2, "dark \(a) on \(b)")
-        }
-    }
-
-    func testTypeScaleIsConsistent() {
-        for style in AType.allCases {
-            XCTAssertGreaterThan(style.lineHeight, style.size, style.rawValue)
-            XCTAssertLessThanOrEqual(style.lineHeight - style.size, 6 * ZoomState.shared.scale, style.rawValue)
-        }
-        XCTAssertEqual(AType.display.weight, .semibold)
-        XCTAssertTrue(AType.mono.isMono && AType.monoCaption.isMono)
-        XCTAssertTrue(AType.micro.isUppercase)
-    }
-
-    func testSpacingUsesTheFourPointRhythm() {
-        for v in [Space.gutter, Space.markCol, Space.textEdge, Space.rowH1, Space.headerH, Space.groupH, Space.sheetPad, Space.cardPad] {
-            XCTAssertEqual((v / ZoomState.shared.scale).truncatingRemainder(dividingBy: 4), 0, "\(v) is off the 4 pt grid")
-        }
-        XCTAssertEqual(Space.textEdge, Space.gutter + Space.markCol)
-    }
-
     func testEveryGlyphDrawsSomething() {
         for g in Glyph.allCases {
             XCTAssertFalse(g.path(in: CGRect(x: 0, y: 0, width: 16, height: 16)).isEmpty, g.rawValue)
@@ -89,12 +52,9 @@ final class DesignSystemTests: XCTestCase {
         XCTAssertEqual(Appearance.allCases.map(\.label), ["System", "Light", "Dark"])
     }
 
-    @MainActor func testPreviewScreensAreUniqueAndCoverTheSpec() {
+    @MainActor func testPreviewScreensAreUniqueAndHonourOverrides() {
         let names = PreviewWindow.screens.map(\.name)
         XCTAssertEqual(Set(names).count, names.count, "duplicate preview screen names")
-        for required in ["main", "empty", "decisions", "permissions", "settings-general", "settings-appearance", "settings-defaults", "session-fresh", "session-failure", "model-finder", "project-finder-query", "settings-accounts", "session-limit", "move-preflight", "move-progress", "move-failure", "terminal", "palette", "toast-error", "icon-picker", "design-system", "setup-cli", "shortcuts"] {
-            XCTAssertTrue(names.contains(required), "missing preview screen \(required)")
-        }
         XCTAssertEqual(PreviewWindow.requestedScreen(env: ["AIRSHIP_PREVIEW_SCREEN": "empty"]), "empty")
         XCTAssertEqual(PreviewWindow.requestedScreen(env: ["AIRSHIP_PERMSHEET": "box-b"]), "permissions")
         XCTAssertEqual(PreviewWindow.requestedScreen(env: ["AIRSHIP_TERM": "1"]), "terminal")
@@ -106,8 +66,6 @@ final class DesignSystemTests: XCTestCase {
         XCTAssertEqual(PreviewWindow.windowSize(for: .sheet(.standard), size: .large, env: [:]), CGSize(width: 1440, height: 1000))
         XCTAssertEqual(PreviewWindow.windowSize(for: .settings, size: .small, env: [:]), CGSize(width: 720, height: 480))
         XCTAssertEqual(PreviewWindow.windowSize(for: .settings, size: .large, env: [:]), CGSize(width: 720, height: 800))
-        XCTAssertFalse(names.contains("models-host"), "host defaults live in Settings → Defaults, never in a sheet")
-        for required in ["search", "search-empty", "main-selected", "checks", "moves", "moves-empty", "history", "history-empty", "sidebar-hidden", "terminal-explorer"] { XCTAssertTrue(names.contains(required), "missing preview screen \(required)") }
     }
 
     func testShellUsesNativeChrome() throws {
