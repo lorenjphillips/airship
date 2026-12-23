@@ -388,8 +388,8 @@ that controller remains in the inventory. A configured alias that fails is still
 
 **blocked** (schema `blocked`): `{kind, text, options[], fingerprint, since, source}`;
 `kind` ∈ `permission question bypass_confirm trust login picker input_held`; `source` ∈
-`hook session screen queue`. `input_held` means pending messages wait because the input box holds
-text; `text` gives the cause and the action to take.
+`hook session screen queue`. `input_held` means the input box of an idle session holds text while a
+message is pending or the latest one is unconfirmed; `text` gives the cause and the action to take.
 Native sign-in-required and expired-authentication screens use `kind: "login"` with
 `activity: "needs_you"`, even if an input composer remains visible. These use the same blocked
 notifications and sign-in recovery UI as other login blocks; authentication words in ordinary
@@ -958,19 +958,24 @@ Text starting with `/` or `!`, and `--draft`, wait for idle and hold later messa
 their Stop hook path. Scheduler messages (`tick`) wait for idle but let others pass during a turn, and a new
 one replaces a pending one from the same check, PR and kind.
 
-`queue.waiting` is `{code,text,fault}` whenever a message is undelivered. `code` ∈ `delivering busy
+`queue.waiting` is `{code,text,fault}` whenever a message is undelivered, or an idle session has
+unsubmitted text in its input box, even with no messages (`draft_in_input`). `code` ∈ `delivering busy
 draft_in_input dialog_open compacting starting limit refreshing unit_moving not_running not_ready
 message_error ready stalled`. `stalled` sets `fault` after a minute idle with a deliverable message, which
 then carries error `delivery_stalled`; delivery keeps being tried.
 
 Expiry or an input failure publishes `delivery_unknown`, which by itself never blocks later
 messages or model/effort changes. Text left in the input box does: nothing is pasted onto it.
+A box that scrolls names its hidden rows on the top border (`↑ 2 more`), which can also carry the
+session's name. Airship matches the visible rows with the end of the message and submits it. A
+scrolled box always counts as occupied, and a screen with no recognizable input box as not ready.
 When the box provably holds only one unconfirmed message that was never submitted, Airship presses
 Return once to complete it. The proof needs a readable transcript with no user message since the
 paste, so text left before a conversation's first turn, when there may be no transcript, is held.
-Airship never clears the box, and any other text (a person's draft, a collapsed paste, unaccounted
+This happens without waiting for another message. Airship never clears the box, and any other text (a person's draft, a collapsed paste, unaccounted
 hidden rows) stays put. Once the earlier input is no longer `delivering`, the hold reports
-`blocked.kind: "input_held"`; its text does not guess who wrote what is in the box.
+`blocked.kind: "input_held"`; its text does not guess who wrote what is in the box. An unconfirmed
+message holds only until a later message is delivered, since that needed an empty box.
 A hold needs a screen read made after the latest submitted message was confirmed. If that read still
 shows the message itself, the hold waits up to 10 seconds for the turn to start, then is reported.
 A runtime hook keeps the last draft read for the same launch and session; only a screen read or a

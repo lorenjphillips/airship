@@ -1460,7 +1460,7 @@
         "queue": {
           "type": "object",
           "properties": {
-            "waiting": {"type":"object","description":"Why undelivered messages wait. fault is true when an idle session has not taken one for a minute.","required":["code","text","fault"],"properties":{"code":{"type":"string"},"text":{"type":"string"},"fault":{"type":"boolean"}}},
+            "waiting": {"type":"object","description":"Why undelivered messages wait, or that an idle session has unsubmitted text in its input box. fault is true when an idle session has not taken one for a minute.","required":["code","text","fault"],"properties":{"code":{"type":"string"},"text":{"type":"string"},"fault":{"type":"boolean"}}},
             "unit": {
               "type": "string"
             },

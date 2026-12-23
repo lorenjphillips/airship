@@ -491,7 +491,7 @@
     },
     "status": {
       "/$defs/notify_event/properties/attention": {"enum": ["needs_you", "finished", "machine", "activity"], "description": "Who the event is for: needs_you waits for a person, finished is work the operator started, machine is a host to look at, activity is history only and never a notification. Absent on events saved by an older service."},
-      "/$defs/unit/properties/queue/properties/waiting": {"type": "object", "description": "Why undelivered messages wait. fault is true when an idle session has not taken one for a minute.", "required": ["code", "text", "fault"], "properties": {"code": {"type": "string"}, "text": {"type": "string"}, "fault": {"type": "boolean"}}},
+      "/$defs/unit/properties/queue/properties/waiting": {"type": "object", "description": "Why undelivered messages wait, or that an idle session has unsubmitted text in its input box. fault is true when an idle session has not taken one for a minute.", "required": ["code", "text", "fault"], "properties": {"code": {"type": "string"}, "text": {"type": "string"}, "fault": {"type": "boolean"}}},
       "/$defs/unit/properties/queue/properties/messages/items/properties/tick": {"type": "string", "description": "The scheduler check that sent this message. It waits for idle."},
       "/$defs/history/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
       "/$defs/history/properties/owner_title": {"type": ["string", "null"], "description": "Owner title, or its name; kept after the owner closes. Null for operator or an owner recorded only on another host."},
@@ -630,7 +630,7 @@
       }
     },
     "unit": {
-      "/$defs/unit/properties/queue/properties/waiting": {"type": "object", "description": "Why undelivered messages wait. fault is true when an idle session has not taken one for a minute.", "required": ["code", "text", "fault"], "properties": {"code": {"type": "string"}, "text": {"type": "string"}, "fault": {"type": "boolean"}}},
+      "/$defs/unit/properties/queue/properties/waiting": {"type": "object", "description": "Why undelivered messages wait, or that an idle session has unsubmitted text in its input box. fault is true when an idle session has not taken one for a minute.", "required": ["code", "text", "fault"], "properties": {"code": {"type": "string"}, "text": {"type": "string"}, "fault": {"type": "boolean"}}},
       "/$defs/unit/properties/queue/properties/messages/items/properties/tick": {"type": "string", "description": "The scheduler check that sent this message. It waits for idle."},
       "/$defs/history/properties/owner": {"type": "string", "description": "Launching unit id, prefixed with its host when that differs, or operator when a person launched it."},
       "/$defs/history/properties/owner_title": {"type": ["string", "null"], "description": "Owner title, or its name; kept after the owner closes. Null for operator or an owner recorded only on another host."},
@@ -793,7 +793,7 @@
     },
     "queue": {
       "/properties/waiting": {"$ref": "#/$defs/waiting"},
-      "/$defs/waiting": {"type": "object", "description": "Why undelivered messages wait. fault is true when an idle session has not taken one for a minute.", "required": ["code", "text", "fault"], "properties": {"code": {"type": "string"}, "text": {"type": "string"}, "fault": {"type": "boolean"}}},
+      "/$defs/waiting": {"type": "object", "description": "Why undelivered messages wait, or that an idle session has unsubmitted text in its input box. fault is true when an idle session has not taken one for a minute.", "required": ["code", "text", "fault"], "properties": {"code": {"type": "string"}, "text": {"type": "string"}, "fault": {"type": "boolean"}}},
       "/$defs/data_queue_ls/properties/waiting": {"$ref": "#/$defs/waiting"},
       "/$defs/message/properties/tick": {"type": "string", "description": "The scheduler check that sent this message. It waits for idle."},
       "/$defs/message/properties/native_event_id": {
