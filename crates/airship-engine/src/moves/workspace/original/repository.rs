@@ -7,6 +7,7 @@ use crate::moves::workspace::{
     session::{self, error},
     tracking, words,
 };
+use crate::runtimes::AdapterError;
 use rustix::fs::{AtFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,7 +21,10 @@ pub(super) const AFTER: usize = 1;
 const ROOM: &str = "git";
 const HEAD: &str = "HEAD";
 const INDEX: &str = "index";
-const REFLOG: &str = "airship: the session returned";
+const REFLOG: [&str; 2] = [
+    "airship: the move was called off",
+    "airship: the session returned",
+];
 
 #[derive(Serialize, Deserialize)]
 struct Reference {
@@ -54,30 +58,52 @@ fn sides(name: &str) -> [PathBuf; 2] {
     ["before", "after"].map(|side| format!("{name}-{side}").into())
 }
 
+fn locked(name: &str) -> PathBuf {
+    format!("{name}.lock").into()
+}
+
+fn marked(name: &str, side: usize) -> PathBuf {
+    sides(name)[side].with_extension("held")
+}
+
+fn moved(name: &str) -> AdapterError {
+    let name = short(name);
+    error(format!("got other commits on {name} meanwhile"))
+}
+
 fn listed(folder: &Path, index: &Path) -> Result<Vec<u8>> {
     git_on(folder, index, &words(&["ls-files", "--stage", "-z"]))
 }
 
-fn free(folder: &Path, name: &str, to: &str) -> Result<()> {
+fn value(folder: &Path, name: &str) -> Result<Option<String>> {
+    match tracking::points(folder, name)? {
+        Some(target) => Ok(Some(format!("ref: {target}"))),
+        None => tracking::commit(folder, name),
+    }
+}
+
+fn apart(folder: &Path, name: &str) -> Result<()> {
     let open = git(folder, &words(&["worktree", "list", "--porcelain"]))?;
     let line = format!("branch {name}");
     if String::from_utf8_lossy(&open).lines().any(|it| it == line) {
-        return Err(error(format!(
-            "has {} open in another worktree",
-            short(name)
-        )));
+        let name = short(name);
+        return Err(error(format!("has {name} open in another worktree")));
     }
-    if tracking::points(folder, name)?.is_some() {
-        return Err(error(format!(
-            "has {} as a link to another branch",
-            short(name)
-        )));
-    }
-    match tracking::commit(folder, name)? {
-        Some(now) if !descends(folder, &now, to)? => {
-            Err(error(format!("has other commits on {}", short(name))))
+    Ok(())
+}
+
+fn free(folder: &Path, name: &str, to: &str) -> Result<Option<String>> {
+    apart(folder, name)?;
+    let now = value(folder, name)?;
+    let short = short(name);
+    match &now {
+        Some(now) if now.starts_with("ref: ") => {
+            Err(error(format!("has {short} as a link to another branch")))
         }
-        _ => Ok(()),
+        Some(now) if !descends(folder, now, to)? => {
+            Err(error(format!("has other commits on {short}")))
+        }
+        _ => Ok(now),
     }
 }
 
@@ -121,21 +147,23 @@ pub(super) fn plan(
     let mut references = Vec::new();
     let mut settings = Vec::new();
     if let Some(name) = current.as_ref().filter(|name| Some(*name) != branch) {
-        let now = tracking::commit(folder, name)?;
         references.push(Reference {
             name: name.clone(),
             left: true,
-            at: [now.clone(), now],
+            at: [Some(from.clone()), Some(from.clone())],
         });
     }
     if let Some(name) = branch {
-        if current.as_ref() != Some(name) {
-            free(folder, name, to)?;
-        }
+        let left = current.as_ref() == Some(name);
+        let now = if left {
+            Some(from.clone())
+        } else {
+            free(folder, name, to)?
+        };
         references.push(Reference {
             name: name.clone(),
-            left: current.as_ref() == Some(name),
-            at: [tracking::commit(folder, name)?, Some(to.clone())],
+            left,
+            at: [now, Some(to.clone())],
         });
         let upstream = tracking.upstream.as_ref();
         if let Some(upstream) = upstream.filter(|it| remotes.contains(&it.remote.as_str())) {
@@ -148,12 +176,13 @@ pub(super) fn plan(
         }
     }
     for entry in followed() {
-        let now = tracking::commit(folder, &entry.name)?;
+        let now = value(folder, &entry.name)?;
         let newer = match &now {
+            Some(now) if now.starts_with("ref: ") => false,
             Some(now) => now != &entry.commit && descends(folder, now, &entry.commit)?,
             None => true,
         };
-        if newer && tracking::points(folder, &entry.name)?.is_none() {
+        if newer {
             references.push(Reference {
                 name: entry.name.clone(),
                 left: false,
@@ -193,65 +222,80 @@ impl Repository {
         Ok((Side::open(self.git.clone())?, Side::vault(vault, ROOM)?))
     }
 
-    fn is_known(&self, vault: &Path, name: &str, found: &[u8]) -> bool {
-        let room = vault.join(ROOM);
-        let same = |side| fs::read(room.join(side)).is_ok_and(|it| it == found);
-        sides(name).into_iter().any(same)
+    fn held(&self, vault: &Path, name: &str) -> Result<Option<usize>> {
+        let (git, room) = self.open(vault)?;
+        let Some(lock) = git.inode(&locked(name)) else {
+            return Ok(None);
+        };
+        let mut both = [BEFORE, AFTER].into_iter();
+        let ours = both.find(|side| room.inode(&marked(name, *side)) == Some(lock));
+        ours.map(Some)
+            .ok_or_else(|| error("is in use by another Git command"))
     }
 
     fn lock(&self, vault: &Path, name: &str, to: usize) -> Result<()> {
+        let flags = match self.held(vault, name)? {
+            Some(side) if side == to => return Ok(()),
+            Some(_) => RenameFlags::empty(),
+            None => RenameFlags::NOREPLACE,
+        };
         let (git, room) = self.open(vault)?;
-        let lock = PathBuf::from(format!("{name}.lock"));
-        let mut flags = RenameFlags::NOREPLACE;
-        if git.has(&lock) {
-            if !self.is_known(vault, name, &session::read(&git.path, &lock)?) {
-                return Err(error("is in use by another Git command"));
-            }
-            flags = RenameFlags::empty();
+        let [new, mark] = [locked(name), marked(name, to)].map(|it| room.path.join(it));
+        for old in [&new, &mark].into_iter().filter(|it| super::present(it)) {
+            fs::remove_file(old).map_err(error)?;
         }
-        let staged = room.path.join(&lock);
-        if room.has(&lock) {
-            fs::remove_file(&staged).map_err(error)?;
-        }
-        fs::copy(room.path.join(&sides(name)[to]), staged).map_err(error)?;
-        room.pass(&lock, &git, flags)
+        fs::copy(room.path.join(&sides(name)[to]), &new)
+            .and_then(|_| fs::hard_link(&new, &mark))
+            .map_err(error)?;
+        room.pass(&locked(name), &git, flags)
     }
 
     fn finish(&self, vault: &Path, name: &str) -> Result<()> {
+        if self.held(vault, name)?.is_none() {
+            return Err(error("lost its lock to another Git command"));
+        }
         let git = self.open(vault)?.0.root;
-        rustix::fs::renameat(&git, format!("{name}.lock"), &git, name).map_err(error)
+        rustix::fs::renameat(&git, locked(name), &git, name).map_err(error)
     }
 
-    pub(super) fn release(&self, vault: &Path) -> Result<()> {
-        let (git, _) = self.open(vault)?;
-        for name in [HEAD, INDEX] {
-            let lock = PathBuf::from(format!("{name}.lock"));
-            if git.has(&lock) && self.is_known(vault, name, &session::read(&git.path, &lock)?) {
-                rustix::fs::unlinkat(&git.root, &lock, AtFlags::empty()).map_err(error)?;
-            }
+    fn unlock(&self, vault: &Path, name: &str) -> Result<()> {
+        if let Ok(Some(_)) = self.held(vault, name) {
+            let git = self.open(vault)?.0.root;
+            rustix::fs::unlinkat(git, locked(name), AtFlags::empty()).map_err(error)?;
         }
         Ok(())
     }
 
+    pub(super) fn release(&self, vault: &Path) -> Result<()> {
+        self.unlock(vault, HEAD).and(self.unlock(vault, INDEX))
+    }
+
     pub(super) fn hold(&self, vault: &Path, folder: &Path, to: usize) -> Result<()> {
-        self.lock(vault, INDEX, to)?;
-        let known = self.known(vault, folder);
-        if known.is_err() {
+        let locked = self.lock(vault, INDEX, to);
+        let locked = locked.and_then(|()| self.lock(vault, HEAD, to));
+        let held = locked.and_then(|()| self.known(vault, folder));
+        if held.is_err() {
             self.release(vault)?;
         }
-        known
+        held
+    }
+
+    fn head(&self, vault: &Path) -> Result<Vec<u8>> {
+        let head = session::read(&self.git, Path::new(HEAD))?;
+        let room = vault.join(ROOM);
+        let same = |side| fs::read(room.join(side)).is_ok_and(|it| it == head);
+        if !sides(HEAD).into_iter().any(same) {
+            return Err(error("was switched to another branch meanwhile"));
+        }
+        Ok(head)
     }
 
     fn known(&self, vault: &Path, folder: &Path) -> Result<()> {
-        let head = session::read(&self.git, Path::new(HEAD))?;
-        if !self.is_known(vault, HEAD, &head) {
-            return Err(error("was switched to another branch meanwhile"));
-        }
+        let head = self.head(vault)?;
         for Reference { name, left, at } in &self.references {
             let matters = *left || head == line(Some(name), "");
-            if matters && !at.contains(&tracking::commit(folder, name)?) {
-                let name = short(name);
-                return Err(error(format!("got other commits on {name} meanwhile")));
+            if matters && !at.contains(&value(folder, name)?) {
+                return Err(moved(name));
             }
         }
         let now = listed(folder, &self.git.join(INDEX))?;
@@ -266,14 +310,27 @@ impl Repository {
     fn refer(&self, folder: &Path, to: usize, step: Step) -> Result<()> {
         for Reference { name, left, at } in &self.references {
             step()?;
-            let now = tracking::commit(folder, name)?;
+            let now = value(folder, name)?;
             let (old, new) = (&at[1 - to], &at[to]);
-            let matters = *left || to == AFTER && name.starts_with("refs/heads/");
-            if now == *new || now != *old && !matters {
+            if now == *new {
+                continue;
+            }
+            let branch = name.starts_with("refs/heads/");
+            let usable = if now != *old {
+                Err(moved(name))
+            } else if branch && !left {
+                apart(folder, name)
+            } else {
+                Ok(())
+            };
+            if usable.is_err() {
+                if *left || branch && to == AFTER {
+                    return usable;
+                }
                 continue;
             }
             let old = old.as_deref().unwrap_or_default();
-            let mut args = words(&["update-ref", "--no-deref", "-m", REFLOG]);
+            let mut args = words(&["update-ref", "--no-deref", "-m", REFLOG[to]]);
             args.extend(match new {
                 Some(new) => words(&[name, new, old]),
                 None => words(&["-d", name, old]),
@@ -283,20 +340,16 @@ impl Repository {
         Ok(())
     }
 
-    fn point(&self, vault: &Path, to: usize) -> Result<()> {
-        self.lock(vault, HEAD, to)?;
-        if !self.is_known(vault, HEAD, &session::read(&self.git, Path::new(HEAD))?) {
-            return Err(error("was switched to another branch meanwhile"));
-        }
-        self.finish(vault, HEAD)
+    pub(super) fn advance(&self, vault: &Path, folder: &Path, step: Step) -> Result<()> {
+        self.unlock(vault, HEAD)?;
+        self.refer(folder, AFTER, step)?;
+        self.lock(vault, HEAD, AFTER)?;
+        self.head(vault).map(|_| ())
     }
 
     pub(super) fn turn(&self, vault: &Path, folder: &Path, to: usize, step: Step) -> Result<()> {
-        if to == AFTER {
-            self.refer(folder, to, step)?;
-        }
         step()?;
-        self.point(vault, to)?;
+        self.finish(vault, HEAD)?;
         if to == BEFORE {
             self.refer(folder, to, step)?;
         }

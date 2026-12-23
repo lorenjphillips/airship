@@ -189,6 +189,15 @@ fn state(folder: &Path) -> Result<State> {
     Ok(state)
 }
 
+fn keeps_ignored_files(folder: &Path) {
+    for (name, text) in [("build/output", "built"), ("own.local", "mine")] {
+        assert_eq!(
+            fs::read_to_string(folder.join(name)).ok().as_deref(),
+            Some(text)
+        );
+    }
+}
+
 impl Trip {
     fn vault(&self, name: &str) -> Result<PathBuf> {
         session::directory(&self.f.root, Path::new(&format!("vault-{name}")))
@@ -238,9 +247,6 @@ impl Trip {
     fn agrees(&self, folder: &Path, questions: &[&str]) -> Result<()> {
         for args in questions {
             assert_eq!(run(folder, args)?, run(&self.prepared, args)?, "{args}");
-        }
-        for name in ["build/output", "own.local"] {
-            assert!(fs::read(folder.join(name)).is_ok(), "{name}");
         }
         Ok(())
     }
@@ -305,6 +311,7 @@ fn a_returning_session_lands_on_its_branch_or_leaves_the_repository_as_it_was() 
             "config --get-regexp branch.other",
         ],
     )?;
+    keeps_ignored_files(&folder);
     let keep = "for-each-ref refs/heads/keep refs/heads/work";
     assert_eq!(run(&folder, keep)?, run(&trip.folder, keep)?);
     undo(&vault)?;
@@ -326,7 +333,18 @@ fn a_returning_session_lands_on_its_branch_or_leaves_the_repository_as_it_was() 
     run(&folder, "branch --quiet -D other")?;
     assert_eq!(state(&folder)?, before);
 
-    let points: Vec<_> = (steps - 5..=steps).chain(all - 5..=all).collect();
+    let (folder, vault) = project("opened")?;
+    trip.stopped(&folder, &vault, steps, all - 3)?;
+    let opened = trip.f.root.join("opened-elsewhere");
+    run(&folder, "worktree add --quiet ../opened-elsewhere other")?;
+    assert!(land(&vault, &trip.left(&folder), &trip.arriving())?.is_err());
+    trip.agrees(&opened, &["rev-parse HEAD", "symbolic-ref HEAD"])?;
+    run(&folder, "worktree remove --force ../opened-elsewhere")?;
+    run(&folder, "branch --quiet -D other")?;
+    assert_eq!(state(&folder)?, before);
+
+    let ends = (steps - 4..=steps).chain(all - 5..=all);
+    let points: Vec<_> = (1..=3).chain(ends).collect();
     at_once(points.len(), |index| {
         let at = points[index];
         let (folder, vault) = project(&at.to_string())?;
@@ -345,12 +363,19 @@ fn a_linked_worktree_is_only_put_back_while_nobody_else_worked_in_it() -> Result
     let before = state(folder)?;
     let vault = trip.vault("linked")?;
     trip.stopped(folder, &vault, 0, usize::MAX)?;
+    keeps_ignored_files(folder);
     let refs = "for-each-ref refs/heads/work refs/remotes/origin/work";
     trip.agrees(
         folder,
         &["status --porcelain --branch", "diff --cached", refs],
     )?;
-    let lock = super::super::git::directory(folder)?.join("index.lock");
+    let refuses = |reason: &str| -> Result<()> {
+        let now = state(folder)?;
+        let refused = undo(&vault).err().map(|failure| failure.message);
+        assert!(refused.is_some_and(|it| it.contains(reason)), "{reason}");
+        assert_eq!(state(folder)?, now, "{reason}");
+        Ok(())
+    };
     for (reason, meanwhile, back) in [
         (
             "other commits on work",
@@ -363,24 +388,39 @@ fn a_linked_worktree_is_only_put_back_while_nobody_else_worked_in_it() -> Result
             "checkout --quiet work",
         ),
         ("staged changes", "add changed", "reset --quiet -- changed"),
-        ("another Git command", "", ""),
     ] {
-        if meanwhile.is_empty() {
-            fs::write(&lock, "theirs").map_err(error)?;
-        } else {
-            run(folder, meanwhile)?;
-        }
-        let now = state(folder)?;
-        let refused = undo(&vault).err().map(|failure| failure.message);
-        assert!(refused.is_some_and(|it| it.contains(reason)), "{reason}");
-        assert_eq!(state(folder)?, now, "{reason}");
-        if back.is_empty() {
-            fs::remove_file(&lock).map_err(error)?;
-        } else {
-            run(folder, back)?;
-        }
+        run(folder, meanwhile)?;
+        refuses(reason)?;
+        run(folder, back)?;
     }
+    let git = super::super::git::directory(folder)?;
+    for name in ["index", "HEAD"] {
+        let theirs = git.join(format!("{name}.lock"));
+        fs::copy(git.join(name), &theirs).map_err(error)?;
+        refuses("another Git command")?;
+        fs::remove_file(theirs).map_err(error)?;
+    }
+    let (stopped, renamed) = (trip.vault("renamed")?, trip.f.root.join("renamed"));
+    let remote = "refs/remotes/origin/work";
+    let first = run(&trip.f.source, "rev-parse HEAD")?;
+    run(folder, &format!("symbolic-ref {remote} refs/heads/work"))?;
     undo(&vault)?;
+    let theirs = run(folder, &format!("symbolic-ref {remote}"))?;
+    assert_eq!(theirs.trim(), "refs/heads/work");
+    run(
+        folder,
+        &format!("update-ref --no-deref {remote} {}", first.trim()),
+    )?;
+    assert_eq!(state(folder)?, before);
+
+    trip.stopped(folder, &stopped, 0, 4)?;
+    assert!(git.join("index.lock").exists() && git.join("HEAD.lock").exists());
+    fs::rename(folder, &renamed).map_err(error)?;
+    let lost = land(&stopped, &trip.left(folder), &trip.arriving()).err();
+    assert!(lost.is_some_and(|it| it.message.contains("could not be put back")));
+    assert!(!git.join("index.lock").exists() && !git.join("HEAD.lock").exists());
+    fs::rename(&renamed, folder).map_err(error)?;
+    assert!(land(&stopped, &trip.left(folder), &trip.arriving())?.is_err());
     assert_eq!(state(folder)?, before);
     Ok(())
 }

@@ -96,10 +96,14 @@ impl Side {
         }
     }
 
+    fn inode(&self, path: &Path) -> Option<(rustix::fs::Dev, u64)> {
+        let (parent, name) = self.within(path).ok()?;
+        let found = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        Some((found.st_dev, found.st_ino))
+    }
+
     fn has(&self, path: &Path) -> bool {
-        self.within(path).is_ok_and(|(parent, name)| {
-            rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok()
-        })
+        self.inode(path).is_some()
     }
 
     fn give(&self, path: &Path, to: &Self) -> Result<()> {
@@ -144,6 +148,18 @@ impl Journal {
             return Err(error("was replaced by another folder meanwhile"));
         }
         Ok(folder)
+    }
+
+    fn restore(&self, vault: &Path, step: Step) -> Result<()> {
+        let folder = self.open()?;
+        if let Some(repository) = &self.repository {
+            repository.hold(vault, &self.folder, BEFORE)?;
+        }
+        put_back(vault, self, &folder, step)?;
+        match &self.repository {
+            Some(repository) => repository.turn(vault, &self.folder, BEFORE, step),
+            None => Ok(()),
+        }
     }
 
     fn replaced(&self) -> impl Iterator<Item = &Change> {
@@ -360,6 +376,9 @@ fn stage(vault: &Path, journal: &Journal, prepared: &Path) -> Result<()> {
 
 fn bring(vault: &Path, journal: &Journal, arrived: &Manifest, step: Step) -> Result<()> {
     let folder = journal.open()?;
+    if let Some(repository) = &journal.repository {
+        repository.advance(vault, &journal.folder, step)?;
+    }
     let (before, placed) = (Side::vault(vault, "before")?, Side::vault(vault, "placed")?);
     for change in journal.replaced() {
         step()?;
@@ -394,17 +413,16 @@ fn restore(vault: &Path, step: Step) -> Result<()> {
     let Some(journal) = Journal::read(vault)? else {
         return Ok(());
     };
-    let folder = journal.open()?;
-    let Some(repository) = &journal.repository else {
-        return put_back(vault, &journal, &folder, step);
-    };
-    repository.hold(vault, &journal.folder, BEFORE)?;
-    let outcome = put_back(vault, &journal, &folder, step)
-        .and_then(|()| repository.turn(vault, &journal.folder, BEFORE, step));
-    if outcome.is_err() {
-        repository.release(vault)?;
-    }
-    outcome
+    journal.restore(vault, step).map_err(|failure| {
+        if let Some(repository) = &journal.repository {
+            let _ = repository.release(vault);
+        }
+        let folder = journal.folder.display();
+        error(format!(
+            "{folder} could not be put back: it {}",
+            failure.message
+        ))
+    })
 }
 
 fn put_back(vault: &Path, journal: &Journal, folder: &Side, step: Step) -> Result<()> {
