@@ -298,7 +298,7 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
             .copied()
             .filter(|u| !owner.is_empty() && u["parent"] == owner && u["role"] == "lane")
             .collect::<Vec<_>>();
-        let key = if id == "gate-due" { owner } else { &name };
+        let key = owner;
         let mut previous = state.get(key).cloned().unwrap_or(json!({}));
         if !previous.is_object() {
             return Err("unit hook state must be a JSON object".into());
@@ -364,11 +364,10 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
             }
             message = lines.join("\n");
         } else {
-            let sent = previous["sent"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .max(data["last_sent"][&name].as_f64().unwrap_or(0.0));
-            if now - sent < number("tick.nudge_gap_minutes", 60.0) * 60.0 {
+            let last_sent = data["last_sent"][&name].as_f64().unwrap_or(0.0);
+            let activity = &data["activity"][owner];
+            let nudges = nudges::Nudges::read(&previous, last_sent, activity);
+            if nudges.wait(settings, now) {
                 continue;
             }
             let due = if id == "idle" {
@@ -452,7 +451,7 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error.to_string()),
                 }
-                update["sent"] = request["now"].clone();
+                nudges.record(&mut update, &request["now"], activity);
             }
         }
         if !message.is_empty() && !message.to_lowercase().contains("[answer") {
@@ -461,6 +460,14 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                 action["unit_id"] = json!(owner);
                 action["completions"] = json!(completions);
             }
+            if update != previous {
+                if nudges::timed_check(id) {
+                    action["unit_id"] = json!(owner);
+                    action["seen"] = update;
+                } else {
+                    state[key] = update;
+                }
+            }
             action_bytes += serde_json::to_vec(&action)
                 .map_err(|e| e.to_string())?
                 .len();
@@ -468,14 +475,9 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                 return Err("hook output exceeds 1 MiB".into());
             }
             actions.push(action);
-            if update != previous {
-                state[key] = update;
-            }
         }
     }
-    if id == "gate-due" {
-        gates::bound(&mut state);
-    }
+    gates::bound(&mut state);
     Ok((json!({"actions":actions}), state))
 }
 

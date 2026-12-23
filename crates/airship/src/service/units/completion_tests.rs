@@ -231,6 +231,7 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
         assert_eq!(first["result"]["actions"][0]["unit"], "other");
         assert_eq!(first["result"]["actions"].as_array().map(Vec::len), Some(1));
         request["state"] = first["state"].clone();
+        request["state"][&other.id] = first["result"]["actions"][0]["seen"].clone();
         request["input"]["main_gates"] = json!({});
         assert_eq!(tick(&request, fetched - 1)?["result"]["actions"], json!([]));
         assert!(fetched + 1 < green.started);
@@ -551,6 +552,75 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         assert_eq!(queue.messages.len(), 1);
         assert_eq!(queue.messages[0].text, text);
         assert_eq!(queue.messages[0].status, "pending");
+        Ok(())
+    })
+}
+
+#[test]
+fn only_other_messages_and_owned_lanes_count_as_a_change_between_nudges() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        let owner = launch(&service, "planner", None, 71).await?;
+        let other = launch(&service, "other", None, 72).await?;
+        let read = async || -> TestResult<Value> {
+            let saved = snapshot(&service).await.map_err(failure)?;
+            let owners = [(&owner, None)];
+            let mut found =
+                session_cmds::nudge_activity(&service, &saved.units, &owners, &json!({}))
+                    .await
+                    .map_err(failure)?;
+            Ok(found[&owner.id].take())
+        };
+        let quiet = read().await?;
+        assert_eq!(quiet["changed_at"], 0);
+        launch(&service, "foreign", Some(&other.id), 73).await?;
+        assert_eq!(read().await?, quiet);
+        let lane = launch(&service, "lane", Some(&owner.id), 74).await?;
+        let started = read().await?;
+        assert_ne!(started["lanes"], quiet["lanes"]);
+        assert_eq!(read().await?, started);
+        finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
+        transition(&service, &lane, "stopped").await?;
+        let finished = read().await?;
+        assert_ne!(finished["lanes"], started["lanes"]);
+        transition(&service, &lane, "closed").await?;
+        assert_eq!(read().await?, finished);
+
+        let changed = |tick: Value, status: &str, asker: &str, submitted| -> TestResult<u64> {
+            let queue = serde_json::from_value(json!({"unit":owner.id,"revision":1,"messages":[
+                {"id":"m-1","text":"nudge","attachments":[],"status":"delivered","created":1,
+                    "delivered_at":1000,"tick":"idle","operation":"one","draft":false},
+                {"id":"m-2","text":"message","attachments":[],"status":status,"created":1,
+                    "delivered_at":2000,"tick":tick,"operation":"two","draft":false}]}))?;
+            let decision = serde_json::from_value(json!({"id":"d-1","host":"destination",
+                "input":{"asker":{"kind":"unit","unit":asker},"question":"Which?",
+                    "recommendation":"A","options":[],"context":""},
+                "status":"answered","revision":1,"created_at":1,"updated_at":1,"delivery":"queue",
+                "delivered":true,"delivered_at":3000}))?;
+            Ok(session_cmds::changed_at(
+                &owner,
+                &queue,
+                &[decision],
+                submitted,
+                900,
+            ))
+        };
+        for tick in ["idle", "stall", "gate-due"] {
+            assert_eq!(changed(json!(tick), "delivered", "other", None)?, 0);
+        }
+        for tick in [
+            json!(null),
+            json!("completion"),
+            json!("pr-feedback ci pr/7"),
+        ] {
+            assert_eq!(changed(tick.clone(), "delivered", "other", None)?, 2000);
+            assert_eq!(changed(tick, "pending", "other", None)?, 0);
+        }
+        assert_eq!(changed(json!("idle"), "delivered", &owner.id, None)?, 3000);
+        assert_eq!(changed(json!("idle"), "delivered", "other", Some(2001))?, 0);
+        let typed = changed(json!("idle"), "delivered", "other", Some(2500))?;
+        assert_eq!(typed, 2500);
         Ok(())
     })
 }

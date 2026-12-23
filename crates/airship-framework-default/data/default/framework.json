@@ -114,6 +114,16 @@
       "type": "int",
       "default": 60,
       "description": "Minimum nudge gap"
+    },
+    "tick.nudge_backoff": {
+      "type": "number",
+      "default": 2,
+      "description": "Gap multiplier after each timed nudge while nothing changes; 1 keeps the gap fixed"
+    },
+    "tick.nudge_gap_max_minutes": {
+      "type": "int",
+      "default": 480,
+      "description": "Longest gap between timed nudges"
     }
   },
   "roles": {
