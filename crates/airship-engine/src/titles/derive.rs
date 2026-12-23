@@ -143,6 +143,7 @@ fn ignored(line: &str) -> bool {
             "return ",
             "print(",
             "git ",
+            "Context was refreshed by ",
         ]
         .iter()
         .any(|prefix| line.starts_with(prefix))

@@ -620,13 +620,14 @@ fn guarded_refresh_refuses_busy_and_cooling_sessions() -> TestResult {
         assert_eq!(refused.message, "input gate closed");
         session_ops::request(
             &service.writer,
-            session_ops::Request::Refresh {
+            session_ops::Request::Refresh(Box::new(session_ops::Transition {
                 unit: unit.id.clone(),
                 launch: unit.launch_id.clone(),
                 expected: None,
                 cycle: None,
                 cooldown_until: now() + 60,
-            },
+                ..Default::default()
+            })),
         )
         .await?;
         let refused = session_cmds::dispatch(&service, &mut caller, &refresh, Some(request_key()?))

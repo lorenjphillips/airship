@@ -15,6 +15,20 @@ pub struct Cycle {
     #[serde(default)]
     pub handoff_before: Option<(u64, u64, u64, i64, i64)>,
     pub asks: u64,
+    #[serde(default)]
+    pub sends: u64,
+    #[serde(default)]
+    pub sent_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Transition {
+    pub unit: String,
+    pub launch: String,
+    pub expected: Option<String>,
+    pub cycle: Option<Cycle>,
+    pub cooldown_until: u64,
+    pub failure: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -35,6 +49,8 @@ pub struct State {
     pub in_place: bool,
     pub origin: Option<String>,
     pub refresh: Option<Cycle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_failure: Option<String>,
     #[serde(default)]
     pub cooldown_until: u64,
     #[serde(default)]
@@ -132,13 +148,8 @@ pub enum Request {
         operation: String,
         result: Value,
     },
-    Refresh {
-        unit: String,
-        launch: String,
-        expected: Option<String>,
-        cycle: Option<Cycle>,
-        cooldown_until: u64,
-    },
+    Submitted(String),
+    Refresh(Box<Transition>),
     Health {
         unit: String,
         launch: String,
@@ -157,6 +168,7 @@ pub enum Reply {
     Titles(Value),
     Completions(BTreeMap<String, Value>),
     State(Box<State>),
+    Submitted(Option<String>),
     Work(Value),
     Intent(String),
     Complete { operation: String, result: Value },
@@ -166,7 +178,7 @@ pub enum Reply {
 impl Request {
     pub(in crate::units) fn changes_state(&self) -> bool {
         match self {
-            Self::Read(_) | Self::Completions(_) => false,
+            Self::Read(_) | Self::Submitted(_) | Self::Completions(_) => false,
             Self::Titles(
                 crate::titles::Request::Read(_) | crate::titles::Request::Valid { .. },
             ) => false,
@@ -179,7 +191,7 @@ impl Request {
             | Self::Claim(_)
             | Self::ClaimAtPolicy { .. }
             | Self::WorkResult { .. }
-            | Self::Refresh { .. }
+            | Self::Refresh(_)
             | Self::Health { .. }
             | Self::Finish { .. } => true,
         }
@@ -198,14 +210,12 @@ impl Request {
             Self::AdoptionComplete { result, .. } => serde_json::to_vec(result)?.len() + 4096,
             Self::Adopted { adoption, .. } => serde_json::to_vec(adoption)?.len() + 4096,
             Self::Completions(ids) => serde_json::to_vec(ids)?.len(),
-            Self::Read(unit) | Self::Claim(unit) => unit.len(),
+            Self::Read(value) | Self::Submitted(value) | Self::Claim(value) => value.len(),
             Self::ClaimAtPolicy { operation, .. } => operation.len() + 8,
             Self::WorkResult { operation, result } => {
                 operation.len() + serde_json::to_vec(result)?.len()
             }
-            Self::Refresh { unit, cycle, .. } => {
-                unit.len() + serde_json::to_vec(cycle)?.len() + 4096
-            }
+            Self::Refresh(next) => serde_json::to_vec(next)?.len() + 4096,
             Self::Health { unit, state, .. } => {
                 unit.len() + serde_json::to_vec(state)?.len() + 4096
             }

@@ -9,8 +9,9 @@ CREATE TABLE IF NOT EXISTS unit_session_state(unit TEXT PRIMARY KEY REFERENCES u
 CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL);
 ";
 
+mod refresh;
 mod types;
-pub use types::{Action, Cycle, Mutation, Reply, Request, State};
+pub use types::{Action, Cycle, Mutation, Reply, Request, State, Transition};
 
 pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply> {
     match super::request(writer, super::Request::Session(Box::new(request))).await? {
@@ -60,6 +61,7 @@ fn apply_action(
                 Action::Refresh(cycle) => {
                     let mut saved = state(transaction, unit)?;
                     saved.refresh = Some(cycle);
+                    saved.refresh_failure = None;
                     transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
                 }
                 Action::Auto(enabled) => {
@@ -154,6 +156,9 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
     if let Request::Read(unit) = request {
         return Ok(Reply::State(Box::new(state(connection, &unit)?)));
     }
+    if let Request::Submitted(key) = request {
+        return refresh::submitted(connection, &key);
+    }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let reply = match request {
         Request::Titles(_) => return Err(Error::InvalidRequest("title request")),
@@ -240,79 +245,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2,revision=revision+1 WHERE id=?3",params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
             Reply::Complete { operation, result }
         }
-        Request::Refresh {
-            unit,
-            launch,
-            expected,
-            cycle,
-            cooldown_until,
-        } => {
-            super::move_hooks::require_available(&transaction, &unit)?;
-            let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase='live')",params![unit,launch],|row|row.get(0))?;
-            if !valid {
-                return Err(Error::RevisionChanged);
-            }
-            let mut saved = state(&transaction, &unit)?;
-            if saved
-                .refresh
-                .as_ref()
-                .map(|cycle| format!("{}:{}", cycle.id, cycle.phase))
-                != expected
-            {
-                return Err(Error::RevisionChanged);
-            }
-            if let Some(next) = &cycle
-                && next.phase == "handoff"
-                && saved
-                    .refresh
-                    .as_ref()
-                    .is_some_and(|previous| previous.phase == "handoff_intent")
-                && next.operation.is_some()
-            {
-                let target: String = transaction.query_row(
-                    "SELECT host||':'||name FROM units WHERE id=?1",
-                    [&unit],
-                    |row| row.get(0),
-                )?;
-                transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2 WHERE request_key=?3 AND kind='refresh' AND phase='running'",params![serde_json::json!({"command":"refresh","result":{"unit":target,"mode":"handoff","phase":"handoff"}}).to_string(),db(now)?,next.id])?;
-            }
-            if cycle.is_none()
-                && let Some(previous) = &saved.refresh
-            {
-                let name: String = transaction.query_row(
-                    "SELECT name FROM units WHERE id=?1",
-                    [&unit],
-                    |row| row.get(0),
-                )?;
-                let success = previous.phase == "resuming";
-                crate::notifications::emit(
-                    &transaction,
-                    &crate::notifications::Event {
-                        kind: if success {
-                            crate::notifications::Kind::Refreshed
-                        } else {
-                            crate::notifications::Kind::RefreshGiveup
-                        },
-                        unit: Some(name.clone()),
-                        title: if success {
-                            "{unit}: context refreshed"
-                        } else {
-                            "{unit}: refresh stopped"
-                        }
-                        .into(),
-                        body: String::new(),
-                        key: format!("refresh:{name}:{}", previous.id),
-                        data: serde_json::json!({"cycle":previous.id}),
-                    },
-                    now,
-                )?;
-            }
-            saved.refresh = cycle;
-            saved.cooldown_until = cooldown_until;
-            transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
-            changed(&transaction, &unit, now)?;
-            Reply::State(Box::new(saved))
-        }
+        Request::Refresh(next) => refresh::transition(&transaction, *next, now)?,
         Request::Health {
             unit,
             launch,
@@ -611,7 +544,9 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2,revision=revision+1 WHERE id=?3", params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
             Reply::Complete { operation, result }
         }
-        Request::Read(_) | Request::Completions(_) => return Err(Error::Closed),
+        Request::Read(_) | Request::Submitted(_) | Request::Completions(_) => {
+            return Err(Error::Closed);
+        }
     };
     transaction.commit()?;
     Ok(reply)

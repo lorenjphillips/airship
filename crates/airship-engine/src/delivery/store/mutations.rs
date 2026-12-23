@@ -57,6 +57,27 @@ fn remove(tx: &Transaction<'_>, queue: &mut Queue, message: &Message, now: u64) 
     Ok(())
 }
 
+pub(crate) fn withdraw_unsent(
+    tx: &Transaction<'_>,
+    unit: &str,
+    operation: &str,
+    now: u64,
+) -> Result<()> {
+    let mut queue = queue(tx, unit)?;
+    let found = queue
+        .messages
+        .iter()
+        .find(|message| message.operation == operation);
+    match found.cloned() {
+        Some(message) if message.status == "pending" => {
+            remove(tx, &mut queue, &message, now)?;
+            save_queue(tx, &mut queue, now)
+        }
+        Some(message) if message.status == "delivering" => Err(Error::RevisionChanged),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn withdraw(db: &mut Connection, unit: &str, id: &str, now: u64) -> Result<Reply> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut queue = queue(&tx, unit)?;

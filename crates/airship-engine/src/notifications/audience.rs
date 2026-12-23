@@ -132,6 +132,11 @@ pub(super) fn classify(event: &Event, subject: Option<&Subject>) -> Attention {
         Kind::Decision | Kind::PermissionChanged => NeedsYou,
         Kind::Blocked | Kind::RestartGiveup if subject.is_some_and(Subject::attended) => Activity,
         Kind::Blocked | Kind::RestartGiveup => NeedsYou,
+        Kind::RefreshGiveup
+            if event.data["cleared"] == true && !subject.is_some_and(Subject::attended) =>
+        {
+            NeedsYou
+        }
         Kind::Exited => match subject {
             Some(unit) if owned || unit.requested => Activity,
             Some(unit) if !unit.lane() && !unit.oneshot => NeedsYou,

@@ -4,6 +4,9 @@
 
 - Deliver queued messages while Claude or Codex is working, once each and in order. `queue ls`, `show` and
   `status` say why a message waits, and report a fault when an idle session has not taken one for a minute.
+- `airship refresh` works for Claude sessions. Airship asks for a handoff, clears the conversation once the file is
+  written, confirms the new conversation and resumes it from the handoff. If a step can't be confirmed it stops,
+  keeps the resume text back and says why in `refresh.failure`. Sessions over their context limit now refresh by themselves.
 - Approving a setting change no longer reports updated hosts as pending when a later host's push fails to record.
   Fractional context limits save cleanly: `0.57` is stored as 57%.
 - `airship tick` no longer overflows the service's stack in debug builds.

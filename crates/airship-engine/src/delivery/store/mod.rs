@@ -1,4 +1,5 @@
 mod mutations;
+pub(crate) use mutations::withdraw_unsent;
 use mutations::{mutation, withdraw};
 mod intent;
 #[cfg(test)]
