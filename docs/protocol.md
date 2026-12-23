@@ -1048,6 +1048,12 @@ each key. A pane/session-scoped receipt makes a retry after confirmed closure su
 input. `dialog_closed` means another actor closed it before this choice could be confirmed;
 `dialog_changed` means another dialog is live; `dialog_unanswerable` requires Terminal;
 `dialog_unconfirmed` requires observation, without automatic input retry. All are `not_ready` (5).
+
+An answer to a dialog shown before the session starts holds queued messages until it is confirmed, for at most
+10 seconds. It is confirmed when that dialog closes or another one replaces it, even if the session starts in
+between; the command waits up to 8 seconds for this. After the hold a dialog that is still open accepts a new
+answer. If the dialog changed before Enter was sent, the answer is not submitted, the hold ends at once and the command
+returns `dialog_changed` with `details.outcome:"not_attempted"`.
 Clients clear matching cards immediately on success or observed closure and reconcile with full
 status frames; notification history is not the source of a live card.
 

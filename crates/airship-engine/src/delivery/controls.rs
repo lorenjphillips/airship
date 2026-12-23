@@ -29,6 +29,8 @@ impl MoveTrust {
     }
 }
 
+pub const STARTUP_HOLD: u64 = 10;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Step {
     #[serde(default)]
@@ -56,6 +58,17 @@ pub struct Step {
     #[serde(default)]
     pub bound_session: Option<String>,
 }
+impl Step {
+    pub fn holds_queue(&self, now: u64) -> bool {
+        self.startup_trust
+            && !self.confirmed
+            && self.kind == "dialog"
+            && self.key == "Enter"
+            && now
+                .checked_sub(self.created_at)
+                .is_some_and(|age| age < STARTUP_HOLD)
+    }
+}
 pub enum Request {
     MoveFind(String),
     MoveAuthority {
@@ -76,6 +89,7 @@ pub enum Request {
         id: String,
         fence: Fence,
     },
+    Unsent(String),
 }
 impl Request {
     pub(crate) fn bytes(&self) -> Result<usize> {
@@ -85,11 +99,20 @@ impl Request {
         })
     }
 }
-pub(super) fn awaiting_startup_trust(db: &Connection, unit: &str, launch: &str) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM delivery_controls c JOIN delivery_input_tokens t ON t.token=c.id AND t.unit=c.unit WHERE c.unit=?1 AND c.launch=?2 AND c.kind='dialog' AND c.confirmed=0 AND json_extract(c.payload,'$.key')='Enter' AND json_extract(c.payload,'$.startup_trust')=1)",
+pub(super) fn awaiting_startup_trust(
+    db: &Connection,
+    unit: &str,
+    launch: &str,
+    now: u64,
+) -> Result<bool> {
+    let payload: Option<String> = db.query_row(
+        "SELECT c.payload FROM delivery_controls c JOIN delivery_input_tokens t ON t.token=c.id AND t.unit=c.unit WHERE c.unit=?1 AND c.launch=?2 AND c.confirmed=0",
         params![unit, launch], |row| row.get(0),
-    )?)
+    ).optional()?;
+    Ok(payload
+        .map(|payload| serde_json::from_str::<Step>(&payload))
+        .transpose()?
+        .is_some_and(|step| step.holds_queue(now)))
 }
 
 pub(crate) fn bind_startup_trust(
@@ -192,7 +215,8 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             } else {
                 tx.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN delivery_jobs j ON j.operation=o.id JOIN meta m ON m.singleton=1 WHERE o.id=?1 AND j.armed=1 AND o.policy_revision=m.policy_revision)",[&step.operation],|row|row.get(0))?
             };
-            let startup_observed = !step.startup_trust || tx.query_row(
+            let before_session = step.move_trust.is_none() && fence.session.is_none();
+            let startup_observed = !step.startup_trust || before_session || tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session IS ?3 AND revision=?4 AND json_extract(data,'$.observation.blocked.kind')='trust')",
                 params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get::<_,bool>(0),
             )?;
@@ -321,6 +345,23 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
                 tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',result=?1,revision=revision+1,updated_at=?2 WHERE id=?3",params![result.to_string(),integer(now)?,step.operation])?;
             }
             super::store::event(&tx, "delivery.key_confirmed", &id, 2, now)?;
+            tx.commit()?;
+            Ok(Reply::Updated(true))
+        }
+        Request::Unsent(id) => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let operation: Option<String> = tx
+                .query_row(
+                    "DELETE FROM delivery_controls WHERE id=?1 AND confirmed=0 AND json_extract(payload,'$.move_trust') IS NULL RETURNING operation",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(operation) = operation else {
+                return Ok(Reply::Updated(false));
+            };
+            tx.execute("UPDATE operations SET phase='failed',outcome='not_attempted',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,operation])?;
+            super::store::event(&tx, "delivery.key_unsent", &id, 2, now)?;
             tx.commit()?;
             Ok(Reply::Updated(true))
         }

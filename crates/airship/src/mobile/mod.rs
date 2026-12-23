@@ -324,7 +324,10 @@ fn single_response(
         {
             details.remove("current");
         }
-        if failure.code == "dialog_unconfirmed" || failure.details["operation_id"].is_string() {
+        if failure.code == "dialog_unconfirmed"
+            || failure.details["operation_id"].is_string()
+                && failure.details["outcome"] != "not_attempted"
+        {
             failure.details["outcome"] = json!("unknown");
             failure.details["retry"] = json!(false);
         }

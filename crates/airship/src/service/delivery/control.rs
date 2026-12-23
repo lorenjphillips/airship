@@ -222,7 +222,9 @@ pub(super) async fn run_control_scoped(
                 json!({"unit":unit.name,"result":if kind=="dialog"{"chosen"}else{"interrupted"},"chose":choice,"cleared":true}),
             );
         }
-        if prior.choice != choice || !matches!(prior.key.as_str(), "Up" | "Down") {
+        if !closed && may_answer_again(&prior, now()) {
+            last = None;
+        } else if prior.choice != choice || !matches!(prior.key.as_str(), "Up" | "Down") {
             return Err(error(
                 if kind == "dialog" {
                     "dialog_unconfirmed"
@@ -231,8 +233,9 @@ pub(super) async fn run_control_scoped(
                 },
                 "previous key delivery is uncertain; inspect Terminal",
             ));
+        } else {
+            last = Some(prior);
         }
-        last = Some(prior);
     }
     Box::pin(run_control_keys(
         service,
@@ -386,10 +389,11 @@ async fn run_control_keys(
         };
         let source = source(&projection);
         let startup_trust = kind == "dialog"
-            && observation
-                .blocked
-                .as_ref()
-                .is_some_and(|blocked| blocked.kind == "trust");
+            && (projection.fence.session.is_none()
+                || observation
+                    .blocked
+                    .as_ref()
+                    .is_some_and(|blocked| blocked.kind == "trust"));
         let step = controls::Step {
             move_trust: move_trust.map(|trust| Box::new(trust.clone())),
             id: String::new(),
@@ -475,91 +479,96 @@ async fn run_control_keys(
         let expected = fingerprint.to_owned();
         let kind = kind.to_owned();
         let journal = move_trust.map(|trust| service.home.join("moves").join(&trust.key.move_id));
-        let _outcome = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
-            let owned = server
-                .own(
-                    &saved.pane,
-                    &name,
-                    &saved.fence.launch,
-                    saved.process.managed().map_err(storage_error)?.process,
-                )
-                .map_err(|_| error("not_running", "key identity changed"))?;
-            server
-                .send_key(&owned, &saved.key, || {
-                    let frame = server.read().capture_screen(&saved.pane, false)?;
-                    let mut observed = observation.clone();
-                    adapter.delivery_screen(&frame, &mut observed, now() as i64);
-                    if let Some(trust) = &saved.move_trust
-                        && (journal.as_ref().is_none_or(|journal| {
-                            airship_engine::moves::landing::created(&trust.directory, journal).ok()
-                                != Some(true)
-                        }) || adapter.move_trust_choice(&frame, &trust.directory)
-                            != saved.choice)
-                    {
-                        return Err(airship_engine::host::tmux::Error::GateClosed);
-                    }
-                    if kind == "dialog"
-                        && (observed
-                            .blocked
-                            .as_ref()
-                            .is_none_or(|blocked| blocked.fingerprint != expected)
-                            || adapter.dialog_key(&frame, saved.choice.unwrap_or(0))
-                                != Some(saved.key.as_str()))
-                    {
-                        return Err(airship_engine::host::tmux::Error::GateClosed);
-                    }
-                    if kind == "interrupt"
-                        && (observed.blocked.is_some() || observed.turn_active == Some(false))
-                    {
-                        return Err(airship_engine::host::tmux::Error::GateClosed);
-                    }
-                    Ok(())
+        let sent = tokio::task::spawn_blocking(move || {
+            use airship_engine::host::tmux::Error::GateClosed;
+            let Ok(process) = saved.process.managed() else {
+                return KeySent::Unknown;
+            };
+            let Ok(owned) = server.own(&saved.pane, &name, &saved.fence.launch, process.process)
+            else {
+                return KeySent::Unknown;
+            };
+            let outcome = server.send_key(&owned, &saved.key, || {
+                let frame = server.read().capture_screen(&saved.pane, false)?;
+                let mut observed = observation.clone();
+                adapter.delivery_screen(&frame, &mut observed, now() as i64);
+                if let Some(trust) = &saved.move_trust
+                    && (journal.as_ref().is_none_or(|journal| {
+                        airship_engine::moves::landing::created(&trust.directory, journal).ok()
+                            != Some(true)
+                    }) || adapter.move_trust_choice(&frame, &trust.directory) != saved.choice)
+                {
+                    return Err(GateClosed);
+                }
+                if kind == "dialog"
+                    && (observed
+                        .blocked
+                        .as_ref()
+                        .is_none_or(|blocked| blocked.fingerprint != expected)
+                        || adapter.dialog_key(&frame, saved.choice.unwrap_or(0))
+                            != Some(saved.key.as_str()))
+                {
+                    return Err(GateClosed);
+                }
+                if kind == "interrupt"
+                    && (observed.blocked.is_some() || observed.turn_active == Some(false))
+                {
+                    return Err(GateClosed);
+                }
+                Ok(())
+            });
+            match outcome {
+                Ok(()) => KeySent::Yes,
+                Err(GateClosed) => KeySent::No,
+                Err(_) => KeySent::Unknown,
+            }
+        })
+        .await
+        .unwrap_or(KeySent::Unknown);
+        if sent == KeySent::No && step.kind == "dialog" && step.move_trust.is_none() {
+            request(
+                service,
+                Request::Control(controls::Request::Unsent(step.id.clone())),
+            )
+            .await?;
+            return Err(unsent());
+        }
+        drop(guard.take());
+        if step.key == "Enter" || step.key == "Escape" {
+            let until = if step.key == "Escape" {
+                started + Duration::from_secs(10)
+            } else {
+                tokio::time::Instant::now() + answer_wait(&step)
+            };
+            let (key, target) = (&step, &unit);
+            let closed = closes_before(until, || {
+                Box::pin(async move {
+                    let (_, observed_frame, observed, _) =
+                        control_frame_scoped(service, target, move_trust).await?;
+                    Ok(if key.kind == "dialog" {
+                        answered(key, sent, observed.blocked.as_ref())
+                    } else {
+                        observed.blocked.is_none()
+                            && (observed.turn_active == Some(false)
+                                || adapter.interrupt_complete(&observed_frame))
+                    })
                 })
-                .map_err(|_| {
-                    error(
-                        if kind == "dialog" {
+            })
+            .await?;
+            if closed {
+                if !confirm_control(service, &step).await? {
+                    return Err(error(
+                        if step.kind == "dialog" {
                             "dialog_unconfirmed"
                         } else {
                             "interrupt_timeout"
                         },
-                        "key outcome unknown",
-                    )
-                })
-        })
-        .await;
-        drop(guard.take());
-        if step.key == "Enter" || step.key == "Escape" {
-            let until = if step.key == "Enter" {
-                tokio::time::Instant::now() + Duration::from_secs(3)
-            } else {
-                started + Duration::from_secs(10)
-            };
-            while tokio::time::Instant::now() < until {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                let (_, observed_frame, observed, _) =
-                    Box::pin(control_frame_scoped(service, &unit, move_trust)).await?;
-                let closed = if step.kind == "dialog" {
-                    observed.blocked.is_none()
-                } else {
-                    observed.blocked.is_none()
-                        && (observed.turn_active == Some(false)
-                            || adapter.interrupt_complete(&observed_frame))
-                };
-                if closed {
-                    if !confirm_control(service, &step).await? {
-                        return Err(error(
-                            if step.kind == "dialog" {
-                                "dialog_unconfirmed"
-                            } else {
-                                "interrupt_timeout"
-                            },
-                            "control receipt was superseded",
-                        ));
-                    }
-                    return Ok(
-                        json!({"unit":unit.name,"result":if step.kind=="dialog"{"chosen"}else{"interrupted"},"chose":choice,"cleared":true}),
-                    );
+                        "control receipt was superseded",
+                    ));
                 }
+                return Ok(
+                    json!({"unit":unit.name,"result":if step.kind=="dialog"{"chosen"}else{"interrupted"},"chose":choice,"cleared":true}),
+                );
             }
             return Err(error(
                 if step.kind == "dialog" {
@@ -567,7 +576,11 @@ async fn run_control_keys(
                 } else {
                     "interrupt_timeout"
                 },
-                "key outcome unknown; inspect Terminal",
+                if step.kind == "dialog" && sent == KeySent::Yes {
+                    "The answer was sent, but the dialog is still open; inspect Terminal"
+                } else {
+                    "key outcome unknown; inspect Terminal"
+                },
             ));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -577,6 +590,64 @@ async fn run_control_keys(
         "dialog_unconfirmed",
         "navigation bound reached; inspect Terminal",
     ))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KeySent {
+    Yes,
+    No,
+    Unknown,
+}
+
+fn unsent() -> ErrorRecord {
+    let mut failure = error(
+        "dialog_changed",
+        "The dialog changed first. The answer was not submitted.",
+    );
+    failure.details = json!({"outcome":"not_attempted"});
+    failure
+}
+
+fn may_answer_again(prior: &delivery::controls::Step, now: u64) -> bool {
+    prior.startup_trust
+        && prior.move_trust.is_none()
+        && prior.key == "Enter"
+        && !prior.confirmed
+        && !prior.holds_queue(now)
+}
+
+fn answer_wait(step: &delivery::controls::Step) -> Duration {
+    Duration::from_secs(if step.startup_trust && step.move_trust.is_none() {
+        delivery::controls::STARTUP_HOLD - 2
+    } else {
+        3
+    })
+}
+
+fn answered(
+    step: &delivery::controls::Step,
+    sent: KeySent,
+    blocked: Option<&airship_engine::runtimes::Blocked>,
+) -> bool {
+    blocked.is_none_or(|blocked| {
+        step.startup_trust
+            && step.move_trust.is_none()
+            && sent == KeySent::Yes
+            && blocked.fingerprint != step.fingerprint
+    })
+}
+
+async fn closes_before<F: Future<Output = Result<bool, ErrorRecord>>>(
+    until: tokio::time::Instant,
+    mut look: impl FnMut() -> F,
+) -> Result<bool, ErrorRecord> {
+    while tokio::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if look().await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn confirm_control(
@@ -684,3 +755,7 @@ async fn new_interrupt_turn(
             && entry.event.ts > prior.created_at as f64
     }))
 }
+
+#[cfg(test)]
+#[path = "startup_answer_tests.rs"]
+mod startup_answer_tests;

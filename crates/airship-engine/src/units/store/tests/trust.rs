@@ -10,6 +10,10 @@ fn intent() -> Result<(Connection, Unit, controls::Step)> {
 }
 
 fn intent_key(key: &str) -> Result<(Connection, Unit, controls::Step)> {
+    intent_for("trust", key)
+}
+
+fn intent_for(dialog: &str, key: &str) -> Result<(Connection, Unit, controls::Step)> {
     let mut db = database()?;
     let mut unit = live(&mut db, "idle-trust")?;
     db.execute(
@@ -23,7 +27,7 @@ fn intent_key(key: &str) -> Result<(Connection, Unit, controls::Step)> {
         params![
             unit.id,
             unit.launch_id,
-            json!({"complete":false,"observation":{"blocked":{"kind":"trust"},"transcript":null}})
+            json!({"complete":false,"observation":{"blocked":{"kind":dialog},"transcript":null}})
                 .to_string()
         ],
     )?;
@@ -96,9 +100,14 @@ fn intent_key(key: &str) -> Result<(Connection, Unit, controls::Step)> {
 }
 
 #[test]
-fn first_binding_preserves_uncertain_startup_navigation_without_replay() -> Result<()> {
-    for key in ["Up", "Down", "Escape"] {
-        let (mut db, unit, step) = intent_key(key)?;
+fn first_binding_preserves_uncertain_startup_input_without_replay() -> Result<()> {
+    for (dialog, key) in [
+        ("trust", "Up"),
+        ("trust", "Down"),
+        ("trust", "Escape"),
+        ("question", "Enter"),
+    ] {
+        let (mut db, unit, step) = intent_for(dialog, key)?;
         apply(&mut db, binding(&unit, &step), 1003)?;
         assert_eq!(
             find(&mut db, &unit, Some("authentic-session"))?["id"],
