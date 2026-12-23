@@ -64,13 +64,22 @@ warning chip in the lane result. Other PR errors still fail the step. Rerunning 
 PR failure reuses completed fetch, agent, commit and push checkpoints and retries only
 the PR step; a completed PR checkpoint also retains any label warning.
 
-Titles, descriptions, comments and reviews are cleaned before a runner posts them. A path inside the
-lane's worktree becomes relative to the repository. A path under the user's home, the Airship home,
-the unit directory or a temporary directory keeps only its file name, and a markdown link to one
-keeps only its text, as does any `file://` link. Web links, relative paths and system paths stay as
-written. The text must then no longer contain either home and must pass the repository's `commit-msg`
-hook, run with `git hook run` (Git 2.36 or later) on the title, a blank line and the body, or on the
-body alone for a comment or review. The hook's edits to that text are ignored, and a repository
-without the hook posts as before. A refusal fails the lane without posting; its error names the
-operation and the reason but not the matched text. The branch and commits stay, so a resumed lane
-retries the post once the hook accepts the text.
+Before a runner posts a title, description, comment or review, it makes paths in the lane's
+worktree repository-relative. Paths under the user's home, Airship home, unit directory or a
+temporary directory keep only the file name. Markdown links to those private paths and
+`file://` links keep only their text. Web links, relative paths and system paths stay as written.
+The runner recognizes quoted and encoded paths and normalizes repeated separators and dot
+components for matching. Length limits discard incomplete path tokens. The checkpoint stores
+the original directories as keys so that a move preserves them alongside the new directories.
+
+The runner refuses text that still names either home. It then runs the repository's `commit-msg`
+hook through `git hook run` (Git 2.36 or later) on the title, a blank line and the body, or just
+the body for a comment or review. Hook edits are ignored. Use Git's default hooks directory or
+an absolute directory outside the checkout. The runner pins the resolved directory and refuses
+worktree-controlled paths, symlinked hook files and hook commands defined in Git configuration.
+A missing hook in a trusted location allows publication.
+
+A refusal identifies the operation and reason without revealing the text. The branch and commits
+stay intact. The runner records delivery intent only after these checks, so a refusal or an
+interruption during the hook can be retried. After an attempted write, recovery checks the PR
+attempt marker and leaves uncertain comments and reviews for inspection.

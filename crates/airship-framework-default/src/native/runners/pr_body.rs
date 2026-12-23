@@ -12,15 +12,7 @@ fn bounded(text: &str, bytes: usize, lines: usize, marker: &str) -> String {
         return text.to_owned();
     }
     let limit = text.floor_char_boundary(end.min(bytes.saturating_sub(marker.len())));
-    let cut = if text[limit..].starts_with(char::is_whitespace) {
-        limit
-    } else {
-        text[..limit]
-            .rfind(char::is_whitespace)
-            .filter(|space| limit - space <= 1024)
-            .unwrap_or(limit)
-    };
-    format!("{}{marker}", text[..cut].trim_end())
+    format!("{}{marker}", super::summary::complete_prefix(text, limit))
 }
 
 fn prose(text: &str) -> String {

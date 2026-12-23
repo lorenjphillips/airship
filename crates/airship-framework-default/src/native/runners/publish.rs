@@ -12,31 +12,66 @@ enum Kind {
 struct Places(Vec<(Kind, String)>);
 
 impl<H: Host> Runner<'_, H> {
-    pub(super) fn forge(&mut self, op: &str, mut data: Value) -> Result<Value> {
-        if let Err(refusal) = self.screen(op, &mut data) {
-            if let Some(state) = self.state.as_object_mut()
-                && state.remove("pending_delivery").is_some()
-            {
-                save(&self.dir.join("runner.json"), &self.state)?;
+    pub(super) fn remember_roots(&mut self) -> Result<()> {
+        let named = |key| std::env::var(key).unwrap_or_default();
+        let mut roots = self
+            .state
+            .get("publication_roots")
+            .cloned()
+            .unwrap_or(json!({}));
+        if !roots
+            .as_object()
+            .is_some_and(|groups| groups.values().all(Value::is_object))
+        {
+            return Err("cannot verify private paths in the runner checkpoint".into());
+        }
+        for (kind, path) in [
+            ("worktree", text(&self.spec, "cwd", "")),
+            ("home", &named("HOME")),
+            ("airship", &named("AIRSHIP_HOME")),
+            ("private", &self.dir.to_string_lossy()),
+            ("private", &named("TMPDIR")),
+        ] {
+            let path = Path::new(path);
+            if path.is_absolute() {
+                let resolved = path.canonicalize().unwrap_or_else(|_| path.into());
+                for path in [path, &resolved] {
+                    roots[kind][path.to_string_lossy().as_ref()] = json!(true);
+                }
             }
-            return Err(refusal);
+        }
+        if roots != self.state["publication_roots"] {
+            self.state["publication_roots"] = roots;
+            save(&self.dir.join("runner.json"), &self.state)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn forge(
+        &mut self,
+        op: &str,
+        mut data: Value,
+        intent: Option<(&str, Value)>,
+    ) -> Result<Value> {
+        if data.get("title").is_some() || data.get("body").is_some() {
+            self.screen(op, &mut data)?;
+        }
+        if let Some((key, value)) = intent {
+            self.state[key] = value;
+            save(&self.dir.join("runner.json"), &self.state)?;
         }
         forge::call(self.host, op, &self.spec, data)
     }
 
     fn screen(&mut self, op: &str, data: &mut Value) -> Result<()> {
-        let named = |key| std::env::var(key).unwrap_or_default();
-        let places = Places::new(&[
-            (Kind::Worktree, text(&self.spec, "cwd", "")),
-            (Kind::Home, &named("HOME")),
-            (Kind::Airship, &named("AIRSHIP_HOME")),
-            (Kind::Private, &self.dir.to_string_lossy()),
-            (Kind::Private, &named("TMPDIR")),
-        ]);
+        let places = Places::saved(&self.state["publication_roots"]);
         let mut published = vec![];
         for key in ["title", "body"] {
-            if let Some(text) = data[key].as_str() {
-                let text = places.rewrite(text);
+            if let Some(value) = data.get(key) {
+                let input = value
+                    .as_str()
+                    .ok_or_else(|| format!("{op} refused: invalid {key}"))?;
+                let text = places.rewrite(input);
                 if places.exposed(&text) {
                     return Err(format!(
                         "{op} refused: the {key} still names a private directory after rewriting; nothing was posted"
@@ -46,14 +81,31 @@ impl<H: Host> Runner<'_, H> {
                 published.push(text);
             }
         }
-        if published.is_empty() {
-            return Ok(());
-        }
+        let hooks = self.trusted_hooks().map_err(|failure| {
+            if failure == SERVICE_LOST {
+                failure
+            } else {
+                format!("{op} refused: cannot verify a trusted commit-msg hook outside the worktree; nothing was posted")
+            }
+        })?;
         let path = self.dir.join("publish-text.md");
-        write(&path, published.join("\n\n").as_bytes(), 0o600)?;
+        write(&path, published.join("\n\n").as_bytes(), 0o600)
+            .map_err(|_| format!("{op} refused: cannot prepare text for the commit-msg hook"))?;
         let file = path.display().to_string();
-        let hook = ["git", "hook", "run", "--ignore-missing", "commit-msg", "--"];
-        let checked = self.execute(&[&hook[..], &[&file]].concat(), false);
+        let checked = self.execute(
+            &[
+                "git",
+                "-c",
+                &hooks,
+                "hook",
+                "run",
+                "--ignore-missing",
+                "commit-msg",
+                "--",
+                &file,
+            ],
+            false,
+        );
         let _ = fs::remove_file(&path);
         match checked {
             Ok(output) if output.code == 0 => Ok(()),
@@ -67,24 +119,86 @@ impl<H: Host> Runner<'_, H> {
             )),
         }
     }
+
+    fn trusted_hooks(&mut self) -> Result<String> {
+        let events = self.execute(
+            &[
+                "git",
+                "config",
+                "--get-regexp",
+                r"^hook\..*\.event$",
+                "^commit-msg$",
+            ],
+            false,
+        )?;
+        if events.code != 1 {
+            return Err("cannot verify configured hook commands".into());
+        }
+        let paths = self.execute(
+            &["git", "rev-parse", "--show-toplevel", "--git-path", "hooks"],
+            true,
+        )?;
+        let mut lines = paths.stdout.split_terminator('\n');
+        let tree = Path::new(lines.next().ok_or("unknown worktree")?)
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        let dir = Path::new(lines.next().ok_or("unknown hooks path")?);
+        if lines.next().is_some() || !dir.is_absolute() && dir != Path::new(".git/hooks") {
+            return Err("ambiguous or relative hooks path".into());
+        }
+        let controlled =
+            |path: &Path| path.starts_with(&tree) && !path.starts_with(tree.join(".git"));
+        let dir = tree.join(dir);
+        if controlled(&dir) {
+            return Err("worktree hooks path".into());
+        }
+        let dir = match dir.canonicalize() {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => PathBuf::from("/dev/null"),
+            Err(e) => return Err(e.to_string()),
+        };
+        if controlled(&dir) {
+            return Err("worktree hooks directory".into());
+        }
+        match dir.join("commit-msg").symlink_metadata() {
+            Ok(meta) if meta.is_file() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || dir == Path::new("/dev/null") => {
+            }
+            _ => return Err("unverified hook file".into()),
+        }
+        Ok(format!(
+            "core.hooksPath={}",
+            dir.to_str().ok_or("invalid hooks path")?
+        ))
+    }
 }
 
 impl Places {
+    fn saved(roots: &Value) -> Self {
+        let mut named = vec![];
+        for (key, kind) in [
+            ("worktree", Kind::Worktree),
+            ("home", Kind::Home),
+            ("airship", Kind::Airship),
+            ("private", Kind::Private),
+        ] {
+            if let Some(paths) = roots[key].as_object() {
+                named.extend(paths.keys().map(|path| (kind, path.as_str())));
+            }
+        }
+        Self::new(&named)
+    }
+
     fn new(named: &[(Kind, &str)]) -> Self {
         let temporary = "/tmp /private/tmp /var/folders /private/var/folders".split(' ');
         let mut roots = temporary
             .map(|root| (Kind::Temporary, root.to_owned()))
             .collect::<Vec<_>>();
         for (kind, path) in named.iter().filter(|(_, path)| path.starts_with('/')) {
-            let path = Path::new(path);
-            let resolved = path.canonicalize().unwrap_or_else(|_| path.into());
-            for path in [path, &resolved] {
-                let path = path.to_string_lossy();
-                let path = path.trim_end_matches('/');
-                roots.push((*kind, path.to_owned()));
-                if let Some(short) = path.strip_prefix("/private") {
-                    roots.push((*kind, short.to_owned()));
-                }
+            let path = normalized(path, true);
+            roots.push((*kind, path.clone()));
+            if let Some(short) = path.strip_prefix("/private") {
+                roots.push((*kind, short.to_owned()));
             }
         }
         roots.retain(|(_, root)| root.len() > 1 && root.starts_with('/'));
@@ -175,23 +289,34 @@ impl Places {
         None
     }
 
+    fn matching(&self, path: &str) -> Option<(Kind, &str, usize)> {
+        self.0.iter().find_map(|(kind, root)| {
+            let end = spelled(path, 0, root)?;
+            (!continues(&path[end..])).then_some((*kind, root.as_str(), end))
+        })
+    }
+
     fn path(&self, text: &str, at: usize) -> Option<(Kind, String, usize)> {
         let from = ["file://localhost", "file://"]
             .iter()
             .find(|scheme| text[at..].starts_with(**scheme))
             .map_or(at, |scheme| at + scheme.len());
-        let (kind, root, start) = self.0.iter().find_map(|(kind, root)| {
-            let end = spelled(text, from, root)?;
-            (!continues(&text[end..])).then_some((*kind, root, end))
-        })?;
-        let end = token_end(text, start);
-        let token = &text[start..end];
+        let rest = &text[from..];
+        if spelled(rest, 0, "/").is_none()
+            && !spelled(rest, 0, "~").is_some_and(|n| !continues(&rest[n..]))
+        {
+            return None;
+        }
+        let prefix = self.matching(&text[from..]).map_or(0, |(_, _, n)| n);
+        let end = quoted_end(text, at).unwrap_or_else(|| token_end(text, from + prefix));
+        let path = normalized(&text[from..end], true);
+        let (kind, root, start) = self.matching(&path)?;
+        let token = &path[start..];
         let core = token.trim_end_matches(['/', '.', ':', '!', '?', '*', '_']);
         let tail = token[core.len()..].trim_start_matches('/');
-        let core = core.replace("%2F", "/").replace("%2f", "/");
         let core = core.trim_matches('/');
         let name = match kind {
-            Kind::Temporary if core.is_empty() => return Some((kind, text[from..end].into(), end)),
+            Kind::Temporary if core.is_empty() => root,
             Kind::Worktree if core.is_empty() => "./",
             Kind::Home if core.is_empty() => "~",
             Kind::Worktree => core,
@@ -202,6 +327,13 @@ impl Places {
     }
 
     fn exposed(&self, text: &str) -> bool {
+        let simple = normalized(text, false);
+        self.contains_home(&simple)
+            || (simple.contains("..") || simple.contains("%2e") || simple.contains("%2E"))
+                && self.contains_home(&normalized(&simple, true))
+    }
+
+    fn contains_home(&self, text: &str) -> bool {
         self.0
             .iter()
             .filter(|(kind, root)| {
@@ -217,6 +349,35 @@ impl Places {
                 })
             })
     }
+}
+
+fn quoted_end(text: &str, at: usize) -> Option<usize> {
+    let close = match text[..at].chars().next_back()? {
+        '<' => '>',
+        ch @ ('"' | '\'' | '`') => ch,
+        _ => return None,
+    };
+    let line = text[at..].lines().next()?;
+    Some(at + line.find(close)?)
+}
+
+fn normalized(text: &str, parents: bool) -> String {
+    let path = text.replace("%2F", "/").replace("%2f", "/");
+    let mut parts = vec![];
+    for (index, part) in path.split('/').enumerate() {
+        if index == 0 {
+            parts.push(part);
+        } else if part.is_empty() || matches!(part, "." | "%2E" | "%2e") {
+            continue;
+        } else if parents && spelled(part, 0, "..") == Some(part.len()) {
+            if parts.len() > 1 {
+                parts.pop();
+            }
+        } else {
+            parts.push(part);
+        }
+    }
+    parts.join("/")
 }
 
 fn spelled(text: &str, mut at: usize, root: &str) -> Option<usize> {
@@ -265,6 +426,11 @@ mod tests {
 [`a.md`](</srv/sample/My Files/a (1).md> "A"), ![shot](~/shot.png) => `a.md`, shot
 [a](file:///usr/share/a) [b](%2Fsrv%2Fsample%2Fb.md) [c](/private/tmp/c) => a b c
 [![shot](/tmp/shot.png)](https://example.invalid/tmp/x) => [shot](https://example.invalid/tmp/x)
+[report](/srv//sample/unit/report.md) [log](/./srv/./sample/log) => report log
+[a](%2fsrv%2f%2F%2e%2fsample/a) /srv/other/%2E./sample/a/b => a b
+`~/Project Files/private/report.md`, "/srv/sample/My Folder/a b.md:2" => `report.md`, "a b.md:2"
+'/srv/sample/a b/(draft)/one.md' => 'one.md'
+`/srv//sample/./.airship/worktrees/app/lane/src//./my file.rs` => `src/my file.rs`
 [lib](/srv/sample/.airship/worktrees/app/lane/src/lib.rs:4) => [lib](src/lib.rs:4)
 `~/.airship/worktrees/app/lane/a.rs`, /srv/sample/.airship/worktrees/app/lane. => `a.rs`, ./.
 `/srv/sample/a.md:12`, (/tmp/x/b.log); **/var/folders/ab/T/c.txt**! => `a.md:12`, (b.log); **c.txt**!
@@ -276,6 +442,9 @@ mod tests {
 /usr/bin/env, /tmp, ~5 minutes, ~~old~~, /srv/samples/a, a/b\n<!-- marker:1-2 -->";
     const REFUSED: &str = "https://example.invalid/?path=/srv/sample/a
 https://example.invalid/?path=%2Fsrv%2Fsample
+https://example.invalid/?path=/srv//./sample/a
+https://example.invalid/?path=%2fsrv%2F%2e%2Fsample
+https://example.invalid/?path=/srv/folder/../sample/a
 x/srv/sample/a";
 
     #[test]
