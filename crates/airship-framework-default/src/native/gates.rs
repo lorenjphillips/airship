@@ -401,7 +401,8 @@ mod tests {
                 ]}]}}
         });
         assert_eq!(tick(&mut request, &mut forge)?[0]["unit"], "planner");
-        assert_eq!(request["state"]["u-new"], json!({"sent":11000}));
+        assert_eq!(request["state"]["u-new"]["sent"], 11000);
+        assert!(request["state"]["u-new"]["main_gate_fetch_started"].is_null());
         Ok(())
     }
 

@@ -4,6 +4,7 @@ use engine_units::Unit;
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_GATE_LOOKUPS: usize = 256;
+const NUDGE_ECHO_SECONDS: u64 = 30;
 
 async fn repository_identity(cwd: String) -> Option<(u64, u64)> {
     tokio::task::spawn_blocking(move || {
@@ -101,6 +102,89 @@ pub(in crate::service) async fn gate_input(
         }
     }
     Ok(json!({"units":recipients,"main_gates":verified,"last_sent":last_sent}))
+}
+
+fn lanes_fingerprint(units: &[Unit], owner: &str) -> Result<String, ErrorRecord> {
+    let mut lanes = units
+        .iter()
+        .filter(|unit| {
+            unit.spec.role == "lane"
+                && unit
+                    .spec
+                    .parent
+                    .as_deref()
+                    .is_some_and(|parent| engine_units::lineage::unit_id(parent) == owner)
+        })
+        .map(|lane| {
+            let failed = lane
+                .spec
+                .runner
+                .as_ref()
+                .is_some_and(|runner| runner.failure.is_some());
+            let finished = failed
+                || lane.closed.is_some()
+                || matches!(lane.phase.as_str(), "stopped" | "closed");
+            (lane.launch_id.as_str(), finished)
+        })
+        .collect::<Vec<_>>();
+    lanes.sort_unstable();
+    let lanes = serde_json::to_vec(&lanes).map_err(|e| error("internal", e.to_string()))?;
+    Ok(airship_engine::operations::hash(&lanes))
+}
+
+pub(in crate::service) fn changed_at(
+    owner: &Unit,
+    queue: &airship_engine::delivery::Queue,
+    decisions: &[airship_engine::decisions::Decision],
+    submitted: Option<u64>,
+    last_sent: u64,
+) -> u64 {
+    use airship_engine::decisions::Asker;
+    let mut nudged = last_sent;
+    let mut changed = 0;
+    for message in &queue.messages {
+        let Some(at) = message
+            .delivered_at
+            .filter(|_| message.status == "delivered")
+        else {
+            continue;
+        };
+        let timed = message.tick.as_deref().is_some_and(native::timed_check);
+        let latest = if timed { &mut nudged } else { &mut changed };
+        *latest = at.max(*latest);
+    }
+    let answers = decisions.iter().filter(|decision| {
+        decision.delivered
+            && matches!(&decision.input.asker, Asker::Unit { unit }
+                if *unit == owner.id || *unit == owner.name)
+    });
+    let typed = submitted.filter(|at| *at > nudged.saturating_add(NUDGE_ECHO_SECONDS));
+    answers
+        .filter_map(|decision| decision.delivered_at)
+        .chain(typed)
+        .fold(changed, u64::max)
+}
+
+pub(in crate::service) async fn nudge_activity(
+    service: &Service,
+    units: &[Unit],
+    owners: &[(&Unit, Option<u64>)],
+    last_sent: &Value,
+) -> Result<Value, ErrorRecord> {
+    let mut activity = json!({});
+    if owners.is_empty() {
+        return Ok(activity);
+    }
+    let decisions = delivery::decisions(service).await?;
+    for &(owner, submitted) in owners {
+        let queue = delivery::queue(service, &owner.id).await?;
+        let sent = last_sent[&owner.name].as_u64().unwrap_or(0);
+        activity[&owner.id] = json!({
+            "changed_at":changed_at(owner, &queue, &decisions, submitted, sent),
+            "lanes":lanes_fingerprint(units, &owner.id)?
+        });
+    }
+    Ok(activity)
 }
 
 pub(in crate::service) async fn completion_input(
@@ -314,6 +398,8 @@ pub(super) async fn framework_pass(
         .unwrap_or(20)
         .saturating_mul(60);
     let mut last_sent = json!({});
+    let mut submitted = Vec::new();
+    let mut activity = None;
     for unit in snapshot
         .units
         .iter()
@@ -339,6 +425,7 @@ pub(super) async fn framework_pass(
             && reason.is_empty()
         {
             candidates.push(unit);
+            submitted.push((unit, projection.data["submitted_at"].as_u64()));
             let mut public = engine_units::public_unit(unit);
             let observed = &projection.data["observation"];
             if let Some(activity) = observed["activity"].as_str() {
@@ -397,7 +484,7 @@ pub(super) async fn framework_pass(
             actions.push(json!({"step":"framework","check":id,"result":"planned","units":applicable.iter().map(|unit|&unit.name).collect::<Vec<_>>()}));
             continue;
         }
-        let input = if completion {
+        let mut input = if completion {
             completion_input(service, &snapshot.units, &applicable, cursor).await?
         } else if native::gate_check(check) {
             gate_input(
@@ -425,6 +512,13 @@ pub(super) async fn framework_pass(
             }
             json!({"units":public,"all":{"hosts":[{"id":service.host,"units":all}]},"last_sent":last_sent})
         };
+        if native::timed_check(id) {
+            if activity.is_none() {
+                let found = nudge_activity(service, &snapshot.units, &submitted, &last_sent);
+                activity = Some(found.await?);
+            }
+            input["activity"] = json!(activity);
+        }
         let result = framework_hook(
             service,
             &framework,
@@ -584,6 +678,7 @@ pub(super) async fn framework_pass(
             match delivery {
                 Ok((_, Some(receipt))) => {
                     sent.insert(unit.id.clone());
+                    last_sent[&unit.name] = json!(now());
                     if let Some(operation) = receipt.delivery
                         && let Err(failure) = delivery::run_job(service, &operation).await
                     {

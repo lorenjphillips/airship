@@ -101,6 +101,8 @@ impl<'ast> Visit<'ast> for Check<'_> {
             "tick.idle_minutes_with_lanes",
             "tick.stall_hours",
             "tick.nudge_gap_minutes",
+            "tick.nudge_backoff",
+            "tick.nudge_gap_max_minutes",
         ]
         .iter()
         .any(|key| value.contains(key))

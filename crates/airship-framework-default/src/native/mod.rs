@@ -8,6 +8,8 @@ pub use gates::{
     REHYDRATE_LIMIT, gate_check, gate_runner, gate_since, main_gate_runner, rehydrate_limit,
 };
 mod hooks;
+mod nudges;
+pub use nudges::timed_check;
 mod runners;
 mod time;
 
