@@ -209,6 +209,46 @@ fn unflagged_stop_spares_live_lanes_on_a_host_that_was_silent_when_checked() -> 
 
 #[test]
 fn stop_preserves_the_first_failure_and_allows_terminal_recovery() -> TestResult {
+    for map in [storage_error, unit_error] {
+        for cause in [
+            storage::Error::StoreBusy,
+            storage::Error::IdempotencyConflict("request_changed"),
+            storage::Error::RevisionChanged,
+            storage::Error::InvalidRequest("stop_unconfirmed"),
+            storage::Error::Io(io::Error::new(io::ErrorKind::TimedOut, "tree still alive")),
+        ] {
+            let mut expected = match &cause {
+                storage::Error::StoreBusy => map(storage::Error::StoreBusy),
+                storage::Error::IdempotencyConflict(reason) => {
+                    map(storage::Error::IdempotencyConflict(reason))
+                }
+                storage::Error::RevisionChanged => map(storage::Error::RevisionChanged),
+                storage::Error::InvalidRequest(reason) => {
+                    map(storage::Error::InvalidRequest(reason))
+                }
+                storage::Error::Io(error) => map(storage::Error::Io(io::Error::new(
+                    error.kind(),
+                    error.to_string(),
+                ))),
+                _ => return Err("unexpected fixture".into()),
+            };
+            if let storage::Error::Io(error) = &cause
+                && expected.code == "internal"
+            {
+                expected.message = error.to_string();
+            }
+            let actual = map(storage::Error::Stop {
+                step: "confirming process tree stopped",
+                cause: Box::new(cause),
+            });
+            assert_eq!(actual.code, expected.code);
+            assert_eq!(actual.kind, expected.kind);
+            assert_eq!(actual.details, expected.details);
+            assert_eq!(actual.hint, expected.hint);
+            assert!(actual.message.contains("confirming process tree stopped"));
+            assert!(actual.message.ends_with(&expected.message));
+        }
+    }
     run(async {
         let fixture = Fixture::new()?;
         let mut service = quieted(service_on(&fixture.0, "origin").await?, &fixture.0)?;
@@ -320,6 +360,8 @@ fn stop_preserves_the_first_failure_and_allows_terminal_recovery() -> TestResult
             } else {
                 let error = result.err().ok_or("stop unexpectedly succeeded")?;
                 assert!(error.to_string().contains(step), "{error}");
+                let record = unit_error(error);
+                assert!(record.message.contains(step), "{}", record.message);
                 assert_eq!(phase(&service, name).await?, "live");
             }
         }

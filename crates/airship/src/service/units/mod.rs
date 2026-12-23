@@ -67,6 +67,20 @@ fn pending_settings_restart() -> ErrorRecord {
 
 fn unit_error(failure: storage::Error) -> ErrorRecord {
     match failure {
+        storage::Error::Stop { step, cause } => {
+            let diagnostic = match cause.as_ref() {
+                storage::Error::Io(error) if error.kind() != io::ErrorKind::TimedOut => {
+                    Some(error.to_string())
+                }
+                _ => None,
+            };
+            let mut record = unit_error(*cause);
+            if let Some(diagnostic) = diagnostic {
+                record.message = diagnostic;
+            }
+            record.message = format!("Stop failed while {step}: {}", record.message);
+            record
+        }
         storage::Error::InvalidRequest("unit_moving") => error(
             "unit_moving",
             "unit is leased by a move; inspect move ls before retrying",
