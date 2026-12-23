@@ -284,7 +284,7 @@ pub(super) async fn refresh_busy(
     tokio::task::spawn_blocking(move || {
         let context=super::super::framework::context(&home,&host,None)?;
         let root=match writer.submit_blocking(DbRequest::Units(engine_units::Request::Read)).map_err(storage_error)? {
-            DbReply::Units(engine_units::Reply::Snapshot(snapshot))=>snapshot.launches.into_iter().find(|launch|launch.id==unit.launch_id).and_then(|launch|launch.root).ok_or_else(||error("busy","runtime root unavailable"))?,
+            DbReply::Units(engine_units::Reply::Snapshot(snapshot))=>snapshot.launches.iter().find(|launch|launch.id==unit.launch_id).and_then(|launch|launch.root.clone()).ok_or_else(||error("busy","runtime root unavailable"))?,
             _=>return Err(error("internal","runtime root unavailable")),
         };
         let processes=airship_engine::observations::process::descendants(&root.managed().map_err(storage_error)?.process).map_err(|e|error("busy",e.to_string()))?;

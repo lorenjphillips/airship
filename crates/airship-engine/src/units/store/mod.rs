@@ -1,7 +1,8 @@
 mod read;
+pub(crate) use read::history;
+pub(super) use read::open_units;
 pub use read::snapshot;
-use read::verification_roots;
-pub(super) use read::{history, units};
+use read::units;
 
 mod import;
 pub(crate) use import::{Stopped, import_stopped};
@@ -413,8 +414,8 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
     if let Request::Cascade { operation, reap } = request {
         return cascade::apply(connection, &operation, &reap, now);
     }
-    if matches!(request, Request::VerificationRoots) {
-        return Ok(Reply::VerificationRoots(verification_roots(connection)?));
+    if let Some(reply) = read::answer(connection, &request)? {
+        return Ok(reply);
     }
     if let Request::Begin(request) = request {
         return begin(connection, *request, now);
@@ -493,9 +494,6 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         let view = super::view::read(&transaction)?;
         transaction.commit()?;
         return Ok(Reply::View(view));
-    }
-    if matches!(request, Request::Read) {
-        return Ok(Reply::Snapshot(snapshot(connection)?));
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match request {
@@ -1160,6 +1158,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::Recents
         | Request::JobResult { .. }
         | Request::Read
+        | Request::History(_)
         | Request::View => return Err(Error::InvalidRequest("request")),
     }
     transaction.execute(

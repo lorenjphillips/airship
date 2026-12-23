@@ -255,6 +255,7 @@ pub enum Request {
         evidence: Value,
     },
     VerificationRoots,
+    History(Option<String>),
     Begin(Box<Begin>),
     Read,
     View,
@@ -307,7 +308,6 @@ pub enum Request {
 pub struct Snapshot {
     pub units: Vec<Unit>,
     pub launches: Vec<Launch>,
-    pub history: Vec<History>,
     pub jobs: Vec<Job>,
 }
 
@@ -336,7 +336,8 @@ pub enum Reply {
         left: Vec<String>,
     },
     VerificationRoots(Vec<crate::identity::ManagedRoot>),
-    Snapshot(Snapshot),
+    Snapshot(std::sync::Arc<Snapshot>),
+    History(Vec<History>),
     View(view::Snapshot),
     Accepted {
         unit: Box<Unit>,
@@ -473,6 +474,7 @@ impl Request {
             Self::Capacity
             | Self::Conversation { .. }
             | Self::Read
+            | Self::History(_)
             | Self::View
             | Self::ReadStopEvidence { .. }
             | Self::VerificationRoots
@@ -502,6 +504,7 @@ impl Request {
             | Self::ExpireAccepted
             | Self::RetireJobs => 0,
             Self::Requested { request } => request.len(),
+            Self::History(key) => key.as_ref().map_or(0, String::len),
             Self::Cascade { operation, reap } => operation.len() + reap.concat().len(),
             Self::ReadStopEvidence { launch } => launch.len(),
             Self::StopEvidence { launch, evidence } => {

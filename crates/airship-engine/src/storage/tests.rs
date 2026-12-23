@@ -2052,7 +2052,7 @@ fn completed_writer_revision_is_hidden_during_work_and_updated_after_commit() ->
             1800000000
         }
     }
-    fn revision(writer: &Writer) -> Result<u64> {
+    fn revision(writer: &Writer) -> Result<Revision> {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             if let Some(revision) = writer.completed_revision() {
@@ -2085,7 +2085,7 @@ fn completed_writer_revision_is_hidden_during_work_and_updated_after_commit() ->
     release.send(())?;
     task.join().map_err(|_| Error::Closed)??;
     let after = revision(&writer)?;
-    assert!(after > before);
+    assert!(after.all > before.all && after.units == before.units);
     let DbReply::UnitsRevision(authoritative) = writer.submit_blocking(DbRequest::UnitsRevision)?
     else {
         return Err(Error::Closed.into());

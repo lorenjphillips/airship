@@ -64,7 +64,7 @@ impl Writer {
         self.changes.receiver_count()
     }
 
-    pub fn completed_revision(&self) -> Option<u64> {
+    pub fn completed_revision(&self) -> Option<Revision> {
         self.completed_revision
             .lock()
             .ok()

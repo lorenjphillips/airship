@@ -15,6 +15,7 @@ const CONNECTIONS_LIMIT: u64 = 33;
 const GROWTH_LIMIT: u64 = 4 * 1024 * 1024;
 const IDLE_WINDOW: Duration = Duration::from_secs(6);
 const IDLE_PROCESSOR_LIMIT: f64 = 0.6;
+const CLOSED_UNITS: usize = 1200;
 const LARGE_ROWS: usize = 2048;
 const ROUNDS: usize = 9;
 
@@ -75,6 +76,82 @@ fn processor_seconds(pid: u32) -> Result<f64, Box<dyn std::error::Error>> {
     Ok(seconds)
 }
 
+fn seed_history(fixture: &mut Fixture, copies: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let work = fixture.root.join("work");
+    let work = work.to_str().ok_or("temporary path is not text")?;
+    let start = [
+        "start",
+        "past",
+        "--runtime",
+        "stub",
+        "--cwd",
+        work,
+        "--idle",
+    ];
+    for command in [
+        &start[..],
+        &["close", "past"],
+        &["service", "stop", "--operator"],
+    ] {
+        let reply = fixture.run(command).ok_or("no envelope")?;
+        assert_eq!(reply["ok"], true, "{}", reply["error"]);
+    }
+    fixture.children.remove(0).wait()?;
+    let path = fixture.root.join("home/state/control.sqlite3");
+    let mut database = rusqlite::Connection::open(path)?;
+    let transaction = database.transaction()?;
+    let column = |query: &str| -> rusqlite::Result<Vec<String>> {
+        transaction
+            .prepare(query)?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    };
+    let ids = column(
+        "SELECT id FROM units UNION SELECT launch_id FROM units UNION SELECT session_id FROM units
+         UNION SELECT id FROM unit_history UNION SELECT operation FROM unit_jobs
+         UNION SELECT request_key FROM operations WHERE id IN (SELECT operation FROM unit_jobs)",
+    )?;
+    let tables = column(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT IN ('events','sqlite_sequence')",
+    )?;
+    transaction.execute_batch("PRAGMA defer_foreign_keys=ON")?;
+    for table in tables {
+        let columns = column(&format!("SELECT name FROM pragma_table_info('{table}')"))?;
+        let copied: Vec<_> = columns
+            .iter()
+            .map(|name| {
+                let text = ids.iter().fold(format!("CAST(\"{name}\" AS TEXT)"), |text, id| {
+                    let kept = &id[..id.len() - 6];
+                    format!("replace({text},'{id}','{kept}'||printf('%06x',number))")
+                });
+                format!("CASE WHEN typeof(\"{name}\") IN ('text','blob') THEN {text} ELSE \"{name}\" END")
+            })
+            .collect();
+        let owned: Vec<_> = columns
+            .iter()
+            .flat_map(|name| {
+                ids.iter()
+                    .map(move |id| format!("coalesce(instr(CAST(\"{name}\" AS TEXT),'{id}'),0)"))
+            })
+            .collect();
+        transaction.execute(
+            &format!(
+                "WITH RECURSIVE copies(number) AS (SELECT 1 UNION ALL SELECT number+1 FROM copies WHERE number<{copies})
+                 INSERT OR IGNORE INTO \"{table}\" SELECT {} FROM (SELECT * FROM \"{table}\" WHERE {}),copies",
+                copied.join(","),
+                owned.join("+")
+            ),
+            [],
+        )?;
+    }
+    transaction.commit()?;
+    drop(database);
+    fixture.serve()?;
+    let service = fixture.children.len() - 1;
+    fixture.children.swap(0, service);
+    Ok(())
+}
+
 fn idle(fixture: &Fixture) -> bool {
     fixture.run(&["ls"]).is_some_and(|reply| {
         reply["data"]["units"].as_array().is_some_and(|units| {
@@ -90,6 +167,7 @@ fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn s
     if fixture.tmux(&["-V"]).is_none() {
         return Ok(());
     }
+    seed_history(&mut fixture, CLOSED_UNITS)?;
     let pid = fixture.children[0].id();
     let work = fixture.root.join("work");
     let work = work.to_str().ok_or("temporary path is not text")?;
