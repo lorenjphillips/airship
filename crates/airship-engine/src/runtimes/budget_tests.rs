@@ -444,6 +444,30 @@ fn deferred_context_requests_followup_after_transcript_changes()
             assert_eq!(turn.observation.ctx_tokens, Some(tokens + 2000));
             assert!(!reader.needs_followup());
         }
+        use std::io::Write;
+        for (record, expected) in [
+            (json!({"type":"system","subtype":"compact_boundary"}), None),
+            (
+                json!({"type":"user","isCompactSummary":true,"message":{"content":"Compacted summary"}}),
+                None,
+            ),
+            (
+                json!({"type":"assistant","uuid":"after-compact","message":{"content":"New reply","usage":{"input_tokens":12000}}}),
+                Some(12000),
+            ),
+        ] {
+            writeln!(fs::OpenOptions::new().append(true).open(&path)?, "{record}")?;
+            for _ in 0..4 {
+                let turn = reader.poll(&input);
+                if !reader.needs_followup() && !turn.continuation && !turn.reconciliation {
+                    assert!(turn.complete);
+                    assert_eq!(turn.observation.ctx_tokens, expected);
+                    break;
+                }
+                assert!(reader.needs_followup());
+            }
+            assert!(!reader.needs_followup());
+        }
         Ok(())
     })();
     fs::remove_dir_all(root)?;

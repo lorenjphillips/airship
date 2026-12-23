@@ -44,9 +44,33 @@ fn until(fixture: &Fixture, met: impl Fn(&Value) -> bool) -> Outcome<Value> {
 }
 
 fn start(label: &str, cap: &str) -> Outcome<Fixture> {
+    start_runtime(label, cap, "stub")
+}
+
+fn start_runtime(label: &str, cap: &str, runtime: &str) -> Outcome<Fixture> {
     let fixture = Fixture::start_with(label, "60000", |root| {
         std::fs::create_dir_all(root.join("user"))?;
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin)?;
+        let shim = bin.join(runtime);
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nexec '{}' _stub-tui --emulate {runtime} \"$@\"\n",
+                env!("CARGO_BIN_EXE_airship")
+            ),
+        )?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
         Ok(vec![
+            (
+                "PATH".into(),
+                format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            ),
             ("HOME".into(), root.join("user").display().to_string()),
             (
                 "AIRSHIP_HOME".into(),
@@ -61,7 +85,7 @@ fn start(label: &str, cap: &str) -> Outcome<Fixture> {
             "start",
             "probe",
             "--runtime",
-            "stub",
+            runtime,
             "--cwd",
             fixture.root.join("work").to_str().ok_or("path")?,
             &format!("--cap={cap}"),
@@ -224,5 +248,89 @@ fn polled_context_limit_requests_once_and_respects_capability_and_cooldown() -> 
         assert_eq!(asks, 1);
         assert_eq!(row(&fixture)?["refresh"]["phase"], "");
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "slow service test, run by make check-full"]
+fn compacted_context_cannot_request_refresh_after_a_hook_and_poll() -> Outcome {
+    use std::io::Write;
+    let fixture = start_runtime("safe-compact", "+refresh", "claude")?;
+    let script = fixture.root.join("compact-hook.sh");
+    let trigger = fixture.root.join("compact-ready");
+    let done = fixture.root.join("compact-hook-done");
+    let payload = fixture.root.join("compact-payload.json");
+    std::fs::write(
+        &script,
+        format!(
+            "set -e\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n'{}' hook claude SessionStart < '{}'\n: > '{}'\n",
+            trigger.display(),
+            env!("CARGO_BIN_EXE_airship"),
+            payload.display(),
+            done.display()
+        ),
+    )?;
+    request(
+        &fixture,
+        &[
+            "send",
+            "probe",
+            "--text",
+            &format!("@spawn /bin/sh '{}'", script.display()),
+            "--queue",
+        ],
+    )?;
+    until(&fixture, |row| {
+        let state = std::fs::read(runtime_dir(&fixture).join("stub-state.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or_default();
+        row["activity"] == "idle" && state["received"] == 2 && state["status"] == "idle"
+    })?;
+    let before = row(&fixture)?;
+    let path = before["transcript"].as_str().ok_or("transcript")?;
+    let mut transcript = std::fs::OpenOptions::new().append(true).open(path)?;
+    let mut append = |mut record: Value| -> Outcome {
+        record["sessionId"] = before["session_id"].clone();
+        writeln!(transcript, "{record}")?;
+        Ok(())
+    };
+    append(
+        json!({"type":"assistant","uuid":"before-compact","message":{"content":[{"type":"text","text":"Before compaction"}],"usage":{"input_tokens":101000}}}),
+    )?;
+    until(&fixture, |row| row["ctx_tokens"] == 101000)?;
+    append(json!({"type":"system","subtype":"compact_boundary","uuid":"compact"}))?;
+    append(
+        json!({"type":"user","uuid":"summary","isCompactSummary":true,"message":{"content":"Compacted summary"}}),
+    )?;
+    std::fs::write(&payload, json!({"hook_event_name":"SessionStart","session_id":before["session_id"],"transcript_path":path,"source":"compact"}).to_string())?;
+    std::fs::write(&trigger, "")?;
+    until(&fixture, |_| done.exists())?;
+    let size = std::fs::metadata(path)?.len();
+    let database = rusqlite::Connection::open(home(&fixture).join("state/control.sqlite3"))?;
+    until(&fixture, |_| {
+        let data = database
+            .query_row("SELECT data FROM runtime_observations", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .ok();
+        data.and_then(|data| serde_json::from_str::<Value>(&data).ok())
+            .is_some_and(|data| {
+                data["offset"] == size && data["complete"] == true && data["continuation"] == false
+            })
+    })?;
+    request(&fixture, &["tick"])?;
+    let after = row(&fixture)?;
+    assert_eq!(after["refresh"]["phase"], "", "{after}");
+    assert!(after["ctx_tokens"].is_null(), "{after}");
+    assert!(!queued(&fixture)?.iter().any(|message| {
+        message["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("handoff.md"))
+    }));
+    append(
+        json!({"type":"assistant","uuid":"after-compact","message":{"content":[{"type":"text","text":"After compaction"}],"usage":{"input_tokens":12000}}}),
+    )?;
+    until(&fixture, |row| row["ctx_tokens"] == 12000)?;
     Ok(())
 }

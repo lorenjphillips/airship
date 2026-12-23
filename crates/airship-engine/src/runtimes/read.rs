@@ -767,14 +767,16 @@ fn context_tail(
         if !budget.available() {
             return None;
         }
-        if let Ok(record) = serde_json::from_slice::<Value>(line)
-            && record["type"] == "assistant"
-            && record["isSidechain"] != true
-        {
-            return Some(claude::session::usage_tokens(
-                &record["message"]["usage"],
-                false,
-            ));
+        if let Ok(record) = serde_json::from_slice::<Value>(line) {
+            if record["type"] == "system" && record["subtype"] == "compact_boundary" {
+                return Some(None);
+            }
+            if record["type"] == "assistant" && record["isSidechain"] != true {
+                return Some(claude::session::usage_tokens(
+                    &record["message"]["usage"],
+                    false,
+                ));
+            }
         }
     }
     Some(None)
