@@ -134,8 +134,16 @@ fn converted_files_land_with_the_same_bytes_and_the_same_status() -> Result<()> 
             case.rules
         );
         let edited = [case.working, case.working].concat();
-        f.put("folder/staged.txt", &edited)?;
-        f.put("both.txt", &edited)?;
+        for name in ["folder/staged.txt", "both.txt"] {
+            f.put(name, &edited)?;
+            fs::File::options()
+                .write(true)
+                .open(f.source.join(name))
+                .and_then(|file| {
+                    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+                })
+                .map_err(error)?;
+        }
         git(&f.source, &words(&["add", "folder/staged.txt", "both.txt"]))?;
         f.put("both.txt", case.working)?;
         f.put("unstaged.txt", &edited)?;

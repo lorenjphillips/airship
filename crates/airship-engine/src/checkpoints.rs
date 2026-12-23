@@ -472,19 +472,7 @@ pub fn capture(
             return Err(fail("staged paths overlap a protected runtime home"));
         }
     }
-    let index = git(
-        &source,
-        &words(&[
-            "diff",
-            "--cached",
-            "--binary",
-            "--full-index",
-            "--no-ext-diff",
-            "--no-textconv",
-            "HEAD",
-            "--",
-        ]),
-    )?;
+    let index = workspace::staged(&source)?;
     let candidates = paths(&git(
         &source,
         &words(&[
@@ -547,19 +535,7 @@ pub fn capture(
             });
         }
         if git(&source, &words(&["rev-parse", "HEAD"]))? != format!("{head}\n").as_bytes()
-            || git(
-                &source,
-                &words(&[
-                    "diff",
-                    "--cached",
-                    "--binary",
-                    "--full-index",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "HEAD",
-                    "--",
-                ]),
-            )? != index
+            || workspace::staged(&source)? != index
         {
             return Err(fail("Git state changed during checkpoint"));
         }
