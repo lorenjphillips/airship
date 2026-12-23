@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 const RECORD: usize = 1024 * 1024;
 
 fn large(id: &str, at: u64) -> Value {
-    message("session", id, at, &format!("{id} {}", "x".repeat(RECORD)))
+    let mut record = message("session", id, at, &format!("{id} x"));
+    record["padding"] = "x".repeat(RECORD).into();
+    record
 }
 
 fn session(records: u64) -> Result<(Fixture, PathBuf)> {

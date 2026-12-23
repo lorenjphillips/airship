@@ -80,6 +80,18 @@ impl Fixture {
         Ok(fixture)
     }
 
+    fn copy(&self) -> TestResult<Self> {
+        let mut copy = Self::destination("aborted")?;
+        copy.view = self.view.clone();
+        let status = std::process::Command::new("cp")
+            .args(["-Rp"])
+            .arg(self.at("."))
+            .arg(copy.at(""))
+            .status()?;
+        assert!(status.success());
+        Ok(copy)
+    }
+
     fn at(&self, name: &str) -> PathBuf {
         self.root.join("moves").join(ID).join(name)
     }
@@ -168,8 +180,9 @@ fn each_finished_record_removes_only_its_own_copies() -> TestResult {
 }
 
 fn stays_after(repository: bool, changes: &[fn(&Path) -> TestResult]) -> TestResult {
+    let landed = Fixture::landed("aborted", repository)?;
     for (index, change) in changes.iter().enumerate() {
-        let fixture = Fixture::landed("aborted", repository)?;
+        let fixture = landed.copy()?;
         change(&fixture.at("workspace"))?;
         assert!(fixture.clean(FINISHED)?);
         assert_eq!(fixture.left()?, ["workspace"], "{index}");

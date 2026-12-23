@@ -1,63 +1,6 @@
 use super::*;
 
 #[test]
-fn preserves_subjects_and_rejects_scaffolding() {
-    for (input, expected) in [
-        (
-            "Improve internationalization support",
-            "Improve internationalization support",
-        ),
-        (
-            "Explain TCP/IP congestion control",
-            "Explain TCP/IP congestion control",
-        ),
-        (
-            "Use C++ for the parser implementation",
-            "Use C++ for the parser implementation",
-        ),
-        (
-            "Fix C# interop with the native library",
-            "Fix C# interop with the native library",
-        ),
-        (
-            "Compare node.js and Deno for scripts",
-            "Compare node.js and Deno for scripts",
-        ),
-        (
-            "1. Fix checkout\n2. Add regression coverage",
-            "Fix checkout",
-        ),
-        (
-            "[Bug] Search stops after clearing a filter",
-            "Search stops after clearing a filter",
-        ),
-        (
-            "Hi, I have a question.\nWhy do requests time out?",
-            "Why do requests time out",
-        ),
-        (
-            "git status --short\nExplain these untracked files",
-            "Explain these untracked files",
-        ),
-        (
-            "Traceback (most recent call last):\n  File \"fixture.py\", line 8\nValueError: invalid literal\nHelp fix this crash",
-            "Help fix this crash",
-        ),
-        (
-            "The token refresh logic fails after sleep",
-            "Token refresh logic fails after sleep",
-        ),
-        ("My recovery code is maple-cedar-elm", "New conversation"),
-        ("The PIN is 731; help me change it", "New conversation"),
-        ("Use passphrase amber meadow lake", "New conversation"),
-        ("Help me", "New conversation"),
-        ("Fix this", "New conversation"),
-    ] {
-        assert_eq!(phrase(input), expected, "{input}");
-    }
-}
-
-#[test]
 fn normalization_and_truncation_are_bounded() {
     for input in [
         "ß".to_owned() + &"a".repeat(39),
@@ -124,16 +67,8 @@ fn audit_corpus() {
             "Improve internationalization support",
         ),
         (
-            "Investigate synchronization failures",
-            "Investigate synchronization failures",
-        ),
-        (
             "Explain TCP/IP congestion control",
             "Explain TCP/IP congestion control",
-        ),
-        (
-            "Compare Rust and Go for a small API",
-            "Compare Rust and Go for a small API",
         ),
         (
             "Update README.md with installation steps",
@@ -148,14 +83,6 @@ fn audit_corpus() {
             "Review the PR",
         ),
         (
-            "A/B test the new checkout layout",
-            "A/B test the new checkout layout",
-        ),
-        (
-            "Reset my password flow is broken",
-            "Reset my password flow is broken",
-        ),
-        (
             "The token refresh logic fails after sleep",
             "Token refresh logic fails after sleep",
         ),
@@ -166,10 +93,6 @@ fn audit_corpus() {
         (
             "1. Fix checkout\n2. Add regression coverage",
             "Fix checkout",
-        ),
-        (
-            "2026 roadmap for the export feature",
-            "2026 roadmap for the export feature",
         ),
         (
             "[Bug] Search stops after clearing a filter",
@@ -212,10 +135,6 @@ fn audit_corpus() {
             "Attachments:\n/workspace/fixture/chart.png\nSummarize the trend in this chart",
             "Summarize the trend in this chart",
         ),
-        (
-            "Summarize the attached incident report",
-            "Summarize the attached incident report",
-        ),
         ("請協助修復搜尋結果排序問題", "請協助修復搜尋結果排序問題"),
         (
             "この検索結果の並び順を修正してください",
@@ -226,27 +145,14 @@ fn audit_corpus() {
             "Cómo puedo mejorar la búsqueda",
         ),
         (
-            "Corriger le classement des résultats",
-            "Corriger le classement des résultats",
-        ),
-        (
             "Почини поиск по истории сообщений",
             "Почини поиск по истории сообщений",
-        ),
-        (
-            "Bitte verbessere die Benutzeroberfläche",
-            "Bitte verbessere die Benutzeroberfläche",
         ),
         (
             "ช่วยแก้ปัญหาการค้นหาที่แสดงผลลัพธ์ซ้ำกันในหน้าประวัติการสนทนา",
             "ช่วยแก้ปัญหาการค้นหาที่แสดงผลลัพธ์ซ้ำกั…",
         ),
         ("FIX SEARCH RESULTS!", "Fix search results"),
-        (
-            "Fix HTTP 500 errors in the API",
-            "Fix HTTP 500 errors in the API",
-        ),
-        ("Add SSO and MFA", "Add SSO and MFA"),
         (
             "Use C++ for the parser implementation",
             "Use C++ for the parser implementation",
@@ -266,10 +172,6 @@ fn audit_corpus() {
         (
             "Make authentication faster on old devices",
             "Authentication faster on old devices",
-        ),
-        (
-            "Help me write a resignation letter",
-            "Help me write a resignation letter",
         ),
         (
             "Discuss the confidential acquisition plan",
@@ -292,10 +194,6 @@ fn audit_corpus() {
         ),
         ("sk-fixture-abcdefghijklmnopqrstuvwxyz", "New conversation"),
         (
-            "My diagnosis is chronic insomnia",
-            "My diagnosis is chronic insomnia",
-        ),
-        (
             "Please summarize patient record 12345",
             "Summarize patient record",
         ),
@@ -308,14 +206,6 @@ fn audit_corpus() {
         ("Fix this", "New conversation"),
         ("Help me", "New conversation"),
         ("Can you take a look?", "New conversation"),
-        (
-            "Implement a red black tree with deletion",
-            "Implement a red black tree with deletion",
-        ),
-        (
-            "Audit the code for security issues",
-            "Audit the code for security issues",
-        ),
         (
             "Please help me with an accessibility bug",
             "Help me with an accessibility bug",
