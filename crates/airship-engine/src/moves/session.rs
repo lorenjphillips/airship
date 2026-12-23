@@ -231,6 +231,15 @@ fn log<'a>(
     Some((id, path))
 }
 
+impl SessionRef {
+    pub fn log(&self) -> Option<(&str, &Path)> {
+        log(
+            self.id.as_deref(),
+            self.files.iter().map(|path| path.as_path()),
+        )
+    }
+}
+
 impl SessionBlob {
     pub fn log(&self) -> Option<(&str, &Path)> {
         log(

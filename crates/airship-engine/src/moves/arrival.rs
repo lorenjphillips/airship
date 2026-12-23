@@ -2,6 +2,7 @@ use super::session::{self, error};
 use crate::runtimes::AdapterError;
 use airship_protocol::ipc::bulk::Content;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read, Write},
@@ -14,6 +15,7 @@ type Result<T> = std::result::Result<T, AdapterError>;
 const JOURNAL: &str = "journal.json";
 const CALLED_OFF: &str = "called-off";
 const PUT_BACK: &str = "put-back";
+const NAMED: &str = "named.json";
 
 pub struct Place<'a> {
     pub config: &'a Path,
@@ -72,6 +74,15 @@ pub fn head(root: &Path, path: &Path, bytes: u64) -> Result<Option<Content>> {
     open(root, path)?
         .map(|file| Content::read(&mut file.take(bytes), u64::MAX).map_err(error))
         .transpose()
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Named {
+    root: PathBuf,
+    path: PathBuf,
+    id: String,
+    before: Option<String>,
+    after: String,
 }
 
 fn identity(path: &Path) -> Result<Option<(u64, u64)>> {
@@ -273,25 +284,114 @@ pub fn undo(vault: &Path, ran: bool) -> Result<()> {
         return outcome;
     }
     let journal = journal(vault)?.unwrap_or_default();
+    let mut owned = true;
     for file in &journal.files {
-        outcome = outcome.and(put_back(vault, &journal.root, file, ran));
+        outcome = outcome.and(
+            put_back(vault, &journal.root, file, ran).map(|restored| owned = owned && restored),
+        );
+    }
+    if owned {
+        outcome = outcome.and(name_back(vault));
     }
     outcome?;
     write(vault, Path::new(PUT_BACK), b"")
 }
 
-fn put_back(vault: &Path, root: &Path, file: &Placed, ran: bool) -> Result<()> {
+fn latest(root: &Path, path: &Path, id: &str) -> Result<Option<String>> {
+    if !root.join(path).try_exists().map_err(error)? {
+        return Ok(None);
+    }
+    let bytes = session::read(root, path)?;
+    if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+        return Err(error("session index has an incomplete native write"));
+    }
+    let mut latest = None;
+    for line in bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let row: Value = serde_json::from_slice(line).map_err(error)?;
+        if row["id"].as_str() == Some(id) {
+            latest = Some(line);
+        }
+    }
+    latest
+        .map(|line| String::from_utf8(line.to_vec()).map_err(error))
+        .transpose()
+}
+
+fn same_row(left: Option<&str>, right: &str) -> Result<bool> {
+    let row = |line: &str| serde_json::from_str::<Value>(line).map_err(error);
+    Ok(left.map(row).transpose()? == Some(row(right)?))
+}
+
+fn append(root: &Path, path: &Path, line: &str) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(root.join(path))
+        .map_err(error)?;
+    let line = format!("{line}\n");
+    if file.write(line.as_bytes()).map_err(error)? != line.len() {
+        return Err(error("session index append outcome is unknown"));
+    }
+    file.sync_all().map_err(error)
+}
+
+pub fn name(vault: &Path, root: &Path, path: &Path, id: &str, line: &str) -> Result<()> {
+    let _held = hold(vault)?;
+    if vault.join(CALLED_OFF).try_exists().map_err(error)? {
+        return Err(error("this move was called off before the session arrived"));
+    }
+    let row: Value = serde_json::from_str(line).map_err(error)?;
+    if line.contains(['\n', '\r']) || row["id"].as_str() != Some(id) {
+        return Err(error("session index identity mismatch"));
+    }
+    let before = latest(root, path, id)?;
+    if same_row(before.as_deref(), line)? {
+        return Ok(());
+    }
+    let named = Named {
+        root: root.into(),
+        path: path.into(),
+        id: id.into(),
+        before,
+        after: line.into(),
+    };
+    let bytes = serde_json::to_vec(&named).map_err(error)?;
+    write(vault, Path::new(NAMED), &bytes)?;
+    append(root, path, line)
+}
+
+fn name_back(vault: &Path) -> Result<()> {
+    if !vault.join(NAMED).try_exists().map_err(error)? {
+        return Ok(());
+    }
+    let named: Named =
+        serde_json::from_slice(&session::read(vault, Path::new(NAMED))?).map_err(error)?;
+    let current = latest(&named.root, &named.path, &named.id)?;
+    match &named.before {
+        Some(before) if same_row(current.as_deref(), &named.after)? => {
+            append(&named.root, &named.path, before)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn put_back(vault: &Path, root: &Path, file: &Placed, ran: bool) -> Result<bool> {
     let target = root.join(&file.path);
     let kept = Path::new("before").join(&file.path);
     let set_aside = vault.join(&kept).try_exists().map_err(error)?;
     if file.before.is_some() && !set_aside {
-        return Ok(());
+        return Ok(true);
     }
     let current = content(root, &file.path)?;
     let untouched = current == file.after
         && (current.is_none() || still_placed(&target, &vault.join("placed").join(&file.path))?);
     if !ran && !untouched {
-        return Ok(());
+        return Ok(false);
     }
     if current.is_some() && current != file.before && current != file.after {
         keep(root, &file.path, vault, "after")?;
@@ -301,7 +401,7 @@ fn put_back(vault: &Path, root: &Path, file: &Placed, ran: bool) -> Result<()> {
             write(root, &file.path, &session::read(vault, &kept)?)?;
             fs::remove_file(vault.join(&kept)).map_err(error)?;
         }
-        return settle(&folder(root, &file.path)?);
+        return settle(&folder(root, &file.path)?).map(|()| true);
     }
     if current.is_some() {
         fs::remove_file(&target).map_err(error)?;
@@ -316,7 +416,7 @@ fn put_back(vault: &Path, root: &Path, file: &Placed, ran: bool) -> Result<()> {
             settle(folder)?;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -532,7 +532,8 @@ pub(super) async fn preflight_destination(
         format!("Destination unit name: {name}"),
         "Choose --rename NEW for an unused destination name",
     ));
-    let probe_request = json!({"schema":"airship/move-probe/v1","source":source.auxiliary,"unit":saved,"move_id":source.move_id,"workspace":invocation.arguments.get("workspace")});
+    let conversation = conversation::subject(&reference);
+    let probe_request = json!({"schema":"airship/move-probe/v1","conversation":conversation,"source":source.auxiliary,"unit":saved,"move_id":source.move_id,"workspace":invocation.arguments.get("workspace")});
     let auxiliary_facts = if selected == service.host {
         preflight_probe(service, &probe_request).await
     } else {
@@ -591,6 +592,25 @@ pub(super) async fn preflight_destination(
             "Restore destination trust inspection before moving",
         )
     });
+    if native_failure.is_none() {
+        let earlier = &auxiliary_facts["earlier_copy"];
+        let stays = strategy.strategy == moves::session::CarryStrategy::Handoff
+            && saved.spec.runner.is_none();
+        let continues = if stays {
+            None
+        } else {
+            Box::pin(conversation::compare(
+                service, caller, source, &selected, earlier,
+            ))
+            .await
+        };
+        checks.push(conversation::verdict(
+            &conversation,
+            earlier,
+            stays,
+            continues,
+        ));
+    }
     let landing = auxiliary_facts["lands_at"].clone();
     if auxiliary_facts["workspace_check"].is_object() {
         checks.push(auxiliary_facts["workspace_check"].clone());

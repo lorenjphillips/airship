@@ -222,6 +222,17 @@ pub(super) async fn preflight_probe(
         .get(&saved.spec.runtime)
         .map(|runtime| runtime.read_adapter().mcp_config_files(&config))
         .unwrap_or_default();
+    let earlier_copy = Box::pin(conversation::earlier(
+        context
+            .runtimes
+            .get(&saved.spec.runtime)
+            .map(|runtime| runtime.read_adapter()),
+        &config,
+        landing.as_deref(),
+        saved.host == service.host,
+        &request["conversation"],
+    ))
+    .await;
     let home = service.home.clone();
     let requirements = framework.document["requires"]["commands"].clone();
     let mut facts = tokio::task::spawn_blocking(move || {
@@ -230,6 +241,7 @@ pub(super) async fn preflight_probe(
     .await
     .map_err(|failure| error("internal", failure.to_string()))?;
     facts["trust_check"] = trust_check;
+    facts["earlier_copy"] = earlier_copy;
     facts["lands_at"] = json!(landing);
     facts["workspace_missing"] = json!(workspace.as_ref().ok().map(|workspace| workspace.missing));
     facts["workspace_explicit"] = json!(requested.is_some());

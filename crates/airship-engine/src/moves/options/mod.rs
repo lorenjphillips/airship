@@ -836,6 +836,7 @@ pub const CHECKS: &[&str] = &[
     "session.id",
     "session.strategy",
     "session.exclusive",
+    "session.copy",
     "session.dest_cli",
     "session.model",
     "session.ctx_limit",
