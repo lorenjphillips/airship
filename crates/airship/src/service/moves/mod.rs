@@ -66,6 +66,7 @@ mod transfer;
 use transfer::context_socket;
 use transfer::destination_generation;
 use transfer::move_directory;
+use transfer::offer_history;
 use transfer::precopy;
 use transfer::transfer;
 mod continuation;

@@ -1,5 +1,5 @@
 use super::{
-    Manifest, Result, digest, git, landing, load, paths,
+    Manifest, Result, digest, git, history, landing, load, paths,
     session::{self, error},
     tracked::RULES_LIMIT,
     tracking, verify, words,
@@ -38,16 +38,7 @@ fn prepare_contents(bundle: &Path, destination: &Path, manifest: &Manifest) -> R
         ));
     }
     if let Some(head) = &manifest.head {
-        git(destination, &words(&["init", "--quiet"]))?;
-        git(
-            destination,
-            &[
-                "fetch".into(),
-                "--no-tags".into(),
-                bundle.join("history.bundle").into_os_string(),
-                head.into(),
-            ],
-        )?;
+        history::land(bundle, destination, manifest)?;
         let info = session::directory(destination, Path::new(".git/info"))?;
         let exact = info.join("attributes");
         fs::write(&exact, "* -text -ident -filter !working-tree-encoding\n").map_err(error)?;
@@ -68,7 +59,7 @@ fn prepare_contents(bundle: &Path, destination: &Path, manifest: &Manifest) -> R
         }
         .map_err(error)?;
         if let Some(delta) = &manifest.delta {
-            tracking::restore(destination, bundle, delta, head)?;
+            tracking::restore(destination, delta, head)?;
         }
         if !session::read(bundle, Path::new("index.patch"))?.is_empty() {
             git(

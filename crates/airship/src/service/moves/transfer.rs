@@ -35,7 +35,71 @@ pub(super) async fn precopy(service: &Service, source: &Record) -> Result<(), Er
     .await
     .map_err(|e| error("internal", e.to_string()))??;
     Box::pin(stage_precopy(service, source, &cache)).await?;
+    Box::pin(agree_on_history(service, source, &saved.spec.cwd)).await
+}
+
+async fn agree_on_history(
+    service: &Service,
+    source: &Record,
+    cwd: &str,
+) -> Result<(), ErrorRecord> {
+    use moves::workspace::history;
+    if source.binding.source == source.binding.destination {
+        return Ok(());
+    }
+    let (cwd, home) = (PathBuf::from(cwd), destination_home()?);
+    let known = tokio::task::spawn_blocking(move || history::known(&cwd, &home)).await;
+    let Ok(Ok(Some(known))) = known else {
+        return Ok(());
+    };
+    for attempt in 1..=2 {
+        let source = record(service, &source.binding.id, Role::Source).await?;
+        let reply = Box::pin(remote_data(
+            service,
+            &source,
+            CommandId::InternalMoveReserve,
+            json!({"precopy":true,"known":known,"attempt":attempt}),
+            None,
+        ))
+        .await;
+        if let Ok((_, reply)) = reply {
+            if let Ok(base) = serde_json::from_value::<Vec<String>>(reply["base"].clone()) {
+                let moved = move_directory(service, &source.binding.id, "")?;
+                let _ = history::agree(&moved, &known, &base);
+            }
+            break;
+        }
+    }
     Ok(())
+}
+
+pub(super) async fn offer_history(
+    service: &Service,
+    source: &Record,
+    known: moves::workspace::history::Known,
+) -> Result<Vec<String>, ErrorRecord> {
+    let snapshot = units::snapshot(service).await?;
+    let mut recent: Vec<_> = snapshot.units.iter().collect();
+    recent.sort_by_key(|unit| {
+        (
+            unit.id != source.binding.unit,
+            std::cmp::Reverse(unit.started),
+        )
+    });
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for unit in recent {
+        let folder = PathBuf::from(&unit.spec.cwd);
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    let home = destination_home()?;
+    let moved = move_directory(service, &source.binding.id, "")?;
+    tokio::task::spawn_blocking(move || {
+        moves::workspace::history::offer(&moved, &known, &home, &folders).unwrap_or_default()
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))
 }
 
 async fn stage_precopy(

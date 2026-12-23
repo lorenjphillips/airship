@@ -1,3 +1,4 @@
+pub mod history;
 mod prepare;
 mod tracked;
 mod tracking;
@@ -56,6 +57,8 @@ pub struct Delta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<String>,
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracking: Option<Tracking>,
 }
@@ -393,6 +396,10 @@ pub(super) fn git(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>> {
 }
 
 fn git_output(cwd: &Path, args: &[OsString]) -> Result<std::process::Output> {
+    git_within(cwd, args, Duration::from_secs(30))
+}
+
+fn git_within(cwd: &Path, args: &[OsString], limit: Duration) -> Result<std::process::Output> {
     let mut arguments = words(&[
         "--no-pager",
         "--no-optional-locks",
@@ -414,7 +421,7 @@ fn git_output(cwd: &Path, args: &[OsString]) -> Result<std::process::Output> {
         Path::new("/usr/bin/git"),
         &arguments,
         Some(cwd),
-        Duration::from_secs(30),
+        limit,
         32 * 1024 * 1024,
     )
     .map_err(error)
@@ -533,13 +540,14 @@ fn snapshot_entry(
 }
 
 pub fn snapshot(source: &Path, bundle: &Path) -> Result<Manifest> {
-    snapshot_with_leaves(source, bundle, &BTreeSet::new())
+    snapshot_without(source, bundle, &BTreeSet::new(), &[])
 }
 
-pub fn snapshot_with_leaves(
+pub fn snapshot_without(
     source: &Path,
     bundle: &Path,
     leave: &BTreeSet<String>,
+    base: &[String],
 ) -> Result<Manifest> {
     let source = source.canonicalize().map_err(error)?;
     let bundle = bundle.canonicalize().map_err(error)?;
@@ -585,32 +593,8 @@ pub fn snapshot_with_leaves(
         if head.len() != 40 && head.len() != 64 {
             return Err(error("workspace HEAD is invalid"));
         }
-        let archive = bundle.join("history.bundle");
-        let mut args = vec![
-            "bundle".into(),
-            "create".into(),
-            archive.as_os_str().into(),
-            "HEAD".into(),
-        ];
-        let branch = String::from_utf8(git(
-            &source,
-            &words(&["rev-parse", "--symbolic-full-name", "HEAD"]),
-        )?)
-        .map_err(error)?
-        .trim()
-        .to_owned();
-        let branch = branch.starts_with("refs/heads/").then_some(branch);
-        if let Some(branch) = &branch {
-            args.push(branch.into());
-        }
-        let (mut tracking, followed) = tracking::capture(&source, branch.as_deref())?;
-        args.extend(followed.iter().map(|entry| (&entry.source).into()));
-        if !archive.exists() {
-            git(&source, &args)?;
-        }
-        tracking.refs = tracking::bundled(&source, &archive, &followed)?;
-        let archive_bytes = session::read(&bundle, Path::new("history.bundle"))?;
-        manifest.bundle_sha256 = Some(crate::operations::hash(&archive_bytes));
+        let packed = history::pack(&source, &bundle, base)?;
+        manifest.bundle_sha256 = packed.sha256;
         let index = staged(&source)?;
         session::put(&bundle, Path::new("index.patch"), &index)?;
         manifest.index_sha256 = Some(crate::operations::hash(&index));
@@ -635,8 +619,9 @@ pub fn snapshot_with_leaves(
             converted: tracked.converted(&source)?,
             rules: rules(&source)?,
             tracked_sha256: Some(tracked.sha256),
-            branch,
-            tracking: Some(tracking),
+            branch: packed.branch,
+            base: packed.base,
+            tracking: Some(packed.tracking),
         });
     }
     for path in changed {
@@ -679,9 +664,10 @@ pub fn load(bundle: &Path) -> Result<Manifest> {
         serde_json::from_slice(&session::read(bundle, Path::new("workspace.json"))?)
             .map_err(error)?;
     require_tracked_fingerprint(&manifest)?;
+    let base = manifest.delta.as_ref().map_or(0, |delta| delta.base.len());
     if manifest.head.as_ref().is_some_and(|head| {
         !matches!(head.len(), 40 | 64) || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
-    }) || manifest.head.is_some() != manifest.bundle_sha256.is_some()
+    }) || manifest.head.is_some() != (manifest.bundle_sha256.is_some() || base > 0)
         || manifest.head.is_some() != manifest.index_sha256.is_some()
     {
         return Err(error("workspace git manifest is invalid"));
@@ -690,7 +676,10 @@ pub fn load(bundle: &Path) -> Result<Manifest> {
         return Err(error("workspace manifest exceeds transfer bound"));
     }
     if let Some(delta) = &manifest.delta {
-        if manifest.head.is_none() || delta.deleted.len() > 10000 {
+        if manifest.head.is_none()
+            || delta.deleted.len() > 10000
+            || !history::identities(&delta.base, history::BASE)
+        {
             return Err(error("invalid workspace delta"));
         }
         for path in delta.deleted.iter().chain(&delta.ignored_secrets) {

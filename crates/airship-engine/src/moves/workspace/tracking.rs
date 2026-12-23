@@ -129,15 +129,10 @@ fn setting(key: &str, value: &str) -> bool {
 }
 
 fn conversion(source: &Path, key: &str) -> Result<Option<String>> {
-    let value = optional(source, &["config", "--type=bool-or-str", "--get", key])?
-        .map(|value| value.to_ascii_lowercase());
-    match value {
-        Some(value) if !setting(key, &value) => Err(error(format!(
-            "The project setting {key} has a value that cannot travel: {}",
-            value.escape_default()
-        ))),
-        value => Ok(value),
-    }
+    Ok(
+        optional(source, &["config", "--type=bool-or-str", "--get", key])?
+            .map(|value| value.to_ascii_lowercase()),
+    )
 }
 
 fn reference(source: &Path, name: &str, prefix: &str) -> Result<bool> {
@@ -298,31 +293,33 @@ fn commit(source: &Path, name: &str) -> Result<Option<String>> {
     )
 }
 
-pub(super) fn bundled(
+pub(super) fn recorded(
     source: &Path,
-    archive: &Path,
+    bundled: &[(String, String)],
     followed: &[Followed],
+    without: &[OsString],
 ) -> Result<Vec<Tracked>> {
-    let heads = git(
-        source,
-        &[
-            "bundle".into(),
-            "list-heads".into(),
-            archive.as_os_str().into(),
-        ],
-    )?;
-    let heads = String::from_utf8(heads).map_err(error)?;
-    Ok(heads
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter_map(|(commit, name)| {
-            let entry = followed.iter().find(|entry| entry.source == name)?;
-            Some(Tracked {
-                name: entry.landed.clone(),
-                commit: commit.into(),
-            })
-        })
-        .collect())
+    let mut refs = Vec::new();
+    for entry in followed {
+        let sent = bundled.iter().find(|(name, _)| *name == entry.source);
+        let found = match sent {
+            Some((_, commit)) => Some(commit.clone()),
+            None if without.is_empty() => None,
+            None => match commit(source, &entry.source)? {
+                Some(commit) => {
+                    let mut args = words(&["rev-list", "--max-count=1", &commit]);
+                    args.extend_from_slice(without);
+                    git(source, &args)?.is_empty().then_some(commit)
+                }
+                None => None,
+            },
+        };
+        refs.extend(found.map(|commit| Tracked {
+            name: entry.landed.clone(),
+            commit,
+        }));
+    }
+    Ok(refs)
 }
 
 fn validate(destination: &Path, tracking: &Tracking, branch: Option<&str>) -> Result<()> {
@@ -383,28 +380,18 @@ fn validate(destination: &Path, tracking: &Tracking, branch: Option<&str>) -> Re
         .ok_or_else(|| error("workspace branch or remote record is invalid"))
 }
 
-pub(super) fn restore(destination: &Path, bundle: &Path, delta: &Delta, head: &str) -> Result<()> {
+pub(super) fn restore(destination: &Path, delta: &Delta, head: &str) -> Result<()> {
     let Some(tracking) = &delta.tracking else {
         return Ok(());
     };
     validate(destination, tracking, delta.branch.as_deref())?;
-    if !tracking.refs.is_empty() {
-        let mut args: Vec<OsString> = vec![
-            "fetch".into(),
-            "--no-tags".into(),
-            bundle.join("history.bundle").into(),
-        ];
-        args.extend(
-            tracking
-                .refs
-                .iter()
-                .map(|tracked| format!("{}:{}", tracked.commit, tracked.name).into()),
-        );
-        git(destination, &args)?;
-        for tracked in &tracking.refs {
-            if commit(destination, &tracked.name)?.as_ref() != Some(&tracked.commit) {
-                return Err(error("prepared remote branch differs from its record"));
-            }
+    for tracked in &tracking.refs {
+        git(
+            destination,
+            &words(&["update-ref", &tracked.name, &tracked.commit]),
+        )?;
+        if commit(destination, &tracked.name)?.as_ref() != Some(&tracked.commit) {
+            return Err(error("prepared remote branch differs from its record"));
         }
     }
     let set = |key: &str, value: &str| -> Result<()> {
