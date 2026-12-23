@@ -133,7 +133,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
         Request::ClaimAtPolicy { policy, .. } => Some(*policy),
         _ => None,
     };
-    if let Request::Completions(ids) = request {
+    if let Request::Completions { units, forwarded } = request {
         let mut query = connection.prepare(
             "SELECT u.launch_id, coalesce(json_extract(s.payload,'$.result.result'),
                     json_extract(u.spec,'$.runner.failure'),'null')
@@ -142,8 +142,10 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
              LEFT JOIN runner_steps s ON s.unit=u.id AND s.key='_finish' AND s.launch=u.launch_id
                AND s.unfinished=0 AND json_extract(s.payload,'$.result.finished')=1
                AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=u.id AND key='_finish')
-             WHERE json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id LIMIT 8")?;
-        let mut rows = query.query([serde_json::to_string(&ids)?])?;
+             WHERE json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
+               AND NOT (?2 AND u.closed IS NOT NULL
+                 AND u.closed <= (SELECT since FROM completion_forwarding)) LIMIT 8")?;
+        let mut rows = query.query(params![serde_json::to_string(&units)?, forwarded])?;
         let mut results = BTreeMap::new();
         while let Some(row) = rows.next()? {
             results.insert(
@@ -567,7 +569,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2,revision=revision+1 WHERE id=?3", params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
             Reply::Complete { operation, result }
         }
-        Request::Read(_) | Request::Submitted(_) | Request::Completions(_) => {
+        Request::Read(_) | Request::Submitted(_) | Request::Completions { .. } => {
             return Err(Error::Closed);
         }
     };

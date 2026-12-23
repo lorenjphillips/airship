@@ -272,6 +272,121 @@ fn remote_completion_reaches_closed_lanes_beyond_the_history_limit() -> TestResu
     })
 }
 
+fn age(service: &Service, lane: &units::Unit, seconds: u64) -> TestResult {
+    let at = i64::try_from(now().saturating_sub(seconds))?;
+    let db = rusqlite::Connection::open(service.home.join("state/control.sqlite3"))?;
+    db.execute(
+        "UPDATE units SET closed=?1 WHERE id=?2 AND closed IS NOT NULL",
+        (at, &lane.id),
+    )?;
+    let steps = db.execute(
+        "UPDATE runner_steps SET created_at=?1 WHERE unit=?2 AND key='_finish'",
+        (at, &lane.id),
+    )?;
+    assert_eq!(steps, 1);
+    Ok(())
+}
+
+#[test]
+fn remote_lanes_are_reported_once_and_never_from_before_forwarding() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut pair = pair(&fixture.0).await?;
+        let (owner, _process) = ready(
+            Arc::get_mut(&mut pair.peer).ok_or("shared peer")?,
+            &fixture.0,
+        )
+        .await?;
+        let parent = format!("peer:{}", owner.id);
+        for index in 0..13 {
+            let lane = completed(&pair.origin, &format!("old-{index}"), &parent).await?;
+            transition(&pair.origin, &lane, "closed").await?;
+            age(&pair.origin, &lane, 4 * 3600)?;
+        }
+        let held = completed(&pair.origin, "held", &parent).await?;
+        age(&pair.origin, &held, 4 * 3600)?;
+        let store = |service: &Service| {
+            rusqlite::Connection::open(service.home.join("state/control.sqlite3"))
+        };
+        store(&pair.origin)?.execute_batch("DROP TABLE completion_forwarding")?;
+        pair = pair.restart().await?;
+
+        transition(&pair.origin, &held, "closed").await?;
+        let slow = completed(&pair.origin, "slow", &parent).await?;
+        transition(&pair.origin, &slow, "closed").await?;
+        age(&pair.origin, &slow, 2 * 3600)?;
+        store(&pair.origin)?.execute(
+            "UPDATE completion_forwarding SET since=since-?1",
+            [2 * 3600],
+        )?;
+        let open = completed(&pair.origin, "open", &parent).await?;
+        pair = pair.restart().await?;
+        pair.connect().await?;
+        let forward = async |pair: &super::lanes_tests::Pair| -> TestResult<Vec<String>> {
+            let source = snapshot(&pair.origin).await.map_err(failure)?;
+            let mut actions = Vec::new();
+            session_cmds::completions::forward(
+                &pair.origin,
+                &source.units,
+                &mut (0, 0),
+                &mut actions,
+            )
+            .await
+            .map_err(failure)?;
+            assert_eq!(actions, Vec::<Value>::new());
+            let messages = queue(&pair.peer, &owner).await?.messages;
+            Ok(messages.into_iter().map(|message| message.text).collect())
+        };
+        let sent = forward(&pair).await?;
+        assert_eq!(sent.len(), 1);
+        for name in ["[held]", "[slow]", "[open]"] {
+            assert!(sent[0].contains(name), "{name}: {}", sent[0]);
+        }
+        assert!(!sent[0].contains("[old-"), "{}", sent[0]);
+
+        transition(&pair.origin, &open, "closed").await?;
+        let cycle = session_ops::Cycle {
+            id: "refresh".into(),
+            launch: owner.launch_id.clone(),
+            phase: "handoff".into(),
+            ..Default::default()
+        };
+        for (expected, cycle) in [(None, Some(cycle)), (Some("refresh:handoff".into()), None)] {
+            session_ops::request(
+                &pair.peer.writer,
+                session_ops::Request::Refresh(Box::new(session_ops::Transition {
+                    unit: owner.id.clone(),
+                    launch: owner.launch_id.clone(),
+                    expected,
+                    cycle,
+                    ..Default::default()
+                })),
+            )
+            .await?;
+        }
+        store(&pair.peer)?.execute_batch(
+            "UPDATE unit_session_state SET payload=json_set(payload,'$.framework_sent_at',0);
+             UPDATE delivery_queues SET payload=json_set(payload,'$.messages[0].status','delivered');",
+        )?;
+        pair = pair.restart().await?;
+        pair.connect().await?;
+        let next = completed(&pair.origin, "next", &parent).await?;
+        let sent = forward(&pair).await?;
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains("[next]"));
+        assert_eq!(sent[1].lines().count(), 1, "{}", sent[1]);
+        assert_eq!(
+            session_cmds::state(&pair.origin, &next.id)
+                .await
+                .map_err(failure)?
+                .reported_launch,
+            Some(next.launch_id)
+        );
+        pair.peer.jobs.abort().await;
+        Ok(())
+    })
+}
+
 #[test]
 fn remote_completion_reaches_a_healthy_host_after_eight_stalled_peers() -> TestResult {
     use airship_engine::transport::{Enrollment, ServiceIdentity, inventory};

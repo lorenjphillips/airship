@@ -194,7 +194,7 @@ pub(in crate::service) async fn completion_input(
     cursor: &mut usize,
 ) -> Result<Value, ErrorRecord> {
     let owners: BTreeSet<_> = applicable.iter().map(|u| u.id.as_str()).collect();
-    let rows = completion_rows(service, units, &owners, cursor).await?;
+    let rows = completion_rows(service, units, &owners, cursor, false).await?;
     let recipients = applicable
         .iter()
         .filter(|unit| rows.iter().any(|lane| lane["parent"] == unit.id))
@@ -208,6 +208,7 @@ pub(super) async fn completion_rows(
     units: &[Unit],
     owners: &BTreeSet<&str>,
     cursor: &mut usize,
+    forwarded: bool,
 ) -> Result<Vec<Value>, ErrorRecord> {
     let mut rows = vec![];
     let mut page = engine_units::lineage::reportable(units, owners)
@@ -218,11 +219,13 @@ pub(super) async fn completion_rows(
     *cursor = if page.len() > 128 { *cursor + 128 } else { 0 };
     page.truncate(128);
     for chunk in page.chunks(8) {
-        let ids = chunk.iter().map(|lane| lane.id.clone()).collect();
-        let Reply::Completions(results) =
-            session_ops::request(&service.writer, Request::Completions(ids))
-                .await
-                .map_err(failure)?
+        let request = Request::Completions {
+            units: chunk.iter().map(|lane| lane.id.clone()).collect(),
+            forwarded,
+        };
+        let Reply::Completions(results) = session_ops::request(&service.writer, request)
+            .await
+            .map_err(failure)?
         else {
             return Err(error("internal", "missing completion batch"));
         };

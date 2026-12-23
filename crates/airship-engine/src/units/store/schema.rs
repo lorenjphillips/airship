@@ -4,6 +4,8 @@ UPDATE conversation_titles SET first_user=NULL,first_reply=NULL,attempts=2;
 CREATE INDEX IF NOT EXISTS conversation_title_rate ON conversation_titles(next_at);
 CREATE TABLE IF NOT EXISTS title_settings(id INTEGER PRIMARY KEY,mode TEXT NOT NULL);
 INSERT OR IGNORE INTO title_settings VALUES(1,'local');
+CREATE TABLE IF NOT EXISTS completion_forwarding(id INTEGER PRIMARY KEY,since INTEGER NOT NULL);
+INSERT OR IGNORE INTO completion_forwarding VALUES(1,unixepoch()-3600);
 CREATE TABLE IF NOT EXISTS unit_session_work(operation TEXT PRIMARY KEY REFERENCES operations(id),payload TEXT NOT NULL,phase TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_session_state(unit TEXT PRIMARY KEY REFERENCES units(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL);
