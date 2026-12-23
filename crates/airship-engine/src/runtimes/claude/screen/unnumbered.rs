@@ -56,6 +56,15 @@ fn logo(text: &str) -> bool {
     text.starts_with(['▐', '▛', '▜', '▌', '▝', '▘', '▗', '▖', '▟', '▙'])
 }
 
+fn may_wrap(rows: &[(usize, &str)], widest: usize) -> bool {
+    const PADDING: usize = 4;
+    let [(indent, text), (_, next)] = rows else {
+        return false;
+    };
+    let word = next.split_whitespace().next().unwrap_or_default();
+    indent + text.chars().count() + 1 + word.chars().count() + PADDING > widest
+}
+
 pub(super) fn unnumbered_question(screen: &str) -> Option<UnnumberedQuestion> {
     let rows: Vec<(usize, &str)> = screen
         .lines()
@@ -111,13 +120,19 @@ pub(super) fn unnumbered_question(screen: &str) -> Option<UnnumberedQuestion> {
     if rows[end..confirm].iter().any(|(_, text)| !text.is_empty()) {
         return None;
     }
+    let widest = screen
+        .lines()
+        .map(|line| line.trim_end().chars().count())
+        .max()?;
     let mut options: Vec<String> = Vec::new();
     let mut selected = 0;
+    let mut ambiguous = false;
     for (index, (indent, text)) in rows.iter().enumerate().take(end).skip(start) {
         if index == pointed {
             options.push(pointer(text)?.into());
             selected = options.len();
         } else if *indent == column {
+            ambiguous |= index > start && may_wrap(&rows[index - 1..=index], widest);
             options.push((*text).into());
         } else {
             let label = options.last_mut()?;
@@ -125,12 +140,13 @@ pub(super) fn unnumbered_question(screen: &str) -> Option<UnnumberedQuestion> {
             label.push_str(text);
         }
     }
-    if options.len() < 2
-        || options
-            .iter()
-            .any(|label| option(label).is_some() || trust_label(label))
-    {
+    let trust_pair = matches!(options.as_slice(), [first, second]
+        if first != second && trust_label(first) && trust_label(second));
+    if options.len() < 2 || trust_pair || options.iter().any(|label| option(label).is_some()) {
         return None;
+    }
+    if ambiguous {
+        options.clear();
     }
     let top = rows[..start]
         .iter()
@@ -139,7 +155,7 @@ pub(super) fn unnumbered_question(screen: &str) -> Option<UnnumberedQuestion> {
         return None;
     }
     let quoting = top.is_some_and(|top| message(rows[top].1));
-    if quoting && margin >= 2 {
+    if (quoting || top.is_none()) && margin >= 2 {
         return None;
     }
     let body: Vec<&str> = rows[top.map_or(0, |top| top + 1)..start]
@@ -255,6 +271,10 @@ mod tests {
         let (quote, _) = frame.split_once("\n────").ok_or("composer")?;
         assert!(quote.trim_end().ends_with("esc to exit"));
         assert!(detect(quote, 1).is_none());
+        let (_, scrolled) = quote.split_once("screen:\n").ok_or("message marker")?;
+        assert!(!scrolled.contains('⏺'));
+        assert!(detect(scrolled, 1).is_none());
+        assert_eq!(dialog_key(scrolled, 1), None);
         Ok(())
     }
 
@@ -318,6 +338,52 @@ mod tests {
                 assert_eq!((found.kind.as_str(), found.text.as_str()), (kind, title));
                 assert!(!has_composer(&frame) && !first_input_ready(&frame));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn choices_that_may_be_one_wrapped_choice_are_not_offered()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let rule = "─".repeat(48);
+        let show = |choices: &str| {
+            format!(
+                "{rule}\n Pick a time\n\n Synthetic details.\n\n{choices}\n\n enter to confirm · esc to cancel\n"
+            )
+        };
+        let wrapped = show(
+            " ❯ Now\n   Remind me about this choice again in a much\n   later session\n   Never",
+        );
+        let found = detect(&wrapped, 1).ok_or("wrapped dialog")?;
+        assert_eq!(
+            (found.kind.as_str(), found.text.as_str()),
+            ("question", "Pick a time")
+        );
+        assert!(found.options.is_empty());
+        assert!((1..=4).all(|choice| dialog_key(&wrapped, choice).is_none()));
+        assert!(!has_composer(&wrapped) && input_draft(&wrapped).is_empty());
+
+        let separate = show(" ❯ Now\n   Remind me in an hour\n   Never");
+        let found = detect(&separate, 1).ok_or("separate choices")?;
+        assert_eq!(found.options, ["Now", "Remind me in an hour", "Never"]);
+        assert_eq!(dialog_key(&separate, 3), Some("Down"));
+        Ok(())
+    }
+
+    #[test]
+    fn one_trust_label_does_not_hide_a_dialog() -> Result<(), Box<dyn std::error::Error>> {
+        for (title, kind) in [
+            ("Bypass permissions mode", "bypass_confirm"),
+            ("Pick a mode", "question"),
+        ] {
+            let frame = format!(
+                " {title}\n\n Synthetic details of this mode.\n\n ❯ No, exit\n   Yes, I accept\n\n enter to confirm · esc to exit\n"
+            );
+            let found = detect(&frame, 1).ok_or("dialog missing")?;
+            assert_eq!(found.kind, kind);
+            assert_eq!(found.options, ["No, exit", "Yes, I accept"]);
+            assert!(!first_input_ready(&frame) && input_draft(&frame).is_empty());
+            assert_eq!(dialog_key(&frame, 2), Some("Down"));
         }
         Ok(())
     }

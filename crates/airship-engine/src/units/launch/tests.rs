@@ -72,3 +72,65 @@ fn fresh_unit_can_retire_only_the_exact_closed_terminal_owner()
     assert!(closed_pane_owner(&snapshot, &current, &[pane]).is_err());
     Ok(())
 }
+
+#[test]
+fn only_a_refused_terminal_read_is_tried_as_separate_commands()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let root = std::env::temp_dir().join(new_launch_id()?);
+    std::fs::create_dir(&root)?;
+    let uid = std::fs::metadata(&root)?.uid();
+    let paths = Paths::resolve(&root.join("home"), uid)?;
+    let writer = Arc::new(storage::Writer::open(
+        paths.clone(),
+        "fixture".into(),
+        Arc::new(storage::SystemClock),
+        Default::default(),
+    )?);
+    let snapshot = Snapshot {
+        units: vec![],
+        launches: vec![],
+        jobs: vec![],
+    };
+    for (name, first, deadline, succeeds, reads) in [
+        ("refused", Some("exit 1"), 10, true, 2),
+        ("stuck", Some("exec /bin/sleep 60"), 2, false, 1),
+        ("missing", None, 10, true, 0),
+    ] {
+        let log = root.join(format!("{name}.log"));
+        let tmux = root.join(name);
+        std::fs::write(&log, "")?;
+        if let Some(first) = first {
+            std::fs::write(
+                &tmux,
+                format!(
+                    "#!/bin/sh\necho read >> '{log}'\n[ \"$(/usr/bin/wc -l < '{log}')\" -gt 1 ] || {first}\n",
+                    log = log.display()
+                ),
+            )?;
+            std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let launcher = Launcher {
+            writer: writer.clone(),
+            paths: paths.clone(),
+            roots: Default::default(),
+            server: tmux::Client::new(
+                tmux,
+                tmux::Socket::Name("fixture".into()),
+                Default::default(),
+            )?
+            .with_deadline(std::time::Duration::from_secs(deadline))
+            .managed(tmux::Hosting::Unregistered)
+            .with_supervisors(paths.clone()),
+        };
+        assert_eq!(launcher.terminals(&snapshot).is_ok(), succeeds, "{name}");
+        assert_eq!(
+            std::fs::read_to_string(&log)?.lines().count(),
+            reads,
+            "{name}"
+        );
+    }
+    drop(writer);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
