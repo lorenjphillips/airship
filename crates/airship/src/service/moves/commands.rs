@@ -145,6 +145,14 @@ pub(super) async fn dispatch_request(
                     .await
                     .map(|facts| (facts, None));
             }
+            if request["schema"] == conversation::LOG_SCHEMA {
+                caller
+                    .require_verified()
+                    .map_err(|failure| error(failure.code(), failure.to_string()))?;
+                return Box::pin(conversation::opening(service, &request))
+                    .await
+                    .map(|facts| (facts, None));
+            }
         }
         if text(invocation, "to") == "auto" {
             let (destination, considered) =
