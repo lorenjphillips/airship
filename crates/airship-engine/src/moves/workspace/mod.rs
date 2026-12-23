@@ -420,6 +420,23 @@ fn git_output(cwd: &Path, args: &[OsString]) -> Result<std::process::Output> {
     .map_err(error)
 }
 
+pub(crate) fn staged(workspace: &Path) -> Result<Vec<u8>> {
+    let directory = git(workspace, &words(&["rev-parse", "--absolute-git-dir"]))?;
+    git(
+        Path::new(OsStr::from_bytes(directory.trim_ascii_end())),
+        &words(&[
+            "diff",
+            "--cached",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "HEAD",
+            "--",
+        ]),
+    )
+}
+
 fn words(values: &[&str]) -> Vec<OsString> {
     values.iter().map(Into::into).collect()
 }
@@ -594,19 +611,7 @@ pub fn snapshot_with_leaves(
         tracking.refs = tracking::bundled(&source, &archive, &followed)?;
         let archive_bytes = session::read(&bundle, Path::new("history.bundle"))?;
         manifest.bundle_sha256 = Some(crate::operations::hash(&archive_bytes));
-        let index = git(
-            &source,
-            &words(&[
-                "diff",
-                "--cached",
-                "--binary",
-                "--full-index",
-                "--no-ext-diff",
-                "--no-textconv",
-                "HEAD",
-                "--",
-            ]),
-        )?;
+        let index = staged(&source)?;
         session::put(&bundle, Path::new("index.patch"), &index)?;
         manifest.index_sha256 = Some(crate::operations::hash(&index));
         manifest.head = Some(head);
@@ -805,19 +810,7 @@ pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
         if actual.trim() != head {
             return Err(error("prepared workspace HEAD changed"));
         }
-        let staged = git(
-            workspace,
-            &words(&[
-                "diff",
-                "--cached",
-                "--binary",
-                "--full-index",
-                "--no-ext-diff",
-                "--no-textconv",
-                "HEAD",
-                "--",
-            ]),
-        )?;
+        let staged = staged(workspace)?;
         if Some(crate::operations::hash(&staged)).as_ref() != manifest.index_sha256.as_ref() {
             return Err(error("prepared workspace index differs"));
         }
