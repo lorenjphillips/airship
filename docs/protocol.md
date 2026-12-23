@@ -486,6 +486,28 @@ or when either host has less free space than twice that size plus 1 GB.
 - From 4 MB on, the missing history goes ahead in parts while the session keeps working, and `move show` says how far it is. A lost connection or a service restart continues it.
 - Once the session stops, only commits made since then are sent, at most 100 MB. More than that is refused before the stop.
 
+### Where a returning session lands
+
+A session that moves back to a host lands in the folder it last left there, on its branch, instead of in a new
+`moves/<id>/workspace`. Only files that differ are replaced. Ignored files, other branches and the stash stay.
+`dest.path` in `move check` names the folder, or says why it cannot be used. `--workspace` always wins.
+
+The session gets a new folder, and the original stays as it is, when:
+
+- a file, the commit or a staged change differs from the copy kept when the session left. That copy is `moves/retained/<id>`, kept for `moves.retain_days`; without it the folder cannot be compared;
+- the folder was removed or replaced, is on another disk than `~/.airship`, or is reached through a link;
+- another open session works in it, or the runtime does not trust it;
+- a Git operation is unfinished there, the session's branch is open in another linked worktree, or that branch has commits the session lacks;
+- the session brings a file where the folder has an ignored one of its own, or one renamed only in letter case.
+
+The original is changed only after everything is on its disk, and Git's own `HEAD.lock` and `index.lock` are held
+meanwhile. Replaced files are kept in `moves/<id>/original`. When a step fails or the move is called off, every file,
+branch and staged change is put back, and a file that was changed since is kept in `original/after`. A project that got
+new commits, another branch or other staged changes since, or that another open session works in by then, stays as it
+is; `kept` says so and cleanup tries again. A folder that is replaced by another one before the session starts there
+fails the move. A session started outside Airship in the same folder is not noticed; what it changed before the return
+is.
+
 ### Folders a finished move leaves
 
 Each host cleans only its own `~/.airship/moves/<id>`, after a move finishes and otherwise at most
@@ -502,6 +524,7 @@ once an hour, up to eight moves at a time. This also clears what earlier moves l
 - A `workspace` equals the manifest only without other files, ignored ones included, and without a commit, stash, tag, branch, linked worktree or submodule that exists nowhere else. It stays when it cannot be compared, or when any unit on this host, closed ones included, works in it. It is compared before `bundle` goes, and a difference is recorded in `workspace-kept`. A comparison that fails is tried again on later passes; `bundle` waits for it for at most `moves.retain_days`.
 - An empty `workspace` of an aborted or expired move goes without a comparison, even when `bundle` is already gone, unless a unit works in it. Only an empty folder can be removed this way.
 - `arrival` is undone first for an aborted or expired move. It goes `moves.retain_days` after the move finished, and only if every part was put back or placed no file. It always stays while a file remains in `arrival/*/before`, even if the undo is marked as finished: a file that changed after the move is not overwritten, so that is the only copy of the original.
+- `original` is put back first for an aborted or expired move. It goes `moves.retain_days` after the move finished, and stays while the folder could not be put back, or while `original/after` holds files that were changed before that.
 - A folder is renamed to `.removing-<name>` before it is deleted, so the next pass finishes an interrupted removal. Links are neither followed nor removed.
 
 `kept` in `move show` lists each folder still on the answering host as `{name, path, reason, until, error?}`.

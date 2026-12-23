@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A session that moves back to a Mac lands in the project folder it left there, on its branch, with ignored files such as
+  build output and local settings in place. If that folder changed meanwhile, is used by another session or is not
+  trusted, the session gets a new folder as before and the original stays as it is. `move check` says which.
 - The service stays quiet on machines with a long history. Any saved change, even a title check once every five
   seconds, made it read every closed session again. It now does so only when a session itself changes, and reads
   history when asked for it.

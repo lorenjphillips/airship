@@ -2,13 +2,14 @@ use crate::support::Fixture;
 use serde_json::Value;
 use std::{
     os::unix::fs::PermissionsExt,
+    path::PathBuf,
     process::Command,
     time::{Duration, Instant},
 };
 
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn synthetic(label: &str) -> Outcome<Option<Fixture>> {
+fn synthetic(label: &str, runtime: &str) -> Outcome<Option<Fixture>> {
     let fixture = Fixture::start_with(label, "250", |root| {
         let root = root.canonicalize()?;
         std::fs::create_dir_all(root.join("bin"))?;
@@ -40,7 +41,23 @@ exec '{}' _stub-tui --emulate claude $login "$@"
             env!("CARGO_BIN_EXE_airship")
         );
         std::fs::write(&shim, script)?;
-        std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
+        let other = root.join("bin/codex");
+        let script = format!(
+            r#"#!/bin/sh
+case "$*" in
+  *--version*) echo "codex-cli 9.9.9"; exit ;;
+  *--help*) echo "  -c, --config <key=value>"; exit ;;
+  "login status"*) echo "Logged in using a synthetic account"; exit ;;
+  *app-server*|"debug "*|"features "*) exit 1 ;;
+esac
+exec '{}' _stub-tui --emulate codex --session-on-input "$@"
+"#,
+            env!("CARGO_BIN_EXE_airship")
+        );
+        std::fs::write(&other, script)?;
+        for shim in [shim, other] {
+            std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
+        }
         let path = std::env::var("PATH").unwrap_or_default();
         Ok(vec![
             (
@@ -70,7 +87,7 @@ exec '{}' _stub-tui --emulate claude $login "$@"
         "start",
         "probe",
         "--runtime",
-        "claude",
+        runtime,
         "--cwd",
         work,
         "--idle",
@@ -102,6 +119,24 @@ fn settled(fixture: &Fixture) -> Outcome<Value> {
     }
 }
 
+fn travel(fixture: &Fixture) -> Outcome<PathBuf> {
+    let begun = Instant::now();
+    loop {
+        settled(fixture)?;
+        let moved = fixture
+            .run(&["move", "probe", "--to", "local"])
+            .ok_or("move")?;
+        if moved["ok"] == true {
+            break;
+        }
+        let waits = moved["error"]["kind"] == "not_ready";
+        assert!(waits && begun.elapsed().as_secs() < 30, "{moved}");
+    }
+    settled(fixture)?;
+    let shown = fixture.run(&["show", "probe"]).ok_or("show")?;
+    Ok(shown["data"]["spec"]["cwd"].as_str().ok_or("cwd")?.into())
+}
+
 fn check<'a>(report: &'a Value, id: &str) -> Outcome<&'a Value> {
     report["checks"]
         .as_array()
@@ -117,7 +152,7 @@ fn runtime_check(report: &Value) -> Outcome<&Value> {
 
 #[test]
 fn a_move_to_a_signed_out_runtime_is_refused_before_the_session_stops() -> Outcome {
-    let Some(fixture) = synthetic("smr")? else {
+    let Some(fixture) = synthetic("smr", "claude")? else {
         return Ok(());
     };
     let before = settled(&fixture)?;
@@ -149,7 +184,7 @@ fn a_move_to_a_signed_out_runtime_is_refused_before_the_session_stops() -> Outco
 #[test]
 #[ignore = "slow service test, run by make check-full"]
 fn a_slow_sign_in_check_never_uses_the_saved_answer() -> Outcome {
-    let Some(fixture) = synthetic("smw")? else {
+    let Some(fixture) = synthetic("smw", "claude")? else {
         return Ok(());
     };
     for (seconds, marker, level) in [("6", "signed-out", "fail"), ("30", "unused", "warn")] {
@@ -177,7 +212,7 @@ fn a_slow_sign_in_check_never_uses_the_saved_answer() -> Outcome {
 #[test]
 #[ignore = "slow service test, run by make check-full"]
 fn an_unknown_sign_in_only_warns_and_a_named_account_is_judged_on_its_own() -> Outcome {
-    let Some(fixture) = synthetic("sma")? else {
+    let Some(fixture) = synthetic("sma", "claude")? else {
         return Ok(());
     };
     let marker = fixture.root.join("signed-out");
@@ -242,7 +277,7 @@ fn an_unknown_sign_in_only_warns_and_a_named_account_is_judged_on_its_own() -> O
 #[test]
 #[ignore = "slow service test, run by make check-full"]
 fn a_sign_in_screen_after_a_move_rolls_back_at_once_and_keeps_the_source() -> Outcome {
-    let Some(fixture) = synthetic("sms")? else {
+    let Some(fixture) = synthetic("sms", "claude")? else {
         return Ok(());
     };
     let before = settled(&fixture)?;
@@ -266,5 +301,60 @@ fn a_sign_in_screen_after_a_move_rolls_back_at_once_and_keeps_the_source() -> Ou
         transcript.to_string().contains("Review notes"),
         "{transcript}"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "slow service test, run by make check-full"]
+fn a_session_that_returns_lands_in_its_original_folder() -> Outcome {
+    let Some(fixture) = synthetic("smo", "claude")? else {
+        return Ok(());
+    };
+    let work = fixture.root.join("work").canonicalize()?;
+    let home = work.to_str().ok_or("path")?;
+    let trust = serde_json::json!({"projects":{home:{"hasTrustDialogAccepted":true}}});
+    let settings = fixture.root.join("user/.claude.json");
+    std::fs::write(&settings, trust.to_string())?;
+    std::fs::write(work.join(".git/info/exclude"), "local\n")?;
+    std::fs::write(work.join("local"), "stays")?;
+    let away = travel(&fixture)?;
+    assert_ne!(away, work);
+    std::fs::write(away.join("written"), "away")?;
+    let checked = fixture
+        .run(&["move", "check", "probe", "--to", "local"])
+        .ok_or("check")?;
+    let place = check(&checked["data"], "dest.path")?;
+    let title = place["title"].as_str().ok_or("title")?;
+    assert!(title.ends_with(home), "{place}");
+
+    assert_eq!(travel(&fixture)?, work);
+    assert_eq!(std::fs::read(work.join("written"))?, b"away");
+    assert_eq!(std::fs::read(work.join("local"))?, b"stays");
+    let head = std::fs::read_to_string(work.join(".git/HEAD"))?;
+    assert_eq!(head.trim(), "ref: refs/heads/main");
+
+    let away = travel(&fixture)?;
+    std::fs::write(work.join("written"), "edited here")?;
+    std::fs::write(away.join("written"), "edited away")?;
+    let elsewhere = travel(&fixture)?;
+    assert!(elsewhere != work && elsewhere != away, "{elsewhere:?}");
+    assert_eq!(std::fs::read(work.join("written"))?, b"edited here");
+    assert_eq!(std::fs::read(elsewhere.join("written"))?, b"edited away");
+    Ok(())
+}
+
+#[test]
+#[ignore = "slow service test, run by make check-full"]
+fn a_codex_session_returns_to_a_folder_it_already_trusts() -> Outcome {
+    let Some(fixture) = synthetic("smx", "codex")? else {
+        return Ok(());
+    };
+    let work = fixture.root.join("work").canonicalize()?;
+    let settings = fixture.root.join("user/.codex");
+    std::fs::create_dir_all(&settings)?;
+    let trust = format!("[projects.{work:?}]\ntrust_level = \"trusted\"\n");
+    std::fs::write(settings.join("config.toml"), trust)?;
+    assert_ne!(travel(&fixture)?, work);
+    assert_eq!(travel(&fixture)?, work);
     Ok(())
 }

@@ -31,6 +31,7 @@ const LANDED: &str = "landed";
 const CHANGES: usize = 20_000;
 
 type Step<'a> = &'a mut dyn FnMut() -> Result<()>;
+type InUse<'a> = &'a dyn Fn(&Path) -> Result<bool>;
 
 pub struct Left<'a> {
     pub folder: &'a Path,
@@ -60,7 +61,7 @@ struct Change {
 #[derive(Serialize, Deserialize)]
 struct Journal {
     folder: PathBuf,
-    identity: (u64, u64),
+    inode: u64,
     changes: Vec<Change>,
     emptied: BTreeMap<PathBuf, u32>,
     created: BTreeSet<PathBuf>,
@@ -142,16 +143,18 @@ impl Journal {
         serde_json::from_slice(&bytes).map(Some).map_err(error)
     }
 
-    fn open(&self) -> Result<Side> {
-        let folder = Side::open(self.folder.clone())?;
-        if folder.identity()? != self.identity {
+    fn open(&self, vault: &Path) -> Result<Side> {
+        let folder = Side::open(self.folder.clone())
+            .map_err(|failure| error(format!("cannot be opened: {}", failure.message)))?;
+        let disk = fs::symlink_metadata(vault).map_err(error)?.dev();
+        if folder.identity()? != (disk, self.inode) {
             return Err(error("was replaced by another folder meanwhile"));
         }
         Ok(folder)
     }
 
     fn restore(&self, vault: &Path, step: Step) -> Result<()> {
-        let folder = self.open()?;
+        let folder = self.open(vault)?;
         if let Some(repository) = &self.repository {
             repository.hold(vault, &self.folder, BEFORE)?;
         }
@@ -309,7 +312,7 @@ fn plan(
     let manifest = unchanged(left)?;
     let folder = Side::open(left.folder.into())?;
     let mut journal = Journal {
-        identity: folder.identity()?,
+        inode: folder.identity()?.1,
         changes: compare(&folder.path, &manifest, arriving.prepared, arrived)?,
         repository: repository::plan(vault, &folder.path, &manifest, arriving, arrived)?,
         emptied: BTreeMap::new(),
@@ -375,7 +378,7 @@ fn stage(vault: &Path, journal: &Journal, prepared: &Path) -> Result<()> {
 }
 
 fn bring(vault: &Path, journal: &Journal, arrived: &Manifest, step: Step) -> Result<()> {
-    let folder = journal.open()?;
+    let folder = journal.open(vault)?;
     if let Some(repository) = &journal.repository {
         repository.advance(vault, &journal.folder, step)?;
     }
@@ -472,11 +475,51 @@ fn put_back(vault: &Path, journal: &Journal, folder: &Side, step: Step) -> Resul
     Ok(())
 }
 
+pub fn stands(vault: &Path) -> bool {
+    present(&vault.join(LANDED)) && !present(&vault.join(PUT_BACK))
+}
+
 pub fn landed(vault: &Path) -> Result<Option<PathBuf>> {
-    if !present(&vault.join(LANDED)) || present(&vault.join(PUT_BACK)) {
+    let Some(journal) = Journal::read(vault)?.filter(|_| stands(vault)) else {
         return Ok(None);
+    };
+    if let Err(failure) = journal.open(vault) {
+        let folder = journal.folder.display();
+        return Err(error(format!("{folder} {}", failure.message)));
     }
-    Ok(Journal::read(vault)?.map(|journal| journal.folder))
+    Ok(Some(journal.folder))
+}
+
+pub fn intact(vault: &Path) -> Result<bool> {
+    let changes = Journal::read(vault)?.map(|journal| journal.changes);
+    for change in changes.iter().flatten() {
+        let sides = [("before", &change.before), ("placed", &change.after)];
+        for (side, kept) in sides {
+            let now = shape(&vault.join(side), &change.path)?;
+            if now.is_some() && now != *kept {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub fn recover(vault: &Path) -> Result<()> {
+    if present(&vault.join(JOURNAL)) {
+        let _held = arrival::hold(vault)?;
+        finish(vault, &mut || Ok(()))?;
+    }
+    Ok(())
+}
+
+fn finish(vault: &Path, step: Step) -> Result<()> {
+    let ended = [LANDED, PUT_BACK].map(|name| present(&vault.join(name)));
+    if !present(&vault.join(JOURNAL)) || ended.contains(&true) {
+        return Ok(());
+    }
+    restore(vault, step)?;
+    let reason = b"was being updated when Airship stopped";
+    arrival::write(vault, Path::new(PUT_BACK), reason)
 }
 
 pub fn land(
@@ -497,6 +540,7 @@ pub(super) fn land_with(
     if present(&vault.join(CALLED_OFF)) {
         return Err(error("this move was called off before the session arrived"));
     }
+    finish(vault, step)?;
     if present(&vault.join(PUT_BACK)) {
         let reason = session::read(vault, Path::new(PUT_BACK))?;
         return Ok(Err(String::from_utf8_lossy(&reason).into()));
@@ -504,23 +548,19 @@ pub(super) fn land_with(
     if present(&vault.join(LANDED)) {
         return Ok(Ok(()));
     }
-    let outcome = if present(&vault.join(JOURNAL)) {
-        Err(error("was being updated when Airship stopped"))
-    } else {
-        let arrived = load(arriving.bundle)?;
-        plan(vault, left, arriving, &arrived).and_then(|journal| {
-            let bytes = serde_json::to_vec(&journal).map_err(error)?;
-            arrival::write(vault, Path::new(JOURNAL), &bytes)?;
-            if let Some(repository) = &journal.repository
-                && let Err(busy) = repository.hold(vault, &journal.folder, AFTER)
-            {
-                fs::remove_file(vault.join(JOURNAL)).map_err(error)?;
-                return Err(busy);
-            }
-            bring(vault, &journal, &arrived, step)?;
-            arrival::write(vault, Path::new(LANDED), b"")
-        })
-    };
+    let arrived = load(arriving.bundle)?;
+    let outcome = plan(vault, left, arriving, &arrived).and_then(|journal| {
+        let bytes = serde_json::to_vec(&journal).map_err(error)?;
+        arrival::write(vault, Path::new(JOURNAL), &bytes)?;
+        if let Some(repository) = &journal.repository
+            && let Err(busy) = repository.hold(vault, &journal.folder, AFTER)
+        {
+            fs::remove_file(vault.join(JOURNAL)).map_err(error)?;
+            return Err(busy);
+        }
+        bring(vault, &journal, &arrived, step)?;
+        arrival::write(vault, Path::new(LANDED), b"")
+    });
     let Err(failure) = outcome else {
         return Ok(Ok(()));
     };
@@ -529,13 +569,21 @@ pub(super) fn land_with(
     Ok(Err(failure.message))
 }
 
-pub fn undo(vault: &Path) -> Result<()> {
+pub fn undo(vault: &Path, in_use: InUse) -> Result<()> {
     let _held = arrival::hold(vault)?;
     if !present(&vault.join(CALLED_OFF)) {
         arrival::write(vault, Path::new(CALLED_OFF), b"")?;
     }
     if present(&vault.join(PUT_BACK)) {
         return Ok(());
+    }
+    if let Some(Journal { folder, .. }) = Journal::read(vault)?.filter(|_| stands(vault))
+        && in_use(&folder)?
+    {
+        let folder = folder.display();
+        return Err(error(format!(
+            "{folder} could not be put back: it is used by another session"
+        )));
     }
     restore(vault, &mut || Ok(()))?;
     arrival::write(vault, Path::new(PUT_BACK), b"")

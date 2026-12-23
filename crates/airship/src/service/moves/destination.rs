@@ -87,6 +87,40 @@ pub(super) fn destination_session(
     }
 }
 
+fn fill(
+    home: &Path,
+    requested: Option<&str>,
+    workspace: &Path,
+    moved: &Path,
+    bundle: &Path,
+) -> Result<(), ErrorRecord> {
+    if let Some(requested) = requested {
+        let prepared = moves::landing::prepare(home, &destination_home()?, requested, moved)
+            .map_err(adapter_error)?;
+        if prepared != workspace {
+            return Err(error(
+                "preflight_failed",
+                "Destination folder changed during prepare",
+            ));
+        }
+    } else {
+        moves::landing::created(workspace, moved).map_err(adapter_error)?;
+    }
+    let manifest = moves::workspace::load(bundle).map_err(adapter_error)?;
+    if std::fs::read_dir(workspace)
+        .map_err(|failure| error("internal", failure.to_string()))?
+        .next()
+        .is_none()
+    {
+        let digest = moves::workspace::digest(&manifest).map_err(adapter_error)?;
+        moves::workspace::prepare(bundle, workspace, &digest).map_err(adapter_error)?;
+    } else {
+        moves::workspace::verify(workspace, &manifest).map_err(adapter_error)?;
+    }
+    let _ = moves::workspace::history::discard(moved);
+    Ok(())
+}
+
 pub(super) async fn prepare_destination(
     service: &Service,
     source: &Record,
@@ -122,13 +156,13 @@ pub(super) async fn prepare_destination(
                 .unwrap_or(&saved.spec.runtime),
         )
         .cloned();
+    let mut environment: BTreeMap<_, _> = std::env::vars().collect();
+    if same_host {
+        environment.extend(saved.spec.launch.env.clone());
+    }
     let config = runtime
         .as_ref()
         .map(|runtime| {
-            let mut environment: BTreeMap<_, _> = std::env::vars().collect();
-            if source.binding.source == source.binding.destination {
-                environment.extend(saved.spec.launch.env.clone());
-            }
             runtime.configure_environment(
                 &service.home.join("units").join(&destination.name),
                 &mut environment,
@@ -136,41 +170,39 @@ pub(super) async fn prepare_destination(
             runtime.read_adapter().config_home(&environment)
         })
         .unwrap_or_else(|| service.home.clone());
-    let workspace_copy = workspace.clone();
-    let handoff = source.spec["strategy"] == "handoff" && saved.spec.runner.is_none();
-    tokio::task::spawn_blocking(move || {
-        if let Some(requested) = requested {
-            let prepared =
-                moves::landing::prepare(&home, &destination_home()?, &requested, &move_dir)
-                    .map_err(adapter_error)?;
-            if prepared != workspace_copy {
-                return Err(error(
-                    "preflight_failed",
-                    "Destination folder changed during prepare",
-                ));
-            }
-        } else {
-            moves::landing::created(&workspace_copy, &move_dir).map_err(adapter_error)?;
+    let landed = original::landed(service, id)?;
+    let original = match &landed {
+        None if requested.is_none() => {
+            original::candidate(service, &saved, runtime.as_deref(), &environment).await
         }
+        _ => None,
+    };
+    let handoff = source.spec["strategy"] == "handoff" && saved.spec.runner.is_none();
+    let (workspace, original) = tokio::task::spawn_blocking(move || {
         if moves::workspace::bundle_digest(&bundle).map_err(adapter_error)? != digest {
             return Err(error("preflight_failed", "prepare bundle digest mismatch"));
         }
-        let manifest = moves::workspace::load(&bundle).map_err(adapter_error)?;
-        if std::fs::read_dir(&workspace_copy)
-            .map_err(|failure| error("internal", failure.to_string()))?
-            .next()
-            .is_none()
-        {
-            moves::workspace::prepare(
-                &bundle,
-                &workspace_copy,
-                &moves::workspace::digest(&manifest).map_err(adapter_error)?,
-            )
-            .map_err(adapter_error)?;
-        } else {
-            moves::workspace::verify(&workspace_copy, &manifest).map_err(adapter_error)?;
+        let mut note = Value::Null;
+        let workspace = match (landed, original) {
+            (Some(folder), _) => folder,
+            (None, original) => {
+                original::recover(&move_dir)?;
+                fill(&home, requested.as_deref(), &workspace, &move_dir, &bundle)?;
+                match original {
+                    Some(original) => match original.land(&move_dir, &workspace, &bundle)? {
+                        None => original.path,
+                        Some(reason) => {
+                            note = json!({"path":original.path,"reason":reason});
+                            workspace
+                        }
+                    },
+                    None => workspace,
+                }
+            }
+        };
+        if !workspace.starts_with(&move_dir) && requested.is_none() {
+            let _ = moves::retention::discard(&move_dir, "workspace");
         }
-        let _ = moves::workspace::history::discard(&move_dir);
         let blob: moves::session::SessionBlob = serde_json::from_slice(
             &moves::session::read(&bundle, Path::new("session.json")).map_err(adapter_error)?,
         )
@@ -180,7 +212,7 @@ pub(super) async fn prepare_destination(
                 .ok_or_else(|| error("runtime_not_installed", "session runtime unavailable"))?;
             let place = moves::arrival::Place {
                 config: &config,
-                cwd: &workspace_copy,
+                cwd: &workspace,
                 same_host,
             };
             let stays = match blob.log().filter(|_| handoff) {
@@ -196,11 +228,11 @@ pub(super) async fn prepare_destination(
                     .import_session(&blob, &bundle, &place, &session_vault)
                     .map_err(adapter_error)?;
                 runtime
-                    .verify_session_files(&blob, &config, &workspace_copy)
+                    .verify_session_files(&blob, &config, &workspace)
                     .map_err(adapter_error)?;
             }
         }
-        Ok::<_, ErrorRecord>(())
+        Ok::<_, ErrorRecord>((workspace, note))
     })
     .await
     .map_err(|failure| error("internal", failure.to_string()))??;
@@ -286,6 +318,7 @@ pub(super) async fn prepare_destination(
             moves::session::put(&history, &file.path, &bytes).map_err(adapter_error)?;
         }
     }
+    let returned = original::landed(service, id)?.is_some();
     Ok(Evidence::Prepared {
         workspace_digest: destination
             .manifest_sha256
@@ -297,7 +330,7 @@ pub(super) async fn prepare_destination(
             .flatten()
             .filter(|entry| entry["kind"] != "workspace")
             .cloned()
-            .chain([json!({"kind":"workspace","path":workspace,"source_kept":true,"created":destination.report["workspace_created"]})])
+            .chain([json!({"kind":"workspace","path":workspace,"source_kept":true,"created":!returned&&destination.report["workspace_created"]==true,"original":original})])
             .collect(),
     })
 }
@@ -326,13 +359,16 @@ pub(super) async fn launch_unit(
     super::super::runtime_cmds::launchable(&spec)?;
     if !rollback {
         spec.worktree = None;
-        spec.cwd = destination_workspace(
-            service,
-            &source.binding.id,
-            source.spec["request"]["arguments"]["workspace"].as_str(),
-        )?
-        .display()
-        .to_string();
+        let landed = original::landed(service, &source.binding.id)?;
+        let workspace = match &landed {
+            Some(folder) => folder.clone(),
+            None => destination_workspace(
+                service,
+                &source.binding.id,
+                source.spec["request"]["arguments"]["workspace"].as_str(),
+            )?,
+        };
+        spec.cwd = workspace.display().to_string();
         if let Some(requested) = source.spec["request"]["arguments"]["workspace"].as_str() {
             moves::landing::owned(
                 &service.home,
@@ -344,6 +380,11 @@ pub(super) async fn launch_unit(
         }
         spec.launch.cwd = spec.cwd.clone();
         spec.launch.move_trust = Some(false);
+        if landed.is_some()
+            && let Some(original) = original::find(service, &saved).await
+        {
+            original.resume(service, &mut spec).await;
+        }
     } else {
         spec.launch.move_trust = None;
     }
