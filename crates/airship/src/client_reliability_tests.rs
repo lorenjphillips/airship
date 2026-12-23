@@ -153,7 +153,8 @@ fn an_overloaded_service_is_retried_by_safe_reads() -> TestResult {
                     let (mut stream, _) = listener.accept().await?;
                     let _ = wire::receive(&mut stream).await?;
                     if index == 0 {
-                        wire::send(&mut stream, crate::service::overloaded("fixture-host")).await?;
+                        wire::send(&mut stream, crate::service::overloaded("fixture-host", &[]))
+                            .await?;
                         continue;
                     }
                     wire::send(&mut stream, hello()).await?;
