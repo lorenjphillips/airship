@@ -171,7 +171,9 @@ pub(in crate::service) async fn host_operation(
         .await
         .map_err(failure)?;
     if forced_rollback {
-        if invocation.command != CommandId::InternalMoveReserve || body.chunk.is_some() {
+        if invocation.command != CommandId::InternalMoveReserve
+            || body.payload.get("chunks").is_some()
+        {
             return Err(error(
                 "move_frozen",
                 "forced rollback fenced the destination copy",
@@ -212,13 +214,8 @@ pub(in crate::service) async fn host_operation(
         let chunks: Vec<airship_engine::transport::move_scope::Chunk> =
             serde_json::from_value(body.payload["chunks"].clone())
                 .map_err(|_| error("delegation_invalid", "invalid pre-copy chunks"))?;
-        if chunks.is_empty() || chunks.len() > 3 {
-            return Err(error("delegation_invalid", "pre-copy batch exceeds bound"));
-        }
         let cache = move_directory(service, &scope.move_id, "precopy-destination")?;
-        for chunk in chunks {
-            moves::transfer::cache_chunk(&cache, &chunk.sha256, &chunk).map_err(adapter_error)?;
-        }
+        moves::transfer::cache_batch(&cache, &chunks).map_err(adapter_error)?;
     } else if invocation.command == CommandId::InternalMoveRecv
         && let Some(inventory) = body.payload.get("inventory")
     {
@@ -247,7 +244,7 @@ pub(in crate::service) async fn host_operation(
         let destination = record(service, &scope.move_id, Role::Destination).await?;
         abort_local(service, &destination).await?;
     } else if invocation.command == CommandId::InternalMoveRecv
-        && let Some(chunk) = &body.chunk
+        && let Some(chunks) = body.payload.get("chunks")
     {
         let destination = record(service, &scope.move_id, Role::Destination).await?;
         let source = record(service, &scope.move_id, Role::Source).await?;
@@ -263,23 +260,11 @@ pub(in crate::service) async fn host_operation(
                 "transfer requires a reserved destination and stopped source",
             ));
         }
-        let bundle = artifact(service, &scope.move_id, "bundle")?;
-        moves::session::directory(
-            &service.home,
-            bundle
-                .strip_prefix(&service.home)
-                .map_err(|_| error("internal", "bundle path mismatch"))?,
-        )
-        .map_err(adapter_error)?;
-        if let Some(digest) = body.payload["digest"].as_str() {
-            let cache = move_directory(service, &scope.move_id, "precopy-destination")?;
-            moves::transfer::cache_chunk(&cache, digest, chunk).map_err(adapter_error)?;
-        } else {
-            let path = body.payload["path"]
-                .as_str()
-                .ok_or_else(|| error("delegation_invalid", "chunk path missing"))?;
-            moves::transfer::receive(&bundle, Path::new(path), chunk).map_err(adapter_error)?;
-        }
+        let chunks: Vec<airship_engine::transport::move_scope::Chunk> =
+            serde_json::from_value(chunks.clone())
+                .map_err(|_| error("delegation_invalid", "invalid transfer chunks"))?;
+        let cache = move_directory(service, &scope.move_id, "precopy-destination")?;
+        moves::transfer::cache_batch(&cache, &chunks).map_err(adapter_error)?;
     } else if let Some(value) = body.payload.get("step") {
         let step: moves::Step = serde_json::from_value(value.clone())
             .map_err(|_| error("delegation_invalid", "invalid move step"))?;
@@ -306,7 +291,9 @@ pub(in crate::service) async fn host_operation(
             drop(_guard);
         }
         Box::pin(resolve_effect(service, *attempt, replay)).await?;
-    } else if invocation.command != CommandId::InternalMoveReserve && body.chunk.is_none() {
+    } else if invocation.command != CommandId::InternalMoveReserve
+        && body.payload.get("chunks").is_none()
+    {
         return Err(error(
             "delegation_invalid",
             "unsupported move host operation",
@@ -336,9 +323,9 @@ pub(super) async fn remote(
     source: &Record,
     command: CommandId,
     payload: Value,
-    chunk: Option<airship_engine::transport::move_scope::Chunk>,
+    chunks: Option<Vec<airship_engine::transport::move_scope::Chunk>>,
 ) -> Result<Record, ErrorRecord> {
-    Box::pin(remote_data(service, source, command, payload, chunk))
+    Box::pin(remote_data(service, source, command, payload, chunks))
         .await
         .map(|(record, _)| record)
 }
@@ -348,7 +335,7 @@ pub(super) async fn remote_data(
     source: &Record,
     command: CommandId,
     mut payload: Value,
-    chunk: Option<airship_engine::transport::move_scope::Chunk>,
+    chunks: Option<Vec<airship_engine::transport::move_scope::Chunk>>,
 ) -> Result<(Record, Value), ErrorRecord> {
     use airship_engine::transport::move_scope::Body;
     let mut caller = identity::move_job(&service.writer, &source.binding.id, Role::Destination)
@@ -357,11 +344,13 @@ pub(super) async fn remote_data(
     let Principal::MoveJob { scope } = caller.principal() else {
         return Err(error("delegation_invalid", "move principal missing"));
     };
+    if let Some(chunks) = chunks {
+        payload["chunks"] = json!(chunks);
+    }
     payload["controller"] = json!(source);
     let body = serde_json::to_string(&Body {
         scope: scope.clone(),
         payload,
-        chunk,
     })
     .map_err(|e| error("internal", e.to_string()))?;
     let hash = airship_engine::operations::hash(format!("{}:{body}", command.wire()).as_bytes());

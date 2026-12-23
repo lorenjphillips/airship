@@ -265,7 +265,7 @@ fn invocation(arguments: Value) -> Invocation {
 #[test]
 fn precopy_batches_use_the_bounded_bulk_plan() -> Result<(), Box<dyn std::error::Error>> {
     use airship_engine::transport::move_scope::Chunk;
-    let chunks: Vec<_> = (0..3)
+    let chunks: Vec<_> = (0..airship_engine::moves::transfer::BATCH_BLOCKS)
         .map(|_| {
             let bytes = vec![255; 128 * 1024];
             Chunk {
