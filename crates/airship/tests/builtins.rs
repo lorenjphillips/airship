@@ -408,6 +408,7 @@ esac"#;
 struct Commands {
     root: std::path::PathBuf,
     turn: String,
+    pull: String,
     turns: Vec<Vec<String>>,
     calls: Vec<Vec<String>>,
     before_lease: Vec<String>,
@@ -435,7 +436,7 @@ impl airship_framework_default::native::Host for Commands {
         };
         match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["gh", "pr", "view", ..] => {
-                return reply(r#"{"number":7,"title":"Synthetic","headRefName":"topic"}"#);
+                return reply(&self.pull);
             }
             ["gh", "issue", "view", ..] => {
                 return reply(r#"{"number":7,"title":"Issue wording"}"#);
@@ -512,6 +513,7 @@ impl Checkout {
             host: Commands {
                 root,
                 turn: String::new(),
+                pull: r#"{"number":7,"title":"Synthetic","headRefName":"topic"}"#.into(),
                 turns: vec![],
                 calls: vec![],
                 before_lease: vec![],
@@ -813,6 +815,72 @@ fn runtime_failures_fail_every_agent_lane() -> Result<(), Box<dyn std::error::Er
                 call.iter()
                     .any(|arg| ["comment", "push", "create"].contains(&arg.as_str()))
             }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn task_context_is_compact_and_never_cut() -> Result<(), Box<dyn std::error::Error>> {
+    let mut checkout = Checkout::new()?;
+    let main = checkout.git(&checkout.source.clone(), &["rev-parse", "HEAD"])?;
+    checkout.host.turn =
+        serde_json::json!({"ok":true,"data":{"exit":0,"last_message":"VERDICT: ready"}})
+            .to_string();
+    for (comments, inline) in [(2, true), (400, false)] {
+        let rows: Vec<_> = (0..comments)
+            .map(|n| {
+                serde_json::json!({"id":"node","author":{"login":"reviewer"},"reactionGroups":[{"content":"EYES"}],
+                    "body":format!("Finding {n}: {}", "λ \"quoted\" ".repeat(6))})
+            })
+            .collect();
+        checkout.host.pull =
+            serde_json::json!({"number":7,"title":"Synthetic","headRefName":"topic","body":"",
+            "isDraft":false,"closedAt":null,"comments":rows,
+            "labels":[{"id":"node","name":"urgent","color":"5319e7","description":""}]})
+            .to_string();
+        let unit = checkout
+            .host
+            .root
+            .join(airship_engine::units::new_launch_id()?);
+        std::fs::create_dir(&unit)?;
+        std::fs::write(unit.join("prompt.md"), "Extra text")?;
+        airship_framework_default::native::runner(
+            "default.review",
+            serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first","base":main,
+                "ref":"7","cwd":checkout.source,"prompt_file":unit.join("prompt.md")}),
+            &unit,
+            &mut checkout.host,
+        )?;
+        let turn = checkout.host.turns.last().ok_or("missing turn")?;
+        let path = turn
+            .windows(2)
+            .find(|pair| pair[0] == "--prompt-file")
+            .map(|pair| pair[1].clone())
+            .ok_or("missing prompt")?;
+        let message = std::fs::read_to_string(path)?;
+        assert!(message.starts_with("Extra text\n"));
+        let start = message.trim_end().lines().last().ok_or("context")?;
+        let saved = unit.join("task-context.json");
+        let context: serde_json::Value = if inline {
+            assert!(!saved.exists());
+            serde_json::from_str(start)?
+        } else {
+            assert!(message.contains(&saved.display().to_string()));
+            assert!(message.len() < 20_000);
+            serde_json::from_slice(&std::fs::read(&saved)?)?
+        };
+        assert!(context.to_string().starts_with(start));
+        assert_eq!(context["isDraft"], false);
+        assert_eq!(context["labels"], serde_json::json!(["urgent"]));
+        assert!(context.get("body").is_none() && context.get("closedAt").is_none());
+        let kept = context["comments"].as_array().ok_or("comments")?;
+        assert_eq!(kept.len(), comments);
+        for (kept, sent) in kept.iter().zip(&rows) {
+            assert_eq!(
+                *kept,
+                serde_json::json!({"author":sent["author"],"body":sent["body"]})
+            );
         }
     }
     Ok(())

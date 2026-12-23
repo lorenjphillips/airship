@@ -128,6 +128,15 @@ mod discovery_tests {
         }
     }
 
+    fn process(pid: u32) -> crate::host::process::ProcessIdentity {
+        crate::host::process::ProcessIdentity {
+            pid,
+            uid: 501,
+            boot_id: "fixture-boot".into(),
+            start: crate::host::process::NativeStartIdentity::LinuxTicks(123),
+        }
+    }
+
     #[test]
     fn relocated_rollout_requires_exact_session_and_current_process_cwd() -> Result {
         use crate::host::process::ProcessInspector;
@@ -162,6 +171,8 @@ mod discovery_tests {
 
     #[test]
     fn runtime_codex_discovery_fresh_idle_without_sessions_directory() -> Result {
+        let clock = crate::runtimes::paused_clock()?;
+        let _clock = clock.enter();
         use crate::host::process::ProcessInspector;
         let root = Fixture::new()?;
         let fixture: Value = serde_json::from_str(include_str!("fixtures/discovery.json"))?;
@@ -220,6 +231,8 @@ mod discovery_tests {
 
     #[test]
     fn runtime_codex_discovery_retries_late_rollout_across_date_rollover() -> Result {
+        let clock = crate::runtimes::paused_clock()?;
+        let _clock = clock.enter();
         let root = Fixture::new()?;
         let fixture: Value = serde_json::from_str(include_str!("fixtures/discovery.json"))?;
         std::fs::create_dir_all(
@@ -229,12 +242,7 @@ mod discovery_tests {
                     .ok_or("previous directory")?,
             ),
         )?;
-        let runtime = crate::host::process::ProcessIdentity {
-            pid: 900002,
-            uid: 501,
-            boot_id: "fixture-boot".into(),
-            start: crate::host::process::NativeStartIdentity::LinuxTicks(123),
-        };
+        let runtime = process(900002);
         let processes = [runtime.clone()];
         let mut reader = ReadAdapter::Codex.reader(None);
         let mut input = ReadInput {
@@ -338,6 +346,8 @@ mod discovery_tests {
 
     #[test]
     fn fresh_codex_binds_after_image_spans_read_budgets() -> Result {
+        let clock = crate::runtimes::paused_clock()?;
+        let _clock = clock.enter();
         use crate::delivery::transcript::Window;
         use crate::runtimes::codex::transcript::READ_LIMIT;
         use serde_json::json;
@@ -354,12 +364,7 @@ mod discovery_tests {
         ]}});
         std::fs::write(&path, format!("{header}\n{message}\n"))?;
         let identity = FileIdentity::at(&path)?;
-        let process = crate::host::process::ProcessIdentity {
-            pid: 900002,
-            uid: 501,
-            boot_id: "fixture-boot".into(),
-            start: crate::host::process::NativeStartIdentity::LinuxTicks(123),
-        };
+        let process = process(900002);
         let input = ReadInput {
             config: &root.0,
             cwd: &root.0,
@@ -409,12 +414,7 @@ mod discovery_tests {
         let root = Fixture::new()?;
         let directory = root.0.join("sessions/2000/01/01");
         std::fs::create_dir_all(&directory)?;
-        let processes = [900001, 900002].map(|pid| crate::host::process::ProcessIdentity {
-            pid,
-            uid: 501,
-            boot_id: "fixture-boot".into(),
-            start: crate::host::process::NativeStartIdentity::LinuxTicks(123),
-        });
+        let processes = [900001, 900002].map(process);
         let mut opened = Vec::new();
         for sid in [
             "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",

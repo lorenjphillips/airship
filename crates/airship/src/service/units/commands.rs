@@ -379,26 +379,19 @@ pub(in crate::service) async fn dispatch_settled(
         spec.launch.unit = name.clone();
         if let Some((framework, mut inputs, role)) = brief.take() {
             inputs["unit"]["dir"] = json!(spec.cwd);
-            if let Some(intent) = &spec.worktree {
-                for (key, value) in [("branch", &intent.branch), ("base", &intent.base)] {
-                    if inputs["vars"][key].as_str().is_none_or(str::is_empty) {
-                        inputs["vars"][key] = json!(value);
-                    }
-                }
-            }
+            briefs::worktree_vars(spec, &mut inputs["vars"]);
             let unit_dir = context.launcher.paths.home().join("units").join(&name);
             inputs["unit"]["name"] = json!(name);
             inputs["unit"]["unit_dir"] = json!(unit_dir);
             inputs["unit"]["handoff_path"] = json!(unit_dir.join("handoff.md"));
             inputs["ctx_limit"] = json!(spec.inputs.ctx_limit);
-            let kind = spec.role.clone();
+            let saved = spec.clone();
             spec.launch.brief = Some(
                 tokio::task::spawn_blocking(move || {
-                    units::brief::compose(&framework, &role, &kind, &inputs)
+                    briefs::compose(&framework, &role, &saved, &inputs)
                 })
                 .await
-                .map_err(|failure| error("internal", failure.to_string()))?
-                .map_err(|failure| error(&failure.code, failure.message))?,
+                .map_err(|failure| error("internal", failure.to_string()))??,
             );
         }
         spec.launch.env.insert("AIRSHIP_UNIT".into(), name.clone());

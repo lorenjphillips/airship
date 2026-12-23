@@ -5,11 +5,9 @@ use std::{fs, os::unix::fs::MetadataExt};
 fn paused<T>(
     test: impl FnOnce() -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()?
-        .block_on(async { test() })
+    let clock = paused_clock()?;
+    let _clock = clock.enter();
+    test()
 }
 
 fn check(

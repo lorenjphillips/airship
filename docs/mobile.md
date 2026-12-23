@@ -416,6 +416,9 @@ and `choices`. These are the permitted **one-based** indices into the original
 A null `blocked` means the dialog closed. Only screen-backed permission and question
 menus support review. Leave login, trust, bypass, pickers, free-text responses,
 persistent permissions and unfamiliar permission labels on the computer.
+A choice that starts with `Yes,` and names something more is also left out, so Claude's question about a new
+directory offers only `No, start without it`; add the directory on the computer. An unnumbered menu
+whose choices may be one long choice wrapped onto two rows has no `options` and needs Terminal.
 
 Submit this exact set of JSON string fields to `POST /v1/dialog/reply` after review.
 

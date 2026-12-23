@@ -31,9 +31,9 @@ pub(super) fn check(service: &Service) -> Option<Check> {
         Check::new(
             "runtime.helpers",
             Level::Warn,
-            "A finished runtime check left its terminal session behind",
+            "A finished runtime check may have left its terminal session behind",
         )
         .detail(failure)
-        .remedy("inspect the named session and close it; the next check retries the removal"),
+        .remedy("close the session if it is still open; the next check retries the removal"),
     )
 }

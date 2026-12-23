@@ -5,7 +5,6 @@ mod lane;
 
 use std::{
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -159,23 +158,6 @@ fn seed_history(fixture: &mut Fixture, copies: usize) -> Result<(), Box<dyn std:
     Ok(())
 }
 
-fn counted_tmux(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let found = Command::new("/bin/sh")
-        .args(["-c", "command -v tmux"])
-        .output()?;
-    let shim = root.join("bin/tmux");
-    std::fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-            root.join("commands").display(),
-            String::from_utf8(found.stdout)?.trim()
-        ),
-    )?;
-    std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
-    Ok(())
-}
-
 struct Spent {
     seconds: f64,
     saves: u32,
@@ -245,7 +227,7 @@ fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn s
     let mut fixture = Fixture::start_with("idle", "250", |root| {
         let turn = "while [ ! -e \"$HOME/go\" ]; do sleep 1; done";
         let environment = lane::prepare(root, "", turn)?;
-        counted_tmux(root).map_err(|failure| std::io::Error::other(failure.to_string()))?;
+        lane::counted_tmux(root)?;
         Ok(environment)
     })?;
     if fixture.tmux(&["-V"]).is_none() {

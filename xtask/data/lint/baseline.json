@@ -47,7 +47,6 @@
     "crates/airship-engine/src/transport/channel/mod.rs": 909,
     "crates/airship-engine/src/units/store/mod.rs": 1174,
     "crates/airship-engine/src/units/store/tests.rs": 2003,
-    "crates/airship-framework-default/src/native/runners.rs": 801,
     "crates/airship-protocol/src/catalog_data.rs": 2331,
     "crates/airship/src/bridge_service/mod.rs": 976,
     "crates/airship/src/cli.rs": 1056,

@@ -16,7 +16,8 @@ pub fn prepare(root: &Path, silent: &str, turn: &str) -> std::io::Result<Vec<(St
         format!(
             r#"#!/bin/sh
 if [ "$1" != exec ]; then exec '{}' _stub-tui --emulate codex "$@"; fi
-cat > /dev/null
+cat > '{root}/message'
+printf '%s\n' "$@" > '{root}/arguments'
 echo turn >> '{root}/turns'
 {silent}
 printf '%s\n' '{{"type":"thread.started","thread_id":"11111111-2222-4333-8444-555555555555"}}'
@@ -39,6 +40,22 @@ printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":
         ),
         ("HOME".into(), root.join("user").display().to_string()),
     ])
+}
+
+pub fn counted_tmux(root: &Path) -> std::io::Result<()> {
+    let found = Command::new("/bin/sh")
+        .args(["-c", "command -v tmux"])
+        .output()?;
+    let shim = root.join("bin/tmux");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            root.join("commands").display(),
+            String::from_utf8_lossy(&found.stdout).trim()
+        ),
+    )?;
+    std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))
 }
 
 pub fn start(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {

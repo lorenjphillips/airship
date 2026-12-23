@@ -98,6 +98,12 @@ pub(crate) fn remember(tx: &rusqlite::Transaction<'_>, finding: &Finding) -> Res
     )?;
     let mut state: serde_json::Map<String, Value> = serde_json::from_str(&state)?;
     state.insert(finding.key.clone(), finding.seen.clone());
+    while state.len() > 256 {
+        let Some(key) = state.keys().find(|key| **key != finding.key).cloned() else {
+            break;
+        };
+        state.remove(&key);
+    }
     tx.execute("UPDATE framework_state SET state=?3,revision=revision+1 WHERE framework=?1 AND hook='tick.check' AND hook_id=?2", params![finding.framework, finding.check, serde_json::to_string(&state)?])?;
     Ok(())
 }

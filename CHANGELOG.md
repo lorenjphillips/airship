@@ -5,6 +5,11 @@
 - A session that moves back to a Mac lands in the project folder it left there, on its branch, with ignored files such as
   build output and local settings in place. If that folder changed meanwhile, is used by another session or is not
   trusted, the session gets a new folder as before and the original stays as it is. `move check` says which.
+- Unnumbered Claude questions are read more carefully. Choices that may be one long choice wrapped onto two rows are
+  left to Terminal, a dialog with `No, exit` next to another choice is recognized, and a question quoted in the
+  conversation is no longer taken for a live one.
+- A message held by an open dialog or a starting session is checked once a second instead of four times, and a tmux
+  that does not answer delays a status pass by 10 seconds instead of 20.
 - The service does less while sessions work. It saved a session again every second its terminal drew, and sent every
   retained transcript event with each save; it now saves only when something it shows or uses changed, and sends only
   new events. It reads a terminal's state and screen with one tmux command instead of two, follows a busy transcript
