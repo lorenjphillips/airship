@@ -125,7 +125,7 @@ pub(in crate::service) async fn health(
             if unit
                 .spec
                 .inputs
-                .ctx_limit
+                .context_limit(projection.data["ctx_window"].as_u64())
                 .zip(projection.data["ctx_tokens"].as_u64())
                 .is_some_and(|(limit, tokens)| tokens >= limit)
             {

@@ -37,6 +37,20 @@ pub struct Inputs {
     pub runtime_capabilities: BTreeSet<String>,
 }
 
+impl Inputs {
+    pub fn context_limit(&self, observed: Option<u64>) -> Option<u64> {
+        let percent = self
+            .ctx_limit_source
+            .as_deref()
+            .and_then(|source| source.strip_prefix("derived:")?.strip_suffix('%'))
+            .and_then(|percent| percent.parse::<f64>().ok());
+        match (percent, observed) {
+            (Some(percent), Some(window)) => Some((window as f64 * percent / 100.0).floor() as u64),
+            _ => self.ctx_limit,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Spec {
     #[serde(default)]
