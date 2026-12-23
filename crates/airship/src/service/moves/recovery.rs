@@ -72,7 +72,7 @@ pub(super) async fn refuse_stop(
         key: step.key.clone(),
         driver: step.driver.clone(),
         outcome: moves::Outcome::Failed,
-        failure: Some(problem.message),
+        failure: Some(problem.message.chars().take(1000).collect()),
         evidence: Box::new(moves::Evidence::None),
     };
     for request in [Request::Intent(Box::new(step)), refused] {
