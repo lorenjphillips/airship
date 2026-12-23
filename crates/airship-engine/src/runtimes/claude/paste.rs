@@ -25,9 +25,19 @@ fn paste_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+fn holds_two_pastes(text: &str, whole: &str) -> bool {
+    let opening = text.trim_start().split_once('\n').map(|(tag, _)| tag);
+    opening.is_some_and(|opening| {
+        let closing = format!("\n{}", opening.replacen('<', "</", 1));
+        whole
+            .split_once(&closing)
+            .is_some_and(|(_, after)| after.contains(&format!("{opening}\n")))
+    })
+}
+
 pub(crate) fn submitted_body(text: &str) -> Option<String> {
     let whole = native_body_v1(text);
-    if whole != text {
+    if whole != text && !holds_two_pastes(text, whole) {
         return Some(whole.to_owned());
     }
     let mut body = String::new();

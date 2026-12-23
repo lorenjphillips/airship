@@ -29,6 +29,10 @@ impl ReceiptIssue {
             Self::InvalidRecord => "Native receipt contains an invalid record",
         }
     }
+
+    pub fn catching_up(self) -> bool {
+        matches!(self, Self::RecordLimit | Self::ByteLimit)
+    }
 }
 
 #[derive(Debug)]
@@ -52,9 +56,17 @@ impl ReceiptRead {
             issue: Some(issue),
         }
     }
+
+    pub fn used_the_pass(&self, from: ReceiptCursor) -> bool {
+        self.issue.is_some_and(ReceiptIssue::catching_up)
+            || self
+                .cursor
+                .is_some_and(|cursor| cursor.offset.saturating_sub(from.offset) > PASS)
+    }
 }
 
 const BYTES: u64 = 4 * 1024 * 1024;
+const PASS: u64 = 256 * 1024;
 
 fn same_source(metadata: &Metadata, source: &Source, minimum: u64) -> bool {
     metadata.is_file()
@@ -327,7 +339,9 @@ impl ReadAdapter {
                 continue;
             }
             if line.last() != Some(&b'\n') {
-                result.issue = Some(ReceiptIssue::PartialRecord);
+                if offset - initial < BYTES || offset >= metadata.len() {
+                    result.issue = Some(ReceiptIssue::PartialRecord);
+                }
                 break;
             }
             result.cursor = Some(ReceiptCursor::at(offset, false));
@@ -574,6 +588,14 @@ mod tests {
                 part + &paste("b2", "three"),
                 Some("typed one\ntwo rest three"),
             ),
+            (
+                format!("\n\n{}\n\n{}\n", paste("a1", "one"), paste("a1", "two")),
+                Some("one two"),
+            ),
+            (
+                format!("\n\n{}\n", paste("a1", "one\n</pasted_content id=\"a1\">")),
+                Some("one\n</pasted_content id=\"a1\">"),
+            ),
             (paste("a1", &paste("b2", "one")), Some(&*paste("b2", "one"))),
             (
                 paste("a1", "one").replace("/pasted_content id=\"a1", "/pasted_content id=\"b2"),
@@ -683,6 +705,26 @@ mod tests {
         }
         assert!(found);
         fs::remove_file(source.path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_long_read_ends_the_pass_and_a_page_cut_mid_record_is_not_a_partial_record()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let filler = format!("{}\n", json!({"type":"mode","mode":"x".repeat(300_000)}));
+        let start = ReceiptCursor::default();
+        for (body, issue, ends) in [
+            (user("garden"), None, false),
+            (filler.clone(), None, true),
+            ("{}\n".repeat(1100), Some(ReceiptIssue::RecordLimit), true),
+            (filler.repeat(20), Some(ReceiptIssue::ByteLimit), true),
+        ] {
+            let source = source(&body)?;
+            let read = ReadAdapter::Claude.receipt_page(&source, "session", start)?;
+            fs::remove_file(source.path)?;
+            assert_eq!(read.issue, issue);
+            assert_eq!(read.used_the_pass(start), ends);
+        }
         Ok(())
     }
 }

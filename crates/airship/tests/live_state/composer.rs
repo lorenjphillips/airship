@@ -23,7 +23,7 @@ pub(super) fn until(fixture: &Fixture, met: impl Fn(&Value) -> bool) -> TestResu
         if met(&row) {
             return Ok(row);
         }
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() > SETTLE {
             let screen = fixture.tmux(&["capture-pane", "-p"]).ok_or("capture")?;
             return Err(format!("{row}\n{}", String::from_utf8(screen.stdout)?).into());
         }
@@ -236,4 +236,53 @@ fn draft_with_a_blank_first_line_is_never_pasted_onto() -> TestResult {
     })?;
     send(&fixture, "Second message")?;
     holds(&fixture, &[], "person text")
+}
+
+#[test]
+fn a_message_left_in_the_box_settles_after_an_upgrade_and_others_keep_their_reason() -> TestResult {
+    let flags = "--collapse-paste --paste-torn-ms 1500";
+    let (mut fixture, row) = conversation_with_prompt("upgrade", "claude", flags, "Review notes")?;
+    let text = "Water the garden.\nThen the roses.";
+    send(&fixture, text)?;
+    until(&fixture, |row| reached(row, text, "delivery_unknown"))?;
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(received(&fixture).len(), 1);
+    fixture.children[0].kill()?;
+    fixture.children[0].wait()?;
+    let path = row["transcript"].as_str().ok_or("transcript")?;
+    let filler = serde_json::json!({"type":"mode","sessionId":row["session_id"],"mode":"x"});
+    let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
+    std::io::Write::write_all(&mut file, format!("{filler}\n").repeat(2100).as_bytes())?;
+    fixture.tmux(&["send-keys", "Enter"]).ok_or("enter")?;
+    wait_until("the person's Enter", || received(&fixture).len() == 2)?;
+    let end = std::fs::metadata(path)?.len();
+    let db = rusqlite::Connection::open(fixture.root.join("home/state/control.sqlite3"))?;
+    let lost = "json_set(payload,'$.id','lost','$.message','lost','$.text','Lost message')";
+    let copied = format!(
+        "INSERT INTO delivery_attempts SELECT 'lost',unit,launch,{lost},confirmed,created_at FROM delivery_attempts WHERE confirmed=0"
+    );
+    assert_eq!(db.execute(&copied, [])?, 1);
+    let shown = "SELECT json_set(m.value,'$.id','lost','$.text','Lost message') FROM json_each(payload,'$.messages') m WHERE json_extract(m.value,'$.status')='delivery_unknown'";
+    let queued = format!(
+        "UPDATE delivery_queues SET payload=json_insert(payload,'$.messages[#]',json(({shown})))"
+    );
+    assert_eq!(db.execute(&queued, [])?, 1);
+    let old = serde_json::json!({"offset":end,"skipping":false,"reader":1}).to_string();
+    let moved = "UPDATE delivery_attempts SET payload=json_set(payload,'$.receipt_cursor',json(?1)) WHERE confirmed=0";
+    assert_eq!(db.execute(moved, [old])?, 2);
+    drop(db);
+    let reason = |row: &Value, text: &str| {
+        let messages = row["queue"]["messages"].as_array();
+        let mut messages = messages.into_iter().flatten();
+        let found = messages.find(|message| message["text"] == text);
+        found.map(|message| message["error"]["details"]["reason"].clone())
+    };
+    fixture.serve()?;
+    let settled = until(&fixture, |row| reached(row, text, "delivered"))?;
+    assert!(reached(&settled, "Lost message", "delivery_unknown"));
+    let kept = reason(&settled, "Lost message").ok_or("reason")?;
+    let kept = kept.as_str().ok_or("reason text")?;
+    assert!(kept.contains("receipt attribution is closed"), "{kept}");
+    assert_eq!(received(&fixture)[1..], [text]);
+    Ok(())
 }

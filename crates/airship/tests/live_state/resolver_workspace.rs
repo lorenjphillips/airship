@@ -34,7 +34,12 @@ fn review_and_resolve_lanes_launch_in_owned_pr_workspaces() -> Result {
         let root = root.canonicalize()?;
         std::fs::create_dir_all(root.join("bin"))?;
         std::fs::create_dir_all(root.join("user"))?;
+        let tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|directory| directory.join("tmux"))
+            .find(|path| path.is_file())
+            .ok_or_else(|| std::io::Error::other("tmux"))?;
         for (name, script) in [
+            ("tmux", format!("#!/bin/sh\ncase \" $* \" in *\" new-window \"*\" =review \"*) : > '{}'; sleep 0.5;; esac\nexec '{}' \"$@\"\n", root.join("opening").display(), tmux.display())),
             ("codex", format!("#!/bin/sh\nexec '{}' _stub-tui --emulate codex \"$@\"\n", env!("CARGO_BIN_EXE_airship"))),
             ("gh", "#!/bin/sh\nprintf '%s\\n' '{\"number\":27,\"title\":\"Synthetic PR\",\"headRefName\":\"topic\",\"baseRefName\":\"main\",\"body\":\"\",\"labels\":[]}'\n".into()),
         ] {
@@ -126,6 +131,12 @@ fn review_and_resolve_lanes_launch_in_owned_pr_workspaces() -> Result {
             if role == "review" { &base } else { &head }.as_str()
         );
         if role == "review" {
+            let opening = fixture.root.join("opening");
+            let started = std::time::Instant::now();
+            while !opening.exists() && started.elapsed() < super::SETTLE {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::fs::remove_file(opening)?;
             let closed = fixture.run(&["close", role]).ok_or("close")?;
             assert_eq!(closed["ok"], true, "{closed}");
             let started = std::time::Instant::now();
