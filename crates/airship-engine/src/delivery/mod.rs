@@ -332,6 +332,19 @@ pub struct Source {
 pub struct ReceiptCursor {
     pub offset: u64,
     pub skipping: bool,
+    #[serde(default)]
+    pub reader: u32,
+}
+impl ReceiptCursor {
+    const READER: u32 = 1;
+
+    pub fn at(offset: u64, skipping: bool) -> Self {
+        Self {
+            offset,
+            skipping,
+            reader: Self::READER,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attempt {
@@ -417,8 +430,19 @@ pub enum ReceiptRule {
 impl Attempt {
     pub fn can_reconcile(&self) -> bool {
         !self.confirmed
-            && self.effect_intended()
-            && (!self.receipt_closed || self.control.is_none() && self.message.is_some())
+            && (self.left_in_composer()
+                || self.effect_intended()
+                    && (!self.receipt_closed || self.control.is_none() && self.message.is_some()))
+    }
+
+    pub fn left_in_composer(&self) -> bool {
+        self.receipt_closed && self.pasted_only()
+    }
+
+    pub fn receipt_position(&self, source: &Source) -> ReceiptCursor {
+        self.receipt_cursor
+            .filter(|cursor| cursor.reader == ReceiptCursor::READER)
+            .unwrap_or(ReceiptCursor::at(source.offset, false))
     }
 
     pub fn pasted_only(&self) -> bool {
@@ -440,16 +464,15 @@ impl Attempt {
         match self.receipt_rule {
             ReceiptRule::Exact => self.text == native,
             ReceiptRule::NativeWhitespaceV1 => {
-                let mut expected = self
-                    .text
-                    .chars()
-                    .filter(|character| !character.is_whitespace())
-                    .peekable();
-                expected.peek().is_some()
-                    && expected.eq(body
-                        .unwrap_or(native)
-                        .chars()
-                        .filter(|character| !character.is_whitespace()))
+                let solid = |text: &str| {
+                    text.chars()
+                        .filter(|character| !character.is_whitespace())
+                        .collect::<String>()
+                };
+                let expected = solid(&self.text);
+                !expected.is_empty()
+                    && (expected == solid(native)
+                        || body.is_some_and(|body| expected == solid(body)))
             }
         }
     }

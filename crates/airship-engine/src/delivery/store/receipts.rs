@@ -285,7 +285,19 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
         params![attempt.fence.unit, attempt.id],
         |row| row.get(0),
     )?;
-    if !attempt.effect_intended() || attempt.message.is_none() && !owner {
+    let left = attempt.left_in_composer();
+    if left {
+        let claimed = attempts(&tx, &attempt.fence.unit)?.iter().any(|other| {
+            let begins = other.source.as_ref().map(|source| source.offset);
+            other.id != attempt.id
+                && begins <= evidence.source.as_ref().map(|source| source.offset)
+                && other.receipt_matches(&evidence.text, evidence.native_body.as_deref())
+        });
+        if evidence.native_body.is_none() || claimed {
+            return Ok(Reply::Updated(false));
+        }
+    }
+    if !left && !attempt.effect_intended() || attempt.message.is_none() && !owner {
         receipt_diagnostic(
             &tx,
             &mut attempt,

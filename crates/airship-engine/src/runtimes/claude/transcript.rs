@@ -11,31 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::TranscriptEvent;
 use super::super::codex::transcript::{EVENT_LIMIT, RETAIN_LIMIT, event_size};
-use super::{session, string, text, usage};
-
-pub(crate) fn native_body_v1(text: &str) -> &str {
-    let Some(rest) = text.strip_prefix("\n\n<pasted_content id=\"") else {
-        return text;
-    };
-    let Some((id, rest)) = rest.split_once("\">\n") else {
-        return text;
-    };
-    if id.is_empty()
-        || id.len() > 64
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return text;
-    }
-    let Some((body, closing)) = rest.rsplit_once("\n</pasted_content id=\"") else {
-        return text;
-    };
-    if closing.strip_suffix("\">\n") != Some(id) {
-        return text;
-    }
-    body
-}
+use super::{paste::native_body_v1, session, string, text, usage};
 
 fn tagged<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
