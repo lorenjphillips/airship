@@ -1,5 +1,9 @@
-use super::{options, session};
+use super::{
+    arrival::{self, Arriving},
+    options, session,
+};
 use crate::runtimes::AdapterError;
+use airship_protocol::ipc::bulk::Content;
 use serde_json::Value;
 use std::path::Path;
 
@@ -25,22 +29,33 @@ pub fn export(unit: &Path, bundle: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn import(bundle: &Path, unit: &Path, mappings: &[(&str, &str)]) -> Result<()> {
+pub fn import(bundle: &Path, unit: &Path, vault: &Path, mappings: &[(&str, &str)]) -> Result<()> {
+    let mut arriving = Vec::new();
+    let mut contents = Vec::new();
     for name in FILES {
         let path = Path::new("unit").join(name);
-        if !bundle.join(&path).try_exists().map_err(session::error)? {
-            continue;
-        }
-        let mut bytes = session::read(bundle, &path)?;
-        if name.ends_with(".json")
-            && let Ok(mut value) = serde_json::from_slice::<Value>(&bytes)
-        {
-            for (from, to) in mappings {
-                options::remap(&mut value, from, to);
+        let mut bytes = Vec::new();
+        let carried = bundle.join(&path).try_exists().map_err(session::error)?;
+        if carried {
+            bytes = session::read(bundle, &path)?;
+            if name.ends_with(".json") {
+                let mut value: Value = serde_json::from_slice(&bytes).map_err(session::error)?;
+                for (from, to) in mappings {
+                    options::remap(&mut value, from, to);
+                }
+                bytes = serde_json::to_vec(&value).map_err(session::error)?;
             }
-            bytes = serde_json::to_vec(&value).map_err(session::error)?;
         }
-        session::put(unit, Path::new(name), &bytes)?;
+        arriving.push(Arriving {
+            path: name.into(),
+            content: carried.then(|| Content::of(&bytes)),
+        });
+        contents.push(bytes);
     }
-    Ok(())
+    arrival::place(vault, unit, &arriving, |index| {
+        contents
+            .get(index)
+            .cloned()
+            .ok_or_else(|| session::error("unit file missing"))
+    })
 }

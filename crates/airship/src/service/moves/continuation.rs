@@ -277,6 +277,7 @@ pub(super) async fn abort_local(
     }
     let current = record(service, &destination.binding.id, Role::Destination).await?;
     Box::pin(trust::cleanup(service, &current)).await?;
+    let _ = conversation::withdraw(service, &current).await;
     let evidence = if current.state == State::Starting {
         let launch = current
             .destination_launch
