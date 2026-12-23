@@ -86,3 +86,21 @@ pub fn staged(workspace: &Path) -> Result<Vec<u8>> {
         ]),
     )
 }
+
+pub fn idle(workspace: &Path) -> Result<()> {
+    let directory = git(workspace, &words(&["rev-parse", "--absolute-git-dir"]))?;
+    let directory = Path::new(OsStr::from_bytes(directory.trim_ascii_end()));
+    for marker in [
+        "index.lock",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "BISECT_LOG",
+    ] {
+        if directory.join(marker).exists() {
+            return Err(error("workspace has an active git operation"));
+        }
+    }
+    Ok(())
+}

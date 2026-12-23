@@ -13,8 +13,8 @@ use std::{
 type Result<T> = std::result::Result<T, AdapterError>;
 
 const JOURNAL: &str = "journal.json";
-const CALLED_OFF: &str = "called-off";
-const PUT_BACK: &str = "put-back";
+pub(super) const CALLED_OFF: &str = "called-off";
+pub(super) const PUT_BACK: &str = "put-back";
 const NAMED: &str = "named.json";
 
 pub struct Place<'a> {
@@ -148,7 +148,7 @@ fn swap(root: &Path, path: &Path, fill: impl FnOnce(&Path) -> Result<()>) -> Res
     settle(&folder)
 }
 
-fn write(root: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write(root: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     swap(root, path, |staged| create(staged, bytes))
 }
 
@@ -174,7 +174,7 @@ fn journal(vault: &Path) -> Result<Option<Journal>> {
         .map_err(error)
 }
 
-fn hold(vault: &Path) -> Result<File> {
+pub(super) fn hold(vault: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)
