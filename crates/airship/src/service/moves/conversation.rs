@@ -3,6 +3,7 @@ use airship_protocol::ipc::bulk::Content;
 use moves::arrival::{self, Place};
 
 pub(super) const LOG_SCHEMA: &str = "airship/move-log/v1";
+const LIMIT: Duration = Duration::from_secs(4);
 
 pub(super) fn subject(reference: &moves::session::SessionRef) -> Value {
     reference
@@ -34,11 +35,10 @@ pub(super) async fn earlier(
             same_host,
         };
         adapter.earlier_copy(&place, &id, &log)
-    })
-    .await;
-    match found {
-        Ok(Ok(None)) => json!({"found":false}),
-        Ok(Ok(Some((content, open)))) => json!({"found":true,"content":content,"open":open}),
+    });
+    match tokio::time::timeout(LIMIT, found).await {
+        Ok(Ok(Ok(None))) => json!({"found":false}),
+        Ok(Ok(Ok(Some((content, open))))) => json!({"found":true,"content":content,"open":open}),
         _ => Value::Null,
     }
 }
@@ -75,9 +75,10 @@ pub(super) async fn compare(
     if facts["open"] == true {
         return None;
     }
-    let opening = if source.saved.host == service.host {
-        head(source.reference.clone(), content.bytes).await.ok()?
-    } else {
+    let opening = async {
+        if source.saved.host == service.host {
+            return head(source.reference.clone(), content.bytes).await.ok();
+        }
         let probe = Invocation {
             command: CommandId::MoveCheck,
             arguments: json!({"target":source.saved.name,"to":destination})
@@ -93,13 +94,12 @@ pub(super) async fn compare(
             probe,
             &source.saved.host,
             Some(body.to_string()),
-        ));
-        let answer = tokio::time::timeout(Duration::from_secs(4), answer)
-            .await
-            .ok()?
-            .ok()?;
-        serde_json::from_value(answer["content"].clone()).ok()?
+        ))
+        .await
+        .ok()?;
+        serde_json::from_value(answer["content"].clone()).ok()
     };
+    let opening: Option<Content> = tokio::time::timeout(LIMIT, opening).await.ok()??;
     Some(opening.as_ref() == Some(&content))
 }
 
