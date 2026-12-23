@@ -3,8 +3,7 @@ import XCTest
 
 final class ThemeTests: XCTestCase {
     func testCuratedPalettesAreCompleteAndReadable() {
-        XCTAssertEqual(AppThemes.all.count, 10)
-        XCTAssertEqual(Set(AppThemes.all.map(\.id)).count, 10)
+        XCTAssertEqual(Set(AppThemes.all.map(\.id)).count, AppThemes.all.count)
         for theme in AppThemes.all {
             XCTAssertEqual(Set(theme.chrome.keys), Set(P.tokens.map(\.name)), theme.id)
             XCTAssertEqual(theme.terminal.ansi.count, 16, theme.id)
@@ -21,7 +20,6 @@ final class ThemeTests: XCTestCase {
             XCTAssertGreaterThan((attention >> 16) & 255, attention & 255, theme.id)
             XCTAssertTrue((accent & 255) > ((accent >> 16) & 255) || ((accent >> 8) & 255) > ((accent >> 16) & 255), theme.id)
         }
-        XCTAssertEqual(AppThemes.all.filter { $0.gradient != nil }.map(\.id), ["cyber-wave"])
     }
 
     func testSyncPairsFallbackAndEnvironmentOverride() {

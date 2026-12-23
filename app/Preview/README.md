@@ -57,15 +57,14 @@ Preview/render-all.sh --no-build --screens chat-long --themes all --contrasts no
 ```
 
 Increase Contrast is selected per preview process; no system settings change. Regenerate all transcript
-fixtures with `Fixtures/generate.sh`. The 5,000-event fixture is for bounded-memory regression
-coverage; previews display a representative mixed conversation. The native prompt and mode tabs also
+fixtures with `Fixtures/generate.sh`. Previews display a representative mixed conversation. The native prompt and mode tabs also
 appear in `controls-states`.
 
 On a command-line-tools host without XCTest, the focused transcript regression harness can run alone:
 
 ```sh
 swiftc -swift-version 5 Sources/Airship/Model.swift Sources/Airship/CLI.swift Sources/Airship/Transcript.swift Sources/Airship/ChatHistory.swift Tests/TranscriptHarness.swift -o /tmp/airship-transcript-tests
-/tmp/airship-transcript-tests Fixtures/transcript-5000.json
+/tmp/airship-transcript-tests
 ```
 
 It checks bounded preparation, incremental appends, option-like opaque cursors, follower shutdown (including close during the initial read),

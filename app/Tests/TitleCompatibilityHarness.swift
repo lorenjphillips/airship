@@ -16,12 +16,10 @@ import Foundation
             let watch = #"{"schema":"airship/v1","event":{"type":"host","host":"box-a","ts":1,"data":"# + host + "}}"
             guard case .host(let id, let frame, _) = FeedParser.parse(Data(watch.utf8)) else { preconditionFailure("Watch snapshot rejected") }
             precondition(id == "box-a" && frame.units == snapshot.units && frame.history == snapshot.history)
-            #if !OLD_APP
             let title = metadata.contains("Improve search") ? "Improve search results" : metadata.contains("Future title") ? "Future title" : nil
             precondition(unit.title == title && unit.visibleTitle == (title ?? "worker"))
             precondition(history.title == title && history.visibleTitle == (title ?? "worker"))
             precondition(unit.title_edit_supported == (metadata.contains("title_edit_supported") ? true : nil))
-            #endif
             checks += 1
         }
         print("Title compatibility checks passed: \(checks) status and watch snapshots")

@@ -383,7 +383,8 @@ final class PreparationHeartbeat: @unchecked Sendable {
         payloadBudgets()
         incrementalMarkdown()
         rowInvalidation()
-        let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+        let rows = (0..<5000).map { #"{"id":"message-\#($0)","ts":-1,"kind":"\#($0 % 2 == 0 ? "user" : "assistant")","text":"A bounded conversation with `inline code`.","truncated":false}"# }
+        let data = Data((#"{"schema":"airship/v1","ok":true,"command":"transcript","host":"studio","data":{"session_id":"synthetic-large","events":["# + rows.joined(separator: ",") + "]}}").utf8)
         let start = Date()
         let page = try JSONDecoder().decode(Envelope.self, from: data).data(as: TranscriptPage.self)!
         let decoded = Date()
