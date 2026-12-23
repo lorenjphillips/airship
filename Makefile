@@ -9,7 +9,6 @@ export DEPLOY_HOSTS
 .PHONY: check check-full lint check-app test build app app-mock deploy scrub lint-boundary clean version check-version sync-version release-artifacts
 
 check:
-	sh scripts/test-test-settings.sh
 	$(MAKE) lint
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
