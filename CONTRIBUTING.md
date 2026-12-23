@@ -9,6 +9,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 AIRSHIP_TEST_NO_SERVICES=1 make check </dev/null
 ```
 
+Cargo defaults to four test threads; `make test` uses eight and raises its soft
+open-file limit to at least 4096. Explicit `RUST_TEST_THREADS` values are preserved.
+
 Run focused tests for the crates you change while you work. `make check-full` adds the slow service
 tests, including the soak test; it runs after merges.
 

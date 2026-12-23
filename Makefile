@@ -27,6 +27,8 @@ check-app:
 	./app/Tests/check.sh harnesses
 
 test:
+	@limit=$$(ulimit -Sn); \
+	if [ "$$limit" != unlimited ] && [ "$$limit" -lt 4096 ]; then ulimit -Sn 4096 || exit; fi; \
 	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace --lib --bins --tests < /dev/null
 
 build:
