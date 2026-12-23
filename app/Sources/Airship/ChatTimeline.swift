@@ -160,7 +160,8 @@ extension ChatSession {
         guard !queueComplete else { return false }
         let snapshot = queue(nil)
         return awaitingFirstTranscript && (snapshot.revision ?? 0) > 0 || inputs.contains { input in
-            input.unitID == unit && [.accepted, .queued, .attempted, .unknown].contains(input.phase) && (input.messageID ?? input.operationID) != nil
+            input.unitID == unit && ([.accepted, .queued, .attempted, .unknown].contains(input.phase)
+                || input.phase == .delivered && input.nativeEventID == nil && !input.settled && !input.placesDraft) && (input.messageID ?? input.operationID) != nil
                 && (input.queueRevision ?? 0) <= (snapshot.revision ?? 0) && !(snapshot.messages ?? []).contains(where: input.matches)
         }
     }
