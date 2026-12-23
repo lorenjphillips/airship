@@ -22,8 +22,10 @@ case "$*" in
   *stream-json*)
     echo '{{"type":"control_response","response":{{"subtype":"success","response":{{"models":[]}}}}}}'; exit ;;
   "auth status"*)
+    test ! -e "$root/slow" || sleep "$(cat "$root/slow")"
     case "$CLAUDE_CONFIG_DIR" in
       *spare*) echo '{{"loggedIn": false}}'; exit 1 ;;
+      *vague*) exit 3 ;;
       *work*) echo '{{"loggedIn":true}}'; exit ;;
     esac
     test ! -e "$root/signed-out" || {{ echo '{{"loggedIn": false}}'; exit "$(cat "$root/signed-out")"; }}
@@ -130,6 +132,34 @@ fn a_move_to_a_signed_out_runtime_is_refused_before_the_session_stops() -> Outco
 
 #[test]
 #[ignore = "slow service test, run by make check-full"]
+fn a_slow_sign_in_check_never_uses_the_saved_answer() -> Outcome {
+    let Some(fixture) = synthetic("smw")? else {
+        return Ok(());
+    };
+    for (seconds, marker, level) in [("6", "signed-out", "fail"), ("30", "unused", "warn")] {
+        let _ = std::fs::remove_file(fixture.root.join("slow"));
+        let _ = std::fs::remove_file(fixture.root.join("signed-out"));
+        let models = fixture
+            .run(&["models", "ls", "--runtime", "claude", "--refresh"])
+            .ok_or("models")?;
+        let saved = &models["data"]["hosts"][0]["runtimes"]["claude"]["logged_in"];
+        assert_eq!(*saved, true, "{models}");
+        std::fs::write(fixture.root.join(marker), "1")?;
+        std::fs::write(fixture.root.join("slow"), seconds)?;
+        let checked = fixture
+            .run(&["move", "check", "probe", "--to", "local"])
+            .ok_or("check")?;
+        assert_eq!(
+            runtime_check(&checked["data"])?["level"],
+            level,
+            "{checked}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "slow service test, run by make check-full"]
 fn an_unknown_sign_in_only_warns_and_a_named_account_is_judged_on_its_own() -> Outcome {
     let Some(fixture) = synthetic("sma")? else {
         return Ok(());
@@ -149,8 +179,12 @@ fn an_unknown_sign_in_only_warns_and_a_named_account_is_judged_on_its_own() -> O
     let mut finished = "probe";
     for (account, level, remedy) in [
         ("spare", "fail", "accounts sign-in claude:spare"),
-        ("work", "warn", ""),
+        ("work", "pass", ""),
+        ("vague", "warn", "accounts sign-in claude:vague"),
     ] {
+        if account == "vague" {
+            std::fs::remove_file(&marker)?;
+        }
         let added = fixture
             .run(&["accounts", "add", "claude", account])
             .ok_or("add")?;

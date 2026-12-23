@@ -42,7 +42,9 @@ pub(super) async fn account_switch(
     if account.id == previous || from == to {
         return Ok(());
     }
-    if super::super::runtime_cmds::signed_out(service, adapter, &account).await {
+    if super::super::runtime_cmds::account_sign_in(service, adapter, &account, false).await
+        == Some(false)
+    {
         return Err(error(
             "invalid_value",
             format!(

@@ -956,7 +956,8 @@ pub fn runtime_check(
             super::sign_in::remedy(runtime, host, facts["account"].as_str())
         } else {
             format!(
-                "Install a supported runtime and run airship runtimes sign-in {runtime} --host {host}; custom providers require their host-local credential"
+                "Install a supported runtime and run {}; custom providers require their host-local credential",
+                super::sign_in::command(runtime, host, facts["account"].as_str())
             )
         },
     )

@@ -33,6 +33,7 @@ pub(super) use preflight::inspect_preflight;
 use preflight::move_id;
 use preflight::preflight;
 use preflight::preflight_probe;
+mod destination_runtime;
 mod landing;
 use landing::preflight_destination;
 mod admission;
