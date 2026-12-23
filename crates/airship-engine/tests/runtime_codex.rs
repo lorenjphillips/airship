@@ -93,6 +93,15 @@ fn codex_launch_fixture_parity() -> Result {
             }
         } else {
             let plan = result?;
+            let mut lean_spec = spec.clone();
+            lean_spec.lean = true;
+            let lean_plan = if lean_spec.resume_id.is_some() {
+                adapter.resume(&lean_spec)?
+            } else {
+                adapter.launch(&lean_spec)?
+            };
+            assert_eq!(lean_plan, plan);
+            assert!(!runtimes::ReadAdapter::Codex.lean_supported());
             assert_eq!(
                 serde_json::to_value(&plan)?,
                 expected["plan"],

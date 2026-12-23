@@ -1073,3 +1073,73 @@ fn claude_image_descriptors_count_only_decoded_bytes() {
         ]))
     );
 }
+
+#[test]
+fn lean_headless_launch_preserves_prompt_delivery_and_permissions() -> Result {
+    let case = cases("launch")?.into_iter().next().ok_or("fixture")?;
+    let runtime = adapter(&case)?;
+    let mut spec: LaunchSpec = serde_json::from_value(case["input"].clone())?;
+    assert!(!spec.lean);
+    let interactive = runtime.launch(&spec)?;
+    spec.lean = true;
+    assert_eq!(runtime.launch(&spec)?, interactive);
+    spec.mode = "exec".into();
+    for read_only in [false, true] {
+        if read_only {
+            spec.env.insert("AIRSHIP_ACCESS".into(), "read".into());
+        }
+        for resumed in [false, true] {
+            spec.resume_id = resumed.then(|| spec.session_id.clone()).flatten();
+            let plan = if resumed {
+                runtime.resume(&spec)?
+            } else {
+                runtime.launch(&spec)?
+            };
+            assert!(plan.argv.iter().any(|arg| arg == "--strict-mcp-config"));
+            assert!(
+                plan.argv
+                    .iter()
+                    .any(|arg| arg == "--disable-slash-commands")
+            );
+            assert!(!plan.argv.iter().any(|arg| arg == "--plugin-dir"));
+            let start = plan
+                .argv
+                .iter()
+                .position(|arg| arg == "--disallowedTools")
+                .ok_or("tool flag")?;
+            let denied: Vec<_> = plan.argv[start + 1..]
+                .iter()
+                .take_while(|arg| !arg.starts_with('-'))
+                .map(String::as_str)
+                .collect();
+            assert!(denied.contains(&"Agent"));
+            assert!(denied.contains(&"Workflow"));
+            assert!(denied.contains(&"ScheduleWakeup"));
+            assert!(denied.contains(&"ReportFindings"));
+            assert!(denied.contains(&"ListAgents"));
+            assert_eq!(denied.contains(&"Write"), read_only);
+            let prompt = spec.prompt.as_ref().ok_or("prompt")?;
+            assert!(!denied.contains(&prompt.as_str()));
+            if resumed {
+                let boundary = plan
+                    .argv
+                    .iter()
+                    .position(|arg| arg == "--")
+                    .ok_or("prompt separator")?;
+                assert_eq!(plan.argv.get(boundary + 1), Some(prompt));
+                assert_eq!(plan.stdin.as_deref(), Some("/dev/null"));
+            } else {
+                let stdin = plan.stdin.as_ref().ok_or("prompt stdin")?;
+                assert_eq!(plan.files.get(stdin), Some(prompt));
+            }
+            assert_eq!(plan.env, spec.env);
+            assert!(
+                plan.files
+                    .values()
+                    .any(|text| Some(text) == spec.brief.as_ref())
+            );
+        }
+    }
+    assert!(runtimes::ReadAdapter::Claude.lean_supported());
+    Ok(())
+}

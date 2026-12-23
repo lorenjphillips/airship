@@ -529,7 +529,9 @@ fn show_only_returns_finished_receipts_for_the_current_runner_launch() -> TestRe
                 }
             );
             assert_eq!(data["unit"]["result"], data["result"]);
+            assert_eq!(data["lean"], "off");
         }
+        begin.spec.as_mut().ok_or("missing spec")?.launch.lean = true;
         begin.command = "restart".into();
         begin.key = RequestKey::generate(now())?;
         begin.launch_id = units::new_launch_id()?;
@@ -565,6 +567,20 @@ fn show_only_returns_finished_receipts_for_the_current_runner_launch() -> TestRe
         assert_eq!(data["unit"]["launch_id"], launch);
         assert_eq!(data["result"], Value::Null);
         assert_eq!(data["unit"]["result"], Value::Null);
+        assert_eq!(data["lean"], "on");
+        service
+            .units
+            .as_mut()
+            .ok_or("unit context")?
+            .runtimes
+            .insert(
+                "stub".into(),
+                Arc::new(airship_engine::runtimes::codex::Codex::default()),
+            );
+        let (data, _) = dispatch(&service, &mut caller, &show, None)
+            .await
+            .map_err(failure)?;
+        assert_eq!(data["lean"], "unsupported");
         Ok(())
     })
 }

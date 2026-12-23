@@ -29,6 +29,7 @@ pub(super) fn resolve(
     if let Some(failure) = &framework.failure {
         return Err(error(&failure.code, &failure.message));
     }
+    let requested_lean = lean_requested(&framework, invocation)?;
     let requested = text(invocation, "role");
     let role = framework.roles.get(requested);
     if role.is_none() && !["agent", "lane", "orchestrator"].contains(&requested) {
@@ -551,6 +552,7 @@ pub(super) fn resolve(
     } else {
         None
     };
+    let lean = kind == "lane" && runner.is_some() && requested_lean;
     let session_id = runner.is_none().then_some(session_id);
     let mut brief_context = units::brief::context(&framework, &config, host, home);
     brief_context["unit"]["runtime"] = json!(runtime);
@@ -592,6 +594,7 @@ pub(super) fn resolve(
             oneshot: kind == "lane",
             launch: LaunchSpec {
                 move_trust: None,
+                lean,
                 unit: String::new(),
                 cwd: cwd.display().to_string(),
                 unit_dir: String::new(),
@@ -702,6 +705,59 @@ mod caller_cwd_tests {
         invocation.arguments.remove("cwd");
         invocation.command = CommandId::Start;
         assert_eq!(start_cwd(&invocation), None);
+        Ok(())
+    }
+}
+
+fn lean_requested(
+    framework: &airship_engine::framework::Framework,
+    invocation: &Invocation,
+) -> Result<bool, ErrorRecord> {
+    let mut lean = framework.values.get("launch.lean") == Some(&Value::Bool(true));
+    for setting in invocation
+        .arguments
+        .get("set")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if let Some(value) = setting.strip_prefix("launch.lean=") {
+            lean = value
+                .parse::<bool>()
+                .map_err(|_| error("invalid_value", "launch.lean requires true or false"))?;
+        }
+    }
+    Ok(lean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lean_lane_override_is_typed_and_does_not_change_the_framework_default()
+    -> super::super::start_tests::TestResult {
+        let fixture = super::super::start_tests::Fixture::new()?;
+        let loader = crate::framework_builtin::loader(&fixture.0, &Value::Null, false);
+        let mut framework = loader.load("default", &Value::Null)?;
+        let mut invocation = super::super::start_tests::invocation(&fixture.0);
+        assert!(!lean_requested(&framework, &invocation).map_err(|e| e.message)?);
+        invocation
+            .arguments
+            .insert("set".into(), json!(["launch.lean=true"]));
+        assert!(lean_requested(&framework, &invocation).map_err(|e| e.message)?);
+        invocation.arguments.remove("set");
+        assert!(!lean_requested(&framework, &invocation).map_err(|e| e.message)?);
+        framework.values.insert("launch.lean".into(), json!(true));
+        invocation
+            .arguments
+            .insert("set".into(), json!(["launch.lean=false"]));
+        assert!(!lean_requested(&framework, &invocation).map_err(|e| e.message)?);
+        invocation
+            .arguments
+            .insert("set".into(), json!(["launch.lean=yes"]));
+        assert!(lean_requested(&framework, &invocation).is_err());
         Ok(())
     }
 }

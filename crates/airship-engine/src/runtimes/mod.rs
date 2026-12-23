@@ -44,6 +44,8 @@ pub struct LaunchSpec {
     pub cwd: String,
     pub unit_dir: String,
     pub mode: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lean: bool,
     pub model: Option<String>,
     #[serde(default)]
     pub provider: Option<Value>,

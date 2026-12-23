@@ -1099,6 +1099,7 @@
     "data_show": {
       "type": "object",
       "properties": {
+        "lean": {"enum": ["off", "on", "unsupported"], "description": "Retained headless lane launch policy and runtime support."},
         "exit": {"type": ["integer", "null"], "description": "Observed pane exit status, or null when unavailable."},
         "finished": {"type": ["number", "null"], "description": "First observed exit time in epoch seconds, when recorded."},
         "unit": {
