@@ -568,19 +568,93 @@ fn show_only_returns_finished_receipts_for_the_current_runner_launch() -> TestRe
         assert_eq!(data["result"], Value::Null);
         assert_eq!(data["unit"]["result"], Value::Null);
         assert_eq!(data["lean"], "on");
-        service
-            .units
-            .as_mut()
-            .ok_or("unit context")?
-            .runtimes
-            .insert(
-                "stub".into(),
-                Arc::new(airship_engine::runtimes::codex::Codex::default()),
+        let supported = service.units.as_ref().ok_or("unit context")?.runtimes["stub"].clone();
+        let unsupported: Arc<dyn Runtime + Send + Sync> =
+            Arc::new(airship_engine::runtimes::codex::Codex::default());
+        let saved = snapshot(&service).await.map_err(failure)?;
+        let unit = saved.units.first().ok_or("missing unit")?;
+        let root = ManagedRoot {
+            process: inspector.inspect(42)?.identity,
+            unit_id: unit.id.clone(),
+            launch_id: launch.clone(),
+            restrictions: Default::default(),
+            known_descendants: vec![],
+        };
+        units::request(
+            &service.writer,
+            Request::Receipt {
+                launch: launch.clone(),
+                pane: "%2".into(),
+                root: storage::LaunchRoot::from_managed(&root, service.uid, now()),
+            },
+        )
+        .await?;
+        let runner = local(service.uid, &service.host, &unit.id, &launch)?;
+        let authorization = Authorization::for_caller(&runner, false, None)?;
+        for (lane_adapter, execution_adapter, expected) in [
+            (supported.clone(), unsupported.clone(), "unsupported"),
+            (unsupported, supported, "on"),
+        ] {
+            let context = service.units.as_mut().ok_or("unit context")?;
+            context.runtimes.insert("stub".into(), lane_adapter);
+            context
+                .runtimes
+                .insert("override".into(), execution_adapter);
+            let (data, _) = dispatch(&service, &mut caller, &show, None)
+                .await
+                .map_err(failure)?;
+            assert_eq!(
+                data["lean"],
+                if expected == "on" {
+                    "unsupported"
+                } else {
+                    "on"
+                }
             );
-        let (data, _) = dispatch(&service, &mut caller, &show, None)
-            .await
-            .map_err(failure)?;
-        assert_eq!(data["lean"], "unsupported");
+            let mut step = steps::request(
+                &service.writer,
+                steps::Request::Begin {
+                    authorization: authorization.clone(),
+                    step: Box::new(Step {
+                        policy_revision: 0,
+                        revision: 0,
+                        unit_id: unit.id.clone(),
+                        launch_id: launch.clone(),
+                        key: "override".into(),
+                        session_id: String::new(),
+                        runtime: "override".into(),
+                        provider: None,
+                        phase: "intent".into(),
+                        result: None,
+                        execution: None,
+                    }),
+                    again: true,
+                },
+            )
+            .await?
+            .ok_or("missing override step")?;
+            let (data, _) = dispatch(&service, &mut caller, &show, None)
+                .await
+                .map_err(failure)?;
+            assert_eq!(data["unit"]["runtime"], "stub");
+            assert_eq!(data["lean"], expected);
+            for phase in ["running", "finished"] {
+                step = steps::request(
+                    &service.writer,
+                    steps::Request::Transition {
+                        authorization: authorization.clone(),
+                        unit: unit.id.clone(),
+                        launch: launch.clone(),
+                        key: step.key,
+                        revision: step.revision,
+                        phase: phase.into(),
+                        result: (phase == "finished").then(|| json!({"status":"ok"})),
+                    },
+                )
+                .await?
+                .ok_or("missing override transition")?;
+            }
+        }
         Ok(())
     })
 }

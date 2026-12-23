@@ -81,9 +81,21 @@ pub(in crate::service) async fn dispatch_settled(
                 let mut spec = serde_json::to_value(&unit.spec.launch)
                     .map_err(|failure| error("internal", failure.to_string()))?;
                 let lean = unit.spec.launch.lean;
+                let execution = units::steps::request(
+                    &service.writer,
+                    units::steps::Request::Current {
+                        unit: unit.id.clone(),
+                    },
+                )
+                .await
+                .map_err(unit_error)?
+                .filter(|step| step.launch_id == unit.launch_id);
+                let runtime = execution
+                    .as_ref()
+                    .map_or(unit.spec.runtime.as_str(), |step| step.runtime.as_str());
                 let supported = context
                     .runtimes
-                    .get(observed["runtime"].as_str().unwrap_or(&unit.spec.runtime))
+                    .get(runtime)
                     .is_some_and(|runtime| runtime.read_adapter().lean_supported());
                 let lean_status = if !lean {
                     "off"

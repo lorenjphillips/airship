@@ -66,4 +66,6 @@ prompts follow `--`, so the variadic tool flag cannot consume them.
 The inspected Codex help documents no switch specifically disabling subagents.
 Its adapter therefore stays unchanged. `airship show` reports `lean` as `off`,
 `on`, or `unsupported`; the last means the lane requested lean but its runtime
-cannot apply it. This is a launch policy, not a measurement of context tokens.
+cannot apply it. Support follows the current execution's recorded runtime,
+falling back to the lane runtime when no current execution is recorded.
+This is a launch policy, not a measurement of context tokens.
