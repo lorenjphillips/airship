@@ -230,7 +230,14 @@ pub(crate) fn close_receipt_owner(
 }
 
 fn sent_again(db: &Connection, attempt: &Attempt, evidence: &Evidence) -> Result<bool> {
-    let mut statement = db.prepare("SELECT payload FROM delivery_attempts WHERE unit=?1 AND launch=?2 AND id<>?3 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted'")?;
+    let others = if attempt.left_in_composer() {
+        "id<>?3 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted'"
+    } else {
+        "rowid>(SELECT rowid FROM delivery_attempts WHERE id=?3) AND coalesce(json_extract(payload,'$.input_stage'),'') NOT IN ('reserved','not_attempted')"
+    };
+    let mut statement = db.prepare(&format!(
+        "SELECT payload FROM delivery_attempts WHERE unit=?1 AND launch=?2 AND {others}"
+    ))?;
     let mut rows = statement.query(params![
         attempt.fence.unit,
         attempt.fence.launch,
@@ -350,6 +357,9 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
             )?;
             tx.commit()?;
         }
+        return Ok(Reply::Updated(false));
+    }
+    if !left && sent_again(&tx, &attempt, &evidence)? {
         return Ok(Reply::Updated(false));
     }
     tx.execute(

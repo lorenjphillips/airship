@@ -956,7 +956,13 @@ Claude may record a message, or parts of it, inside `<pasted_content>` tags. The
 the tags; every character except whitespace must match. Other input before or after does not end the check, so a
 `delivery_unknown` message becomes `delivered` once its record is found, and is never sent again. A message that was
 pasted but that Airship did not submit is confirmed only from a record tagged as pasted, because a person can type
-the same words, and never while a later send of the same text could own that record.
+the same words, and never while a later send of the same text could own that record. A person who pastes exactly the
+same text also confirms it, because Claude records both pastes the same way.
+
+When the same text was sent more than once, a record belongs to the newest send before it. An older send never takes
+it, even when that send already has its receipt, and stays `delivery_unknown`. After an upgrade or a long gap, each
+check reads at most one long page of a session's transcript, newest message first. Reading on does not replace the
+reason shown on a message that is still unconfirmed.
 
 Messages from the operator and other units are delivered during a turn when the runtime can prove receipt:
 

@@ -696,3 +696,34 @@ fn an_unconfirmed_message_is_read_again_after_the_receipt_reader_improves() -> R
     assert_eq!(position(&db)?, 600);
     Ok(())
 }
+
+#[test]
+fn a_record_belongs_to_the_newest_identical_message_sent_before_it() -> Result<()> {
+    for (sent_at, first_status, second_status) in [
+        (100, "delivery_unknown", "delivered"),
+        (101, "delivered", "delivery_unknown"),
+    ] {
+        let mut db = database()?;
+        let first = native_attempt(&mut db, "continue")?;
+        expire_receipt(&mut db, &first)?;
+        let second = native_attempt(&mut db, "continue")?;
+        expire_receipt(&mut db, &second)?;
+        db.execute(
+            "UPDATE delivery_attempts SET payload=json_set(payload,'$.source.offset',?1) WHERE id=?2",
+            params![sent_at, second.id],
+        )?;
+        let record = |attempt: &Attempt, id: &str| {
+            let mut native = evidence(attempt);
+            native.native_id = id.into();
+            native
+        };
+        let taken = confirmed(&mut db, record(&first, "native"))?;
+        assert_eq!(taken, first_status == "delivered");
+        assert_eq!(confirmed(&mut db, record(&second, "native"))?, !taken);
+        assert!(!confirmed(&mut db, record(&first, "same-message-again"))?);
+        let saved = queue(&db, "unit")?;
+        let statuses: Vec<_> = saved.messages.iter().map(|row| &*row.status).collect();
+        assert_eq!(statuses, [first_status, second_status]);
+    }
+    Ok(())
+}
