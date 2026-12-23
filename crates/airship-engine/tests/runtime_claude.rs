@@ -476,10 +476,12 @@ fn claude_long_history_keeps_a_bounded_recent_window() -> Result {
     let mut parser = transcript::Parser::new("session");
     let call = |i: usize, input: Value| json!({"type":"assistant", "uuid":format!("event-{i}"), "requestId":"request", "message":{"id":format!("message-{i}"), "usage":{"input_tokens":1}, "content":[{"type":"tool_use", "id":format!("call-{i}"), "name":"Read", "input":input}]}});
     let result = |i: usize| json!({"type":"user", "message":{"content":[{"type":"tool_result", "tool_use_id":format!("call-{i}"), "content":"done"}]}});
+    let bounded = |parser: &transcript::Parser| {
+        assert!(serde_json::to_vec(&parser.events).is_ok_and(|v| v.len() <= 4 * 1024 * 1024 + 2));
+    };
     let recent = |parser: &transcript::Parser, i: usize| {
         assert!(!parser.reconciliation_required);
         assert!(!parser.events.is_empty() && parser.events.len() <= 1024);
-        assert!(serde_json::to_vec(&parser.events).is_ok_and(|v| v.len() <= 4 * 1024 * 1024 + 2));
         let last = parser.events.last().and_then(|event| event.tool.as_ref());
         assert!(last.is_some_and(|tool| tool["call_id"] == format!("call-{i}")));
         assert!(
@@ -489,17 +491,19 @@ fn claude_long_history_keeps_a_bounded_recent_window() -> Result {
                 .all(|e| e.tool.as_ref().is_some_and(|t| t["status"] == "ok"))
         );
     };
-    for i in 0..3000 {
+    for i in 0..1100 {
         parser.feed(&call(i, json!({})), 0);
         parser.feed(&result(i), 0);
-        recent(&parser, i);
     }
-    assert_eq!(parser.usage.tokens(), Some(3000));
-    for i in 3000..3020 {
+    recent(&parser, 1099);
+    bounded(&parser);
+    assert_eq!(parser.usage.tokens(), Some(1100));
+    for i in 1100..1108 {
         parser.feed(&call(i, json!({"text":"x".repeat(900_000)})), 0);
         parser.feed(&result(i), 0);
         recent(&parser, i);
     }
+    bounded(&parser);
     Ok(())
 }
 

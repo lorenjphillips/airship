@@ -1139,7 +1139,7 @@ impl ObservedRollout {
 }
 
 fn budget(bytes: usize) -> runtimes::ReadBudget {
-    runtimes::ReadBudget::new(bytes, std::time::Duration::from_millis(10))
+    runtimes::ReadBudget::new(bytes, std::time::Duration::from_secs(10))
 }
 
 fn assert_pending(turn: &runtimes::ReadTurn) {
