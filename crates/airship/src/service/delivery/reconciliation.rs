@@ -2,14 +2,14 @@ use super::*;
 use std::collections::BTreeMap;
 
 const HOLD_GRACE: u64 = 10;
-const BUSY_FLOOR: Duration = Duration::from_secs(1);
+const RETRY_FLOOR: Duration = Duration::from_secs(1);
 
 type Seen = (String, u64, tokio::time::Instant);
 
 #[derive(Default)]
-pub(in crate::service) struct Busy(std::sync::Mutex<BTreeMap<String, Seen>>);
+pub(in crate::service) struct Held(std::sync::Mutex<BTreeMap<String, Seen>>);
 
-impl Busy {
+impl Held {
     fn keep(&self, pending: impl Fn(&str) -> bool) {
         if let Ok(mut seen) = self.0.lock() {
             seen.retain(|unit, _| pending(unit));
@@ -34,7 +34,7 @@ impl Busy {
         let fence = &projection.fence;
         self.0.lock().is_ok_and(|seen| {
             seen.get(&fence.unit).is_some_and(|(launch, revision, at)| {
-                *launch == fence.launch && *revision == fence.revision && at.elapsed() < BUSY_FLOOR
+                *launch == fence.launch && *revision == fence.revision && at.elapsed() < RETRY_FLOOR
             })
         })
     }
@@ -303,7 +303,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         return Err(error("internal", "delivery work units unavailable"));
     };
     context
-        .busy
+        .held
         .keep(|unit| pending.iter().any(|pending| pending == unit));
     if pending.is_empty() {
         return Ok(());
@@ -314,7 +314,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         })
     {
         if context
-            .busy
+            .held
             .still(&observations::projection(service, unit).await?)
         {
             continue;
@@ -392,8 +392,8 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         }
         return submit_leftover(service, &unit, &projection, during_turn).await;
     }
-    if during_turn {
-        context.busy.record(&projection);
+    if matches!(gate.reason.as_str(), "busy" | "dialog_open" | "starting") {
+        context.held.record(&projection);
     }
     if !gate.reason.is_empty() && !open {
         return Ok(());

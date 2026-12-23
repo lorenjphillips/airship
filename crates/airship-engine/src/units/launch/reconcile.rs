@@ -86,7 +86,7 @@ impl Launcher {
         })?;
         Ok(true)
     }
-    fn terminals(&self, snapshot: &Snapshot) -> Result<Terminals, String> {
+    pub(super) fn terminals(&self, snapshot: &Snapshot) -> Result<Terminals, String> {
         let live: Vec<_> = snapshot
             .units
             .iter()
@@ -99,10 +99,12 @@ impl Launcher {
             .filter(|unit| matches!(self.adoption(unit), Ok(None)))
             .map(|unit| unit.name.as_str())
             .collect();
-        if let Ok(terminals) = self.server.audit_panes(&managed) {
-            return Ok(terminals);
-        }
         let failed = |failure: tmux::Error| failure.to_string();
+        match self.server.audit_panes(&managed) {
+            Ok(terminals) => return Ok(terminals),
+            Err(failure @ tmux::Error::Deadline) => return Err(failed(failure)),
+            Err(_) => {}
+        }
         let panes = self.server.read().panes().map_err(failed)?;
         let present: Vec<_> = live
             .iter()

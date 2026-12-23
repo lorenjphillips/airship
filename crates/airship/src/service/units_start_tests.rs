@@ -199,7 +199,7 @@ pub(in crate::service) async fn service_on(root: &Path, host: &str) -> TestResul
         move_input_gate: Default::default(),
         inputs: Default::default(),
         lane_passes: Default::default(),
-        busy: Default::default(),
+        held: Default::default(),
         finished: Default::default(),
         reconciled: Default::default(),
         audit: Default::default(),
