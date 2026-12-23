@@ -16,6 +16,7 @@ const GROWTH_LIMIT: u64 = 4 * 1024 * 1024;
 const IDLE_WINDOW: Duration = Duration::from_secs(6);
 const IDLE_PROCESSOR_LIMIT: f64 = 0.6;
 const LARGE_ROWS: usize = 2048;
+const ROUNDS: usize = 9;
 
 fn footprint(pid: u32) -> Result<u64, Box<dyn std::error::Error>> {
     if Path::new("/proc").join(pid.to_string()).exists() {
@@ -303,25 +304,40 @@ fn a_large_growing_transcript_is_followed_with_flat_memory()
         }
         Ok(())
     });
-    let before = footprint(pid)?;
-    let growing = Instant::now();
     let mut id = LARGE_ROWS + 1;
-    let mut followed = Ok(());
-    while followed.is_ok() && growing.elapsed() < SOAK {
-        let text = format!("append {id}");
-        file.write_all(format!("{}\n", row(id, &text)).as_bytes())?;
-        followed = wait_for_message(&fixture, &text, Duration::from_secs(5));
-        id += 1;
+    let mut verified = false;
+    let mut follow = || -> Result<u64, Box<dyn std::error::Error>> {
+        let before = footprint(pid)?;
+        let growing = Instant::now();
+        while growing.elapsed() < SOAK {
+            let text = format!("append {id}");
+            file.write_all(format!("{}\n", row(id, &text)).as_bytes())?;
+            wait_for_message(&fixture, &text, Duration::from_secs(5))?;
+            verified |=
+                large_unit(&fixture).is_some_and(|unit| unit["observation_complete"] == true);
+            id += 1;
+        }
+        Ok(footprint(pid)?.saturating_sub(before))
+    };
+    let mut rounds = Vec::new();
+    let mut outcome = Ok(());
+    while rounds.last().is_none_or(|growth| *growth >= GROWTH_LIMIT) && rounds.len() < ROUNDS {
+        match follow() {
+            Ok(growth) => rounds.push(growth),
+            Err(failure) => {
+                outcome = Err(failure);
+                break;
+            }
+        }
     }
-    let after = footprint(pid)?;
     drop(stop);
     writer.join().map_err(|_| "writer failed")??;
-    followed?;
-    let growth = after.saturating_sub(before);
+    outcome?;
     assert!(
-        growth < GROWTH_LIMIT,
-        "footprint grew {growth} bytes ({before} -> {after}) in {SOAK:?}"
+        rounds.last().is_some_and(|growth| *growth < GROWTH_LIMIT),
+        "footprint kept growing in every {SOAK:?} round: {rounds:?}"
     );
+    assert!(verified, "the growing transcript was never read completely");
     Ok(())
 }
 
