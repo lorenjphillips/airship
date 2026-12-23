@@ -143,7 +143,3 @@ Decisions beyond the issue text:
 Unit rows omit recent delivered messages. Chat reads the full queue when a local input disappears from a row and its outcome or native receipt is still unknown, including sends confirmed immediately. A failed read retains the local input and retries; a known native receipt, settled conversation control or terminal draft placement does not trigger another read. The native receipt lets Chat settle the local input against the transcript without submitting it again.
 
 Main’s compact usage renderer remains alongside the compact lane, queue and history renderers. JSON serialization stays unchanged.
-
-The required app gate also exposed two existing layout failures. A follow aim checks the remaining bottom gap against the transcript’s 12-point padding independently of the gesture region, whose 48-point threshold is too loose for pinning after a resize. Follow aims start at the last actual row. Blank viewports detour through nearby rows and allow their layout to settle before returning; only a placed viewport receives a final bottom correction. Corrections remain bounded and geometry callbacks only record measurements.
-
-Validation for review 406 passed: `make lint`, workspace clippy with warnings denied, all 1,504 non-ignored Rust tests, the focused app-data harness (192 checks), and `make check-app`. The app gate includes 160 layout changes and 84 jumps. Formatting, generated CLI documentation, crate boundaries and the tree scrub also passed.
