@@ -33,26 +33,63 @@ final class ChatScroll {
     private var paged = false
     private var pendingTop = false
     private var aiming: Task<Void, Never>?
-    private static let corrections = 8
+    private static let corrections = 30, detourLimit = 5, detourWait = 3
     var contentHeight: CGFloat = 0
+    var visibleRows: Int?
 
-    @MainActor func aim(_ scroll: @escaping @MainActor () -> Void) {
+    @MainActor private func aim(toBottom: Bool, detour: @escaping @MainActor (Int) -> Void, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
         var height = contentHeight
-        scroll()
         aiming = Task { @MainActor [weak self] in
+            var detours = 0, waited = 0, away = false, returned = false
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-                guard let self, self.contentHeight != height else { return }
-                height = self.contentHeight
-                scroll()
+                guard let self else { return }
+                let blank = self.visibleRows == 0, short = toBottom && self.region.awayFromBottom
+                if away, blank, waited < Self.detourWait {
+                    waited += 1
+                } else if !away, blank, detours < Self.detourLimit {
+                    detours += 1
+                    waited = 0
+                    away = true
+                    detour([8, 32, 128][(detours - 1) % 3])
+                } else if away || returned || short || self.contentHeight != height {
+                    let toRow = detours > 0 && (away || !short)
+                    returned = away
+                    away = false
+                    height = self.contentHeight
+                    scroll(toRow)
+                }
             }
+            if away { scroll(true) }
         }
+        scroll(false)
+    }
+
+    @MainActor func show(_ id: String, in history: ChatHistory, _ proxy: ScrollViewProxy) {
+        aim(toBottom: false, detour: { Self.detour($0, from: id, in: history, proxy) }) { _ in proxy.scrollTo(id, anchor: .top) }
+    }
+
+    @MainActor func follow(_ transcript: String, in history: ChatHistory, _ proxy: ScrollViewProxy, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
+        guard following() else { return }
+        aim(toBottom: true, detour: { if following() { Self.detour($0, from: nil, in: history, proxy) } }) { toRow in
+            guard following() else { return }
+            let row = toRow ? lastRow() : nil
+            proxy.scrollTo(row ?? transcript, anchor: .bottom)
+        }
+    }
+
+    @MainActor private static func detour(_ rows: Int, from id: String?, in history: ChatHistory, _ proxy: ScrollViewProxy) {
+        let items = history.items
+        guard items.count > 1 else { return }
+        let target = items.firstIndex { $0.id == id } ?? items.count - 1
+        proxy.scrollTo(items[target >= rows ? target - rows : target + rows < items.count ? target + rows : 0].id, anchor: .top)
     }
 
     func reset() {
         aiming?.cancel()
         region = .unavailable
+        visibleRows = nil
         pendingTop = false
         interacting = false
         paged = false

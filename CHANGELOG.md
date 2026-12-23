@@ -7,6 +7,8 @@
 - Several messages sent at the same moment can no longer lock up the service until it is restarted.
 - Moves started at the same moment take turns at the preflight hook instead of failing. If the wait runs out, the
   error says to try again. `whoami` now says that a unit may start and move sessions, as it always could.
+- A cleared session no longer stays `starting` and holds its resume text when its first reading is lost. Airship
+  reads the new conversation again at once and keeps retrying until a reading is saved.
 - Codex sessions move to a folder the destination has not trusted yet. Codex renamed the second option of its
   folder trust question, so Airship no longer recognized it and rolled the move back.
 - Lanes ride out a service restart however long their turn has run. Before, a lane more than ten minutes into a

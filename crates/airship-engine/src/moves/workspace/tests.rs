@@ -1,4 +1,7 @@
 use super::*;
+use std::os::unix::fs::{PermissionsExt, symlink};
+mod tracking;
+
 #[test]
 fn directory_round_trip_detects_corruption_and_preserves_source() -> Result<()> {
     let root = std::env::temp_dir()
@@ -477,6 +480,7 @@ fn historic_link_manifest(f: &Fixture, tracked: bool) -> Result<Manifest> {
             worktree_sha256: worktree_digest(&f.source)?,
             tracked_sha256: Some(tracked_digest(&f.source)?),
             branch: None,
+            tracking: None,
         });
     } else {
         for name in ["inward", "escape"] {

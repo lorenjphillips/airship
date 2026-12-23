@@ -21,9 +21,15 @@ private struct SplitMix: RandomNumberGenerator {
 }
 
 @main struct ChatLayoutHarness {
+    final class RowMarkView: NSView {}
+    struct RowMark: NSViewRepresentable {
+        func makeNSView(context: Context) -> RowMarkView { RowMarkView() }
+        func updateNSView(_ view: RowMarkView, context: Context) {}
+    }
+
     static let passes = Mutex([String]())
     static let beat = Mutex((used: clock(), stage: "launch"))
-    static let passLimit = 300, stallLimit = 8.0
+    static let passLimit = 300, stallLimit = 8.0, blankLimit = 0.5
 
     static func sample(_ geometry: ScrollGeometry) {
         let line = String(format: "%.0f/%.0f/%.0f", geometry.contentOffset.y, geometry.contentSize.height, geometry.containerSize.height)
@@ -101,9 +107,13 @@ private struct SplitMix: RandomNumberGenerator {
         }
         func expect(_ stage: String, _ condition: () -> Bool, _ detail: () -> String) async {
             let end = Date().addingTimeInterval(3)
-            while !condition(), Date() < end { await turn(stage) }
-            await settle(0.05, stage)
-            if !condition() { failures.append(stage + ": " + detail()) }
+            var since: Date?
+            while Date() < end {
+                await turn(stage)
+                since = condition() ? since ?? Date() : nil
+                if let since, Date().timeIntervalSince(since) > 0.1 { return }
+            }
+            failures.append(stage + ": " + detail())
         }
         func resize(_ height: Int) { window.setContentSize(NSSize(width: 900, height: height)) }
         func act(_ id: ShortcutID) { NotificationCenter.default.post(name: .airshipChatAction, object: id) }
@@ -114,6 +124,24 @@ private struct SplitMix: RandomNumberGenerator {
         func places() -> [String: CGFloat] {
             guard let clip = scroller()?.contentView else { return [:] }
             return Dictionary(views(MessageTextView.self, in: host).map { text in (String(text.string.prefix { $0 != ":" }), text.convert(text.bounds, to: clip).minY - clip.bounds.minY) }, uniquingKeysWith: { first, _ in first })
+        }
+        func blank() -> Bool {
+            guard let clip = scroller()?.contentView else { return true }
+            return !views(RowMarkView.self, in: host).contains { !$0.convert($0.bounds, to: clip).intersection(clip.bounds).isEmpty }
+        }
+        var jumps = 0, longestBlank = 0.0
+        func jump(_ stage: String, _ action: () -> Void) async {
+            let start = Date()
+            var shownSince: Date?, lastBlank = start
+            action()
+            while Date().timeIntervalSince(shownSince ?? Date()) < 0.08 {
+                await turn(stage)
+                if blank() { shownSince = nil; lastBlank = Date() } else { shownSince = shownSince ?? Date() }
+                if Date().timeIntervalSince(start) > blankLimit + 0.08 { break }
+            }
+            jumps += 1
+            longestBlank = max(longestBlank, lastBlank.timeIntervalSince(start))
+            if lastBlank.timeIntervalSince(start) > blankLimit { failures.append("\(stage): no rows on screen after \(blankLimit) s, offset \(scroller()?.contentView.bounds.minY ?? .nan) of \(scroller()?.documentView?.frame.height ?? .nan)") }
         }
         func pinned(_ stage: String) async { await expect(stage, { abs(gap()) <= 13 }) { "\(gap()) points from the bottom" } }
         func held(_ stage: String, _ action: () -> Void) async {
@@ -187,9 +215,44 @@ private struct SplitMix: RandomNumberGenerator {
             await change(name + " quiet dock") { chat.inputs = []; chat.ended = false }
         }
 
+        chat.find.show()
+        for shape in 1...14 {
+            let rows = Int.random(in: 40...380, using: &random), period = Int.random(in: 6...60, using: &random)
+            let lines = Int.random(in: 40...130, using: &random), words = Int.random(in: 0..<4, using: &random)
+            let name = "jump shape \(shape)"
+            resize(Int.random(in: 500...1100, using: &random))
+            var page = TranscriptPage(session_id: "synthetic-0", events: (0..<rows).map { index in
+                let id = "jump-\(shape)-\(index)"
+                if index % period == 0 { return reply(id, lines: lines) }
+                return index * 7919 % 5 < words ? TranscriptEvent(id: id, kind: "assistant", text: id + ": " + String(repeating: "Synthetic words. ", count: 1 + index * 104729 % 60)) : tool(id)
+            })
+            page.before = "earlier"
+            await jump(name + " load") { chat.history.replace(page) }
+            let target = Int.random(in: 0..<rows, using: &random) / period * period
+            await jump(name + " find \(target)") { chat.find.query = "jump-\(shape)-\(target):"; chat.find.update(chat.history.items, scroll: true) }
+            let earlier: [JSONValue] = (0..<40).map { .object(["id": .string("early-\(shape)-\($0)"), "kind": .string("assistant"), "text": .string(String(repeating: "words ", count: 1 + $0 * 31 % 60))]) }
+            (store.cli as? MockCLI)?.useChatResponse("transcript", .success(.object(["session_id": .string("synthetic-0"), "events": .array(earlier)])))
+            await jump(name + " earlier") { act(.chatEarlier) }
+            await jump(name + " latest") { act(.chatLatest) }
+            await pinned(name + " after latest")
+            await jump(name + " resize") { resize(Int.random(in: 380...1200, using: &random)) }
+            await jump(name + " event") { chat.history.apply([reply("jump-live-\(shape)", lines: 40)]) }
+        }
+        let tall = "tall-reply"
+        chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [reply("above", lines: 3), reply(tall, lines: 4000), reply("below", lines: 3)]))
+        chat.find.query = tall + ":"; chat.find.update(chat.history.items, scroll: true)
+        await shown("tall reply", tall)
+        chat.history.scrollAnchor = tall
+        chat.find.update(chat.history.items, scroll: true)
+        for _ in 0..<60 where failures.isEmpty {
+            await turn("tall reply")
+            if !(places()[tall].map { abs($0) <= 1.5 } ?? false) { failures.append("tall reply: a reply that fills the screen was treated as blank") }
+        }
+        chat.find.close()
+
         for failure in failures { print("FAIL: " + failure) }
         fflush(stdout)
         guard failures.isEmpty else { _exit(1) }
-        print("Chat layout checks passed: \(changes) changes settled, at most \(busiest) passes each")
+        print("Chat layout checks passed: \(changes) changes settled, at most \(busiest) passes each; \(jumps) jumps showed rows within \(Int(longestBlank * 1000)) ms")
     }
 }

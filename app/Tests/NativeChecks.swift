@@ -250,6 +250,10 @@ final class NativeChecks {
             let original = try String(contentsOf: scroll, encoding: .utf8)
             guard original.contains(entry) else { throw CheckFailure(description: "Missing chat layout probe") }
             try original.replacingOccurrences(of: entry, with: entry + "\n        ChatLayoutHarness.sample(geometry)").write(to: scroll, atomically: true, encoding: .utf8)
+            let chatView = sources.appendingPathComponent("ChatView.swift"), row = "}.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18)))"
+            let transcript = try String(contentsOf: chatView, encoding: .utf8)
+            guard transcript.contains(row) else { throw CheckFailure(description: "Missing chat row probe") }
+            try transcript.replacingOccurrences(of: row, with: row + ".background(ChatLayoutHarness.RowMark())").write(to: chatView, atomically: true, encoding: .utf8)
             for (file, anchor, label) in markers {
                 let url = sources.appendingPathComponent(file)
                 var source = try String(contentsOf: url, encoding: .utf8)
