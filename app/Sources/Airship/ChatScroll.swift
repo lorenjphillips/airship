@@ -32,8 +32,26 @@ final class ChatScroll {
     private var interacting = false
     private var paged = false
     private var pendingTop = false
+    private var aiming: Task<Void, Never>?
+    private static let corrections = 8
+    var contentHeight: CGFloat = 0
+
+    @MainActor func aim(_ scroll: @escaping @MainActor () -> Void) {
+        aiming?.cancel()
+        var height = contentHeight
+        scroll()
+        aiming = Task { @MainActor [weak self] in
+            for _ in 0..<Self.corrections {
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                guard let self, self.contentHeight != height else { return }
+                height = self.contentHeight
+                scroll()
+            }
+        }
+    }
 
     func reset() {
+        aiming?.cancel()
         region = .unavailable
         pendingTop = false
         interacting = false
@@ -43,6 +61,7 @@ final class ChatScroll {
     func phase(_ phase: ScrollPhase, at current: ChatScrollRegion, history: ChatHistory, context: Bool, page: () -> Void) {
         switch phase {
         case .interacting:
+            aiming?.cancel()
             if !interacting {
                 interacting = true
                 paged = false
@@ -77,4 +96,10 @@ final class ChatScroll {
             page()
         }
     }
+}
+
+struct ChatRevisionObserver: View {
+    let history: ChatHistory
+    let action: () -> Void
+    var body: some View { Color.clear.onChange(of: history.revision) { _, _ in action() } }
 }
