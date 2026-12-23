@@ -784,3 +784,143 @@ fn a_record_belongs_to_the_newest_identical_message_sent_before_it() -> Result<(
     }
     Ok(())
 }
+
+use super::super::controls::{self, STARTUP_HOLD};
+
+fn answer_startup(
+    db: &mut Connection,
+    fingerprint: &str,
+    choice: usize,
+    now: u64,
+) -> Result<controls::Step> {
+    let Reply::Accepted { operation, .. } = mutate(
+        db,
+        Action::Control {
+            conversation_revision: None,
+            unit: "unit".into(),
+            launch: "launch".into(),
+            session: None,
+            kind: "dialog".into(),
+            choice: Some(choice),
+            fingerprint: Some(fingerprint.into()),
+        },
+        false,
+    )?
+    else {
+        return Err(Error::NotFound);
+    };
+    apply(db, Request::Arm(operation.clone()), now)?;
+    let proof = intent_request(None, "terminal");
+    let mut fence = proof.fence;
+    fence.session = None;
+    let step = controls::Step {
+        move_trust: None,
+        id: String::new(),
+        operation,
+        fence,
+        kind: "dialog".into(),
+        fingerprint: fingerprint.into(),
+        choice: Some(choice),
+        key: "Enter".into(),
+        position: Some(choice),
+        process: proof.process,
+        pane: proof.pane,
+        confirmed: false,
+        created_at: 0,
+        source: None,
+        turn_token: None,
+        startup_trust: true,
+        conversation_revision: None,
+        bound_session: None,
+    };
+    let Reply::Result(saved) = apply(
+        db,
+        Request::Control(controls::Request::Intent(Box::new(step))),
+        now,
+    )?
+    else {
+        return Err(Error::NotFound);
+    };
+    Ok(serde_json::from_value(saved)?)
+}
+
+fn starting() -> Result<(Connection, String)> {
+    let mut db = database()?;
+    db.execute("UPDATE units SET session_id=NULL", [])?;
+    let question = json!({"observation":{"blocked":{"kind":"question"}}}).to_string();
+    db.execute(
+        "UPDATE runtime_observations SET session=NULL,data=?1",
+        [question],
+    )?;
+    let message = enqueue(&mut db, "after the question")?;
+    Ok((db, message))
+}
+
+fn started(db: &Connection) -> Result<()> {
+    db.execute("UPDATE units SET session_id='session'", [])?;
+    db.execute(
+        "UPDATE runtime_observations SET session='session',data='{\"complete\":true}'",
+        [],
+    )?;
+    Ok(())
+}
+
+fn released(db: &mut Connection, message: &str, now: u64) -> Result<bool> {
+    let intent = intent_request(Some(message.into()), "terminal");
+    let reply = apply(db, Request::Intent(Box::new(intent)), now)?;
+    Ok(matches!(reply, Reply::Attempt(Some(_))))
+}
+
+#[test]
+fn an_unconfirmed_startup_answer_holds_the_queue_for_a_bounded_time() -> Result<()> {
+    let (mut db, message) = starting()?;
+    answer_startup(&mut db, "first", 1, 1000)?;
+    started(&db)?;
+    assert!(!released(&mut db, &message, 1000)?);
+    assert!(!released(&mut db, &message, 999 + STARTUP_HOLD)?);
+    assert!(released(&mut db, &message, 1000 + STARTUP_HOLD)?);
+    Ok(())
+}
+
+#[test]
+fn an_unsent_startup_answer_releases_the_queue_at_once() -> Result<()> {
+    let (mut db, message) = starting()?;
+    let step = answer_startup(&mut db, "first", 1, 1000)?;
+    let unsent = || Request::Control(controls::Request::Unsent(step.id.clone()));
+    assert!(matches!(
+        apply(&mut db, unsent(), 1000)?,
+        Reply::Updated(true)
+    ));
+    assert!(matches!(
+        apply(&mut db, unsent(), 1000)?,
+        Reply::Updated(false)
+    ));
+    let outcome: String = db.query_row(
+        "SELECT outcome FROM operations WHERE id=?1",
+        [&step.operation],
+        |row| row.get(0),
+    )?;
+    assert_eq!(outcome, "not_attempted");
+    started(&db)?;
+    assert!(released(&mut db, &message, 1000)?);
+    Ok(())
+}
+
+#[test]
+fn a_repeated_startup_answer_replaces_the_uncertain_one() -> Result<()> {
+    let (mut db, message) = starting()?;
+    let first = answer_startup(&mut db, "first", 1, 1000)?;
+    let again = answer_startup(&mut db, "first", 2, 1000 + STARTUP_HOLD)?;
+    let mut confirm = |step: &controls::Step| {
+        let request = controls::Request::Confirm {
+            id: step.id.clone(),
+            fence: step.fence.clone(),
+        };
+        apply(&mut db, Request::Control(request), 1001 + STARTUP_HOLD)
+    };
+    assert!(matches!(confirm(&first)?, Reply::Updated(false)));
+    assert!(matches!(confirm(&again)?, Reply::Updated(true)));
+    started(&db)?;
+    assert!(released(&mut db, &message, 1001 + STARTUP_HOLD)?);
+    Ok(())
+}

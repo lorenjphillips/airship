@@ -252,7 +252,12 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
                 )?;
             }
             let token = format!("native-{}", random_hex(16)?);
-            if !super::super::controls::awaiting_startup_trust(&tx, &fence.unit, &fence.launch)? {
+            if !super::super::controls::awaiting_startup_trust(
+                &tx,
+                &fence.unit,
+                &fence.launch,
+                now,
+            )? {
                 tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,token])?;
             }
             tx.execute("INSERT INTO delivery_turn_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,token])?;

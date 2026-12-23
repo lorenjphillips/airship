@@ -570,7 +570,7 @@ pub(super) fn failure_envelope(command: &str, host: &str, mut failure: ErrorReco
                 Some("Open Terminal and answer this unsupported dialog there.".into())
             }
             "dialog_unconfirmed" => {
-                Some("Check Terminal; the uncertain Enter will not be sent again.".into())
+                Some("Check Terminal; the uncertain Enter will not be sent again. A startup dialog that is still open can be answered again after 10 seconds.".into())
             }
             "interrupt_timeout" => {
                 Some("Check the current turn in Terminal before issuing another interrupt.".into())
