@@ -56,6 +56,7 @@ pub(crate) mod server_cmds;
 pub(crate) mod session_cmds;
 mod sessions;
 mod settings;
+mod stall;
 mod status_memo;
 #[cfg(test)]
 mod status_tests;

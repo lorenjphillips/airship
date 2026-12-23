@@ -320,8 +320,7 @@ pub(super) async fn local(service: &Service) -> Result<Vec<Check>, ErrorRecord> 
     let host = service.host.clone();
     let uid = service.uid;
     let files = tokio::task::spawn_blocking(move || local_files(&home, &host, uid, &NativeRunner));
-    let mut rows = Vec::new();
-    rows.push(requests::check(service));
+    let mut rows = requests::checks(service);
     match service.status().await {
         Ok(status) => {
             rows.push(Check::new(

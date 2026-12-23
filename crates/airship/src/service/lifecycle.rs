@@ -316,6 +316,7 @@ pub(crate) async fn run_inner(
                 Left(_) => break,
                 Right(_) => {
                     airship_engine::awake::observe();
+                    periodic_service.connections.stall.progress();
                     if periodic_service
                         .maintenance
                         .load(std::sync::atomic::Ordering::Acquire)
@@ -395,6 +396,7 @@ pub(crate) async fn run_inner(
     tasks.spawn(launch::run(service.clone()));
     let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| error("internal", e.to_string()))?;
+    let _alive = stall::guard(&service).map_err(|e| error("internal", e.to_string()))?;
     let stopped_by = loop {
         let completed = async {
             if tasks.is_empty() {
@@ -441,7 +443,10 @@ pub(crate) async fn run_inner(
                             connection(stream, service, Admission::new(permit, turns)).await
                         };
                     });
-                } else if !delegated && let Ok(permit) = refusals.clone().try_acquire_owned() {
+                    continue;
+                }
+                service.connections.stall.harm();
+                if !delegated && let Ok(permit) = refusals.clone().try_acquire_owned() {
                     let service = service.clone();
                     tasks.spawn(async move {
                         let _permit = permit;
@@ -464,6 +469,12 @@ pub(crate) async fn run_inner(
         service.jobs.abort().await;
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
+    }
+    if service.connections.stall.restarting() {
+        return Err(error(
+            "service_unavailable",
+            "the service stopped making progress and is restarting",
+        ));
     }
     let pending_operations = if maintenance_owner {
         0
