@@ -291,6 +291,7 @@ pub(crate) async fn run_inner(
     });
     service.jobs.spawn(checkpoints::run(service.clone())).await;
     service.jobs.spawn(titles::run(service.clone())).await;
+    service.jobs.spawn(helpers::run(service.clone())).await;
     let tick = tick_period();
     let periodic_service = service.clone();
     let mut periodic_stop = service.stop.subscribe();
@@ -476,6 +477,7 @@ pub(crate) async fn run_inner(
             "the service stopped making progress and is restarting",
         ));
     }
+    let _ = tokio::time::timeout(Duration::from_secs(5), helpers::remove(&service)).await;
     let pending_operations = if maintenance_owner {
         0
     } else {

@@ -1,9 +1,14 @@
+mod session;
+
 use super::{
     process::{NativeProcessInspector, ProcessIdentity, ProcessInspector},
     tmux::{ManagedServer, OwnedPane},
 };
 use crate::paths::Paths;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+pub(super) use session::Cleanup;
+use session::Session;
+pub use session::{abandoned, cleanup_failure, remove_abandoned};
 use std::{
     collections::BTreeMap,
     io,
@@ -98,15 +103,13 @@ enum Input {
 }
 
 pub struct Helper {
-    server: ManagedServer,
-    owned: OwnedPane,
     stream: UnixStream,
-    socket: PathBuf,
+    session: Session,
+    owned: OwnedPane,
     received: usize,
     buffer: Vec<u8>,
     limit: Option<usize>,
     deadline: Instant,
-    _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl Helper {
     pub async fn open(server: ManagedServer, paths: &Paths, executable: &Path) -> io::Result<Self> {
@@ -120,26 +123,25 @@ impl Helper {
             .map_err(|_| invalid())?;
         let socket = paths.helper_socket().map_err(|_| invalid())?;
         let nonce = crate::operations::random_hex(16).map_err(|_| invalid())?;
-        let listener = UnixListener::bind(&socket)?;
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-        let name = format!("probe-{}", &nonce[..24]);
         let argv = vec![
             executable.display().to_string(),
             "_runtime-helper".into(),
             socket.display().to_string(),
             nonce.clone(),
         ];
-        let launch = nonce.clone();
-        let owned = match server
-            .on_blocking_pool(move |server| server.scratch_helper(&name, &launch, &argv))
+        let mut session = Session::prepare(server.clone(), socket.clone(), &nonce, permit)?;
+        let listener = UnixListener::bind(&socket)?;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        let (listener, session, owned) = server
+            .on_blocking_pool(move |_| match session.launch(&argv) {
+                Ok(owned) => Ok((listener, session, owned)),
+                Err(error) => match session.close() {
+                    Ok(()) => Err(error),
+                    Err(cleanup) => Err(both(&error, &cleanup).into()),
+                },
+            })
             .await
-        {
-            Ok(owned) => owned,
-            Err(_) => {
-                let _ = std::fs::remove_file(&socket);
-                return Err(invalid());
-            }
-        };
+            .map_err(|error| both(&invalid(), &error))?;
         let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
         let result = async {
             let (mut stream, _) = accepted.map_err(|_| invalid())??;
@@ -159,21 +161,19 @@ impl Helper {
         .await;
         match result {
             Ok(stream) => Ok(Self {
-                server,
-                owned,
                 stream,
-                socket,
+                session,
+                owned,
                 received: 0,
                 buffer: Vec::new(),
                 limit: Some(1),
                 deadline: Instant::now() + Duration::from_secs(5),
-                _permit: permit,
             }),
             Err(error) => {
-                let _ = server
-                    .on_blocking_pool(move |server| server.finish_helper(&owned))
-                    .await;
-                let _ = std::fs::remove_file(socket);
+                session
+                    .finish()
+                    .await
+                    .map_err(|cleanup| both(&error, &cleanup))?;
                 Err(error)
             }
         }
@@ -241,19 +241,7 @@ impl Helper {
     }
     pub async fn finish(mut self) -> io::Result<()> {
         let _ = self.stream.shutdown().await;
-        let owned = self.owned.clone();
-        let result = self
-            .server
-            .on_blocking_pool(move |server| server.finish_helper(&owned))
-            .await
-            .map_err(|_| invalid());
-        let _ = std::fs::remove_file(&self.socket);
-        result
-    }
-}
-impl Drop for Helper {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.socket);
+        self.session.finish().await
     }
 }
 
@@ -305,13 +293,15 @@ pub async fn run(
     }
     .await;
     let cleanup = helper.finish().await;
-    match result {
-        Ok(output) => {
-            cleanup?;
-            Ok(output)
-        }
-        Err(error) => Err(error),
+    match (result, cleanup) {
+        (Ok(output), Ok(())) => Ok(output),
+        (Ok(_), Err(error)) | (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(cleanup)) => Err(both(&error, &cleanup)),
     }
+}
+
+fn both(error: &dyn std::fmt::Display, cleanup: &dyn std::fmt::Display) -> io::Error {
+    io::Error::other(format!("{error}; {cleanup}"))
 }
 
 fn invalid() -> io::Error {

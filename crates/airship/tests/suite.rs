@@ -16,6 +16,8 @@ mod dry_run;
 mod frameworks;
 #[path = "limits.rs"]
 mod limits;
+#[path = "probe_sessions.rs"]
+mod probe_sessions;
 #[path = "retry.rs"]
 mod retry;
 #[path = "runtime_updates.rs"]
