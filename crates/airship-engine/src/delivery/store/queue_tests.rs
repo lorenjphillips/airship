@@ -641,6 +641,8 @@ fn a_paste_left_in_the_box_never_takes_the_receipt_of_the_same_text_sent_again()
     claimed.attempt = left.id;
     assert!(!confirmed(&mut db, claimed.clone())?);
     assert!(confirmed(&mut db, native)?);
+    assert!(!confirmed(&mut db, claimed.clone())?);
+    claimed.native_id = "recorded-twice".into();
     assert!(!confirmed(&mut db, claimed)?);
     let saved = queue(&db, "unit")?;
     let statuses: Vec<_> = saved.messages.iter().map(|row| &*row.status).collect();

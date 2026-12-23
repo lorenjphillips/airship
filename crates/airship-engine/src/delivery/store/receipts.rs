@@ -231,7 +231,7 @@ pub(crate) fn close_receipt_owner(
 
 fn sent_again(db: &Connection, attempt: &Attempt, evidence: &Evidence) -> Result<bool> {
     let others = if attempt.left_in_composer() {
-        "id<>?3 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted'"
+        "id<>?3 AND (confirmed=0 OR rowid>(SELECT rowid FROM delivery_attempts WHERE id=?3)) AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted'"
     } else {
         "rowid>(SELECT rowid FROM delivery_attempts WHERE id=?3) AND coalesce(json_extract(payload,'$.input_stage'),'') NOT IN ('reserved','not_attempted')"
     };
