@@ -14,6 +14,7 @@ pub(super) struct Log {
     first_error: Vec<String>,
     tail: VecDeque<String>,
     compiler_refused: bool,
+    disk_low: bool,
 }
 
 fn is_error(line: &str) -> bool {
@@ -45,6 +46,9 @@ fn scan(input: impl Read) -> Result<Log> {
         }
         let line = String::from_utf8_lossy(&bytes);
         log.compiler_refused |= line.contains("requires rustc");
+        log.disk_low |= ["No space left on device", "free disk below minimum"]
+            .iter()
+            .any(|message| line.contains(message));
         let kept = line.trim_end().chars().take(LINE_CHARS).collect::<String>();
         if log.first_error.len() < ERROR_LINES && (!log.first_error.is_empty() || is_error(&line)) {
             log.first_error.push(kept.clone());
@@ -149,6 +153,14 @@ pub(super) fn run<H: Host>(runner: &mut Runner<'_, H>, command: &[String]) -> Re
                 "toolchain too old".to_owned(),
                 Some(problem),
             ),
+            None if log.disk_low => (
+                Some("disk"),
+                "disk space too low".to_owned(),
+                Some(
+                    "this host ran low on disk space; infrastructure failure, not a code failure"
+                        .to_owned(),
+                ),
+            ),
             None => (
                 Some("command"),
                 "gate failed".to_owned(),
@@ -156,7 +168,7 @@ pub(super) fn run<H: Host>(runner: &mut Runner<'_, H>, command: &[String]) -> Re
             ),
         },
     };
-    let infrastructure = matches!(failure, Some("timeout" | "toolchain"));
+    let infrastructure = matches!(failure, Some("timeout" | "toolchain" | "disk"));
     let first_error = if failure.is_some() {
         log.first_error
     } else {
@@ -406,6 +418,37 @@ mod tests {
                 assert_eq!(result["summary"], summary);
                 assert_eq!(result["data"]["failure"], failure);
                 assert_eq!(result["data"]["infrastructure"], failure == "toolchain");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_disk_is_named_instead_of_the_first_failed_test() -> Result<()> {
+        for message in [
+            "Error: no_capacity: free disk below minimum",
+            "error: failed to write fixture: No space left on device (os error 28)",
+        ] {
+            let output = format!("test unit::works ... FAILED\n{message}\n");
+            for (code, status, failure, summary) in [
+                (
+                    2,
+                    "failed",
+                    json!("disk"),
+                    "disk space too low: this host ran low on disk space; infrastructure failure, not a code failure",
+                ),
+                (0, "done", Value::Null, "gate passed"),
+            ] {
+                let directory = Directory::new("disk")?;
+                let mut host = host(
+                    vec![(Some(code), output.clone())],
+                    (0, "rustc 1.99.1 (fixture)"),
+                );
+                let result = directory.gate(&mut host, false, json!({}))?;
+                assert_eq!(result["status"], status);
+                assert_eq!(result["summary"], summary);
+                assert_eq!(result["data"]["failure"], failure);
+                assert_eq!(result["data"]["infrastructure"], failure == "disk");
             }
         }
         Ok(())
