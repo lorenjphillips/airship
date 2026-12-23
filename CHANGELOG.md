@@ -7,7 +7,7 @@
   session keeps working, and only what was committed since is sent once it stops. `move ls` shows how far the copy is,
   and a lost connection or a restart continues it. A move is refused before the session stops if the space is short.
 - `move check` and the app's move sheet show how much project history will be sent; the app always said 0.0 MB. The
-  check fails when the history is over 16 GB or when either Mac lacks the space for it.
+  check fails when a history over 100 MB does not fit on either Mac, or is over 16 GB.
 - A Claude session moved to a Mac that does not trust the home folder starts there. Claude asked whether it could
   use Airship's own launch folder, so the session never started and the move was rolled back. A move that is called
   off no longer leaves a dead terminal on the other Mac.

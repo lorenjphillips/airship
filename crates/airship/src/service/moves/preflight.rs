@@ -497,13 +497,8 @@ pub(in crate::service) async fn inspect_preflight(
     .map_err(adapter_error)?;
     let folder = PathBuf::from(&saved.spec.cwd);
     let user_home = destination_home()?;
-    let history = tokio::task::spawn_blocking(move || {
-        moves::workspace::history::known(&folder, &user_home)
-            .ok()
-            .flatten()
-    })
-    .await
-    .map_err(|failure| error("internal", failure.to_string()))?;
+    let known = move || moves::workspace::history::known(&folder, &user_home);
+    let history = size::within(known).await.flatten();
     let framework_checks = if framework.document["move"]["preflight"]["exec"].is_object()
         || framework.document["move"]["preflight"]["exec"].is_string()
     {

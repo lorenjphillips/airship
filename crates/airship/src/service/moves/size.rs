@@ -7,7 +7,7 @@ use moves::workspace::{
 pub(super) const SCHEMA: &str = "airship/move-history/v1";
 const LIMIT: Duration = Duration::from_secs(4);
 
-async fn within<T: Send + 'static>(
+pub(super) async fn within<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, airship_engine::runtimes::AdapterError> + Send + 'static,
 ) -> Option<T> {
     let work = tokio::task::spawn_blocking(work);
@@ -80,7 +80,7 @@ pub(super) async fn check(
 fn verdict(git: bool, bytes: Option<u64>, places: [(&str, Option<u64>); 2]) -> Value {
     let destination = places[1].0;
     let refused = bytes
-        .filter(|bytes| *bytes >= super::ahead::WORTH_IT)
+        .filter(|bytes| *bytes > ahead::AFTER_THE_STOP)
         .and_then(|bytes| {
             places.iter().find_map(|(host, free)| {
                 let problem = ahead::fits(bytes, (*free)?).err()?;
@@ -141,7 +141,7 @@ mod tests {
                 Some(u64::MAX),
                 "fail",
             ),
-            (Some(mib), Some(mib), Some(mib), "info"),
+            (Some(20 * mib), Some(500 * mib), Some(500 * mib), "info"),
             (Some(0), roomy, roomy, "info"),
             (None, roomy, roomy, "info"),
         ] {
