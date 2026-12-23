@@ -113,7 +113,12 @@ impl Fixture {
     }
 
     fn clean(&self, now: u64) -> TestResult<bool> {
-        Ok(self.cleanup().clean(&self.view, now, &|_| Ok(false))?)
+        settled(self.cleanup().clean(&self.view, now, &|_, _| Ok(false)))
+    }
+
+    fn errors(&self, now: u64) -> Errors {
+        let cleaned = self.cleanup().clean(&self.view, now, &|_, _| Ok(false));
+        cleaned.errors
     }
 
     fn left(&self) -> TestResult<Vec<String>> {
@@ -121,7 +126,7 @@ impl Fixture {
     }
 
     fn kept(&self, name: &str) -> Option<Reason> {
-        let kept = self.cleanup().kept(&self.view, |_| false);
+        let kept = self.cleanup().kept(&self.view, &Errors::new(), |_| false);
         let entry = kept.into_iter().find(|entry| entry.name == name)?;
         Some((entry.reason, entry.until))
     }
@@ -130,6 +135,13 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn settled(cleaned: Cleaned) -> TestResult<bool> {
+    match cleaned.errors.into_values().next() {
+        Some(message) => Err(message.into()),
+        None => Ok(cleaned.changed),
     }
 }
 
@@ -174,7 +186,9 @@ fn each_finished_record_removes_only_its_own_copies() -> TestResult {
         assert_eq!(fixture.left()?, left);
         assert!(!fixture.clean(FINISHED)?);
         assert_eq!(fixture.left()?, left);
-        let kept = fixture.cleanup().kept(&fixture.view, |_| false);
+        let kept = fixture
+            .cleanup()
+            .kept(&fixture.view, &Errors::new(), |_| false);
         assert_eq!(kept.len(), left.len());
     }
     Ok(())
@@ -239,14 +253,14 @@ fn a_repository_with_its_own_files_or_history_stays() -> TestResult {
 fn a_workspace_in_use_or_without_a_trusted_copy_stays() -> TestResult {
     let used = Fixture::landed("aborted", false)?;
     let clean = |answer: Result<bool>| {
-        let answer = |_: &Path| answer.clone();
-        used.cleanup().clean(&used.view, FINISHED, &answer)
+        let answer = |_: &Path, _: Option<&str>| answer.clone();
+        settled(used.cleanup().clean(&used.view, FINISHED, &answer))
     };
     assert!(clean(Err(session::error("unit folders are unavailable"))).is_err());
     assert_eq!(used.left()?, ["bundle", "workspace"]);
     clean(Ok(true))?;
     assert_eq!(used.left()?, ["workspace"]);
-    let kept = used.cleanup().kept(&used.view, |_| true);
+    let kept = used.cleanup().kept(&used.view, &Errors::new(), |_| true);
     assert_eq!(kept[0].reason, "a session works here");
 
     let mut foreign = Fixture::landed("aborted", false)?;
@@ -267,6 +281,28 @@ fn a_workspace_in_use_or_without_a_trusted_copy_stays() -> TestResult {
     assert!(locked.clean(FINISHED)?);
     assert!(locked.left()?.is_empty());
 
+    Ok(())
+}
+
+#[test]
+fn an_empty_workspace_goes_only_when_called_off_and_unused() -> TestResult {
+    for (state, goes) in [("aborted", true), ("expired", true), ("committed", false)] {
+        let fixture = Fixture::destination(state)?;
+        session::directory(&fixture.at(""), Path::new("workspace"))?;
+        assert!(fixture.cleanup().waiting(ID));
+        let used = |_: &Path, _: Option<&str>| Ok(true);
+        let cleaned = fixture.cleanup().clean(&fixture.view, FINISHED, &used);
+        assert!(!settled(cleaned)?);
+        assert_eq!(fixture.left()?, ["workspace"]);
+        assert_eq!(fixture.clean(FINISHED)?, goes);
+        assert_eq!(fixture.left()?.is_empty(), goes);
+    }
+    let filled = Fixture::destination("aborted")?;
+    filled.fill(&["workspace"])?;
+    assert!(!filled.cleanup().waiting(ID));
+    assert!(!filled.clean(u64::MAX)?);
+    assert!(!remove_vacant(&filled.at("workspace"))?);
+    assert!(filled.at("workspace/deep/file").exists());
     Ok(())
 }
 
@@ -319,7 +355,8 @@ fn links_in_place_of_folders_are_never_followed_or_removed() -> TestResult {
     symlink(&real, moved.root.join("moves").join(ID))?;
     assert!(moved.clean(FINISHED).is_err());
     assert!(real.join("bundle/deep/file").exists());
-    assert_eq!(moved.cleanup().kept(&moved.view, |_| false).len(), 1);
+    let kept = moved.cleanup().kept(&moved.view, &Errors::new(), |_| false);
+    assert!(kept.len() == 1 && kept[0].error.is_some());
     Ok(())
 }
 
@@ -332,6 +369,36 @@ fn an_interrupted_removal_finishes_on_the_next_pass() -> TestResult {
     assert!(fixture.left()?.is_empty());
     assert!(!fixture.cleanup().waiting(ID));
     assert!(!fixture.clean(FINISHED)?);
+    Ok(())
+}
+
+#[test]
+fn a_failed_removal_is_shown_on_its_folder_until_it_succeeds() -> TestResult {
+    let fixture = Fixture::destination("committed")?;
+    fixture.fill(&["ahead", "bundle"])?;
+    let deep = fixture.at("bundle/deep");
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o500))?;
+    let failed = fixture.errors(FINISHED);
+    assert_eq!(fixture.left()?, [".removing-bundle"]);
+    let kept = fixture.cleanup().kept(&fixture.view, &failed, |_| false);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].error.as_ref().is_some_and(|it| !it.is_empty()));
+
+    let deep = fixture.at(".removing-bundle/deep");
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o700))?;
+    assert!(fixture.errors(FINISHED).is_empty());
+    assert!(fixture.left()?.is_empty());
+
+    let released = Fixture::source("released")?;
+    let retained = Path::new("moves/retained").join(ID);
+    session::put(&released.root, &retained.join("receipt.json"), b"?")?;
+    let failed = released.errors(DUE);
+    let kept = released.cleanup().kept(&released.view, &failed, |_| false);
+    assert!(kept.len() == 1 && kept[0].name == RETAINED && kept[0].error.is_some());
+    fs::remove_dir_all(released.root.join(&retained))?;
+    assert!(!released.cleanup().waiting(ID));
+    let kept = released.cleanup().kept(&released.view, &failed, |_| false);
+    assert!(kept.is_empty());
     Ok(())
 }
 
@@ -425,5 +492,58 @@ fn arrival_is_undone_first_and_outlives_the_move_by_the_retention_days() -> Test
     assert!(!empty.clean(DUE - 1)?);
     assert!(empty.clean(DUE)?);
     assert!(empty.left()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn replaced_project_files_go_after_the_retention_days_unless_they_hold_later_work() -> TestResult {
+    for (state, later) in [
+        ("committed", ""),
+        ("aborted", ""),
+        ("committed", "beside"),
+        ("aborted", "beside"),
+        ("committed", "through an open file"),
+    ] {
+        let fixture = Fixture::landed(state, false)?;
+        let vault = session::directory(&fixture.at(""), Path::new(original::FOLDER))?;
+        let (folder, bundle) = (fixture.root.join("project"), fixture.at("bundle"));
+        let (away, returning) = (fixture.at("workspace"), fixture.root.join("returning"));
+        fs::write(away.join("notes"), "from away")?;
+        fs::create_dir(&returning)?;
+        workspace::snapshot(&away, &returning)?;
+        let mut open = fs::File::options()
+            .append(true)
+            .open(folder.join("notes"))?;
+        let left = original::Left {
+            folder: &folder,
+            bundle: &bundle,
+            digest: &workspace::bundle_digest(&bundle)?,
+        };
+        let arriving = original::Arriving {
+            prepared: &away,
+            bundle: &returning,
+        };
+        assert_eq!(original::land(&vault, &left, &arriving)?, Ok(()));
+        match later {
+            "" => {}
+            "beside" => {
+                session::directory(&vault, Path::new("after"))?;
+                session::put(&vault, Path::new("after/notes"), b"later")?;
+            }
+            _ => std::io::Write::write_all(&mut open, b"later")?,
+        }
+        let used = |_: &Path, own: Option<&str>| Ok(own == Some("u-sample"));
+        let cleaned = fixture.cleanup().clean(&fixture.view, FINISHED, &used);
+        assert_eq!(cleaned.errors.len(), usize::from(state == "aborted"));
+        assert_eq!(fs::read(folder.join("notes"))?, b"from away");
+        fixture.clean(DUE - 1)?;
+        let back = fs::read(folder.join("notes"))? == b"carried\n";
+        assert_eq!(back, state == "aborted");
+        assert_eq!(original::landed(&vault)?.is_some(), state == "committed");
+        let until = fixture.kept(original::FOLDER).and_then(|(_, until)| until);
+        assert_eq!(until, later.is_empty().then_some(DUE), "{state} {later}");
+        fixture.clean(DUE)?;
+        assert_eq!(vault.exists(), !later.is_empty(), "{state} {later}");
+    }
     Ok(())
 }

@@ -25,10 +25,11 @@ pub(super) async fn resume(
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
     let snapshot = units::snapshot(service).await?;
-    let history = snapshot
-        .history
+    let id = text(invocation, "id");
+    let history = units::history(service, Some(id)).await?;
+    let history = history
         .iter()
-        .find(|history| history.record["id"] == text(invocation, "id"))
+        .find(|history| history.record["id"] == id)
         .ok_or_else(|| error("unit_not_found", "history record was not found"))?;
     if history.record["resumable"] == false {
         return Err(error("not_adoptable", "history record is not resumable"));
@@ -165,7 +166,6 @@ async fn start_saved(
             spec: Some(Box::new(spec)),
             launch_id: launch,
             slots: host["slots"].as_u64().unwrap_or(2),
-            heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
             settled: None,
             dry_run: invocation.options.get("dry_run") == Some(&Value::Bool(true)),
         })),

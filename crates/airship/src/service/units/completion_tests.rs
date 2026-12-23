@@ -44,7 +44,6 @@ pub(super) async fn launch_with(
         spec: Some(Box::new(spec)),
         launch_id: units::new_launch_id()?,
         slots: 20,
-        heavy_slots: 20,
         settled: None,
         dry_run: false,
     }));

@@ -11,7 +11,7 @@ fn database() -> Result<(Connection, Unit)> {
         [],
     )?;
     let spec: Spec = serde_json::from_value(
-        serde_json::json!({"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"weight":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"fixture-session","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
+        serde_json::json!({"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"fixture-session","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
     )?;
     let begin = Begin {
         authorization: authorization(),
@@ -23,7 +23,6 @@ fn database() -> Result<(Connection, Unit)> {
         spec: Some(Box::new(spec)),
         launch_id: super::super::new_launch_id()?,
         slots: 2,
-        heavy_slots: 1,
         settled: None,
         dry_run: false,
     };
@@ -68,7 +67,6 @@ fn adoption_binds_runtime_identity_and_release_removes_authority() -> Result<()>
             spec: Some(Box::new(spec)),
             launch_id: launch.clone(),
             slots: 2,
-            heavy_slots: 1,
             settled: None,
             dry_run: false,
         })),
@@ -612,7 +610,6 @@ fn first_prompt_titles_a_thread_inside_its_launch_transaction() -> Result<()> {
         spec: Some(Box::new(spec)),
         launch_id: super::super::new_launch_id()?,
         slots: 3,
-        heavy_slots: 1,
         settled: None,
         dry_run: true,
     };

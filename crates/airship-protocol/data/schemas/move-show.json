@@ -89,7 +89,8 @@
         "name": {"type": "string"},
         "path": {"type": "string"},
         "reason": {"type": "string"},
-        "until": {"description": "Unix seconds from which it may be removed; null when it stays.", "type": ["integer", "null"]}
+        "until": {"description": "Unix seconds from which it may be removed; null when it stays.", "type": ["integer", "null"]},
+        "error": {"description": "Why the last cleanup could not remove it; absent when nothing failed.", "type": "string"}
       },
       "required": ["name", "path", "reason", "until"]
     },

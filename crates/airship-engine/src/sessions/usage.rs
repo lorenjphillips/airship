@@ -1,8 +1,11 @@
 use super::index;
 use crate::{
     paths::Paths,
-    runtimes::ReadAdapter,
-    storage::{Result, optional_unsigned},
+    runtimes::{
+        ReadAdapter,
+        sessions::{TokenSplit, Tokens},
+    },
+    storage::{Result, db, optional_unsigned},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -60,6 +63,96 @@ pub(super) fn accounts(connection: &Connection) -> Result<Value> {
     Ok(json!(accounts))
 }
 
+pub(super) fn record(index: &Connection, source: &str, tokens: &Tokens) -> Result<()> {
+    let split = &tokens.split;
+    let count = |value: Option<u64>| value.map(db).transpose();
+    let changed = index.execute(
+        "INSERT INTO usage_totals VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+         ON CONFLICT(source,id) DO UPDATE SET
+         tokens=excluded.tokens,observed=max(coalesce(observed,0),coalesce(excluded.observed,0)),
+         input=excluded.input,cache_write=excluded.cache_write,
+         cache_write_5m=excluded.cache_write_5m,cache_write_1h=excluded.cache_write_1h,
+         cache_read=excluded.cache_read,output=excluded.output,reasoning=excluded.reasoning,
+         requests=iif(?14,requests+excluded.requests,excluded.requests),
+         cold_requests=iif(?14,cold_requests+excluded.cold_requests,excluded.cold_requests)
+         WHERE excluded.tokens>=tokens+?14",
+        params![
+            source,
+            tokens.key,
+            db(tokens.total)?,
+            tokens.observed,
+            count(split.input)?,
+            count(split.cache_write)?,
+            count(split.cache_write_5m)?,
+            count(split.cache_write_1h)?,
+            count(split.cache_read)?,
+            count(split.output)?,
+            count(split.reasoning)?,
+            count(split.requests)?,
+            count(split.cold_requests)?,
+            tokens.cumulative
+        ],
+    )?;
+    if changed == 0 {
+        index.execute(
+            "UPDATE usage_totals SET observed=max(coalesce(observed,0),coalesce(?3,0)) WHERE source=?1 AND id=?2",
+            params![source, tokens.key, tokens.observed],
+        )?;
+    }
+    Ok(())
+}
+
+type Totals = (Option<u64>, Option<f64>, TokenSplit);
+
+fn totals(index: &Connection, source: &str) -> Result<Totals> {
+    Ok(index.query_row(
+        "SELECT sum(tokens),max(observed),sum(input),sum(cache_write),sum(cache_write_5m),sum(cache_write_1h),sum(cache_read),sum(output),sum(reasoning),sum(requests),sum(cold_requests) FROM usage_totals WHERE source=?1",
+        [source],
+        |row| {
+            let count = |column| optional_unsigned(row, column);
+            Ok((
+                count(0)?,
+                row.get(1)?,
+                TokenSplit {
+                    input: count(2)?,
+                    cache_write: count(3)?,
+                    cache_write_5m: count(4)?,
+                    cache_write_1h: count(5)?,
+                    cache_read: count(6)?,
+                    output: count(7)?,
+                    reasoning: count(8)?,
+                    requests: count(9)?,
+                    cold_requests: count(10)?,
+                },
+            ))
+        },
+    )?)
+}
+
+fn report(row: &mut Value, split: &TokenSplit) {
+    for (name, value) in [
+        ("requests", split.requests),
+        ("cold_requests", split.cold_requests),
+    ] {
+        if let Some(value) = value {
+            row[name] = json!(value);
+        }
+    }
+    for (name, value) in [
+        ("input", split.input),
+        ("cache_write", split.cache_write),
+        ("cache_write_5m", split.cache_write_5m),
+        ("cache_write_1h", split.cache_write_1h),
+        ("cache_read", split.cache_read),
+        ("output", split.output),
+        ("reasoning", split.reasoning),
+    ] {
+        if let Some(value) = value {
+            row["token_kinds"][name] = json!(value);
+        }
+    }
+}
+
 pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) -> Result<Value> {
     let references = index::references(connection, "")?;
     let mut index = index::open(paths, now)?;
@@ -87,6 +180,7 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
     let mut seen_units = BTreeSet::new();
     let mut sessions = BTreeSet::new();
     let mut total = None::<u64>;
+    let mut host_split = TokenSplit::default();
     let mut complete = prepared == references.len();
     let mut observed = 0.0f64;
     for reference in &references {
@@ -107,22 +201,19 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let totals: (Option<u64>, Option<f64>) = index.query_row(
-            "SELECT sum(tokens),max(observed) FROM token_totals WHERE source=?1",
-            [&key],
-            |row| Ok((optional_unsigned(row, 0)?, row.get(1)?)),
-        )?;
-        let tokens = if source
+        let (counted, counted_at, split) = totals(&index, &key)?;
+        let (tokens, split) = if source
             .as_ref()
             .is_some_and(|(_, complete, warning)| *complete && warning.is_none())
         {
-            totals.0
+            (counted, split)
         } else {
-            None
+            (None, TokenSplit::default())
         };
         if sessions.insert(key.clone()) {
             if let Some(tokens) = tokens {
                 total = total.unwrap_or(0).checked_add(tokens);
+                host_split.add(&split);
                 if total.is_none() {
                     complete = false;
                 }
@@ -130,9 +221,11 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
                 complete = false;
             }
         }
-        observed = observed.max(totals.1.unwrap_or(0.0));
+        observed = observed.max(counted_at.unwrap_or(0.0));
         if seen_units.insert((reference.unit.clone(), key.clone())) {
-            units.push(json!({"unit":reference.name,"runtime":reference.runtime,"session_id":reference.session,"tokens":tokens,"observed_at":totals.1}));
+            let mut row = json!({"unit":reference.name,"runtime":reference.runtime,"session_id":reference.session,"tokens":tokens,"observed_at":counted_at});
+            report(&mut row, &split);
+            units.push(row);
         }
         if !accounts_seen.insert((key.clone(), reference.unit.clone())) {
             continue;
@@ -191,9 +284,9 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
         complete = false;
     }
     let accounts: Vec<_> = accounts.into_values().collect();
-    Ok(
-        json!({"hosts":[{"id":host,"accounts":accounts,"units":units,"tokens":total,"tokens_complete":complete,"scope":"retained_sessions","observed_at":if observed>0.0 {Some(observed)} else {None}}],"warnings":warnings}),
-    )
+    let mut row = json!({"id":host,"accounts":accounts,"units":units,"tokens":total,"tokens_complete":complete,"scope":"retained_sessions","observed_at":if observed>0.0 {Some(observed)} else {None}});
+    report(&mut row, &host_split);
+    Ok(json!({"hosts":[row],"warnings":warnings}))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 pub mod ahead;
 mod git;
 pub mod history;
+pub mod original;
 mod prepare;
 mod tracked;
 mod tracking;
@@ -513,20 +514,7 @@ pub fn snapshot_without(
     };
     if git_workspace {
         validate_tracked_links(&source, leave)?;
-        let directory = git(&source, &words(&["rev-parse", "--absolute-git-dir"]))?;
-        let directory = PathBuf::from(String::from_utf8(directory).map_err(error)?.trim());
-        for marker in [
-            "index.lock",
-            "MERGE_HEAD",
-            "CHERRY_PICK_HEAD",
-            "rebase-merge",
-            "rebase-apply",
-            "BISECT_LOG",
-        ] {
-            if directory.join(marker).exists() {
-                return Err(error("workspace has an active git operation"));
-            }
-        }
+        git::idle(&source)?;
         let head = String::from_utf8(git(&source, &words(&["rev-parse", "HEAD"]))?)
             .map_err(error)?
             .trim()

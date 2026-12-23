@@ -720,12 +720,6 @@
             "null"
           ]
         },
-        "weight": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "ctx_tokens": {
           "type": [
             "integer",

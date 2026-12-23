@@ -6,10 +6,22 @@
   `history ls` print one line a row; `--json` keeps every field. Unit rows carry only messages still waiting, and
   `queue ls` keeps the recent delivered ones. `guide` and the installed skill list public commands only, and a wrong
   flag no longer prints `error:` twice.
+- A session that moves back to a Mac lands in the project folder it left there, on its branch, with ignored files such as
+  build output and local settings in place. If that folder changed meanwhile, is used by another session or is not
+  trusted, the session gets a new folder as before and the original stays as it is. `move check` says which.
+- The service does less while sessions work. It saved a session again every second its terminal drew, and sent every
+  retained transcript event with each save; it now saves only when something it shows or uses changed, and sends only
+  new events. It reads a terminal's state and screen with one tmux command instead of two, follows a busy transcript
+  at most twice a second, and checks runners and messages waiting for a turn once a second instead of four times.
+- The service stays quiet on machines with a long history. Any saved change, even a title check once every five
+  seconds, made it read every closed session again. It now does so only when a session itself changes, and reads
+  history when asked for it.
 - Moves send only the project history the destination lacks. Airship finds it in another copy of the project there, or
   in the copy an earlier move left. Large histories no longer stop a move: up to 16 GB goes ahead in parts while the
   session keeps working, and only what was committed since is sent once it stops. `move ls` shows how far the copy is,
   and a lost connection or a restart continues it. A move is refused before the session stops if the space is short.
+- `move check` and the app's move sheet show how much project history will be sent; the app always said 0.0 MB. The
+  check fails when a history over 100 MB does not fit on either Mac, or is over 16 GB.
 - A Claude session moved to a Mac that does not trust the home folder starts there. Claude asked whether it could
   use Airship's own launch folder, so the session never started and the move was rolled back. A move that is called
   off no longer leaves a dead terminal on the other Mac.

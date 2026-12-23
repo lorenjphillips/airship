@@ -219,18 +219,16 @@ pub(super) fn resolve(
         }
     }
     let mut invocation = invocation.clone();
-    for key in ["tier", "weight"] {
-        if !invocation.arguments.contains_key(key)
-            && let Some(value) = resolved.get(key)
-        {
-            if !value.is_string() {
-                return Err(error(
-                    "framework_hook_failed",
-                    "invalid role resolver field",
-                ));
-            }
-            invocation.arguments.insert(key.into(), value.clone());
+    if !invocation.arguments.contains_key("tier")
+        && let Some(value) = resolved.get("tier")
+    {
+        if !value.is_string() {
+            return Err(error(
+                "framework_hook_failed",
+                "invalid role resolver field",
+            ));
         }
+        invocation.arguments.insert("tier".into(), value.clone());
     }
     let workspace = super::super::worktrees::resolver_request(
         &resolved["cwd"],
@@ -548,7 +546,7 @@ pub(super) fn resolve(
             directory: entry.directory.display().to_string(),
             login_shell,
             failure,
-            specification: json!({"role":requested,"kind":kind,"ref":text(invocation,"ref"),"flags":invocation.arguments,"vars":resolved["vars"],"runtime":runtime,"model":model,"effort":effort,"tier":tier,"ctx_limit":null,"weight":option(invocation,"weight"),"settings":framework.values,"framework":framework.identity,"repo":resolved["repo"],"branch":resolved["branch"],"base":resolved["base"]}),
+            specification: json!({"role":requested,"kind":kind,"ref":text(invocation,"ref"),"flags":invocation.arguments,"vars":resolved["vars"],"runtime":runtime,"model":model,"effort":effort,"tier":tier,"ctx_limit":null,"settings":framework.values,"framework":framework.identity,"repo":resolved["repo"],"branch":resolved["branch"],"base":resolved["base"]}),
         })
     } else {
         None
@@ -583,14 +581,6 @@ pub(super) fn resolve(
             runtime,
             cwd: cwd.display().to_string(),
             tier,
-            weight: option(invocation, "weight").or_else(|| {
-                role.and_then(|role| {
-                    role.fields
-                        .get("weight")
-                        .and_then(Value::as_str)
-                        .map(String::from)
-                })
-            }),
             model: model.clone(),
             effort: effort.clone(),
             permissions: permissions.clone(),

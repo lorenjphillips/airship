@@ -31,6 +31,7 @@ pub mod stub;
 pub mod titles;
 mod turn;
 pub use turn::{TurnInput, TurnReceipt};
+mod unsaved;
 
 use std::collections::BTreeMap;
 
@@ -201,6 +202,9 @@ impl TranscriptEvent {
 
 pub trait Runtime: RuntimeRead {
     fn move_trust_dialog(&self) -> bool {
+        false
+    }
+    fn trusts_at_launch(&self) -> bool {
         false
     }
     fn move_trust_probe(

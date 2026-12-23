@@ -260,9 +260,7 @@ pub struct Create {
     pub report: Value,
     pub expected_unit_revision: Option<u64>,
     pub destination_name: String,
-    pub weight: Option<String>,
     pub slots: u64,
-    pub heavy_slots: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

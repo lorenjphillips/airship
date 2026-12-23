@@ -51,12 +51,13 @@ async fn saved(service: &Service) -> Result<Option<Vec<Project>>, ErrorRecord> {
 
 async fn used(service: &Service) -> Result<Vec<(String, u64)>, ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
+    let history = units::history(service, None).await?;
     let mut used: Vec<(String, u64)> = snapshot
         .units
         .iter()
         .filter(|unit| unit.spec.worktree.is_none() && unit.spec.runner.is_none())
         .map(|unit| (unit.spec.cwd.clone(), unit.started))
-        .chain(snapshot.history.iter().filter_map(|row| {
+        .chain(history.iter().filter_map(|row| {
             Some((
                 row.record["cwd"].as_str()?.to_owned(),
                 row.record["closed"].as_u64().unwrap_or(0),

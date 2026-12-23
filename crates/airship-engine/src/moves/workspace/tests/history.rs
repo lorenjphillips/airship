@@ -1,6 +1,6 @@
 use super::super::{
     ahead::{self, Parcel, Stage, accept, gather, part, unpack},
-    history::{agree, discard, known, missing, offer},
+    history::{agree, discard, held, known, missing, offer},
 };
 use super::tracking::followed;
 use super::*;
@@ -21,7 +21,10 @@ fn copy(f: &Fixture, options: &[&str]) -> Result<PathBuf> {
 fn exchange(f: &Fixture) -> Result<Vec<String>> {
     let wanted = known(&f.source, &f.root)?.ok_or_else(|| error("missing commits"))?;
     let home = f.root.join("home");
+    let found = held(&wanted, &home, &[home.join("copy")])?;
+    assert!(!f.root.join("history").exists());
     let base = offer(&f.root, &wanted, &home, &[home.join("copy")])?;
+    assert_eq!(found, base);
     assert_eq!(offer(&f.root, &wanted, &home, &[])?, base);
     agree(&wanted, &base)?;
     Ok(base)
@@ -47,6 +50,7 @@ fn only_commits_the_destination_lacks_are_sent() -> Result<()> {
         }
         let base = exchange(&f)?;
         assert_eq!(base, [shared.trim()]);
+        assert_eq!(missing(&f.source, &base)? > 0, behind);
         fs::remove_dir_all(copy).map_err(error)?;
 
         let manifest = snapshot_without(&f.source, &f.bundle, &BTreeSet::new(), &base)?;

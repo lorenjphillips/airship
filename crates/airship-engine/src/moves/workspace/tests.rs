@@ -2,6 +2,7 @@ use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 mod conversions;
 mod history;
+mod original;
 mod tracking;
 
 #[test]

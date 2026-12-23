@@ -64,6 +64,32 @@ async fn head(
     .map_err(|failure| error("internal", failure.to_string()))?
 }
 
+pub(super) async fn ask_source(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    source: &PreflightInspection,
+    destination: &str,
+    body: &Value,
+) -> Option<Value> {
+    let probe = Invocation {
+        command: CommandId::MoveCheck,
+        arguments: json!({"target":source.saved.name,"to":destination})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        options: Default::default(),
+    };
+    Box::pin(super::super::config::remote(
+        service,
+        caller,
+        probe,
+        &source.saved.host,
+        Some(body.to_string()),
+    ))
+    .await
+    .ok()
+}
+
 pub(super) async fn compare(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -79,24 +105,8 @@ pub(super) async fn compare(
         if source.saved.host == service.host {
             return head(source.reference.clone(), content.bytes).await.ok();
         }
-        let probe = Invocation {
-            command: CommandId::MoveCheck,
-            arguments: json!({"target":source.saved.name,"to":destination})
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-            options: Default::default(),
-        };
         let body = json!({"schema":LOG_SCHEMA,"unit":source.saved.id,"bytes":content.bytes});
-        let answer = Box::pin(super::super::config::remote(
-            service,
-            caller,
-            probe,
-            &source.saved.host,
-            Some(body.to_string()),
-        ))
-        .await
-        .ok()?;
+        let answer = ask_source(service, caller, source, destination, &body).await?;
         serde_json::from_value(answer["content"].clone()).ok()
     };
     let opening: Option<Content> = tokio::time::timeout(LIMIT, opening).await.ok()??;
@@ -153,13 +163,14 @@ pub(super) fn verdict(
 
 pub(super) async fn withdraw(service: &Service, destination: &Record) -> Result<(), ErrorRecord> {
     let ran = destination.destination_launch.is_some();
-    let vaults = ["arrival/unit", "arrival/session"]
-        .map(|name| move_directory(service, &destination.binding.id, name));
+    let id = &destination.binding.id;
+    let vaults = ["arrival/unit", "arrival/session"].map(|name| move_directory(service, id, name));
+    let folder = original::put_back(service, &destination.binding).await;
     tokio::task::spawn_blocking(move || {
         vaults
             .into_iter()
             .map(|vault| arrival::undo(&vault?, ran).map_err(adapter_error))
-            .fold(Ok(()), Result::and)
+            .fold(folder, Result::and)
     })
     .await
     .map_err(|failure| error("internal", failure.to_string()))?

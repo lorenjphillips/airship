@@ -364,7 +364,6 @@ fn prepare(
                     "ssh",
                     "label",
                     "slots",
-                    "heavy_slots",
                     "min_free_pct",
                     "min_disk_gb",
                     "tags",

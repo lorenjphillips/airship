@@ -22,9 +22,6 @@
     "slots": {
       "type": "integer"
     },
-    "heavy_slots": {
-      "type": "integer"
-    },
     "min_free_pct": {
       "type": "number"
     },
@@ -259,9 +256,6 @@
                 "type": "boolean"
               },
               "slots": {
-                "type": "integer"
-              },
-              "heavy_slots": {
                 "type": "integer"
               },
               "accepts": {

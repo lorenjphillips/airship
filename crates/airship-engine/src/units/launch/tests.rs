@@ -37,7 +37,6 @@ fn fresh_unit_can_retire_only_the_exact_closed_terminal_owner()
             root: Some(root),
         }],
         jobs: vec![],
-        history: vec![],
     };
     let pane = tmux::Pane {
         id: "%1".into(),

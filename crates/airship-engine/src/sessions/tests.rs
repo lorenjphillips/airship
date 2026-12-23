@@ -283,6 +283,97 @@ fn usage_counts_streaming_message_maxima_and_unique_sessions() -> Result<()> {
 }
 
 #[test]
+fn usage_splits_tokens_by_kind_and_counts_cold_requests() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let codex = "11111111-2222-4333-8444-555555555555";
+    fixture.unit("unit", "session")?;
+    fixture.unit("shared", "session")?;
+    fixture.unit_runtime("other", codex, "codex")?;
+    let request = |id: &str, usage: Value| {
+        let mut record = message("session", id, 1, "text");
+        record["message"]["usage"] = usage;
+        record
+    };
+    let cold = json!({"input_tokens":10,"cache_creation_input_tokens":100,"cache_read_input_tokens":20,"output_tokens":1,
+        "cache_creation":{"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":70}});
+    let mut settled = cold.clone();
+    settled["output_tokens"] = json!(9);
+    settled["output_tokens_details"] = json!({"thinking_tokens":4});
+    let path = fixture.file("session", &[
+        request("cold", cold),
+        request("cold", settled),
+        request("warm", json!({"input_tokens":1,"cache_creation_input_tokens":5,"cache_read_input_tokens":120,"output_tokens":2,
+            "cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":5}})),
+        request("local", json!({"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0})),
+    ])?;
+    let count = |at: u64, total: Value, last: Value| json!({"type":"event_msg","timestamp":at,"payload":{"type":"token_count","info":{"total_token_usage":total,"last_token_usage":last}}});
+    let first = json!({"input_tokens":100,"cached_input_tokens":10,"cache_write_input_tokens":60,"output_tokens":5,"reasoning_output_tokens":2});
+    let last = json!({"input_tokens":110,"cached_input_tokens":90,"cache_write_input_tokens":0,"output_tokens":5});
+    let sum = json!({"input_tokens":210,"cached_input_tokens":100,"cache_write_input_tokens":60,"output_tokens":10,"reasoning_output_tokens":3});
+    let rollout = fixture.file(
+        codex,
+        &[
+            json!({"type":"session_meta","timestamp":1,"payload":{"id":codex,"cwd":fixture.root}}),
+            count(1, first.clone(), first),
+            count(2, sum.clone(), last.clone()),
+            count(3, sum, last),
+        ],
+    )?;
+    let usage = usage::run(&fixture.database, &fixture.paths, "local", 1000)?;
+    let host = &usage["hosts"][0];
+    let unit = |name: &str| {
+        let rows = host["units"].as_array().into_iter().flatten();
+        rows.into_iter().find(|row| row["unit"] == name).cloned()
+    };
+    let claude = unit("unit").ok_or(Error::Closed)?;
+    assert_eq!(claude["tokens"], 267);
+    assert_eq!(
+        claude["token_kinds"],
+        json!({"input":11,"cache_write":105,"cache_write_5m":30,"cache_write_1h":75,"cache_read":140,"output":11,"reasoning":4})
+    );
+    assert_eq!(claude["requests"], 2);
+    assert_eq!(claude["cold_requests"], 1);
+    let other = unit("other").ok_or(Error::Closed)?;
+    assert_eq!(other["tokens"], 220);
+    assert_eq!(
+        other["token_kinds"],
+        json!({"input":50,"cache_write":60,"cache_read":100,"output":10,"reasoning":3})
+    );
+    assert_eq!(other["requests"], 2);
+    assert_eq!(other["cold_requests"], 1);
+    assert_eq!(other["observed_at"], 3.0);
+    assert_eq!(host["tokens"], 487);
+    assert_eq!(
+        host["token_kinds"],
+        json!({"input":61,"cache_write":165,"cache_write_5m":30,"cache_write_1h":75,"cache_read":240,"output":21,"reasoning":7})
+    );
+    assert_eq!(host["requests"], 4);
+    assert_eq!(host["cold_requests"], 2);
+
+    fixture.append(
+        &path,
+        request("later", json!({"input_tokens":1,"output_tokens":1})),
+    )?;
+    fixture.append(
+        &rollout,
+        count(
+            4,
+            json!({"input_tokens":310,"output_tokens":10}),
+            json!({"input_tokens":100,"output_tokens":0}),
+        ),
+    )?;
+    let usage = usage::run(&fixture.database, &fixture.paths, "local", 1000)?;
+    let host = &usage["hosts"][0];
+    assert_eq!(host["requests"], 6);
+    let rows = host["units"].as_array().into_iter().flatten();
+    let other = rows.into_iter().find(|row| row["unit"] == "other");
+    let other = other.ok_or(Error::Closed)?;
+    assert_eq!(other["token_kinds"], json!({"input":310,"output":10}));
+    assert!(other.get("cold_requests").is_none());
+    Ok(())
+}
+
+#[test]
 fn malformed_and_compressed_sources_report_string_warnings() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.unit("unit", "session")?;

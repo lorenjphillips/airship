@@ -13,7 +13,7 @@ fn units() -> Result<Vec<Unit>, Box<dyn std::error::Error>> {
                 "session_id":null,"pane":null,"phase":"live","diagnostic":null,
                 "revision":1,"started":1,"closed":null,"operation_id":"fixture",
                 "spec":{"role":"fixture","runtime":"stub","cwd":"/fixture",
-                    "tier":null,"weight":null,"model":null,"effort":null,
+                    "tier":null,"model":null,"effort":null,
                     "permissions":"ask","framework":"none","parent":null,
                     "tags":{},"capabilities":[],"oneshot":false,
                     "launch":launch}
@@ -113,8 +113,8 @@ fn hook_keeps_the_last_read_draft_until_a_prompt_is_submitted() {
     assert_eq!(hook_observation("Stop", &data, "fixture", 1)["draft"], "");
 }
 
-#[test]
-fn duplicate_file_notifications_do_not_repeat_observation_work()
+#[tokio::test(start_paused = true)]
+async fn duplicate_file_notifications_do_not_repeat_observation_work()
 -> Result<(), Box<dyn std::error::Error>> {
     let units = units()?;
     let live = vec![&units[0]];
@@ -140,6 +140,17 @@ fn duplicate_file_notifications_do_not_repeat_observation_work()
         .map_err(|_| "changes lock")?
         .paths
         .insert(path);
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    assert!(files.fresh);
+    let launch = &units[0].launch_id;
+    files.working.insert(launch.clone());
+    files.dirty.insert(launch.clone());
+    assert_eq!(files.select(&live, 0, None), None);
+    assert!(
+        files.retry_soon(),
+        "a held change must keep the observer awake"
+    );
+    tokio::time::advance(TRANSCRIPT_FLOOR).await;
     assert_eq!(files.select(&live, 0, None), Some(0));
     assert!(files.fresh);
     std::fs::remove_dir_all(root)?;

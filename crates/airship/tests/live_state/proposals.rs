@@ -37,7 +37,7 @@ fn an_approved_proposal_is_typed_into_the_asking_units_pane()
         std::fs::write(
             &shim,
             format!(
-                "#!/bin/sh\nif [ -t 0 ]; then\n(while [ ! -e '{root}/ask' ]; do [ -d '{root}' ] || exit; sleep 0.1; done\n'{airship}' host set local --heavy-slots 3 --json </dev/null >'{root}/reply.part' 2>/dev/null\nmv '{root}/reply.part' '{root}/reply') &\nfi\nexec '{airship}' _stub-tui --emulate claude \"$@\"\n",
+                "#!/bin/sh\nif [ -t 0 ]; then\n(while [ ! -e '{root}/ask' ]; do [ -d '{root}' ] || exit; sleep 0.1; done\n'{airship}' host set local --slots 3 --json </dev/null >'{root}/reply.part' 2>/dev/null\nmv '{root}/reply.part' '{root}/reply') &\nfi\nexec '{airship}' _stub-tui --emulate claude \"$@\"\n",
                 root = root.display(),
                 airship = env!("CARGO_BIN_EXE_airship")
             ),
@@ -84,12 +84,13 @@ fn an_approved_proposal_is_typed_into_the_asking_units_pane()
     assert_eq!(approved["ok"], true, "{approved}");
     until("delivery", || {
         let pane = fixture.tmux(&["capture-pane", "-p", "-J", "-S", "-"])?;
-        let text = String::from_utf8_lossy(&pane.stdout).into_owned();
-        (text.contains(&format!("[answer {id}]")) && text.contains("Applied:"))
+        let text = String::from_utf8_lossy(&pane.stdout);
+        let text: String = text.split_whitespace().collect();
+        (text.contains(&format!("[answer{id}]")) && text.contains("Applied:"))
             .then_some(Value::Null)
     })?;
     let saved = std::fs::read(fixture.root.join("home/config.json"))?;
     let saved: Value = serde_json::from_slice(&saved)?;
-    assert_eq!(saved["hosts"]["local"]["heavy_slots"], 3);
+    assert_eq!(saved["hosts"]["local"]["slots"], 3);
     Ok(())
 }

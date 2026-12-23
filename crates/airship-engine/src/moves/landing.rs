@@ -59,7 +59,11 @@ pub(crate) fn directory_handle(path: &Path) -> Result<File> {
     if !path.is_absolute() {
         return Err(error("Workspace root must be absolute"));
     }
-    let mut directory = File::open("/").map_err(error)?;
+    descend(&File::open("/").map_err(error)?, path)
+}
+
+pub(crate) fn descend(root: &File, path: &Path) -> Result<File> {
+    let mut directory = root.try_clone().map_err(error)?;
     for part in path.components() {
         match part {
             Component::RootDir => {}

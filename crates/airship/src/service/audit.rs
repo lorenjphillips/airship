@@ -122,7 +122,7 @@ fn sweep_due(swept: Option<tokio::time::Instant>) -> bool {
 
 #[derive(Default)]
 pub(super) struct Stable {
-    eligible: Option<(u64, Option<Snapshot>)>,
+    eligible: Option<(u64, Option<Arc<Snapshot>>)>,
     unleased: Option<u64>,
     roots_revision: Option<u64>,
     pub(super) panes: Option<(std::time::Instant, Arc<Vec<Pane>>, u64)>,
@@ -144,6 +144,7 @@ impl Stable {
         else {
             return Err(storage::Error::Closed);
         };
+        let revision = revision.units;
         if self
             .eligible
             .as_ref()
@@ -159,11 +160,11 @@ impl Stable {
             else {
                 return Err(storage::Error::Closed);
             };
-            if revision != after {
+            if revision != after.units {
                 self.eligible = None;
                 return Ok(false);
             }
-            self.eligible = Some((revision, snapshot.map(|snapshot| *snapshot)));
+            self.eligible = Some((revision, snapshot));
         }
         let Some((_, Some(snapshot))) = &self.eligible else {
             return Ok(false);
@@ -383,7 +384,7 @@ mod tests {
         )?;
         let authorization = Authorization::for_caller(&caller, false, Some("fixture"))?;
         let spec: Spec = serde_json::from_value(json!({
-            "role":"fixture","runtime":"stub","cwd":root,"tier":null,"weight":null,
+            "role":"fixture","runtime":"stub","cwd":root,"tier":null,
             "model":null,"effort":null,"permissions":"ask","framework":"none",
             "parent":null,"tags":{},"capabilities":[],"oneshot":false,
             "launch":{"unit":"fixture","cwd":root,"unit_dir":root,"mode":"tui",
@@ -402,7 +403,6 @@ mod tests {
                 spec: Some(Box::new(spec)),
                 launch_id: units::new_launch_id()?,
                 slots: 10,
-                heavy_slots: 10,
                 settled: None,
                 dry_run: false,
             })),

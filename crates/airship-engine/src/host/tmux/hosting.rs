@@ -245,6 +245,7 @@ impl ManagedServer {
         name: &str,
         launch: &str,
         argv: &[String],
+        record: impl FnOnce(&ProcessIdentity) -> io::Result<()>,
     ) -> Result<OwnedPane> {
         token(name)?;
         token(launch)?;
@@ -270,6 +271,7 @@ impl ManagedServer {
             .find(|row| row.session == name)
             .ok_or(Error::IdentityChanged)?;
         let identity = NativeProcessInspector.inspect_metadata(row.pid)?.identity;
+        record(&identity)?;
         let owned = self.own(&row.id, name, launch, identity)?;
         self.0.invoke(vec![
             "set-option".into(),
@@ -281,29 +283,48 @@ impl ManagedServer {
         ])?;
         Ok(owned)
     }
-    pub(crate) fn finish_helper(&self, owned: &OwnedPane) -> Result<()> {
-        let row = self
-            .read()
-            .panes()?
-            .into_iter()
-            .find(|row| row.id == owned.pane)
-            .ok_or(Error::IdentityChanged)?;
-        if !row.dead
-            && let Err(error) = self.stop(owned)
-        {
+    pub(crate) fn finish_helper(
+        &self,
+        name: &str,
+        launch: &str,
+        process: Option<&ProcessIdentity>,
+    ) -> Result<()> {
+        let find = || -> Result<Option<Pane>> {
+            Ok(self.read().panes()?.into_iter().find(|row| {
+                row.session == name && process.is_none_or(|process| process.pid == row.pid)
+            }))
+        };
+        let Some(row) = find()? else {
+            return Ok(());
+        };
+        if self.launch_receipt(name)? != launch {
+            return Err(Error::IdentityChanged);
+        }
+        if !row.dead {
+            let identity = match process {
+                Some(process) => process.clone(),
+                None => NativeProcessInspector.inspect_metadata(row.pid)?.identity,
+            };
+            process_stop::matching_or_absent(&identity).map_err(Error::StopUnconfirmed)?;
+            let stopped = self.confirm_stopped_tree(&identity);
             let until = Instant::now() + Duration::from_secs(2);
-            while !self
-                .read()
-                .panes()?
-                .iter()
-                .any(|row| row.id == owned.pane && row.dead)
-            {
+            while find()?.is_some_and(|row| !row.dead) {
                 if Instant::now() >= until {
-                    return Err(error);
+                    return stopped.and(Err(Error::Deadline));
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
         }
-        self.close_stopped(&owned.pane, &owned.unit, &owned.launch)
+        match find()? {
+            Some(last) if last.id == row.id && last.dead => self
+                .0
+                .invoke(vec!["kill-pane".into(), "-t".into(), row.id])
+                .map(|_| ()),
+            Some(_) => Err(Error::IdentityChanged),
+            None => Ok(()),
+        }
+    }
+    pub(in crate::host) fn helper_cleanup(&self) -> &super::super::probe::Cleanup {
+        &self.0.cleanup
     }
 }

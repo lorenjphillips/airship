@@ -1,4 +1,4 @@
-use super::*;
+use super::{terminal::ScreenEvidence, *};
 use airship_engine::host::{
     process::{NativeStartIdentity, ProcessIdentity},
     tmux::Pane,

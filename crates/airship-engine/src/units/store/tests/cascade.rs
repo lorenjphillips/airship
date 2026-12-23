@@ -3,7 +3,7 @@ use crate::units::lineage;
 
 fn launch(db: &mut Connection, name: &str, role: &str, parent: Option<&str>) -> Result<Unit> {
     let mut request = begin_request(name)?;
-    (request.slots, request.heavy_slots) = (10, 10);
+    request.slots = 10;
     let spec = request.spec.as_mut().ok_or(Error::Closed)?;
     spec.role = role.into();
     spec.parent = parent.map(str::to_owned);

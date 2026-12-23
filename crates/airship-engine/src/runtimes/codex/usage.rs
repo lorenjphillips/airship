@@ -1,4 +1,5 @@
 use super::timestamp_opt;
+use crate::runtimes::sessions::TokenSplit;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -117,6 +118,30 @@ impl Snapshot {
 impl Snapshot {
     pub fn public(&self) -> Value {
         serde_json::json!({"plan":self.plan,"observed_at":self.observed_at,"windows":self.windows,"limit_until":self.limit_until})
+    }
+}
+
+pub fn split(info: &Value, total: u64) -> TokenSplit {
+    let sum = &info["total_token_usage"];
+    let last = &info["last_token_usage"];
+    let write = sum["cache_write_input_tokens"].as_u64();
+    let read = sum["cached_input_tokens"].as_u64();
+    TokenSplit {
+        input: sum["input_tokens"].as_u64().and_then(|input| {
+            input
+                .checked_sub(read.unwrap_or(0))?
+                .checked_sub(write.unwrap_or(0))
+        }),
+        cache_write: write,
+        cache_read: read,
+        output: sum["output_tokens"].as_u64(),
+        reasoning: sum["reasoning_output_tokens"].as_u64(),
+        requests: Some(u64::from(total > 0)),
+        cold_requests: last["cache_write_input_tokens"]
+            .as_u64()
+            .zip(last["cached_input_tokens"].as_u64())
+            .map(|(write, read)| u64::from(write > read)),
+        ..TokenSplit::default()
     }
 }
 

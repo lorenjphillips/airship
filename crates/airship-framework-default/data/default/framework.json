@@ -90,11 +90,6 @@
       "default": "airship:",
       "description": "Ownership label prefix"
     },
-    "labels.light": {
-      "type": "string",
-      "default": "airship:light",
-      "description": "Light issue label"
-    },
     "tests.allow": {
       "type": "list",
       "default": [],
@@ -131,7 +126,6 @@
       },
       "name": "{{slug}}",
       "tier": "balanced",
-      "weight": null,
       "resolve": {
         "builtin": "default.roles"
       },
@@ -171,7 +165,6 @@
       },
       "name": "build-{{slug}}",
       "tier": "balanced",
-      "weight": "heavy",
       "resolve": {
         "builtin": "default.roles"
       },
@@ -221,7 +214,6 @@
       },
       "name": "review-{{slug}}",
       "tier": "best",
-      "weight": "light",
       "resolve": {
         "builtin": "default.roles"
       },
@@ -262,7 +254,6 @@
       },
       "name": "resolve-{{slug}}",
       "tier": "balanced",
-      "weight": "heavy",
       "resolve": {
         "builtin": "default.roles"
       },
@@ -302,7 +293,6 @@
       },
       "name": "gate-{{n}}",
       "tier": null,
-      "weight": "heavy",
       "resolve": {
         "builtin": "default.roles"
       },

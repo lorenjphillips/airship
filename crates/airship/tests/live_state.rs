@@ -8,6 +8,8 @@ mod compaction;
 mod composer;
 #[path = "live_state/handoff.rs"]
 mod handoff;
+#[path = "support/lane.rs"]
+mod lane;
 #[path = "live_state/mid_turn.rs"]
 mod mid_turn;
 #[path = "live_state/proposals.rs"]
@@ -359,70 +361,8 @@ fn lane_fixture(
     silent: &str,
     turn: &str,
 ) -> Result<Fixture, Box<dyn std::error::Error>> {
-    let fixture = Fixture::start_with(label, "250", |root| {
-        let root = root.canonicalize()?;
-        std::fs::create_dir_all(root.join("bin"))?;
-        std::fs::create_dir_all(root.join("user"))?;
-        let shim = root.join("bin/codex");
-        std::fs::write(
-            &shim,
-            format!(
-                r#"#!/bin/sh
-if [ "$1" != exec ]; then exec '{}' _stub-tui --emulate codex "$@"; fi
-cat > /dev/null
-echo turn >> '{root}/turns'
-{silent}
-printf '%s\n' '{{"type":"thread.started","thread_id":"11111111-2222-4333-8444-555555555555"}}'
-{turn}
-printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":"SUMMARY: synthetic turn"}}}}'
-"#,
-                env!("CARGO_BIN_EXE_airship"),
-                root = root.display(),
-            ),
-        )?;
-        std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
-        Ok(vec![
-            (
-                "PATH".into(),
-                format!(
-                    "{}:{}",
-                    root.join("bin").display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            ),
-            ("HOME".into(), root.join("user").display().to_string()),
-        ])
-    })?;
-    let work = fixture.root.join("work");
-    let remote = fixture.root.join("remote.git");
-    let remote = remote.to_str().ok_or("remote path")?;
-    for arguments in [
-        &["init", "-q", "-b", "main"][..],
-        &["commit", "-q", "--allow-empty", "-m", "Synthetic base"],
-        &["init", "-q", "--bare", "-b", "main", remote],
-        &["remote", "add", "origin", remote],
-        &["push", "-q", "origin", "main"],
-    ] {
-        let status = Command::new("git")
-            .args(["-c", "user.name=Fixture"])
-            .args(["-c", "user.email=fixture@example.invalid"])
-            .args(arguments)
-            .current_dir(&work)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .stdin(Stdio::null())
-            .status()?;
-        assert!(status.success());
-    }
-    let started = fixture
-        .command()
-        .args(["lane", "build", "synthetic task", "--runtime", "codex"])
-        .args(["--name", "probe", "--json"])
-        .current_dir(&work)
-        .stdout(Stdio::piped())
-        .output()?;
-    let started: Value = serde_json::from_slice(&started.stdout)?;
-    assert_eq!(started["ok"], true, "{started}");
+    let fixture = Fixture::start_with(label, "250", |root| lane::prepare(root, silent, turn))?;
+    lane::start(&fixture)?;
     Ok(fixture)
 }
 

@@ -72,12 +72,6 @@
             "null"
           ]
         },
-        "weight": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "runtime": {
           "type": [
             "string",

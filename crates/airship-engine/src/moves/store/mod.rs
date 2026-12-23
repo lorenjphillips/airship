@@ -12,7 +12,7 @@ pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS move_records(id TEXT NOT NULL,role TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,payload TEXT NOT NULL,terminal INTEGER NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(id,role));
 CREATE TABLE IF NOT EXISTS move_steps(move_id TEXT NOT NULL,role TEXT NOT NULL,phase TEXT NOT NULL,phase_epoch INTEGER NOT NULL,payload_hash TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(move_id,role,phase,phase_epoch),FOREIGN KEY(move_id,role) REFERENCES move_records(id,role));
 CREATE TABLE IF NOT EXISTS move_unit_leases(unit_id TEXT PRIMARY KEY REFERENCES units(id),move_id TEXT NOT NULL,launch_id TEXT NOT NULL,role TEXT NOT NULL,revision INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS move_reservations(move_id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,weight TEXT,expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS move_reservations(move_id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,expires_at INTEGER NOT NULL);
 ";
 
 fn token(value: &str) -> bool {

@@ -47,16 +47,13 @@ impl SharedSnapshot {
 pub(crate) fn read(connection: &Connection) -> storage::Result<Snapshot> {
     let mut result = Snapshot {
         units: Vec::new(),
-        history: store::history(connection, 20, false)?
+        history: store::history(connection, 20, false, None)?
             .into_iter()
             .map(|row| row.record)
             .collect(),
     };
     let mut bytes = serde_json::to_vec(&result.history)?.len();
-    for unit in store::units(connection)?
-        .into_iter()
-        .filter(|unit| unit.closed.is_none())
-    {
+    for unit in store::open_units(connection)? {
         let mut projection = observations::store::read(connection, &unit.id)?
             .filter(|projection| {
                 projection.fence.launch == unit.launch_id

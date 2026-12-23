@@ -282,9 +282,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
                     .filter(|name| !name.is_empty())
                     .unwrap_or(&source.name)
                     .into(),
-                weight: saved.spec.weight,
                 slots: host["slots"].as_u64().unwrap_or(2),
-                heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
             };
             if source.binding.destination != service.host {
                 remote(

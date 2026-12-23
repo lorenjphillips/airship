@@ -44,12 +44,16 @@ fn first_input_projection_cannot_reopen_consumed_launch() -> Result<()> {
     crate::units::conversation::record_input(&connection, "launch")?;
     let mut observed = commit(0, "unused");
     if let Request::Commit {
-        projection, events, ..
+        projection,
+        events,
+        retain,
+        ..
     } = &mut observed
     {
         projection.data["complete"] = json!(false);
         projection.data["first_input_ready"] = json!(true);
         events.clear();
+        *retain = None;
     }
     apply(&mut connection, observed, 1000)?;
     assert_eq!(
@@ -72,9 +76,13 @@ fn bound_header_requires_complete_source_observation() -> Result<()> {
         crate::units::conversation::record_source(&connection, "launch")?;
         let mut observed = commit(0, "unused");
         if let Request::Commit {
-            projection, events, ..
+            projection,
+            events,
+            retain,
+            ..
         } = &mut observed
         {
+            *retain = None;
             projection.data = json!({"complete":complete,"continuation":continuation,"first_input_ready":true,"observation":{"transcript":source.then_some("/fixture/native.jsonl")}});
             events.clear();
         }
@@ -318,6 +326,39 @@ fn equal_timestamps_preserve_source_order_across_reconciliation() -> Result<()> 
     };
     assert_eq!(events[0]["id"], "a-second");
     assert_eq!(events[1]["id"], "z-first");
+    Ok(())
+}
+
+#[test]
+fn a_save_of_new_events_keeps_earlier_ones_and_refuses_a_gap() -> Result<()> {
+    let mut db = database()?;
+    let save = |revision, ids: &[&str], retained: &[&str]| {
+        let mut request = commit(revision, "text");
+        if let Request::Commit { events, retain, .. } = &mut request {
+            let event = events.remove(0);
+            events.extend(ids.iter().map(|id| TranscriptEvent {
+                id: (*id).into(),
+                ..event.clone()
+            }));
+            *retain = Some(retained.iter().map(|id| (*id).into()).collect());
+        }
+        request
+    };
+    let fence = |revision| match commit(revision, "") {
+        Request::Commit { projection, .. } => Ok(projection.fence),
+        _ => Err(Error::Closed),
+    };
+    apply(&mut db, save(0, &["z", "b"], &["z", "b"]), 1000)?;
+    apply(&mut db, save(1, &["a"], &["b", "a"]), 1001)?;
+    assert_eq!(stored_ids(&db, &fence(2)?)?, ["b", "a"]);
+    db.execute("DELETE FROM runtime_transcript_events WHERE id='b'", [])?;
+    assert!(matches!(
+        apply(&mut db, save(2, &["c"], &["b", "a", "c"]), 1002),
+        Err(Error::RevisionChanged)
+    ));
+    assert_eq!(stored_ids(&db, &fence(2)?)?, ["a"]);
+    apply(&mut db, save(2, &["b", "a", "c"], &["b", "a", "c"]), 1003)?;
+    assert_eq!(stored_ids(&db, &fence(3)?)?, ["b", "a", "c"]);
     Ok(())
 }
 

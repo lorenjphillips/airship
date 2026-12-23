@@ -65,10 +65,15 @@ pub(in crate::service) async fn settle(
     at: u64,
 ) -> Result<Vec<String>, ErrorRecord> {
     let mut lanes = lineage::stopped(&snapshot.units);
+    let history = if lanes.is_empty() {
+        Vec::new()
+    } else {
+        units::history(service, None).await?
+    };
     if let Some(mut checked) = units::settle::checked(service)? {
         checked.retain(|launch, _| lanes.iter().any(|lane| &lane.launch_id == launch));
         lanes.retain(|lane| {
-            let mut stopped = snapshot.history.iter();
+            let mut stopped = history.iter();
             let stopped = stopped.find(|row| row.launch_id == lane.launch_id);
             let stopped = stopped.and_then(|row| row.record["closed"].as_u64());
             stopped.is_none_or(|stopped| at >= stopped.saturating_add(SETTLED))

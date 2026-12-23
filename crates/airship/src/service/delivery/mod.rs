@@ -18,6 +18,7 @@ mod input;
 pub(in crate::service) use input::Inputs;
 pub(super) use input::input;
 use input::submit_leftover;
+pub(in crate::service) use reconciliation::Busy;
 mod control;
 use control::control_frame;
 use control::control_frame_scoped;
@@ -462,10 +463,15 @@ async fn ready_projection(
     let saved = unit.clone();
     let adapter = adapter(service, unit)?;
     let (running, frame) = tokio::task::spawn_blocking(move || -> Result<_, ErrorRecord> {
-        let pane = server
+        let id = saved
+            .pane
+            .as_deref()
+            .ok_or_else(|| error("not_running", "pane unavailable"))?;
+        let (panes, frame) = server
             .read()
-            .panes()
-            .map_err(|_| error("not_running", "pane unavailable"))?
+            .panes_with_screen(id, true)
+            .map_err(|_| error("not_running", "pane unavailable"))?;
+        let pane = panes
             .into_iter()
             .find(|pane| {
                 Some(&pane.id) == saved.pane.as_ref()
@@ -474,10 +480,6 @@ async fn ready_projection(
             })
             .ok_or_else(|| error("not_running", "pane unavailable"))?;
         let running = !pane.dead && server.process_matches(&pane, &process);
-        let frame = server
-            .read()
-            .capture_screen(&pane.id, true)
-            .map_err(|_| error("not_running", "screen unavailable"))?;
         Ok((running, frame))
     })
     .await

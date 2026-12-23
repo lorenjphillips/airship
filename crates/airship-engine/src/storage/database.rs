@@ -82,6 +82,7 @@ impl Database {
             crate::config::host_apply::recover(&mut connection, &paths, &owner, clock.now())?;
         }
         crate::delivery::store::recover(&mut connection, clock.now())?;
+        let unit_changes = revision::UnitChanges::follow(&mut connection)?;
         let readers = vec![Reader::open(&paths)?, Reader::open(&paths)?];
         let watchdog = Watchdog::new(
             readers
@@ -113,7 +114,9 @@ impl Database {
             #[cfg(test)]
             checkpoint_count: 0,
             uncertain_commit: None,
+            unit_changes,
             unit_snapshot: None,
+            unit_roots: None,
             observation_commits: Default::default(),
             helper_roots: Default::default(),
             read_memo: Default::default(),
@@ -130,12 +133,12 @@ impl Database {
     pub(super) fn run(
         &mut self,
         receiver: mpsc::Receiver<Envelope>,
-        completed_revision: Arc<Mutex<Option<u64>>>,
+        completed_revision: Arc<Mutex<Option<Revision>>>,
         changed: tokio::sync::watch::Sender<u64>,
     ) {
         loop {
             if let Ok(mut revision) = completed_revision.lock() {
-                *revision = Some(self.connection.total_changes());
+                *revision = Some(self.revision());
             }
             let envelope = match receiver.recv_timeout(Duration::from_secs(1)) {
                 Ok(envelope) => Some(envelope),
@@ -158,7 +161,7 @@ impl Database {
                 self.last_maintenance = Instant::now();
             }
             if let Ok(mut revision) = completed_revision.lock() {
-                *revision = Some(self.connection.total_changes());
+                *revision = Some(self.revision());
             }
             changed.send_if_modified(|revision| {
                 let next = self.connection.total_changes();

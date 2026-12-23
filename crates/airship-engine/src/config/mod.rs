@@ -66,6 +66,18 @@ pub fn valid_id(value: &str) -> bool {
         && !matches!(value, "auto" | "all")
 }
 
+fn drop_retired(raw: &mut Value) {
+    for host in raw
+        .get_mut("hosts")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|hosts| hosts.values_mut())
+        .filter_map(Value::as_object_mut)
+    {
+        host.remove("heavy_slots");
+    }
+}
+
 impl Config {
     pub fn load(home: &Path) -> Result<Self, ErrorRecord> {
         let controller = home.join("config.json");
@@ -176,6 +188,7 @@ impl Config {
             raw["self"] = identity;
             raw["hosts"] = inventory;
         }
+        drop_retired(&mut raw);
         document::validate(&raw).map_err(|mut failure| {
             failure.details["path"] = json!(path);
             failure
@@ -214,7 +227,7 @@ impl Config {
                         problems.push(format!("hosts.{id}: must be an object"));
                         continue;
                     }
-                    for key in ["slots", "heavy_slots", "min_free_pct"] {
+                    for key in ["slots", "min_free_pct"] {
                         if entry.get(key).is_some_and(|v| !v.is_u64()) {
                             problems
                                 .push(format!("hosts.{id}.{key}: must be a nonnegative integer"));
@@ -403,7 +416,6 @@ fn unknown_warnings(raw: &Value) -> Vec<Warning> {
     let host_keys = [
         "terminal",
         "slots",
-        "heavy_slots",
         "min_free_pct",
         "min_disk_gb",
         "accepts",

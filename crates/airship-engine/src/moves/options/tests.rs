@@ -1,8 +1,7 @@
 use super::*;
 fn spec() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(serde_json::json!({
-        "role":"agent","runtime":"synthetic","cwd":"/workspace","tier":null,"weight":null,
-        "model":"synthetic-model","effort":null,"permissions":"ask","framework":"none",
+        "role":"agent","runtime":"synthetic","cwd":"/workspace","tier":null,        "model":"synthetic-model","effort":null,"permissions":"ask","framework":"none",
         "parent":null,"tags":{},"capabilities":[],"oneshot":false,
         "inputs":{"ctx_limit":140000,"ctx_window":200000,"ctx_limit_source":"derived:70%",
             "window_source":"observed","model_source":"explicit","runtime_capabilities":[]},

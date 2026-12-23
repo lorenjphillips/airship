@@ -1,5 +1,15 @@
 use super::*;
 
+fn screen_args(pane: &str, escapes: bool) -> Vec<String> {
+    let mut args: Vec<String> = ["capture-pane", "-p", "-J", "-t", pane]
+        .map(str::to_owned)
+        .into();
+    if escapes {
+        args.push("-e".into());
+    }
+    args
+}
+
 impl ForeignServer {
     pub fn socket(&self) -> &Socket {
         &self.0.socket
@@ -108,6 +118,30 @@ impl ForeignServer {
             panes.extend(registry.panes()?);
         }
         Ok(panes)
+    }
+    pub fn panes_with_screen(&self, pane: &str, escapes: bool) -> Result<(Vec<Pane>, String)> {
+        pane_id(pane)?;
+        if super::super::supervisor::pane_unit(pane).is_some() {
+            return Ok((self.panes()?, self.capture_screen(pane, escapes)?));
+        }
+        let mut args = vec![
+            "list-panes".into(),
+            "-a".into(),
+            "-F".into(),
+            format::pane_format(),
+            ";".into(),
+            "display-message".into(),
+            "-p".into(),
+            format::SCREEN.into(),
+            ";".into(),
+        ];
+        args.extend(screen_args(pane, escapes));
+        let output = self.0.invoke(args)?;
+        let (mut panes, screen) = format::panes_with_screen(&output)?;
+        if let Some(registry) = &self.0.supervisors {
+            panes.extend(registry.panes()?);
+        }
+        Ok((panes, screen))
     }
     fn pane_snapshot(&self) -> Result<Vec<Pane>> {
         let result = self
@@ -221,17 +255,7 @@ impl ForeignServer {
             return String::from_utf8(reply.bytes)
                 .map_err(|_| Error::Invalid("invalid supervisor capture"));
         }
-        let mut args = vec![
-            "capture-pane".into(),
-            "-p".into(),
-            "-J".into(),
-            "-t".into(),
-            pane.into(),
-        ];
-        if escapes {
-            args.push("-e".into());
-        }
-        self.0.invoke(args)
+        self.0.invoke(screen_args(pane, escapes))
     }
     pub fn capture(&self, pane: &str, lines: usize, alternate: bool) -> Result<String> {
         self.capture_with_escapes(pane, lines, alternate, false)

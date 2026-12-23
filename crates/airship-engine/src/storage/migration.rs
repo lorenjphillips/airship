@@ -219,6 +219,7 @@ pub(crate) fn migration_import(
     tx.commit()?;
     validate(&connection)?;
     let snapshot = crate::units::store::snapshot(&connection)?;
+    let history = crate::units::store::history(&connection, 1000, true, None)?;
     let decisions = read_decisions(&connection, Instant::now(), 8 * 1024 * 1024)?;
     if snapshot.units.len() != imported.units.len() || decisions.len() != imported.decisions.len() {
         return Err(Error::MigrationRequired);
@@ -232,12 +233,11 @@ pub(crate) fn migration_import(
         if serde_json::to_value(saved)? != serde_json::to_value(&expected.unit)? {
             return Err(Error::MigrationRequired);
         }
-        if let Some(history) = &expected.history
-            && snapshot
-                .history
+        if let Some(expected) = &expected.history
+            && history
                 .iter()
                 .find(|row| row.unit_id == saved.id)
-                .is_none_or(|row| &row.record != history)
+                .is_none_or(|row| &row.record != expected)
         {
             return Err(Error::MigrationRequired);
         }
@@ -270,6 +270,7 @@ fn validate(connection: &Connection) -> Result<()> {
         return Err(Error::MigrationRequired);
     }
     crate::units::store::snapshot(connection)?;
+    crate::units::store::history(connection, 1000, true, None)?;
     read_decisions(connection, Instant::now(), 8 * 1024 * 1024)?;
     let jobs: u64 =
         connection.query_row("SELECT count(*) FROM unit_jobs", [], |row| unsigned(row, 0))?;
