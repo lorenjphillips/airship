@@ -1,5 +1,12 @@
 use super::*;
 
+fn preflight_remedy(code: &str, remedy: &'static str) -> &'static str {
+    match code {
+        "busy" | "store_busy" => "Nothing was moved; run the move again in a moment",
+        _ => remedy,
+    }
+}
+
 pub(super) fn move_id(timestamp: u64, name: &str, key: &str) -> String {
     let days = timestamp / 86400;
     let z = days as i64 + 719468;
@@ -253,7 +260,7 @@ pub(super) async fn preflight_probe(
         let result = super::super::session_cmds::framework_hook(service,&framework,"/move/preflight/exec","move.preflight","move-check",json!({"side":"dst","unit":airship_engine::units::public_unit(&saved),"spec":saved.spec,"process_tree":[],"cwd":landing,"repo":{},"mode":workspace_mode}),framework.document["move"]["preflight"]["timeout_s"].as_u64().unwrap_or(10).clamp(1,10)).await;
         match result {
             Ok(result)=>checks.extend(result["checks"].as_array().into_iter().flatten().cloned()),
-            Err(failure)=>checks.push(moves::options::check("framework.preflight","fail",failure.message,"Repair the destination framework preflight hook or use --leave framework.preflight")),
+            Err(failure)=>checks.push(moves::options::check("framework.preflight","fail",failure.message,preflight_remedy(&failure.code,"Repair the destination framework preflight hook or use --leave framework.preflight"))),
         }
     }
     for check in &mut checks {
@@ -478,7 +485,10 @@ pub(in crate::service) async fn inspect_preflight(
                 "framework.preflight",
                 "fail",
                 failure.message,
-                "Repair the framework preflight hook or use --leave framework.preflight",
+                preflight_remedy(
+                    &failure.code,
+                    "Repair the framework preflight hook or use --leave framework.preflight",
+                ),
             )],
         }
     } else {

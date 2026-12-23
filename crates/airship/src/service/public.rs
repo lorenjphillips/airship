@@ -312,6 +312,13 @@ pub(super) fn public_whoami(caller: &VerifiedCaller, host: &str) -> Result<Value
             .capabilities
             .as_ref()
             .is_none_or(|caps| caps.contains("ask"));
+    let acts = verified
+        && !remote_helper
+        && !caller.restrictions().read_only
+        && caller
+            .callback_scope()
+            .is_none_or(|scope| scope.served.is_some());
+    let unit_acts = acts && unit.is_some();
     let mut value = serde_json::to_value(Whoami {
         caller: Caller {
             kind: if unit.is_some() { "unit" } else { "external" }.into(),
@@ -325,14 +332,9 @@ pub(super) fn public_whoami(caller: &VerifiedCaller, host: &str) -> Result<Value
             ask: may_ask && !remote_helper,
             ask_as: external,
             answer: external,
-            start: external,
-            send: verified
-                && !remote_helper
-                && !caller.restrictions().read_only
-                && caller
-                    .callback_scope()
-                    .is_none_or(|scope| scope.served.is_some()),
-            move_unit: external,
+            start: external || unit_acts,
+            send: acts,
+            move_unit: external || unit_acts,
             change_permissions: external,
         },
     })

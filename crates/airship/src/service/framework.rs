@@ -199,7 +199,7 @@ async fn admit(
     writer: &Writer,
     intent: &mut Intent,
     timeout: &mut Duration,
-    patience: Duration,
+    (patience, limit): (Duration, Duration),
     cancelled: &watch::Receiver<bool>,
 ) -> Result<(Value, Value, u64), ErrorRecord> {
     if patience.is_zero() {
@@ -219,7 +219,7 @@ async fn admit(
         let Some(turn) = turn else { break };
         let turn = turn.map_err(storage_error)?;
         if queued {
-            *timeout = (*timeout).min(QUEUED_LAUNCH.saturating_sub(started.elapsed()));
+            *timeout = (*timeout).min(limit.saturating_sub(started.elapsed()));
         }
         match begin(writer, intent, *timeout).await {
             Err(failure) if failure.code == "store_busy" => place.refused(turn),
@@ -232,8 +232,20 @@ async fn admit(
     }
     Err(error(
         "busy",
-        "other launches are still resolving their roles; nothing was launched",
+        if intent.hook == "move.preflight" {
+            "another move is still being checked; try again in a moment"
+        } else {
+            "other launches are still resolving their roles; nothing was launched"
+        },
     ))
+}
+
+fn patience(isolation: &hooks::Isolation, timeout: Duration) -> (Duration, Duration) {
+    match isolation {
+        hooks::Isolation::RefuseRole => (RESOLVER_WAIT, QUEUED_LAUNCH),
+        hooks::Isolation::LeavablePreflight => (timeout / 2, timeout),
+        _ => (Duration::ZERO, timeout),
+    }
 }
 
 pub(super) fn dispatch(
@@ -252,17 +264,14 @@ pub(super) fn dispatch(
         policy_revision: 0,
         deadline: 0,
     };
-    let patience = match isolation {
-        hooks::Isolation::RefuseRole => RESOLVER_WAIT,
-        _ => Duration::ZERO,
-    };
+    let waits = patience(&isolation, hook.timeout);
     let runtime = tokio::runtime::Handle::try_current()
         .map_err(|failure| error("internal", failure.to_string()))?;
     let (state, cache, updated_at) = runtime.block_on(admit(
         writer,
         &mut intent,
         &mut hook.timeout,
-        patience,
+        waits,
         &hook.cancelled,
     ))?;
     hook.request["state"] = state;
@@ -435,7 +444,7 @@ mod tests {
             policy_revision: 0,
             deadline: 0,
         };
-        let patience = Duration::from_millis(patience);
+        let patience = (Duration::from_millis(patience), QUEUED_LAUNCH);
         admit(writer, &mut intent, &mut timeout, patience, cancelled)
             .await
             .map(|_| timeout)
@@ -486,6 +495,50 @@ mod tests {
                     stop.send(true)
                 });
             assert_eq!(stopped.err().ok_or("admitted")?.code, "busy");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_second_move_check_waits_for_the_first_within_its_own_limit() -> TestResult {
+        run(async {
+            let fixture = Fixture::new()?;
+            let service = service(&fixture.0).await?;
+            let writer = &service.writer;
+            let (_stop, cancelled) = watch::channel(false);
+            let check = async |id: &str, limit: Duration| {
+                let mut timeout = limit;
+                let mut intent = Intent {
+                    id: id.into(),
+                    framework: "sample@1".into(),
+                    hook: "move.preflight".into(),
+                    hook_id: "move-check".into(),
+                    scope: CallbackScope {
+                        framework_label: "sample".into(),
+                        served: None,
+                    },
+                    policy_revision: 0,
+                    deadline: 0,
+                };
+                let isolation = hooks::isolation(&intent.hook)
+                    .map_err(|failure| error(&failure.code, failure.message))?;
+                let waits = patience(&isolation, limit);
+                admit(writer, &mut intent, &mut timeout, waits, &cancelled)
+                    .await
+                    .map(|_| timeout)
+            };
+            let limit = Duration::from_secs(10);
+            check("first", limit).await.map_err(failure)?;
+            let refused = check("second", Duration::from_millis(200)).await;
+            let refused = refused.err().ok_or("admitted")?;
+            assert_eq!(refused.code, "busy");
+            assert!(refused.message.contains("another move"), "{refused:?}");
+            let (second, finished) = tokio::join!(check("second", limit), async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                finish(writer, "first").await
+            });
+            finished?;
+            assert!(second.map_err(failure)? < limit);
             Ok(())
         })
     }

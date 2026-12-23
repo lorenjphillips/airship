@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Moves started at the same moment take turns at the preflight hook instead of failing. If the wait runs out, the
+  error says to try again. `whoami` now says that a unit may start and move sessions, as it always could.
 - Codex sessions move to a folder the destination has not trusted yet. Codex renamed the second option of its
   folder trust question, so Airship no longer recognized it and rolled the move back.
 - Lanes ride out a service restart however long their turn has run. Before, a lane more than ten minutes into a
