@@ -39,7 +39,7 @@ pub fn compose_with_sections(
     context: &Value,
     mut on_section: impl FnMut(&str, &str),
 ) -> Result<String, Failure> {
-    let mut output = vec![identity(context)];
+    let mut output = vec![identity(context, kind)];
     for (index, section) in sections(framework, &[kind, role]) {
         if let Some(rendered) = section_text(framework, index, section, context)? {
             if let Some(id) = section["id"].as_str() {
@@ -82,7 +82,7 @@ pub fn lane(framework: &Framework, role: &str, context: &Value) -> Result<Lane, 
         .map(|(index, _)| index)
         .collect();
     let mut system = Vec::new();
-    let mut task = vec![identity(context)];
+    let mut task = vec![identity(context, "lane")];
     for (index, section) in sections(framework, &["lane", role]) {
         let common = every_lane
             .contains(&index)
@@ -142,12 +142,16 @@ pub fn repository(executable: &Path, cwd: &Path) -> Value {
     json!({"name":name,"remote":remote,"default_branch":branch})
 }
 
-fn identity(context: &Value) -> String {
-    format!(
-        "You are {} on {}. Use airship commands to inspect managed units and communicate. Follow the assigned scope and host permission policy.",
+fn identity(context: &Value, kind: &str) -> String {
+    let mut text = format!(
+        "You are {} on {}.",
         context["unit"]["name"].as_str().unwrap_or("unit"),
         context["host"]["label"].as_str().unwrap_or("local")
-    )
+    );
+    if kind != "lane" {
+        text.push_str(" Use airship commands to inspect managed units and communicate. Follow the assigned scope and host permission policy.");
+    }
+    text
 }
 
 fn sections<'a>(
@@ -364,6 +368,27 @@ mod tests {
             input["permission"]["ask"] = json!(false);
             let review = lane(&framework, "review", &input)?;
             assert_eq!(review.system, build.system);
+            let interactive = compose(&framework, "orchestrator", "agent", &input)?;
+            assert_eq!(build.task.lines().next(), Some("You are first on Fixture."));
+            assert_eq!(
+                review.task.lines().next(),
+                Some("You are second on Fixture.")
+            );
+            for sentence in [
+                "Use airship commands to inspect managed units and communicate.",
+                "Follow the assigned scope and host permission policy.",
+            ] {
+                for text in [
+                    &build.system,
+                    &build.task,
+                    &review.system,
+                    &review.task,
+                    &combined,
+                ] {
+                    assert!(!text.contains(sentence));
+                }
+                assert!(interactive.contains(sentence));
+            }
             assert!(!review.task.contains("Builders"));
             Ok(())
         })();
