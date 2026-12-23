@@ -138,14 +138,6 @@ Decisions beyond the issue text:
 - `make check-app` builds the app package to run `ComposerStateHarness`, so store behaviour is covered without opening windows.
 - The Send Message sheet applies the same rule and keeps its text when it refuses.
 
-## Compact queue rows (issue 395, review 406)
+## Compact queue rows
 
 Unit rows omit recent delivered messages. Chat reads the full queue when a local input disappears from a row and its outcome or native receipt is still unknown, including sends confirmed immediately. A failed read retains the local input and retries; a known native receipt, settled conversation control or terminal draft placement does not trigger another read. The native receipt lets Chat settle the local input against the transcript without submitting it again.
-
-Main’s compact usage renderer remains alongside the compact lane, queue and history renderers. JSON serialization stays unchanged.
-
-PR #406 scope correction and validation (2026-12-23):
-
-- Merged main at `5bc2f9a0` before reverting the unrelated scroll commit `70abaee0` with revert commit `0a7289a7`. `ChatScroll.swift` and `ChatView.swift` now match main; the queue and native receipt changes remain.
-- Ran `AIRSHIP_TEST_NO_SERVICES=1 make check-app` with closed stdin on a clean detached checkout of that main commit and on the merged branch after the revert. Both failed in `ChatLayoutHarness`: pinned at height 520 was 33 points from the bottom, and jump shape 2 load showed no rows after 0.5 seconds. Other blank-row scenarios also failed in each run. Both commands exited 2 after the harness reported error 133.
-- This reproduces the app gate failure on main. Leave it failing and stop this resolution here, as requested; do not change scrolling to repair an unrelated baseline failure. `make lint` passed with zero violations.
