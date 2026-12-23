@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Codex sessions move to a folder the destination has not trusted yet. Codex renamed the second option of its
+  folder trust question, so Airship no longer recognized it and rolled the move back.
 - Lanes ride out a service restart however long their turn has run. Before, a lane more than ten minutes into a
   turn stopped at once. One that does stop resumes as soon as the service starts and says so in status and the apps.
 - Submit long messages in named Claude sessions. A message that scrolled the input box was typed but not

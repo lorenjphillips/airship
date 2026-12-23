@@ -8,6 +8,6 @@
   decision will be saved.
 
 <E>[1;7m› 1. Trust and continue
-<E>[0m  2. Quit
+<E>[0m  2. Back to Agent Command Center
 
-  <E>[1menter<E>[0;2m continue · <E>[0;1mesc<E>[0;2m quit<E>[0m
+  <E>[1menter<E>[0;2m continue · <E>[0;1mesc<E>[0;2m back · <E>[0;1m⌃c<E>[0;2m quit<E>[0m

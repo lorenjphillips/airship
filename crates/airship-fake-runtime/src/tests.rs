@@ -8,7 +8,10 @@ fn folder_trust_frame_preserves_native_bytes_and_reverse_video_selection() -> Re
     assert_eq!(tui::folder_trust_frame(&path, 1), fixture);
     let dialog = screen::detect(&fixture, 0).ok_or_else(|| io::Error::other("trust menu"))?;
     assert_eq!(dialog.kind, "trust");
-    assert_eq!(dialog.options, ["Trust and continue", "Quit"]);
+    assert_eq!(
+        dialog.options,
+        ["Trust and continue", "Back to Agent Command Center"]
+    );
     assert_eq!(screen::dialog_key(&fixture, 1), Some("Enter"));
     assert_eq!(screen::dialog_key(&fixture, 2), Some("Down"));
     Ok(())
