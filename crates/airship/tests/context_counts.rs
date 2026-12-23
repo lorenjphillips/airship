@@ -232,6 +232,7 @@ fn polled_context_limit_requests_once_and_respects_capability_and_cooldown() -> 
             ],
         )?;
         until(&fixture, |row| {
+            let _ = fixture.run(&["tick", "--fast"]);
             row["ctx_tokens"] == tokens && row["activity"] == "idle"
         })?;
         for _ in 0..2 {
