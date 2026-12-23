@@ -12,7 +12,7 @@ use tokio::{io::Interest, time::Instant};
 
 const DEPARTED: usize = 32;
 const NAMED: usize = 5;
-const SLOW: Duration = Duration::from_secs(60);
+pub(super) const SLOW: Duration = Duration::from_secs(60);
 const RECENT: Duration = Duration::from_secs(600);
 
 pub(super) struct Connections {
@@ -46,7 +46,7 @@ impl Default for Connections {
     }
 }
 
-struct Entry<'a> {
+pub(super) struct Entry<'a> {
     connections: &'a Connections,
     id: u64,
 }
@@ -62,7 +62,7 @@ impl Connections {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn enter(&self, command: &'static str, expected: Duration) -> Entry<'_> {
+    pub(super) fn enter(&self, command: &'static str, expected: Duration) -> Entry<'_> {
         let mut open = self.open();
         let id = open.next;
         open.next += 1;

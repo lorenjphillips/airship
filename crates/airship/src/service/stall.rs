@@ -12,6 +12,9 @@ const POLL: Duration = Duration::from_secs(15);
 const GRACE: Duration = Duration::from_secs(15);
 const HOUR: u64 = 3600;
 const RESTARTS_PER_HOUR: usize = 3;
+const ANSWER: Duration = Duration::from_secs(5);
+const SAVE: Duration = Duration::from_secs(5);
+const UNSAVED_UPTIME: Duration = Duration::from_secs(1200);
 const KEPT: usize = 10;
 const FILE: &str = "state/stalls.json";
 
@@ -50,10 +53,12 @@ impl Stall {
         self.marks().restarting
     }
 
-    fn since(&self, limit: Duration) -> Option<Instant> {
+    fn since(&self, limit: Duration) -> Option<(Instant, bool)> {
         let marks = self.marks();
-        (marks.progress.elapsed() >= limit && marks.harm.is_some_and(|harm| harm > marks.progress))
-            .then_some(marks.progress)
+        (marks.progress.elapsed() >= limit).then_some((
+            marks.progress,
+            marks.harm.is_some_and(|harm| harm > marks.progress),
+        ))
     }
 }
 
@@ -78,7 +83,7 @@ fn save(home: &Path, rows: &[Value]) -> io::Result<()> {
     std::fs::rename(next, path)
 }
 
-fn record(home: &Path, managed: bool, open: &[Value], at: u64) -> bool {
+fn record(home: &Path, managed: bool, open: &[Value], at: u64, again: bool) -> io::Result<bool> {
     let mut rows = saved(home);
     let recent = rows
         .iter()
@@ -90,10 +95,44 @@ fn record(home: &Path, managed: bool, open: &[Value], at: u64) -> bool {
         })
         .count();
     let restart = managed && recent < RESTARTS_PER_HOUR;
+    if again && !restart {
+        return Ok(false);
+    }
+    if again {
+        rows.pop();
+    }
     rows.push(json!({"at":at,"restarted":restart,"open_requests":open}));
     let surplus = rows.len().saturating_sub(KEPT);
     rows.drain(..surplus);
-    save(home, &rows).is_ok() && restart
+    save(home, &rows)?;
+    Ok(restart)
+}
+
+fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (done, result) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("service-stall-save".into())
+        .spawn(move || {
+            let _ = done.send(work());
+        })
+        .ok()?;
+    result.recv_timeout(limit).ok()
+}
+
+fn answers(home: &Path) -> bool {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return true;
+    };
+    match runtime.block_on(crate::client::greet(home, ANSWER)) {
+        Ok(_) => true,
+        Err(failure) => failure.details["stage"] == "authentication",
+    }
 }
 
 fn watch(
@@ -101,26 +140,33 @@ fn watch(
     managed: bool,
     ended: &mpsc::Receiver<()>,
     [limit, poll, grace]: [Duration; 3],
+    answers: impl Fn(&Path) -> bool,
     exit: impl FnOnce(),
 ) {
+    let started = Instant::now();
     let mut reported = None;
     while ended.recv_timeout(poll) == Err(mpsc::RecvTimeoutError::Timeout) {
         let Some(service) = service.upgrade() else {
             return;
         };
         let stall = &service.connections.stall;
-        let Some(since) = stall.since(limit) else {
+        let Some((since, harmed)) = stall.since(limit) else {
             continue;
         };
-        if reported.replace(since) == Some(since) {
+        if !harmed && service.connections.slow().is_empty() && answers(&service.home) {
             continue;
         }
-        if record(
-            &service.home,
-            managed,
-            &service.connections.open_longest(),
-            now(),
-        ) {
+        let again = reported == Some(since);
+        let home = service.home.clone();
+        let open = service.connections.open_longest();
+        let restart = match within(SAVE, move || record(&home, managed, &open, now(), again)) {
+            Some(Ok(restart)) => {
+                reported = Some(since);
+                restart
+            }
+            Some(Err(_)) | None => managed && started.elapsed() >= UNSAVED_UPTIME,
+        };
+        if restart {
             stall.marks().restarting = true;
             service.stop.send_replace(true);
             drop(service);
@@ -130,17 +176,27 @@ fn watch(
     }
 }
 
+fn supervised() -> bool {
+    if cfg!(target_os = "macos") {
+        std::os::unix::process::parent_id() == 1
+    } else {
+        std::env::var("SYSTEMD_EXEC_PID").is_ok_and(|pid| pid == std::process::id().to_string())
+    }
+}
+
 pub(super) fn guard(service: &Arc<Service>) -> io::Result<mpsc::SyncSender<()>> {
     let (alive, ended) = mpsc::sync_channel(1);
     let watched = Arc::downgrade(service);
-    let managed = airship_engine::install::state(&service.home)
-        .ok()
-        .flatten()
-        .is_some_and(|state| state.scheduler);
+    let managed = supervised()
+        && airship_engine::install::state(&service.home)
+            .ok()
+            .flatten()
+            .is_some_and(|state| state.scheduler);
     std::thread::Builder::new()
         .name("service-stall".into())
         .spawn(move || {
-            watch(&watched, managed, &ended, [STALL, POLL, GRACE], || {
+            let times = [STALL, POLL, GRACE];
+            watch(&watched, managed, &ended, times, answers, || {
                 std::process::exit(1)
             });
         })?;

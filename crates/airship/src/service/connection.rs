@@ -48,6 +48,7 @@ pub(super) async fn connection(
     mut admission: lifecycle::Admission,
 ) -> io::Result<()> {
     let peer = PeerCredentials::from_stream(&stream)?;
+    let connecting = service.connections.enter("connect", requests::SLOW);
     let verified = async {
         let roots = service.current_roots().await?;
         identity::verify_local_with_helpers(
@@ -64,6 +65,7 @@ pub(super) async fn connection(
         })
     }
     .await;
+    drop(connecting);
     let mut caller = match verified {
         Ok(caller) => caller,
         Err(failure) => {
