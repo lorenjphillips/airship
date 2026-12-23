@@ -352,6 +352,10 @@ that controller remains in the inventory. A configured alias that fails is still
   local lane is marked stopping in one transaction before any is killed, so none sends a late report, and that
   repeats until no local lane runs. The result lists `stopped_lanes`, and `unreachable_hosts` whose lanes were not
   checked and do not block the stop.
+- Stopping a recorded launch without a terminal reports the failed step. A terminal read failure may use
+  verified terminal evidence to complete the stop; if that also fails, the read failure is reported.
+  Process-tree confirmation and stopped-state persistence failures return directly because terminal
+  fallback cannot repair them.
 - A stop accepted without `--with-lanes` never stops a lane on any host. A lane found later, for example on a host
   that was silent when the stop was checked, keeps running. `left_lanes` lists it as `{unit, reason}`, as it does a
   lane on another host whose stop failed.
