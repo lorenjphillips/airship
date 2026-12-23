@@ -198,7 +198,12 @@ impl SignInJob {
         )
         .await?;
         if state == "signed_in" {
-            runtime_cache_writer(&self.writer, format!("tools:{}", self.runtime)).await?;
+            for key in [
+                format!("tools:{}", self.runtime),
+                format!("account:{}:default", self.runtime),
+            ] {
+                runtime_cache_writer(&self.writer, key).await?;
+            }
         }
         Ok(())
     }

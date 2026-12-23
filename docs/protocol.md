@@ -764,6 +764,20 @@ those hosts in `stale`, and the controller's retry delivers them. Read-only call
 more than 15 minutes ago or over a minute in the future. A window past its reset reports zero
 percent and a null `resets_at`.
 
+`signed_in` is true or false only when the runtime itself reported it. Null means unknown: the
+runtime has no status command, or the command failed, took over 8 seconds or answered in another
+form. Clients must not show null as signed out. Claude is read from `claude auth status --json`,
+which exits 1 when it reports `loggedIn: false`, and Codex from its own login file or
+`codex login status`. Antigravity has no status command, so it is always unknown.
+
+These commands run for a read and with the launch catalog refresh about every nine minutes; the
+service adds no other schedule. An `accounts ls` answer is kept for 60 seconds. `logged_in` in
+`runtimes ls` and `models ls` is kept for up to 10 minutes. A signed-out answer is read again after
+10 seconds in all three, so a new sign-in shows quickly. `accounts ls --refresh` and
+`models ls --refresh` always read again. Launch options never run a command and show a saved
+signed-out answer for at most 20 minutes, then unknown. The destination check of a move gets
+`logged_in` from `models ls`.
+
 `complete` is false when the store was too busy to return a session's current usage or could not
 return retained readings in time. The command still succeeds with the rows it has. Missing windows then
 mean not read rather than no reading, so clients keep the windows they already show and do not count
