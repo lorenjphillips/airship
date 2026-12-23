@@ -442,6 +442,17 @@ delivery:"pane|poll", delivered, delivered_at, delivered_via, asker_live, age_s,
 **history** (schema `history`): `{id:"h-<12 hex>", host, name, role, runtime, cwd, session_id,
 started, closed, exit, last_line, model, tags, origin, moved_to, move_id, adopted_as, resumable}`.
 
+`history ls --json` records and the history records inside `show --json` also carry `tokens`,
+`tokens_complete`, `token_kinds`, `requests` and `cold_requests`. These reads look up each
+record's runtime/session pair in the session index at command time, with the same bounded
+transcript ingestion as `usage`; they add no periodic work or retained collection. The token
+kinds and request counts have the same meaning as usage unit rows. Unknown counts and the
+unavailable split are null; unknown individual token kinds are absent. A missing, unreadable,
+partially indexed or invalid transcript reports null tokens and `tokens_complete:false`, never
+zero. Session totals include resumed work and are not restricted to the lane's lifetime. Only
+reachable hosts contribute records. The command catalog has no standalone `history show`;
+`show` carries the corresponding history records. Text history rendering is unchanged.
+
 **check** (schema `check`) — one shape for `doctor`, `host check`, `framework validate` and
 `move check`: `{id, area, level:"pass|info|warn|wait|fail", title, detail, remedy, command[],
 operator_only, leavable}`. A report's `verdict` is `fail` > `wait` > `warn` > `ok`.
@@ -1046,6 +1057,12 @@ each key. A pane/session-scoped receipt makes a retry after confirmed closure su
 input. `dialog_closed` means another actor closed it before this choice could be confirmed;
 `dialog_changed` means another dialog is live; `dialog_unanswerable` requires Terminal;
 `dialog_unconfirmed` requires observation, without automatic input retry. All are `not_ready` (5).
+
+An answer to a dialog shown before the session starts holds queued messages until it is confirmed, for at most
+10 seconds. It is confirmed when that dialog closes or another one replaces it, even if the session starts in
+between; the command waits up to 8 seconds for this. After the hold a dialog that is still open accepts a new
+answer. If the dialog changed before Enter was sent, the answer is not submitted, the hold ends at once and the command
+returns `dialog_changed` with `details.outcome:"not_attempted"`.
 Clients clear matching cards immediately on success or observed closure and reconcile with full
 status frames; notification history is not the source of a live card.
 

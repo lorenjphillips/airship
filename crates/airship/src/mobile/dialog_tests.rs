@@ -304,3 +304,15 @@ async fn unsupported_or_uncertain_reply_never_falls_back_or_replays() -> TestRes
     }
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_was_never_sent_is_not_reported_as_uncertain() -> TestResult {
+    let routes = routes(&["dialog-reply"])?;
+    let mut unsent = error("dialog_changed", "fixture");
+    unsent.details = json!({"operation_id":"op-fixture","outcome":"not_attempted"});
+    let refusal = Envelope::failure("dialog", "box-a", unsent);
+    let (status, bytes) = single_response(&routes, "controller", refusal.clone())?;
+    assert_eq!(status, 200);
+    assert_eq!(serde_json::from_slice::<Envelope>(&bytes)?, refusal);
+    Ok(())
+}

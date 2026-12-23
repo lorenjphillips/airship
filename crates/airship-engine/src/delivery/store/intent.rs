@@ -31,7 +31,7 @@ pub(super) fn intent_with_move(
         return Ok(Reply::Attempt(None));
     }
     if (move_step.is_none() && crate::units::move_hooks::lease(&tx, &fence.unit)?.is_some())
-        || super::super::controls::awaiting_startup_trust(&tx, &fence.unit, &fence.launch)?
+        || super::super::controls::awaiting_startup_trust(&tx, &fence.unit, &fence.launch, now)?
     {
         return Ok(Reply::Attempt(None));
     }

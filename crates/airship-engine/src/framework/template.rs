@@ -50,6 +50,37 @@ fn truth(value: &Value) -> bool {
         Value::Number(v) => v.as_f64() != Some(0.0),
     }
 }
+fn display(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Array(values) => values
+            .iter()
+            .map(display)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Object(values) => {
+            let entries: Vec<_> = values
+                .iter()
+                .map(|(key, value)| (key, display(value)))
+                .filter(|(_, text)| !text.is_empty())
+                .collect();
+            if let Some((_, first)) = entries.first()
+                && entries.iter().all(|(_, text)| text == first)
+            {
+                return first.clone();
+            }
+            entries
+                .iter()
+                .map(|(key, text)| format!("{key} {text}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        _ => value.to_string(),
+    }
+}
+
 pub fn render(source: &str, context: &Value) -> Result<String> {
     expand(source, context, None, 0)
 }
@@ -134,11 +165,15 @@ fn expand(source: &str, context: &Value, current: Option<&Value>, depth: usize) 
         } else if tag.starts_with('/') || tag == "else" {
             return Err(Failure::invalid("unexpected template control tag"));
         } else {
-            let value = lookup(context, current, tag)?;
-            match value {
-                Value::String(value) => output.push_str(value),
-                Value::Null => {}
-                _ => output.push_str(&value.to_string()),
+            if let Some(key) = tag.strip_prefix("display ") {
+                output.push_str(&display(lookup(context, current, key.trim())?));
+            } else {
+                let value = lookup(context, current, tag)?;
+                match value {
+                    Value::String(value) => output.push_str(value),
+                    Value::Null => {}
+                    _ => output.push_str(&value.to_string()),
+                }
             }
         }
         if output.len() > 16 * 1024 * 1024 {

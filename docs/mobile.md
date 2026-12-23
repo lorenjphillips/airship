@@ -432,7 +432,8 @@ include refreshed evidence in `error.details.current` when reads are enabled.
 Require a fresh choice. A confirmed receipt matches the host, unit ID, fingerprint
 and numeric `chose`, with `result:"chosen"` and `cleared:true`. Treat
 `dialog_unconfirmed`, a lost reply or a mismatched receipt as uncertain. Errors
-after admission carry `error.details.outcome:"unknown"` and `retry:false`.
+after admission carry `error.details.outcome:"unknown"` and `retry:false`, except `outcome:"not_attempted"`:
+the dialog changed before the key was sent, so review it and choose again.
 Inspect Terminal before another action. Never retry automatically or fall back to sending
 text, keys or an unguarded dialog command on an older controller.
 

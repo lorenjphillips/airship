@@ -262,6 +262,28 @@ fn strict_templates_nested_and_unknown() -> std::result::Result<(), Box<dyn std:
     Ok(())
 }
 #[test]
+fn display_formats_optional_maps_and_lists() -> std::result::Result<(), Box<dyn std::error::Error>>
+{
+    for (value, expected) in [
+        (json!({"one":"low","two":"low"}), "low"),
+        (json!({"one":"low","two":"high"}), "one low, two high"),
+        (json!({"one":null,"two":""}), ""),
+        (json!({}), ""),
+        (
+            json!([{"runtime":"one","model":"fixture"}]),
+            "model fixture, runtime one",
+        ),
+    ] {
+        assert_eq!(
+            render("{{display value}}", &json!({"value":value}))?,
+            expected
+        );
+    }
+    assert!(render("{{display unknown}}", &json!({})).is_err());
+    Ok(())
+}
+
+#[test]
 fn interpreter_resolution_and_isolation() -> std::result::Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new()?;

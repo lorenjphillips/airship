@@ -6,6 +6,9 @@
   `history ls` print one line a row; `--json` keeps every field. Unit rows carry only messages still waiting, and
   `queue ls` keeps the recent delivered ones. `guide` and the installed skill list public commands only, and a wrong
   flag no longer prints `error:` twice.
+- An answer to a question shown while a session starts is no longer reported as failed after it worked, including when
+  a second question follows. An answer that stays unconfirmed holds queued messages for at most 10 seconds instead of
+  the whole launch, and the question can then be answered again. An answer that was never sent says so.
 - A session that moves back to a Mac lands in the project folder it left there, on its branch, with ignored files such as
   build output and local settings in place. If that folder changed meanwhile, is used by another session or is not
   trusted, the session gets a new folder as before and the original stays as it is. `move check` says which.

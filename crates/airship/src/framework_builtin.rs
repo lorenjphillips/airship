@@ -599,4 +599,80 @@ mod tests {
         assert_eq!(text()?, "started\n");
         Ok(())
     }
+
+    #[test]
+    fn gate_uses_the_named_toolchain_when_an_older_cargo_is_first() -> Result<(), String> {
+        let capture = Capture::new()?;
+        let root = &capture.0;
+        let write = |path: &str, body: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().ok_or("parent")?).map_err(|e| e.to_string())?;
+            fs::write(&path, body).map_err(|e| e.to_string())?;
+            fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .map_err(|e| e.to_string())
+        };
+        let tool = |version: &str, test: &str| {
+            format!("#!/bin/sh\ncase $1 in --version) echo tool {version};; *) {test};; esac\n")
+        };
+        let refused = tool(
+            "1.98.1",
+            "echo 'error: rustc 1.98.1 is not supported'; echo 'fixture requires rustc 1.99.1'; exit 1",
+        );
+        for name in ["cargo", "rustc"] {
+            write(&format!("old/{name}"), &refused)?;
+            write(&format!("named/{name}"), &tool("1.99.1", "rustc --version"))?;
+        }
+        write("old/git", "#!/bin/sh\necho fixture\n")?;
+        write("airship", "#!/bin/sh\n")?;
+        write(
+            "work/rust-toolchain.toml",
+            "[toolchain]\nchannel = \"1.99.1\"\n",
+        )?;
+        let named = root.join("named/cargo");
+        let found = format!(
+            "test \"$*\" = 'which --toolchain=1.99.1 cargo' && echo '{}'",
+            named.display()
+        );
+        let reset = format!("PATH='{}':$PATH cargo test", root.join("old").display());
+        for (index, (command, rustup, failure, tail)) in [
+            ("cargo test", found.clone(), Value::Null, "tool 1.99.1"),
+            (
+                reset.as_str(),
+                found,
+                "toolchain".into(),
+                "fixture requires rustc 1.99.1",
+            ),
+            (
+                "cargo test",
+                "exit 1".into(),
+                "toolchain".into(),
+                "fixture requires rustc 1.99.1",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write("old/rustup", &format!("#!/bin/sh\n{rustup}\n"))?;
+            let unit = root.join(format!("unit-{index}"));
+            fs::create_dir(&unit).map_err(|e| e.to_string())?;
+            let path = format!("{}:/usr/bin:/bin", root.join("old").display());
+            let mut host = ProcessHost {
+                bin: root.join("airship"),
+                directory: root.join("work"),
+                environment: [("PATH".into(), path.into())].into(),
+                deadline: None,
+                bounded: false,
+                warnings: vec![],
+            };
+            let spec = serde_json::json!({"unit":"gate","unit_id":"u-gate","launch_id":"one","base":"main",
+                "cwd":root.join("work"),"settings":{"gate.command":command}});
+            let result = native::runner("default.gate", spec, &unit, &mut host)?;
+            assert_eq!(result["data"]["failure"], failure, "{result}");
+            let last = result["data"]["tail"]
+                .as_array()
+                .and_then(|tail| tail.last());
+            assert_eq!(last, Some(&tail.into()), "{result}");
+        }
+        Ok(())
+    }
 }

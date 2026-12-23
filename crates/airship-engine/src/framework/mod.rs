@@ -35,7 +35,7 @@ impl Failure {
             hint: "airship framework validate; or airship framework use none".into(),
         }
     }
-    fn invalid(message: impl Into<String>) -> Self {
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::new("framework_invalid", message)
     }
 }

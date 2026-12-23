@@ -323,6 +323,21 @@ pub(super) async fn history(
     }
 }
 
+pub(super) async fn history_usage(
+    service: &Service,
+    key: Option<&str>,
+) -> Result<Vec<units::History>, ErrorRecord> {
+    let rows = airship_engine::sessions::request(
+        &service.writer,
+        airship_engine::sessions::Request::HistoryUsage {
+            key: key.map(String::from),
+        },
+    )
+    .await
+    .map_err(unit_error)?;
+    serde_json::from_value(rows).map_err(|failure| error("internal", failure.to_string()))
+}
+
 pub(super) async fn background_revision(service: &Service) -> Result<u64, ErrorRecord> {
     Ok(revision(service).await?.all)
 }

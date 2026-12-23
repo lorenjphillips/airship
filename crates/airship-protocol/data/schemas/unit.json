@@ -310,6 +310,19 @@
             "null"
           ]
         },
+        "tokens": {"type": ["integer", "null"], "minimum": 0, "description": "Session total read from the session index at command time; null when unavailable."},
+        "tokens_complete": {"type": "boolean", "description": "True when a readable session transcript has been fully indexed and contains token usage."},
+        "token_kinds": {"type": ["object", "null"], "description": "Same token categories as usage unit rows; unknown categories are absent, and an unavailable split is null.", "properties": {
+          "input": {"type": "integer", "minimum": 0},
+          "cache_write": {"type": "integer", "minimum": 0},
+          "cache_write_5m": {"type": "integer", "minimum": 0},
+          "cache_write_1h": {"type": "integer", "minimum": 0},
+          "cache_read": {"type": "integer", "minimum": 0},
+          "output": {"type": "integer", "minimum": 0},
+          "reasoning": {"type": "integer", "minimum": 0}
+        }},
+        "requests": {"type": ["integer", "null"], "minimum": 0, "description": "Model request count, or null when unknown."},
+        "cold_requests": {"type": ["integer", "null"], "minimum": 0, "description": "Requests writing more cache tokens than they read, or null when unknown."},
         "started": {
           "type": [
             "integer",
@@ -1099,6 +1112,7 @@
     "data_show": {
       "type": "object",
       "properties": {
+        "lean": {"enum": ["off", "on", "unsupported"], "description": "Retained headless lane launch policy and runtime support."},
         "exit": {"type": ["integer", "null"], "description": "Observed pane exit status, or null when unavailable."},
         "finished": {"type": ["number", "null"], "description": "First observed exit time in epoch seconds, when recorded."},
         "unit": {

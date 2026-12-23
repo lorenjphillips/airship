@@ -22,12 +22,15 @@ pub(super) fn resolve(
     let raw = document.raw;
     let host_config = &raw["hosts"][host];
     let loader = crate::framework_builtin::loader(home, &raw, false);
-    let framework = loader.active(
+    let mut framework = loader.active(
         raw["framework"].as_str().unwrap_or(active_framework),
         &raw["framework_overrides"],
     );
     if let Some(failure) = &framework.failure {
         return Err(error(&failure.code, &failure.message));
+    }
+    if invocation.command == CommandId::Lane {
+        apply_settings(&mut framework, invocation)?;
     }
     let requested = text(invocation, "role");
     let role = framework.roles.get(requested);
@@ -551,12 +554,16 @@ pub(super) fn resolve(
     } else {
         None
     };
+    let lean = kind == "lane"
+        && runner.is_some()
+        && framework.values.get("launch.lean") == Some(&Value::Bool(true));
     let session_id = runner.is_none().then_some(session_id);
     let mut brief_context = units::brief::context(&framework, &config, host, home);
     brief_context["unit"]["runtime"] = json!(runtime);
     brief_context["unit"]["role"] = json!(requested);
     brief_context["unit"]["kind"] = json!(kind);
-    brief_context["unit"]["dir"] = json!(cwd);
+    brief_context["repo"] = resolved["repo"].clone();
+    super::briefs::workspace(&mut brief_context, &cwd);
     brief_context["unit"]["parent"] = json!(parent);
     brief_context["unit"]["caps"] = json!({"refresh":capabilities.contains("refresh"),"inbox":capabilities.contains("inbox"),"restart":capabilities.contains("restart")});
     brief_context["runtime"][&runtime] = json!(true);
@@ -567,9 +574,6 @@ pub(super) fn resolve(
         .get("vars")
         .cloned()
         .unwrap_or_else(|| json!({"title":text(invocation,"ref"),"branch":"","base":""}));
-    if let Some(repo) = resolved.get("repo") {
-        brief_context["repo"] = repo.clone();
-    }
     Ok(ResolvedStart {
         workspace,
         spec: Spec {
@@ -592,6 +596,7 @@ pub(super) fn resolve(
             oneshot: kind == "lane",
             launch: LaunchSpec {
                 move_trust: None,
+                lean,
                 unit: String::new(),
                 cwd: cwd.display().to_string(),
                 unit_dir: String::new(),
@@ -667,6 +672,45 @@ pub(in crate::service) async fn adoption_spec(
     .map_err(|_| error("internal", "adoption resolution failed"))?
 }
 
+fn apply_settings(
+    framework: &mut airship_engine::framework::Framework,
+    invocation: &Invocation,
+) -> Result<(), ErrorRecord> {
+    let mut values = json!(framework.values);
+    for pair in invocation
+        .arguments
+        .get("set")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let (key, source) = pair
+            .split_once('=')
+            .ok_or_else(|| error("invalid_value", "--set requires key=value"))?;
+        let setting = framework
+            .settings
+            .get(key)
+            .ok_or_else(|| error("unknown_key", format!("unknown setting: {key}")))?;
+        if key == "gate.command" && source.trim().is_empty() {
+            return Err(error("invalid_value", "gate.command must not be empty"));
+        }
+        let textual = matches!(setting.kind.as_str(), "string" | "enum");
+        values[key] = if textual && source != "null" {
+            json!(source)
+        } else {
+            serde_json::from_str(source).unwrap_or_else(|_| json!(source))
+        };
+        framework
+            .setting_values(&values)
+            .map_err(|failure| error("invalid_value", format!("{key}: {}", failure.message)))?;
+    }
+    framework.values = framework
+        .setting_values(&values)
+        .map_err(|failure| error(&failure.code, failure.message))?;
+    Ok(())
+}
+
 fn start_cwd(invocation: &Invocation) -> Option<String> {
     if invocation.command == CommandId::Lane {
         super::super::lane_run::requested_cwd(invocation)
@@ -702,6 +746,39 @@ mod caller_cwd_tests {
         invocation.arguments.remove("cwd");
         invocation.command = CommandId::Start;
         assert_eq!(start_cwd(&invocation), None);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lean_lane_override_is_typed_and_does_not_change_the_framework_default()
+    -> super::super::start_tests::TestResult {
+        let fixture = super::super::start_tests::Fixture::new()?;
+        let loader = crate::framework_builtin::loader(&fixture.0, &Value::Null, false);
+        let defaults = loader.load("default", &Value::Null)?;
+        let mut framework = defaults.clone();
+        let mut invocation = super::super::start_tests::invocation(&fixture.0);
+        apply_settings(&mut framework, &invocation).map_err(|e| e.message)?;
+        assert_eq!(framework.values["launch.lean"], false);
+        invocation
+            .arguments
+            .insert("set".into(), json!(["launch.lean=true"]));
+        apply_settings(&mut framework, &invocation).map_err(|e| e.message)?;
+        assert_eq!(framework.values["launch.lean"], true);
+        assert_eq!(defaults.values["launch.lean"], false);
+        invocation
+            .arguments
+            .insert("set".into(), json!(["launch.lean=false"]));
+        apply_settings(&mut framework, &invocation).map_err(|e| e.message)?;
+        assert_eq!(framework.values["launch.lean"], false);
+        invocation
+            .arguments
+            .insert("set".into(), json!(["launch.lean=yes"]));
+        assert!(apply_settings(&mut framework, &invocation).is_err());
         Ok(())
     }
 }
