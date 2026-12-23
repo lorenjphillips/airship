@@ -645,3 +645,6 @@ mod lanes_tests;
 
 #[cfg(test)]
 mod settle_tests;
+
+#[cfg(test)]
+mod remote_completion_tests;

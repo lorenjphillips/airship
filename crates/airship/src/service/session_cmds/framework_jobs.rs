@@ -194,9 +194,23 @@ pub(in crate::service) async fn completion_input(
     cursor: &mut usize,
 ) -> Result<Value, ErrorRecord> {
     let owners: BTreeSet<_> = applicable.iter().map(|u| u.id.as_str()).collect();
-    let mut recipients = BTreeSet::new();
+    let rows = completion_rows(service, units, &owners, cursor).await?;
+    let recipients = applicable
+        .iter()
+        .filter(|unit| rows.iter().any(|lane| lane["parent"] == unit.id))
+        .map(|unit| json!({"unit_id":unit.id,"name":unit.name,"role":unit.spec.role}))
+        .collect::<Vec<_>>();
+    Ok(json!({"units":recipients,"all":{"hosts":[{"id":service.host,"units":rows}]}}))
+}
+
+pub(super) async fn completion_rows(
+    service: &Service,
+    units: &[Unit],
+    owners: &BTreeSet<&str>,
+    cursor: &mut usize,
+) -> Result<Vec<Value>, ErrorRecord> {
     let mut rows = vec![];
-    let mut page = engine_units::lineage::reportable(units, &owners)
+    let mut page = engine_units::lineage::reportable(units, owners)
         .into_iter()
         .filter_map(|lane| Some((lane, owners.get(lane.spec.parent.as_deref()?)?)))
         .skip(*cursor)
@@ -213,7 +227,7 @@ pub(in crate::service) async fn completion_input(
         else {
             return Err(error("internal", "missing completion batch"));
         };
-        for &(lane, owner) in chunk {
+        for &(lane, _) in chunk {
             let Some(saved) = results.get(&lane.launch_id) else {
                 continue;
             };
@@ -246,15 +260,9 @@ pub(in crate::service) async fn completion_input(
                 "unit_id":lane.id,"launch_id":lane.launch_id,"name":lane.name,
                 "parent":lane.spec.parent,"role":lane.spec.role,"result":result
             }));
-            recipients.insert(*owner);
         }
     }
-    let recipients = applicable
-        .iter()
-        .filter(|unit| recipients.contains(unit.id.as_str()))
-        .map(|unit| json!({"unit_id":unit.id,"name":unit.name,"role":unit.spec.role}))
-        .collect::<Vec<_>>();
-    Ok(json!({"units":recipients,"all":{"hosts":[{"id":service.host,"units":rows}]}}))
+    Ok(rows)
 }
 
 pub(in crate::service) async fn notification_channels(
@@ -366,7 +374,7 @@ pub(super) async fn framework_pass(
     service: &Service,
     dry_run: bool,
     actions: &mut Vec<Value>,
-    cursor: &mut usize,
+    cursor: &mut (usize, usize),
 ) -> Result<(), ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
     let framework = match load_framework(service, None) {
@@ -436,23 +444,11 @@ pub(super) async fn framework_pass(
         }
     }
     let mut sent = std::collections::BTreeSet::new();
-    let mut time = "00:00".to_owned();
-    if !dry_run {
-        let home = service.home.clone();
-        if let Ok(Ok(output)) = tokio::task::spawn_blocking(move || {
-            session_ops::run_command(
-                Path::new("/bin/date"),
-                &["+%H:%M".into()],
-                &home,
-                Duration::from_secs(1),
-            )
-        })
-        .await
-            && output.status.success()
-        {
-            time = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        }
-    }
+    let time = if dry_run {
+        "00:00".into()
+    } else {
+        message_time(service).await
+    };
     for (index, check) in checks.enumerate() {
         if check["enabled"] == false {
             continue;
@@ -460,14 +456,18 @@ pub(super) async fn framework_pass(
         let Some(id) = check["id"].as_str() else {
             continue;
         };
+        let completion = native::completion_check(check);
         let interval = check["every_minutes"]
             .as_u64()
             .unwrap_or(10)
-            .saturating_mul(60);
+            .saturating_mul(60)
+            .max(if completion { 60 } else { 0 });
         if !framework_due(service, &framework, "tick.check", id, interval).await? {
             continue;
         }
-        let completion = native::completion_check(check);
+        if completion && !dry_run {
+            super::completions::forward(service, &snapshot.units, &mut cursor.1, actions).await?;
+        }
         let feedback = native::feedback_check(check);
         let applicable = candidates
             .iter()
@@ -485,7 +485,7 @@ pub(super) async fn framework_pass(
             continue;
         }
         let mut input = if completion {
-            completion_input(service, &snapshot.units, &applicable, cursor).await?
+            completion_input(service, &snapshot.units, &applicable, &mut cursor.0).await?
         } else if native::gate_check(check) {
             gate_input(
                 service,
@@ -710,4 +710,23 @@ pub(super) async fn framework_pass(
         collect_status(service).await?;
     }
     Ok(())
+}
+
+pub(super) async fn message_time(service: &Service) -> String {
+    let mut time = "00:00".to_owned();
+    let home = service.home.clone();
+    if let Ok(Ok(output)) = tokio::task::spawn_blocking(move || {
+        session_ops::run_command(
+            Path::new("/bin/date"),
+            &["+%H:%M".into()],
+            &home,
+            Duration::from_secs(1),
+        )
+    })
+    .await
+        && output.status.success()
+    {
+        time = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    }
+    time
 }

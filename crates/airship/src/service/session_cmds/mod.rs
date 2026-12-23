@@ -42,7 +42,9 @@ mod controller_upload;
 pub(crate) use controller_upload::controller_upload;
 #[cfg(test)]
 use controller_upload::upload_name;
+pub(in crate::service) mod completions;
 mod framework_jobs;
+pub(super) use completions::receive as remote_completions;
 use framework_jobs::framework_due;
 pub(super) use framework_jobs::framework_hook;
 use framework_jobs::framework_pass;

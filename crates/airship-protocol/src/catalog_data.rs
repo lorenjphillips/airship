@@ -2050,6 +2050,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         internal: true,
     },
     command! {
+        InternalLaneDone, ["_lane-done"], "internal", Write, Local,
+        "Queue remote lane completions for their owner";
+        args: &[
+            arg!("target", [], String, "owner unit ID", required: true),
+        ],
+        host_flag: HostFlag::None,
+        internal: true,
+        reads_stdin: true,
+    },
+    command! {
         InternalRehydrate, ["_rehydrate"], "internal", Write, Local,
         "Rebuild dependencies in a workspace";
         args: &[

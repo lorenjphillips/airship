@@ -33,6 +33,17 @@ fn framework_message(
         Ok(())
     };
     for (child, generation) in &message.completions {
+        if let Some((_, id)) = child.split_once(':') {
+            let receipt = format!("{id}:{generation}");
+            if saved.remote_reported.contains(&receipt) {
+                return Err(Error::RevisionChanged);
+            }
+            if saved.remote_reported.len() >= 4096 {
+                return Err(Error::StoreBusy);
+            }
+            saved.remote_reported.insert(receipt);
+            continue;
+        }
         let owned: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND json_extract(spec,'$.parent')=?3)",
             params![child, generation, unit], |row| row.get(0))?;

@@ -11,6 +11,7 @@ pub fn reportable<'a>(units: &'a [Unit], owners: &BTreeSet<&str>) -> Vec<&'a Uni
         unit.spec.role == "lane"
             && unit.spec.runner.is_some()
             && unit.phase != "stop_intent"
+            && super::move_hooks::moved_to(unit).is_none()
             && owner.is_some_and(|owner| owners.contains(owner))
     });
     lanes.sort_by_key(|unit| std::cmp::Reverse(unit.closed.unwrap_or(u64::MAX)));

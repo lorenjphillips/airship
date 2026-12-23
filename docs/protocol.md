@@ -277,14 +277,23 @@ that controller remains in the inventory. A configured alias that fails is still
   lane. One exception fails the gate: a framework's own `move.rehydrate` hook that was running when
   the service stopped is never replayed, because its outcome is unknown.
 - The default `lane-done` check on an ordinary tick reports current-launch completions
-  for local lanes to their owning orchestrator. Each pass checks up to 128
-  lanes, continuing on the next pass, with up to 12 results per owner in one message.
+  to their owning orchestrator, including owners on another host. Each pass checks up to 128
+  local lanes and 128 remote-owned lanes, continuing on the next pass, with up to 12 results per owner in one message.
   Each entry includes a name, status, short summary and up to two blocking questions with recommendations.
   Readiness, automatic nudges and the framework send interval still apply. A refused
-  send leaves the results eligible. Queue admission records the reported launch on
+  send leaves the results eligible. Local queue admission records the reported launch on
   each lane atomically with the message. Unconfirmed input stays with the original
   delivery operation and cannot trigger a second wake for that launch. The pass
   continues with other owners and maintenance even if delivery is unconfirmed.
+  Remote reports use the authenticated service bridge, with at most eight requests in flight under
+  one five-second deadline. The lane host retains the result until the owner host acknowledges queue
+  admission. The owner records each remote lane launch atomically with that admission; a lost reply or
+  service restart therefore repeats only the acknowledgment. Unconfirmed input remains attached to the
+  original delivery operation. Retries wait for the next check, with a minimum check interval of one
+  minute. Closed owners receive no message, move-source records are not forwarded, and lanes with
+  local owners keep the local path.
+  Each owner retains at most 4096 remote launch receipts. Capacity exhaustion refuses admission and
+  leaves the source result eligible; receipts are never evicted to make room for a duplicate wake.
 - The default `idle`, `stall` and `gate-due` checks are timed nudges. The first nudge of each kind keeps
   `tick.nudge_gap_minutes` (default 60) from the last framework message. While nothing changes, each
   nudge a check sends multiplies its own next gap by `tick.nudge_backoff` (default 2), up to

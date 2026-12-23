@@ -292,6 +292,8 @@ pub enum CommandId {
     InternalClear,
     #[serde(rename = "_finish")]
     InternalFinish,
+    #[serde(rename = "_lane-done")]
+    InternalLaneDone,
     #[serde(rename = "_rehydrate")]
     InternalRehydrate,
     #[serde(rename = "_host apply")]
@@ -483,6 +485,7 @@ impl CommandId {
         Self::Tick,
         Self::InternalClear,
         Self::InternalFinish,
+        Self::InternalLaneDone,
         Self::InternalRehydrate,
         Self::InternalHostApply,
         Self::InternalUpload,
@@ -654,6 +657,7 @@ impl CommandId {
             Self::Tick => "tick",
             Self::InternalClear => "_clear",
             Self::InternalFinish => "_finish",
+            Self::InternalLaneDone => "_lane-done",
             Self::InternalRehydrate => "_rehydrate",
             Self::InternalHostApply => "_host apply",
             Self::InternalUpload => "_upload",

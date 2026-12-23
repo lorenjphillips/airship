@@ -158,7 +158,7 @@ struct Service {
     stop: watch::Sender<bool>,
     ingress: Arc<Semaphore>,
     jobs: Jobs,
-    tick_gate: tokio::sync::Mutex<usize>,
+    tick_gate: tokio::sync::Mutex<(usize, usize)>,
     maintenance: std::sync::atomic::AtomicBool,
     maintenance_owner: bool,
     identity_maintenance: std::sync::atomic::AtomicBool,

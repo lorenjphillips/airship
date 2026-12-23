@@ -161,6 +161,29 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let reply = match request {
+        Request::Reported(receipts) => {
+            if receipts.len() > 128 {
+                return Err(Error::StoreBusy);
+            }
+            for (unit, launch) in receipts {
+                let valid: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2)",
+                    params![unit, launch],
+                    |row| row.get(0),
+                )?;
+                if !valid {
+                    continue;
+                }
+                let mut saved = state(&transaction, &unit)?;
+                if saved.reported_launch.as_ref() == Some(&launch) {
+                    continue;
+                }
+                saved.reported_launch = Some(launch);
+                transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload", params![unit, serde_json::to_string(&saved)?])?;
+                changed(&transaction, &unit, now)?;
+            }
+            Reply::Validated
+        }
         Request::Titles(_) => return Err(Error::InvalidRequest("title request")),
         Request::WorkFailure { operation, error } => {
             if transaction.execute("UPDATE unit_session_work SET phase='failed' WHERE operation=?1 AND phase='intended'",[&operation])?!=1 {return Err(Error::RevisionChanged);}
