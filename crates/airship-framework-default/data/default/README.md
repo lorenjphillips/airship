@@ -26,10 +26,18 @@ The summary carries the first error line, `data.first_error` up to ten lines fro
 `data.tail` the last 40 lines with stdout and stderr in the order they were written. A run
 stops after `gate.timeout_minutes` (default 60). A `toolchain` failure needs both a
 `requires rustc` line in the output and a host `rustc` older than the numbered channel in
-`rust-toolchain.toml`; any other failure is the command's. Placement does not probe compilers;
+`rust-toolchain.toml`; any other failure is the command's. After the gate changes the path as below,
+the version in the `error: rustc … is not supported` line is compared instead. When
+rustup already has that channel and the first `cargo` or `rustc` on the path is another version, the gate puts the named toolchain's
+directory first on the path. It never installs one. Placement does not probe compilers;
 use `gate.host_tags` to keep gates off a host. Timeout and toolchain failures set
 `data.infrastructure`, skip the PR bisect and run again on resume. When a bisect run times out,
 `data.bisect` is `timed out` and `data.first_bad_pr` is null.
+
+`airship lane gate main --set "gate.command=make test"` changes a setting for that lane only. Text
+is kept as typed; a bare `null` clears it. An unknown setting, a value of the wrong type or an empty
+`gate.command` refuses the launch. A gate whose command was set this way does not count as a main
+gate, so `gate-due` still nudges.
 
 A gate on a ref runs `.airship/gate` from that ref, while `--prs` runs the default branch's copy.
 When the ref adds, edits or removes the script relative to where it left the default branch,
