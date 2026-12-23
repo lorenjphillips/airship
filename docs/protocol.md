@@ -484,12 +484,13 @@ once an hour, up to eight moves at a time. This also clears what earlier moves l
 | Finished record on this host | Removed |
 |---|---|
 | Destination, `committed` | `bundle`, `precopy-destination`, `ahead`, `history`; `workspace` always stays |
-| Destination, `aborted` or `expired` | `bundle`, `precopy-destination`, `ahead`, `history`, and `workspace` only when it equals the bundle's manifest |
+| Destination, `aborted` or `expired` | `bundle`, `precopy-destination`, `ahead`, `history`, and `workspace` only when it is empty or equals the bundle's manifest |
 | Source, `released` | `precopy`, `ahead`; the bundle stays in `moves/retained/<id>` for `moves.retain_days` |
 | Source, `rolled_back` or `cancelled` | `bundle`, `precopy`, `ahead` |
 
 - Nothing is removed while a rollback is pending, either role on this host is unfinished, or a step is intended or has an unknown result. A destination fenced by a forced rollback waits until it learns that reconciliation is complete.
 - A `workspace` equals the manifest only without other files, ignored ones included, and without a commit, stash, tag, branch, linked worktree or submodule that exists nowhere else. It stays when it cannot be compared, or when any unit on this host, closed ones included, works in it. It is compared before `bundle` goes, and a difference is recorded in `workspace-kept`. A comparison that fails is tried again on later passes; `bundle` waits for it for at most `moves.retain_days`.
+- An empty `workspace` of an aborted or expired move goes without a comparison, even when `bundle` is already gone, unless a unit works in it. Only an empty folder can be removed this way.
 - `arrival` is undone first for an aborted or expired move. It goes `moves.retain_days` after the move finished, and only if every part was put back or placed no file. It always stays while a file remains in `arrival/*/before`, even if the undo is marked as finished: a file that changed after the move is not overwritten, so that is the only copy of the original.
 - A folder is renamed to `.removing-<name>` before it is deleted, so the next pass finishes an interrupted removal. Links are neither followed nor removed.
 

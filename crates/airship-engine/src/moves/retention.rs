@@ -209,6 +209,10 @@ fn plain(path: &Path) -> Result<bool> {
     Ok(!absent(path) && fs::symlink_metadata(path).map_err(session::error)?.is_dir())
 }
 
+fn vacant(path: &Path) -> Result<bool> {
+    Ok(plain(path)? && fs::read_dir(path).map_err(session::error)?.next().is_none())
+}
+
 fn folder(home: &Path, id: &str) -> Result<Option<PathBuf>> {
     location(home, id)?;
     let moves = home.join("moves");
@@ -403,7 +407,11 @@ impl Cleanup {
         };
         location(&self.home, id).is_ok_and(|path| path.exists())
             || names(&folder).is_ok_and(|names| {
-                let due = |name: &String| COPIES.contains(&&**name) || name.starts_with(ASIDE);
+                let empty =
+                    |name: &str| name == "workspace" && vacant(&folder.join(name)).unwrap_or(true);
+                let due = |name: &String| {
+                    COPIES.contains(&&**name) || name.starts_with(ASIDE) || empty(name)
+                };
                 names.iter().any(due)
             })
     }
@@ -515,6 +523,9 @@ impl Cleanup {
             _ if name.starts_with(ASIDE) => return ("is being removed", now),
             _ if records.iter().any(copied) => return ("waits for the next cleanup", now),
             ("workspace", Some(false)) => "holds the project the session was moved to",
+            ("workspace", Some(true)) if vacant(path).unwrap_or(false) => {
+                return ("is empty and waits for the next cleanup", now);
+            }
             ("workspace", Some(true)) if path.with_file_name(VERDICT).exists() => CHANGED,
             ("workspace", Some(true)) if real(&path.with_file_name("bundle")) => {
                 "is not yet known to equal the moved copy, so cleanup compares it again"
@@ -545,8 +556,22 @@ fn names(folder: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
+fn remove_vacant(path: &Path) -> Result<bool> {
+    match fs::remove_dir(path) {
+        Err(failure) if failure.kind() == ErrorKind::DirectoryNotEmpty => Ok(false),
+        removed => removed.map(|()| true).map_err(session::error),
+    }
+}
+
 fn settle(folder: &Path, record: &Record, in_use: InUse) -> Result<bool> {
     let path = folder.join("workspace");
+    if vacant(&path)? {
+        return if in_use(&path)? {
+            Ok(false)
+        } else {
+            remove_vacant(&path)
+        };
+    }
     let bundle = folder.join("bundle");
     let settled = !plain(&path)? || !plain(&bundle)? || !absent(&folder.join(VERDICT));
     if settled || in_use(&path)? {

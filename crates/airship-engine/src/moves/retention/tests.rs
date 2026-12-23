@@ -285,6 +285,28 @@ fn a_workspace_in_use_or_without_a_trusted_copy_stays() -> TestResult {
 }
 
 #[test]
+fn an_empty_workspace_goes_only_when_called_off_and_unused() -> TestResult {
+    for (state, goes) in [("aborted", true), ("expired", true), ("committed", false)] {
+        let fixture = Fixture::destination(state)?;
+        session::directory(&fixture.at(""), Path::new("workspace"))?;
+        assert!(fixture.cleanup().waiting(ID));
+        let used = |_: &Path| Ok(true);
+        let cleaned = fixture.cleanup().clean(&fixture.view, FINISHED, &used);
+        assert!(!settled(cleaned)?);
+        assert_eq!(fixture.left()?, ["workspace"]);
+        assert_eq!(fixture.clean(FINISHED)?, goes);
+        assert_eq!(fixture.left()?.is_empty(), goes);
+    }
+    let filled = Fixture::destination("aborted")?;
+    filled.fill(&["workspace"])?;
+    assert!(!filled.cleanup().waiting(ID));
+    assert!(!filled.clean(u64::MAX)?);
+    assert!(!remove_vacant(&filled.at("workspace"))?);
+    assert!(filled.at("workspace/deep/file").exists());
+    Ok(())
+}
+
+#[test]
 fn a_unit_folder_is_found_inside_the_workspace_and_through_links() -> TestResult {
     let fixture = Fixture::destination("aborted")?;
     fixture.fill(&["workspace"])?;
