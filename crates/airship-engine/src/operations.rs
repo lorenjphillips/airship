@@ -78,6 +78,20 @@ pub fn random_hex(bytes: usize) -> Result<String> {
     Ok(buffer.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+pub const OPERATION_LIMIT: usize = 1024 * 1024;
+
+pub fn operation_payload(
+    command: &str,
+    payload: &serde_json::Value,
+    issued_at: u64,
+) -> Result<Vec<u8>> {
+    let encoded = serde_json::to_vec(&(command, payload, issued_at))?;
+    if encoded.len() > OPERATION_LIMIT {
+        return Err(Error::InvalidRequest("operation_size"));
+    }
+    Ok(encoded)
+}
+
 pub fn hash(payload: &[u8]) -> String {
     Sha256::digest(payload)
         .iter()

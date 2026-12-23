@@ -93,7 +93,7 @@ fn prompt_file(unit: &Unit, value: &str) -> Result<String, ErrorRecord> {
     } else {
         Path::new(&unit.spec.cwd).join(path)
     };
-    read_prompt(&path)
+    read_prompt(&path, airship_protocol::ipc::bulk::TEXT_LIMIT)
 }
 fn launch_input(
     service: &Service,

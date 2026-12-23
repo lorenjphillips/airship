@@ -1349,7 +1349,12 @@ tombstones 8 days; unknown/unresolved never prune. New ordinary mutations stop a
 
 An intentional public text ceiling is 16 MiB UTF-8 bytes per value; existing smaller field limits
 remain. Above 512 KiB use hashed chunked bulk content rather than oversized control frames;
-content_too_large refuses beyond the public ceiling before native input. Three consecutive
+content_too_large refuses beyond the public ceiling before native input. A saved unit operation has a
+lower limit of 1 MiB for the whole serialized request, including JSON escaping and metadata, so a start
+prompt over it is refused with content_too_large and `details.limit`. The CLI reads `start --prompt-file`
+on the calling host and names the file in that error. The service refuses a raw `prompt_file` on start
+with invalid_value, because the path belongs to the calling host; `exec --prompt-file` is still read by
+the service. Three consecutive
 oversized snapshot resyncs end with not_ready/store_busy, hint `airship status --brief`;
 no partial full-host frame or infinite retry. Hook interpreter failure is recorded as
 hook_interpreter_missing and follows each caller's framework isolation policy; it is not an

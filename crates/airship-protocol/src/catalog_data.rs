@@ -1408,7 +1408,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             ),
             arg!(
                 "request_id", ["--request-id"], String,
-                "caller-chosen id; repeating it returns the unit the first request started",
+                "caller-chosen id; repeating it returns the unit the first request started (a retry reads --prompt-file again, so keep the file until the start is confirmed)",
                 metavar: Some("ID"),
             ),
         ],
