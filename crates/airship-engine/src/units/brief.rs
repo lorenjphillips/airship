@@ -16,7 +16,7 @@ pub fn context(framework: &Framework, config: &Value, host: &str, home: &Path) -
     for tier in &mut tiers {
         for field in ["effort", "model"] {
             if let Some(map) = tier[field].as_object_mut() {
-                map.retain(|_, value| !value.is_null());
+                map.retain(|_, value| !value.is_null() && value.as_str() != Some(""));
             }
         }
     }
@@ -39,24 +39,19 @@ pub fn compose_with_sections(
     context: &Value,
     mut on_section: impl FnMut(&str, &str),
 ) -> Result<String, Failure> {
-    let mut output = identity(context);
-    output.push('\n');
+    let mut output = vec![identity(context)];
     for (index, section) in sections(framework, &[kind, role]) {
         if let Some(rendered) = section_text(framework, index, section, context)? {
             if let Some(id) = section["id"].as_str() {
                 on_section(id, &rendered);
             }
-            output.push('\n');
-            output.push_str(&rendered);
-            output.push('\n');
+            output.push(rendered);
         }
     }
     if let Some(prompt) = role_prompt(framework, role, context)? {
-        output.push('\n');
-        output.push_str(&prompt);
-        output.push('\n');
+        output.push(prompt);
     }
-    Ok(output)
+    Ok(finish(output))
 }
 
 const HOST_KEYS: [&str; 9] = [
@@ -102,9 +97,49 @@ pub fn lane(framework: &Framework, role: &str, context: &Value) -> Result<Lane, 
     system.retain(|text| !text.is_empty());
     task.retain(|text| !text.is_empty());
     Ok(Lane {
-        system: system.join("\n\n"),
-        task: task.join("\n\n"),
+        system: finish(system),
+        task: finish(task),
     })
+}
+
+fn finish(parts: Vec<String>) -> String {
+    parts
+        .iter()
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub fn repository(executable: &Path, cwd: &Path) -> Value {
+    let read = |args: &[&str]| super::plain::git(executable, cwd, args).ok();
+    let Some(common) = read(&["rev-parse", "--path-format=absolute", "--git-common-dir"]) else {
+        return json!({"name":null,"remote":null,"default_branch":null});
+    };
+    let remote = read(&["remote", "get-url", "origin"]);
+    let name = remote
+        .as_deref()
+        .and_then(|remote| {
+            remote
+                .trim_end_matches('/')
+                .rsplit(['/', ':'])
+                .next()
+                .map(|name| name.strip_suffix(".git").unwrap_or(name))
+                .filter(|name| !name.is_empty())
+        })
+        .map(str::to_owned)
+        .or_else(|| {
+            let common = Path::new(&common);
+            let root = if common.file_name().is_some_and(|name| name == ".git") {
+                common.parent()?
+            } else {
+                common
+            };
+            root.file_name()?.to_str().map(str::to_owned)
+        });
+    let branch = read(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+        .and_then(|head| head.strip_prefix("refs/remotes/origin/").map(str::to_owned));
+    json!({"name":name,"remote":remote,"default_branch":branch})
 }
 
 fn identity(context: &Value) -> String {
@@ -170,6 +205,80 @@ fn role_prompt(
 mod tests {
     use super::*;
     #[test]
+    fn repository_metadata_follows_checkout_and_omits_unknowns()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-repo-{}",
+            crate::operations::random_hex(16)?
+        ));
+        std::fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let executable = Path::new("/usr/bin/git");
+            assert!(repository(executable, &root)["name"].is_null());
+            let checkout = root.join("project");
+            std::fs::create_dir(&checkout)?;
+            let run = |cwd: &Path, args: &[&str]| super::super::plain::git(executable, cwd, args);
+            run(&checkout, &["init", "--initial-branch=trunk"])?;
+            let unknown_branch = repository(executable, &checkout);
+            assert_eq!(unknown_branch["name"], "project");
+            assert!(unknown_branch["default_branch"].is_null());
+            run(
+                &checkout,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "ssh://git@example.invalid/team/widget.git",
+                ],
+            )?;
+            run(
+                &checkout,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/trunk",
+                ],
+            )?;
+            let known = repository(executable, &checkout);
+            assert_eq!(known["name"], "widget");
+            assert_eq!(known["default_branch"], "trunk");
+            run(
+                &checkout,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "fixture",
+                ],
+            )?;
+            let linked = root.join("lane");
+            run(
+                &checkout,
+                &[
+                    "worktree",
+                    "add",
+                    "--detach",
+                    linked.to_str().ok_or("path")?,
+                ],
+            )?;
+            let nested = linked.join("nested");
+            std::fs::create_dir(&nested)?;
+            assert_eq!(repository(executable, &nested), known);
+            run(&checkout, &["remote", "remove", "origin"])?;
+            assert_eq!(repository(executable, &nested)["name"], "project");
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&root)?;
+        result
+    }
+
+    #[test]
     fn empty_framework_composition_is_read_only() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!(
             "airship-brief-{}",
@@ -197,10 +306,10 @@ mod tests {
         std::fs::create_dir_all(&directory)?;
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             for (name, text) in [
-                ("rules", "Rules on {{host.label}}."),
+                ("rules", "Rules on {{host.label}}.\n\n"),
                 ("place", "Work in {{unit.dir}}."),
                 ("asking", "Ask first."),
-                ("build", "Builders test."),
+                ("build", "\nBuilders test.\n"),
                 ("chief", "Chiefs plan."),
                 ("prompt", "Implement {{ref}}."),
             ] {
@@ -237,6 +346,18 @@ mod tests {
                 assert_eq!(build.task.matches(text).count(), 1, "{}", build.task);
             }
             assert!(build.task.ends_with("Implement task one."));
+            let combined = compose(&framework, "build", "lane", &input)?;
+            assert!(!combined.contains("\n\n\n"));
+            assert!(combined.contains("Builders test.\n\nImplement task one."));
+            input["ref"] = json!("{{host.label}}");
+            let combined = compose(&framework, "build", "lane", &input)?;
+            let literal = lane(&framework, "build", &input)?;
+            for text in [&combined, &literal.task] {
+                assert!(text.ends_with("Builders test.\n\nImplement {{host.label}}."));
+                assert!(!text.contains("\n\n\n"));
+            }
+            assert_eq!(literal.system, build.system);
+            input["ref"] = json!("task one");
             assert!(!build.task.contains("Chiefs"));
             input["unit"]["name"] = json!("second");
             input["unit"]["dir"] = json!("/fixture/other");

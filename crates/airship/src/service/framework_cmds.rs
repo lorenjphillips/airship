@@ -250,7 +250,7 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
                 inputs["unit"]["role"] = json!(role_name);
                 inputs["unit"]["kind"] = json!(role.kind);
                 inputs["unit"]["runtime"] = json!(runtime);
-                inputs["unit"]["dir"] = json!(cwd);
+                super::units::briefs::workspace(&mut inputs, &cwd);
                 inputs["unit"]["parent"] = Value::Null;
                 inputs["ref"] = json!("");
                 inputs["goal"] = json!("");

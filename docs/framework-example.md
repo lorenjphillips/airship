@@ -46,6 +46,26 @@ a real task, resolver output, checkout or explicit launch overrides can change t
 Hook-less runtimes include the skill text appended at launch. `--render` cannot be combined
 with `--resolved` or `--block`; unknown roles return `role_not_found` (exit 4).
 
+Launches, rebuilt briefs and previews read repository metadata from the working directory using
+local Git queries. Before a planned worktree exists, launches use its source repository for
+metadata and retain the destination as the unit directory. The origin remote's repository name
+takes precedence over the common Git directory's name, so linked worktrees retain their repository
+identity. The default branch comes
+from `refs/remotes/origin/HEAD`; an absent reference stays unknown rather than assuming a branch
+or contacting the remote. Unknown repository names and default branches omit their introducing
+words in the bundled brief.
+
+Templates can use `{{display value}}` for readable maps and lists. Empty values disappear;
+a map whose nonempty values agree displays that value once, otherwise entries display as
+`key value` separated by commas. Plain interpolation keeps its existing serialization behavior.
+Bundled role and tier lists have no blank lines between items, and brief composition trims section
+boundaries and inserts one blank line. Template markers within input values pass through verbatim
+and are never expanded.
+
+Refresh requests report observed context usage and the effective context limit in thousands of
+tokens. Percentage limits use the observed context window. Missing observations display `unknown`
+instead of an invented zero; an observed zero remains zero.
+
 Timed checks keep their repeat counts and send times per orchestrator unit ID. The hook
 proposes the next record in its send action; delivery saves that record in the same
 transaction that accepts the message. A refused idle nudge followed by an accepted stall

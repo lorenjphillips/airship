@@ -262,8 +262,8 @@ impl Step<'_> {
                 .and_then(|adapter| adapter.clear_input())
                 .ok_or_else(|| error("no_refresh_cap", "runtime has no clear operation"))?
                 .to_owned(),
-            "resuming" => text("resume")?,
-            _ => text("request")?,
+            "resuming" => text("resume").await?,
+            _ => text("request").await?,
         };
         let mut send = send_invocation(self.unit, &text, true);
         send.arguments
