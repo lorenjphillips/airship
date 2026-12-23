@@ -699,6 +699,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         echoed,
         now(),
     );
+    if let Some(at) = reader.compaction_end(&projection.data) {
+        projection.data["state"] = json!("idle");
+        projection.data["updated"] = json!(at);
+    }
     projection.data["pane_activity_at"] = json!(activity_at);
     projection.data["observation"] = observation;
     projection.data["complete"] = json!(turn.complete);

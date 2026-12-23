@@ -379,7 +379,8 @@ that controller remains in the inventory. A configured alias that fails is still
 - Reading a transcript keeps a rolling window of the latest events (at most 1,024 events and 4 MiB). A long
   conversation is still fully read, so its length never sets `observation_complete: false` or holds its queue.
 - Compaction is not a turn. An idle conversation stays ready after it; one that compacts during a turn stays
-  `working` until that turn ends.
+  `working` until that turn ends. The transcript's own record of a finished compaction ends it even when the
+  hook that follows is lost, so a message held for the compaction is released either way.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.
 - In status and show, `caps.refresh` indicates whether the unit and adapter support Refresh Context. The input gate still applies. Immediate compaction uses normal synchronous delivery and keeps the current session. For a runtime that cannot be refreshed, the service explains why in `caps_reason`, refuses both immediate and queued requests with `no_refresh_cap`, and skips automatic attempts.
 - A handoff refresh moves through `refresh.phase`: `handoff`, `clearing`, `resuming`, then `""`. A phase ending in `_intent` is recorded before its input is submitted, so a restarted service finds the earlier submission instead of repeating it.

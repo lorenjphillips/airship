@@ -1,6 +1,18 @@
 use super::{ReadAdapter, ReadInput, ReadTurn, Reader, claude, codex};
+use serde_json::Value;
 
 impl Reader {
+    pub fn compaction_end(&self, state: &Value) -> Option<i64> {
+        let Self::Claude { reader, .. } = self else {
+            return None;
+        };
+        let updated = state["updated"].as_i64();
+        reader
+            .parser
+            .compacted
+            .filter(|at| state["state"] == "compacting" && updated.is_none_or(|hook| *at >= hook))
+    }
+
     pub(super) fn reconcile_activity(&self, input: &ReadInput<'_>, turn: &mut ReadTurn) {
         if !turn.complete
             || turn.continuation
@@ -22,7 +34,7 @@ impl Reader {
                 let since_hook =
                     |at: Option<i64>| at.is_some_and(|at| updated.is_none_or(|hook| at >= hook));
                 let compacting = input.state["state"] == "compacting";
-                let compacted = compacting && since_hook(reader.parser.compacted);
+                let compacted = self.compaction_end(input.state).is_some();
                 if input.state["state"] == "ended"
                     || compacting && !compacted
                     || !claude::screen::first_input_ready(input.frame)
