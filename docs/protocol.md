@@ -1353,8 +1353,9 @@ content_too_large refuses beyond the public ceiling before native input. A saved
 lower limit of 1 MiB for the whole serialized request, including JSON escaping and metadata, so a start
 prompt over it is refused with content_too_large and `details.limit`. An interactive runtime receives its
 first prompt as a command argument, and the host's kernel limits those by platform. Before it records a
-start or a dry run, the target service runs a harmless command with the arguments of the launch; if the
-kernel refuses them the start is refused with content_too_large, without `details.limit`, and the same
+start or a dry run, the target service runs a harmless command whose arguments are filler with the same
+byte lengths as those of the launch, so no prompt or environment value appears in it; if the kernel
+refuses them the start is refused with content_too_large, without `details.limit`, and the same
 request id can be used again with a shorter prompt. Runner turns read their prompt from a file and are
 not affected. Both refusals carry a hint. The CLI reads `start --prompt-file`
 on the calling host and names the file in that error. The service refuses a raw `prompt_file` on start

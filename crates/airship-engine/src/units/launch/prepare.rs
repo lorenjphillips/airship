@@ -1,6 +1,6 @@
 use super::*;
 
-fn assignments(env: BTreeMap<String, String>) -> storage::Result<Vec<String>> {
+pub(super) fn assignments(env: BTreeMap<String, String>) -> storage::Result<Vec<String>> {
     env.into_iter()
         .filter(|(key, _)| key != "TMUX" && key != "TMUX_PANE")
         .map(|(key, value)| {
@@ -17,7 +17,7 @@ fn assignments(env: BTreeMap<String, String>) -> storage::Result<Vec<String>> {
         .collect()
 }
 
-fn complete(
+pub(super) fn complete(
     paths: &Paths,
     plan: &mut LaunchPlan,
 ) -> storage::Result<Option<crate::runtimes::providers::Binding>> {
@@ -33,41 +33,50 @@ fn complete(
     crate::runtimes::providers::wrap_launch(plan, None)
 }
 
-fn admit_arguments(
+fn too_large() -> crate::runtimes::AdapterError {
+    crate::runtimes::AdapterError {
+        code: "content_too_large".into(),
+        message: "the prompt and launch options exceed the size this host accepts for a command's arguments"
+            .into(),
+    }
+}
+
+pub(super) fn size_probe(
     paths: &Paths,
     mut plan: LaunchPlan,
-) -> Result<(), crate::runtimes::AdapterError> {
-    let error = |code: &str, message: String| crate::runtimes::AdapterError {
-        code: code.into(),
-        message,
-    };
-    let too_large = || {
-        error(
-            "content_too_large",
-            "the prompt and launch options exceed the size this host accepts for a command's arguments"
-                .into(),
-        )
-    };
+) -> Result<std::process::Command, crate::runtimes::AdapterError> {
     let assignments = match complete(paths, &mut plan).and_then(|_| assignments(plan.env)) {
         Ok(assignments) => assignments,
         Err(storage::Error::InvalidRequest("provider_argv")) => return Err(too_large()),
-        Err(failure) => return Err(error("internal", failure.to_string())),
+        Err(failure) => {
+            return Err(crate::runtimes::AdapterError {
+                code: "internal".into(),
+                message: failure.to_string(),
+            });
+        }
     };
-    let probe = std::process::Command::new("/bin/bash")
+    let filler = assignments
+        .into_iter()
+        .chain(plan.argv)
+        .map(|value| "x".repeat(value.len()));
+    let mut probe = std::process::Command::new("/bin/bash");
+    probe
         .args(["-c", ":", "/usr/bin/env", "-i"])
         .args([
             format!("TMUX={}", "x".repeat(128)),
             format!("TMUX_PANE=%{}", u32::MAX),
             format!("TERM={}", "x".repeat(64)),
         ])
-        .args(assignments)
-        .args(plan.argv)
+        .args(filler)
         .env_clear()
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    match probe {
+        .stderr(std::process::Stdio::null());
+    Ok(probe)
+}
+
+fn admit_arguments(paths: &Paths, plan: LaunchPlan) -> Result<(), crate::runtimes::AdapterError> {
+    match size_probe(paths, plan)?.status() {
         Err(failure) if failure.kind() == io::ErrorKind::ArgumentListTooLong => Err(too_large()),
         _ => Ok(()),
     }
