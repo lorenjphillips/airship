@@ -140,6 +140,17 @@
             "null"
           ]
         },
+        "token_kinds": {
+          "$ref": "#/$defs/token_kinds"
+        },
+        "requests": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cold_requests": {
+          "type": "integer",
+          "minimum": 0
+        },
         "tokens": {
           "type": [
             "integer",
@@ -296,6 +307,39 @@
         "tokens"
       ]
     },
+    "token_kinds": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_write": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_write_5m": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_write_1h": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reasoning": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "host": {
       "type": "object",
       "properties": {
@@ -319,6 +363,17 @@
             "integer",
             "null"
           ],
+          "minimum": 0
+        },
+        "token_kinds": {
+          "$ref": "#/$defs/token_kinds"
+        },
+        "requests": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cold_requests": {
+          "type": "integer",
           "minimum": 0
         },
         "tokens_complete": {

@@ -73,10 +73,45 @@ impl Parser {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TokenSplit {
+    pub input: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub cache_write_5m: Option<u64>,
+    pub cache_write_1h: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub output: Option<u64>,
+    pub reasoning: Option<u64>,
+    pub requests: Option<u64>,
+    pub cold_requests: Option<u64>,
+}
+
+impl TokenSplit {
+    pub fn add(&mut self, other: &Self) {
+        for (sum, value) in [
+            (&mut self.input, other.input),
+            (&mut self.cache_write, other.cache_write),
+            (&mut self.cache_write_5m, other.cache_write_5m),
+            (&mut self.cache_write_1h, other.cache_write_1h),
+            (&mut self.cache_read, other.cache_read),
+            (&mut self.output, other.output),
+            (&mut self.reasoning, other.reasoning),
+            (&mut self.requests, other.requests),
+            (&mut self.cold_requests, other.cold_requests),
+        ] {
+            if let Some(value) = value {
+                *sum = Some(sum.unwrap_or(0).saturating_add(value));
+            }
+        }
+    }
+}
+
 pub struct Tokens {
     pub key: String,
     pub total: u64,
     pub observed: Option<f64>,
+    pub split: TokenSplit,
+    pub cumulative: bool,
 }
 
 impl ReadAdapter {
@@ -124,8 +159,8 @@ impl ReadAdapter {
 
     pub(crate) fn transcript_revision(self) -> &'static str {
         match self {
-            Self::Claude => "reminders-v1:",
-            Self::Codex => "context-v2:",
+            Self::Claude => "usage-v1:",
+            Self::Codex => "usage-v1:",
             Self::Antigravity => "",
         }
     }
@@ -177,6 +212,8 @@ impl ReadAdapter {
                     ),
                     total,
                     observed: claude::usage::epoch(&record["timestamp"]),
+                    split: claude::usage::split(&message["usage"], total),
+                    cumulative: false,
                 })
             }
             Self::Codex => {
@@ -186,10 +223,13 @@ impl ReadAdapter {
                     session,
                 );
                 usage.observe(record, session);
+                let total = usage.tokens?;
                 Some(Tokens {
                     key: "total".into(),
-                    total: usage.tokens?,
+                    total,
                     observed: usage.observed_at,
+                    split: codex::usage::split(&record["payload"]["info"], total),
+                    cumulative: true,
                 })
             }
         }

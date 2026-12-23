@@ -106,7 +106,8 @@ CREATE TABLE IF NOT EXISTS checkpoints(source TEXT PRIMARY KEY REFERENCES source
 CREATE TABLE IF NOT EXISTS versions(source TEXT NOT NULL,id TEXT NOT NULL,born INTEGER NOT NULL,dead INTEGER,position INTEGER NOT NULL,ts REAL NOT NULL,byte_offset INTEGER NOT NULL,payload TEXT NOT NULL,text TEXT NOT NULL,folded TEXT NOT NULL,PRIMARY KEY(source,id,born));
 CREATE INDEX IF NOT EXISTS version_order ON versions(ts DESC,source,id);
 CREATE INDEX IF NOT EXISTS version_source ON versions(source,dead,position);
-CREATE TABLE IF NOT EXISTS token_totals(source TEXT NOT NULL,id TEXT NOT NULL,tokens INTEGER NOT NULL,observed REAL,PRIMARY KEY(source,id));
+DROP TABLE IF EXISTS token_totals;
+CREATE TABLE IF NOT EXISTS usage_totals(source TEXT NOT NULL,id TEXT NOT NULL,tokens INTEGER NOT NULL,observed REAL,input INTEGER,cache_write INTEGER,cache_write_5m INTEGER,cache_write_1h INTEGER,cache_read INTEGER,output INTEGER,reasoning INTEGER,requests INTEGER,cold_requests INTEGER,PRIMARY KEY(source,id));
 CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY,scope TEXT NOT NULL,version INTEGER,refs TEXT NOT NULL,warnings TEXT NOT NULL,prepared INTEGER NOT NULL,created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS cursors(id TEXT PRIMARY KEY,root TEXT NOT NULL,boundary TEXT,created INTEGER NOT NULL);
 CREATE TEMP TABLE owners(source TEXT NOT NULL,unit TEXT NOT NULL,name TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(source,name));")?;
@@ -269,7 +270,7 @@ fn restart(
         "UPDATE versions SET dead=?1 WHERE source=?2 AND dead IS NULL",
         params![db(epoch)?, key],
     )?;
-    transaction.execute("DELETE FROM token_totals WHERE source=?1", [key])?;
+    transaction.execute("DELETE FROM usage_totals WHERE source=?1", [key])?;
     transaction.execute("DELETE FROM checkpoints WHERE source=?1", [key])?;
     transaction.execute("INSERT INTO sources VALUES(?1,?2,?3,0,?4,0,NULL) ON CONFLICT(id) DO UPDATE SET path=excluded.path,stamp=excluded.stamp,offset=0,target=excluded.target,complete=0,warning=NULL",params![key,path,signature,db(target)?])?;
     transaction.commit()?;
@@ -406,7 +407,7 @@ fn invalidate(index: &Connection, key: &str) -> Result<()> {
         params![db(epoch)?, key],
     )?;
     index.execute("DELETE FROM sources WHERE id=?1", [key])?;
-    index.execute("DELETE FROM token_totals WHERE source=?1", [key])?;
+    index.execute("DELETE FROM usage_totals WHERE source=?1", [key])?;
     Ok(())
 }
 
@@ -590,7 +591,7 @@ pub(super) fn ingest(
                 continue;
             }
             if let Some(tokens) = adapter.retained_tokens(&record, &reference.session) {
-                transaction.execute("INSERT INTO token_totals VALUES(?1,?2,?3,?4) ON CONFLICT(source,id) DO UPDATE SET tokens=max(tokens,excluded.tokens),observed=max(coalesce(observed,0),coalesce(excluded.observed,0))",params![key,tokens.key,db(tokens.total)?,tokens.observed])?;
+                super::usage::record(&transaction, &key, &tokens)?;
             }
             let (events, bounded) = parser.feed_chat(&record, start, Some(&mut submitted))?;
             if bounded {
@@ -724,7 +725,7 @@ pub(super) fn synchronize_retention(index: &Connection, authority: &Connection) 
         }
         index.execute("DELETE FROM sources WHERE id=?1", [&id])?;
         index.execute("DELETE FROM versions WHERE source=?1", [&id])?;
-        index.execute("DELETE FROM token_totals WHERE source=?1", [&id])?;
+        index.execute("DELETE FROM usage_totals WHERE source=?1", [&id])?;
         purged = true;
     }
     if purged {

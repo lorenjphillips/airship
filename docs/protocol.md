@@ -861,7 +861,8 @@ in its own read explains. An absent `complete` means true.
 
 ### Usage (`usage`, optional `status.hosts[].usage`)
 
-`usage [--host ID|all]` returns `{hosts:[{id,accounts,units,tokens,tokens_complete,scope,observed_at}]}`.
+`usage [--host ID|all]` returns
+`{hosts:[{id,accounts,units,tokens,token_kinds,requests,cold_requests,tokens_complete,scope,observed_at}]}`.
 Scope is `retained_sessions`. Account rows contain `runtime`, nullable `account`, `plan`,
 `observed_at`, `source` and `windows[]`. Window rows contain `id`, nullable `used_percent`,
 `reported_used_percent`, `window_minutes`, `resets_at`, `observed_at`, plus `freshness`
@@ -875,6 +876,24 @@ known distinct retained runtime/session pairs; incomplete totals are flagged. Mo
 history is excluded. Session totals include earlier resumed/moved work, so they are not billed
 usage attributed to the collecting host. Purged, child and unrecorded one-shot sessions are
 outside this scope. Neither token totals nor context usage estimates plan utilization.
+
+Unit and host rows also split `tokens` by kind, because prices differ by kind. `token_kinds` holds
+`input` (fresh, uncached), `cache_write`, `cache_read` and `output`, which add up to `tokens` when
+the runtime reports a split. `cache_write_5m` and `cache_write_1h` divide `cache_write` by lifetime,
+and `reasoning` is the part of `output` spent on reasoning; do not add these three again. `requests`
+counts model requests. `cold_requests` counts those that wrote more tokens to the cache than they
+read from it. A value the runtime does not report is absent, not zero, and so is the whole split
+while `tokens` is null. A host value sums the sessions that report it. Airship holds no prices;
+readers apply their own.
+
+A runtime that reports only a running session total has a request counted each time that total grows.
+The split lives in the derived session index, which has no numbered migrations. An upgrade that
+changes what the index extracts rereads each transcript, within the usual limits for one read, so
+totals can be partial until that finishes. Text output prints a total line per host, then one compact
+line per account with its id and each limit window's id, used percentage, reset time in epoch seconds
+and state, followed by one line per unit summing its sessions. Missing percentages and reset times
+are shown as `unknown`; stale windows are marked even when their state is `reset_passed`.
+
 Unavailable local data stays null. `--host all` retains successful host rows on exit 8,
 with failed-host errors in `error.details.hosts`. See `airship schema usage` and CLI §11.
 
