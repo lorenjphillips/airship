@@ -72,6 +72,9 @@ fn composer(lines: &[String]) -> bool {
         .skip(lines.len().saturating_sub(5))
         .any(|(i, s)| selected.is_none_or(|n| i > n) && pointer(s).is_some() && option(s).is_none())
 }
+pub(in crate::runtimes) fn has_composer(frame: &str) -> bool {
+    composer(&lines(frame))
+}
 fn footer(s: &str) -> bool {
     let s = s.to_lowercase();
     [

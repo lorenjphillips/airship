@@ -8,6 +8,7 @@ pub mod recovery;
 pub mod retention;
 pub mod rollback;
 pub mod session;
+pub mod sign_in;
 pub(crate) mod store;
 pub mod transfer;
 pub mod workspace;

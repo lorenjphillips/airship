@@ -1,0 +1,251 @@
+use crate::support::Fixture;
+use serde_json::Value;
+use std::{
+    os::unix::fs::PermissionsExt,
+    time::{Duration, Instant},
+};
+
+type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn synthetic(label: &str) -> Outcome<Option<Fixture>> {
+    let fixture = Fixture::start_with(label, "250", |root| {
+        let root = root.canonicalize()?;
+        std::fs::create_dir_all(root.join("bin"))?;
+        std::fs::create_dir_all(root.join("user"))?;
+        let shim = root.join("bin/claude");
+        let script = format!(
+            r#"#!/bin/sh
+root='{}'
+case "$*" in
+  *--version*) echo "9.9.9 (Synthetic)"; exit ;;
+  *--help*) echo "  --effort <level>  (low, high)"; exit ;;
+  *stream-json*)
+    echo '{{"type":"control_response","response":{{"subtype":"success","response":{{"models":[]}}}}}}'; exit ;;
+  "auth status"*)
+    test ! -e "$root/slow" || sleep "$(cat "$root/slow")"
+    case "$CLAUDE_CONFIG_DIR" in
+      *spare*) echo '{{"loggedIn": false}}'; exit 1 ;;
+      *vague*) exit 3 ;;
+      *work*) echo '{{"loggedIn":true}}'; exit ;;
+    esac
+    test ! -e "$root/signed-out" || {{ echo '{{"loggedIn": false}}'; exit "$(cat "$root/signed-out")"; }}
+    echo '{{"loggedIn":true}}'; exit ;;
+esac
+login=
+case "$PWD" in */moves/*) test ! -e "$root/sign-in-screen" || login=--startup-login ;; esac
+exec '{}' _stub-tui --emulate claude $login "$@"
+"#,
+            root.display(),
+            env!("CARGO_BIN_EXE_airship")
+        );
+        std::fs::write(&shim, script)?;
+        std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
+        let path = std::env::var("PATH").unwrap_or_default();
+        Ok(vec![
+            (
+                "PATH".into(),
+                format!("{}:{path}", root.join("bin").display()),
+            ),
+            ("HOME".into(), root.join("user").display().to_string()),
+        ])
+    })?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(None);
+    }
+    let work = fixture.root.join("work");
+    let work = work.to_str().ok_or("path")?;
+    let start = [
+        "start",
+        "probe",
+        "--runtime",
+        "claude",
+        "--cwd",
+        work,
+        "--idle",
+    ];
+    let started = fixture.run(&start).ok_or("start")?;
+    assert_eq!(started["ok"], true, "{started}");
+    let sent = fixture
+        .run(&["send", "probe", "--text", "Review notes", "--queue"])
+        .ok_or("send")?;
+    assert_eq!(sent["ok"], true, "{sent}");
+    settled(&fixture)?;
+    Ok(Some(fixture))
+}
+
+fn settled(fixture: &Fixture) -> Outcome<Value> {
+    let begun = Instant::now();
+    loop {
+        let row = fixture.run(&["show", "probe"]).unwrap_or_default()["data"]["unit"].clone();
+        if row["activity"] == "idle"
+            && row["observation_complete"] == true
+            && row["queue"]["messages"][0]["status"] == "delivered"
+        {
+            return Ok(row);
+        }
+        if begun.elapsed() > Duration::from_secs(30) {
+            return Err(format!("unit did not settle: {row}").into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn runtime_check(report: &Value) -> Outcome<&Value> {
+    report["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|check| check["id"] == "session.dest_cli")
+        .ok_or_else(|| format!("runtime check missing: {report}").into())
+}
+
+#[test]
+fn a_move_to_a_signed_out_runtime_is_refused_before_the_session_stops() -> Outcome {
+    let Some(fixture) = synthetic("smr")? else {
+        return Ok(());
+    };
+    let before = settled(&fixture)?;
+    let models = fixture
+        .run(&["models", "ls", "--runtime", "claude"])
+        .ok_or("models")?;
+    let saved = &models["data"]["hosts"][0]["runtimes"]["claude"]["logged_in"];
+    assert_eq!(*saved, true, "{models}");
+
+    std::fs::write(fixture.root.join("signed-out"), "1")?;
+    let refused = fixture
+        .run(&["move", "probe", "--to", "local"])
+        .ok_or("move")?;
+    assert_eq!(refused["error"]["code"], "preflight_failed", "{refused}");
+    let check = runtime_check(&refused["error"]["details"])?;
+    assert_eq!(check["level"], "fail");
+    assert_eq!(refused["error"]["hint"], check["remedy"]);
+    let remedy = check["remedy"].as_str().ok_or("remedy")?;
+    assert!(
+        remedy.contains("runtimes sign-in claude --host local"),
+        "{remedy}"
+    );
+    let after = settled(&fixture)?;
+    assert_eq!(after["launch_id"], before["launch_id"]);
+    assert_eq!(after["session_id"], before["session_id"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "slow service test, run by make check-full"]
+fn a_slow_sign_in_check_never_uses_the_saved_answer() -> Outcome {
+    let Some(fixture) = synthetic("smw")? else {
+        return Ok(());
+    };
+    for (seconds, marker, level) in [("6", "signed-out", "fail"), ("30", "unused", "warn")] {
+        let _ = std::fs::remove_file(fixture.root.join("slow"));
+        let _ = std::fs::remove_file(fixture.root.join("signed-out"));
+        let models = fixture
+            .run(&["models", "ls", "--runtime", "claude", "--refresh"])
+            .ok_or("models")?;
+        let saved = &models["data"]["hosts"][0]["runtimes"]["claude"]["logged_in"];
+        assert_eq!(*saved, true, "{models}");
+        std::fs::write(fixture.root.join(marker), "1")?;
+        std::fs::write(fixture.root.join("slow"), seconds)?;
+        let checked = fixture
+            .run(&["move", "check", "probe", "--to", "local"])
+            .ok_or("check")?;
+        assert_eq!(
+            runtime_check(&checked["data"])?["level"],
+            level,
+            "{checked}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "slow service test, run by make check-full"]
+fn an_unknown_sign_in_only_warns_and_a_named_account_is_judged_on_its_own() -> Outcome {
+    let Some(fixture) = synthetic("sma")? else {
+        return Ok(());
+    };
+    let marker = fixture.root.join("signed-out");
+    std::fs::write(&marker, "3")?;
+    let unknown = fixture
+        .run(&["move", "check", "probe", "--to", "local"])
+        .ok_or("check")?;
+    assert_eq!(
+        runtime_check(&unknown["data"])?["level"],
+        "warn",
+        "{unknown}"
+    );
+
+    std::fs::write(&marker, "1")?;
+    let mut finished = "probe";
+    for (account, level, remedy) in [
+        ("spare", "fail", "accounts sign-in claude:spare"),
+        ("work", "pass", ""),
+        ("vague", "warn", "accounts sign-in claude:vague"),
+    ] {
+        if account == "vague" {
+            std::fs::remove_file(&marker)?;
+        }
+        let added = fixture
+            .run(&["accounts", "add", "claude", account])
+            .ok_or("add")?;
+        assert_eq!(added["ok"], true, "{added}");
+        let closed = fixture.run(&["close", finished]).ok_or("close")?;
+        assert_eq!(closed["ok"], true, "{closed}");
+        finished = account;
+        let selector = format!("claude:{account}");
+        let work = fixture.root.join("work");
+        let cwd = work.to_str().ok_or("path")?;
+        let started = fixture
+            .run(&[
+                "start",
+                account,
+                "--runtime",
+                "claude",
+                "--account",
+                &selector,
+                "--cwd",
+                cwd,
+                "--idle",
+            ])
+            .ok_or("start")?;
+        assert_eq!(started["ok"], true, "{started}");
+        let checked = fixture
+            .run(&["move", "check", account, "--to", "local"])
+            .ok_or("check")?;
+        let check = runtime_check(&checked["data"])?;
+        assert_eq!(check["level"], level, "{checked}");
+        let shown = check["remedy"].as_str().ok_or("remedy")?;
+        assert!(shown.contains(remedy), "{shown}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "slow service test, run by make check-full"]
+fn a_sign_in_screen_after_a_move_rolls_back_at_once_and_keeps_the_source() -> Outcome {
+    let Some(fixture) = synthetic("sms")? else {
+        return Ok(());
+    };
+    let before = settled(&fixture)?;
+    std::fs::write(fixture.root.join("sign-in-screen"), "")?;
+    let begun = Instant::now();
+    let moved = fixture
+        .run(&["move", "probe", "--to", "local"])
+        .ok_or("move")?;
+    assert_eq!(moved["error"]["code"], "move_rolled_back", "{moved}");
+    assert!(begun.elapsed() < Duration::from_secs(40), "{moved}");
+    let message = moved["error"]["message"].as_str().ok_or("message")?;
+    assert!(message.contains("sign-in claude --host local"), "{message}");
+    let after = settled(&fixture)?;
+    for field in ["session_id", "cwd", "name"] {
+        assert_eq!(after[field], before[field], "{after}");
+    }
+    let transcript = fixture
+        .run(&["transcript", "probe", "--tail", "20"])
+        .ok_or("transcript")?;
+    assert!(
+        transcript.to_string().contains("Review notes"),
+        "{transcript}"
+    );
+    Ok(())
+}

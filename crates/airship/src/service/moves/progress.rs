@@ -141,7 +141,7 @@ pub(super) async fn resolve_effect(
                     if rejected {
                         format!("start rejected ({}): {}", failure.code, failure.message)
                     } else {
-                        failure.message.clone()
+                        landing::explained(&source, &failure.message)
                     }
                     .chars()
                     .take(4096)

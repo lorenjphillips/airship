@@ -920,10 +920,8 @@ pub fn runtime_check(
     let older = actual
         .zip(source_version.and_then(version))
         .is_some_and(|(actual, source)| actual < source);
-    let level = if facts["installed"] == false
-        || !custom_provider && facts["logged_in"] == false
-        || below_minimum
-    {
+    let signed_out = !custom_provider && facts["logged_in"] == false;
+    let level = if facts["installed"] == false || signed_out || below_minimum {
         "fail"
     } else if facts["installed"] != true
         || !custom_provider && facts["logged_in"] != true
@@ -940,7 +938,8 @@ pub fn runtime_check(
         "session.dest_cli",
         level,
         format!(
-            "Destination runtime {runtime}: installed {}; logged in {}; version {}; minimum {}{}",
+            "Destination runtime {runtime}{}: installed {}; logged in {}; version {}; minimum {}{}",
+            if signed_out { " is signed out" } else { "" },
             facts["installed"],
             facts["logged_in"],
             facts["version"],
@@ -953,9 +952,14 @@ pub fn runtime_check(
                 ""
             }
         ),
-        format!(
-            "Install a supported runtime and run airship runtimes sign-in {runtime} --host {host}; custom providers require their host-local credential"
-        ),
+        if signed_out && !below_minimum && facts["installed"] == true {
+            super::sign_in::remedy(runtime, host, facts["account"].as_str())
+        } else {
+            format!(
+                "Install a supported runtime and run {}; custom providers require their host-local credential",
+                super::sign_in::command(runtime, host, facts["account"].as_str())
+            )
+        },
     )
 }
 

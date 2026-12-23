@@ -368,6 +368,19 @@ impl ReadAdapter {
     }
 
     pub fn move_blocked(self, frame: &str, now: i64) -> Option<super::Blocked> {
+        self.screen_blocked(frame, now)
+            .filter(|blocked| blocked.kind != "login" || !self.open_composer(frame))
+    }
+
+    fn open_composer(self, frame: &str) -> bool {
+        match self {
+            Self::Antigravity => false,
+            Self::Claude => super::claude::screen::has_composer(frame),
+            Self::Codex => super::codex::screen::has_composer(frame),
+        }
+    }
+
+    fn screen_blocked(self, frame: &str, now: i64) -> Option<super::Blocked> {
         match self {
             Self::Antigravity => None,
             Self::Claude => super::claude::screen::detect(frame, now),
@@ -379,13 +392,14 @@ impl ReadAdapter {
         if !input.running || input.processes.is_empty() {
             return Err(error("resumed runtime is not running"));
         }
-        let blocked = match self {
-            Self::Antigravity => return Err(super::antigravity::unsupported()),
-            Self::Claude => super::claude::screen::detect(input.frame, input.now),
-            Self::Codex => super::codex::screen::detect(input.frame, input.now),
-        };
-        if let Some(blocked) = blocked
-            .as_ref()
+        if matches!(self, Self::Antigravity) {
+            return Err(super::antigravity::unsupported());
+        }
+        if let Some(problem) = self.sign_in_blocked(input.frame, input.now) {
+            return Err(problem);
+        }
+        if let Some(blocked) = self
+            .move_blocked(input.frame, input.now)
             .filter(|blocked| blocked.kind != "permission")
         {
             return Err(error(format!(
@@ -407,7 +421,7 @@ impl ReadAdapter {
                 "resumed session has no current native process receipt",
             ));
         }
-        if blocked.is_none() && !self.move_ready(input)? {
+        if self.screen_blocked(input.frame, input.now).is_none() && !self.move_ready(input)? {
             return Err(error("resumed runtime is not ready for input"));
         }
         Ok(())

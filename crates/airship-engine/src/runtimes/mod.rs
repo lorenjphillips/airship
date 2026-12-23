@@ -25,6 +25,7 @@ pub use receipts::{ReceiptEvent, ReceiptIssue, ReceiptRead};
 pub mod providers;
 pub mod roster;
 pub mod sessions;
+mod sign_in_screen;
 pub mod signin;
 pub mod stub;
 pub mod titles;

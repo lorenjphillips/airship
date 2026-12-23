@@ -25,18 +25,30 @@ pub(in crate::service) async fn move_trust(
     else {
         return Err(error("internal", "move trust lookup unavailable"));
     };
+    let runtime = adapter(service, unit)?;
+    let now = SystemClock.now() as i64;
+    if prior.is_null()
+        && observed.blocked.is_some()
+        && let Some(problem) = runtime.sign_in_blocked(&frame, now)
+    {
+        return Err(error(&problem.code, problem.message));
+    }
+    let blocked = observed
+        .blocked
+        .as_ref()
+        .filter(|blocked| blocked.kind != "login" || runtime.move_blocked(&frame, now).is_some());
     let (choice, fingerprint) = if !prior.is_null() {
         let prior: delivery::controls::Step = serde_json::from_value(prior)
             .map_err(|_| error("internal", "move trust receipt invalid"))?;
         (prior.choice, prior.fingerprint)
-    } else if let Some(blocked) = &observed.blocked {
+    } else if let Some(blocked) = blocked {
         if blocked.kind != "trust" {
             return Err(error(
                 "preflight_failed",
                 format!("resumed session is blocked by {}", blocked.kind),
             ));
         }
-        let choice = adapter(service, unit)?.move_trust_choice(&frame, &trust.directory).ok_or_else(|| error("busy", "destination trust path or selection is unverified; waiting for a complete frame without sending a key"))?;
+        let choice = runtime.move_trust_choice(&frame, &trust.directory).ok_or_else(|| error("busy", "destination trust path or selection is unverified; waiting for a complete frame without sending a key"))?;
         (Some(choice), blocked.fingerprint.clone())
     } else {
         return Ok(());

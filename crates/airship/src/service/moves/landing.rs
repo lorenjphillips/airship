@@ -1,4 +1,24 @@
 use super::*;
+use airship_engine::runtimes::accounts;
+
+pub(super) fn explained(source: &Record, message: &str) -> String {
+    if message != moves::sign_in::SCREEN {
+        return message.into();
+    }
+    let spec = &source.spec["unit"]["spec"];
+    let runtime = spec["runtime"].as_str().unwrap_or_default();
+    let account = spec["launch"]["env"][accounts::VARIABLE]
+        .as_str()
+        .filter(|account| {
+            source.binding.source == source.binding.destination
+                && *account != accounts::of(runtime, &BTreeMap::new())
+        });
+    let host = &source.binding.destination;
+    format!(
+        "{message}: {runtime} is signed out on {host}. {}",
+        moves::sign_in::remedy(runtime, host, account)
+    )
+}
 
 pub(super) async fn preflight_destination(
     service: &Service,
@@ -42,12 +62,8 @@ pub(super) async fn preflight_destination(
         &service.home,
     )?;
     use moves::options::{check, complete_checks, context_check, runtime_check, version_check};
-    let runtime_facts = Box::pin(destination_facts(
-        service,
-        caller,
-        &selected,
-        CommandId::ModelsLs,
-        json!({"runtime":saved.spec.runtime,"all":true,"refresh":flag(invocation,"fresh")}),
+    let runtime_facts = Box::pin(destination_runtime::runtime_facts(
+        service, caller, invocation, &saved, &selected,
     ))
     .await;
     let projection = &source.projection;

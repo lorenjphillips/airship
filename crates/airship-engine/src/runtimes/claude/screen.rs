@@ -43,11 +43,11 @@ pub fn visible(frame: &str, drop_dim: bool) -> String {
     output
 }
 
-fn pointer(line: &str) -> Option<&str> {
+pub(in crate::runtimes) fn pointer(line: &str) -> Option<&str> {
     line.strip_prefix(['❯', '›', '>']).map(str::trim)
 }
 
-fn option(line: &str) -> Option<(usize, &str)> {
+pub(in crate::runtimes) fn option(line: &str) -> Option<(usize, &str)> {
     let s = pointer(line).unwrap_or(line);
     let digit_end = s.find(|c: char| !c.is_ascii_digit())?;
     if digit_end == 0 {
@@ -417,6 +417,7 @@ fn detect_layout(lines: &[String], now: i64) -> Option<Blocked> {
                 let s = s.to_lowercase();
                 let prefixes: &[&str] = match kind {
                     "login" => &[
+                        "select login method:",
                         "not logged in",
                         "invalid api key",
                         "please log in",
