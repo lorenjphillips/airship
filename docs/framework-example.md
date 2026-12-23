@@ -59,8 +59,8 @@ Templates can use `{{display value}}` for readable maps and lists. Empty values 
 a map whose nonempty values agree displays that value once, otherwise entries display as
 `key value` separated by commas. Plain interpolation keeps its existing serialization behavior.
 Bundled role and tier lists have no blank lines between items, and brief composition trims section
-boundaries and inserts one blank line. A brief containing a template marker after rendering is
-rejected, including markers introduced through input values.
+boundaries and inserts one blank line. Template markers within input values pass through verbatim
+and are never expanded.
 
 Refresh requests report observed context usage and the effective context limit in thousands of
 tokens. Percentage limits use the observed context window. Missing observations display `unknown`

@@ -51,7 +51,7 @@ pub fn compose_with_sections(
     if let Some(prompt) = role_prompt(framework, role, context)? {
         output.push(prompt);
     }
-    finish(output)
+    Ok(finish(output))
 }
 
 const HOST_KEYS: [&str; 9] = [
@@ -97,22 +97,18 @@ pub fn lane(framework: &Framework, role: &str, context: &Value) -> Result<Lane, 
     system.retain(|text| !text.is_empty());
     task.retain(|text| !text.is_empty());
     Ok(Lane {
-        system: finish(system)?,
-        task: finish(task)?,
+        system: finish(system),
+        task: finish(task),
     })
 }
 
-fn finish(parts: Vec<String>) -> Result<String, Failure> {
-    let text = parts
+fn finish(parts: Vec<String>) -> String {
+    parts
         .iter()
         .map(|part| part.trim())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
-        .join("\n\n");
-    if text.contains("{{") {
-        return Err(Failure::invalid("unrendered template marker in brief"));
-    }
-    Ok(text)
+        .join("\n\n")
 }
 
 pub fn repository(executable: &Path, cwd: &Path) -> Value {
@@ -353,9 +349,14 @@ mod tests {
             let combined = compose(&framework, "build", "lane", &input)?;
             assert!(!combined.contains("\n\n\n"));
             assert!(combined.contains("Builders test.\n\nImplement task one."));
-            input["ref"] = json!("{{unexpanded}}");
-            assert!(compose(&framework, "build", "lane", &input).is_err());
-            assert!(lane(&framework, "build", &input).is_err());
+            input["ref"] = json!("{{host.label}}");
+            let combined = compose(&framework, "build", "lane", &input)?;
+            let literal = lane(&framework, "build", &input)?;
+            for text in [&combined, &literal.task] {
+                assert!(text.ends_with("Builders test.\n\nImplement {{host.label}}."));
+                assert!(!text.contains("\n\n\n"));
+            }
+            assert_eq!(literal.system, build.system);
             input["ref"] = json!("task one");
             assert!(!build.task.contains("Chiefs"));
             input["unit"]["name"] = json!("second");
