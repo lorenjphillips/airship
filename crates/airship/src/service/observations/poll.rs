@@ -775,6 +775,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .remove(&unit.launch_id);
     }
     if let Ok(mut files) = context.observers.files.lock() {
+        files.unseen.remove(&unit.launch_id);
         files.followup(
             &unit.launch_id,
             followup || turn.continuation || turn.reconciliation,
@@ -784,17 +785,4 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     context.observers.changed.notify_one();
     policy::apply(service, &unit).await?;
     Ok(())
-}
-
-pub(super) fn followup_progress(
-    reader: &Reader,
-    before: Option<airship_engine::runtimes::ReadPosition>,
-    continuing: bool,
-    changed: bool,
-) -> bool {
-    if continuing && before.is_some() {
-        reader.read_position() > before
-    } else {
-        changed
-    }
 }

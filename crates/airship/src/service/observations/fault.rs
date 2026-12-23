@@ -55,6 +55,18 @@ pub(in crate::service) fn wait(home: &Path, unit: &str, phase: &str) -> Result<(
     Ok(())
 }
 
+pub(super) fn cleared(home: &Path, unit: &str) -> Result<(), ErrorRecord> {
+    let Some((root, _)) = fixture(home, unit)?.filter(|(_, spec)| spec["phase"] == "clear") else {
+        return Ok(());
+    };
+    std::fs::write(root.join("observation-armed"), b"armed")
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    Err(error(
+        "runtime_observation_unavailable",
+        "cleared session observation dropped",
+    ))
+}
+
 pub(super) fn hold(home: &Path, unit: &str) -> Result<bool, ErrorRecord> {
     Ok(fixture(home, unit)?.is_some_and(|(root, spec)| {
         spec["mode"] == "once"

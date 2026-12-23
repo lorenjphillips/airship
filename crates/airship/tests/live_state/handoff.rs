@@ -1,6 +1,6 @@
 use super::{
     composer::{reached, received, send, until},
-    refresh::conversation_with_prompt,
+    refresh::{conversation_with_environment, conversation_with_prompt},
     *,
 };
 use serde_json::json;
@@ -86,6 +86,46 @@ fn refresh_clears_once_and_resumes_only_the_new_conversation() -> TestResult {
         })
         .ok_or("resume message")?;
     assert_eq!(resume["session_id"], after["session_id"]);
+    Ok(())
+}
+
+#[test]
+fn a_cleared_session_is_observed_again_after_its_first_observations_are_lost() -> TestResult {
+    let (fixture, before) =
+        conversation_with_environment("safe-c", "claude", "", "Review notes", |root| {
+            let home = root.join("user/h").display().to_string();
+            vec![
+                ("AIRSHIP_HOME".into(), home),
+                ("AIRSHIP_TEST_OBSERVATION_FAULT".into(), "1".into()),
+            ]
+        })?;
+    std::fs::write(fixture.root.join("observation-release"), "")?;
+    let fault = json!({"unit":before["unit_id"],"phase":"clear","mode":"once","publish":true});
+    std::fs::write(
+        fixture.root.join("observation-fault.json"),
+        fault.to_string(),
+    )?;
+    until(&fixture, |row| row["observation_complete"] == true)?;
+    let pane = before["pane_id"].as_str().ok_or("pane")?;
+    for keys in [["-l", "/clear"], ["-H", "0d"]] {
+        fixture
+            .tmux(&["send-keys", "-t", pane, keys[0], keys[1]])
+            .ok_or("send keys")?;
+    }
+    until(&fixture, |row| {
+        row["session_id"].is_string() && row["session_id"] != before["session_id"]
+    })?;
+    let bound = Instant::now();
+    send(&fixture, "Continue the synthetic task.")?;
+    until(&fixture, |row| {
+        reached(row, "Continue the synthetic task.", "delivered")
+    })?;
+    assert!(
+        bound.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        bound.elapsed()
+    );
+    assert!(fixture.root.join("observation-sampled").exists());
     Ok(())
 }
 

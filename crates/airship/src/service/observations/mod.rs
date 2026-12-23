@@ -1,3 +1,5 @@
+mod binding;
+use binding::bind_session;
 mod hooks;
 pub use hooks::hook;
 #[cfg(test)]
@@ -174,6 +176,7 @@ struct FileWatches {
     stamps: BTreeMap<String, FileStamp>,
     dirty: BTreeSet<String>,
     attention: BTreeSet<String>,
+    unseen: BTreeSet<String>,
     stalls: BTreeMap<String, u32>,
     retry: BTreeMap<String, tokio::time::Instant>,
     fresh: bool,
@@ -182,7 +185,33 @@ struct FileWatches {
 fn retry_delay(stalls: u32) -> Duration {
     Duration::from_millis(250 << stalls.saturating_sub(1).min(5))
 }
+fn followup_progress(
+    reader: &Reader,
+    before: Option<airship_engine::runtimes::ReadPosition>,
+    continuing: bool,
+    changed: bool,
+) -> bool {
+    if continuing && before.is_some() {
+        reader.read_position() > before
+    } else {
+        changed
+    }
+}
+
 impl FileWatches {
+    fn session_bound(&mut self, launch: &str, replaced: bool) {
+        self.unseen.insert(launch.to_owned());
+        self.checked.remove(launch);
+        if replaced && self.transcripts.remove(launch).is_some() {
+            self.stamps.remove(launch);
+            self.registration_dirty = true;
+        }
+    }
+
+    fn urgent(&self, launch: &str) -> bool {
+        self.attention.contains(launch) || self.unseen.contains(launch)
+    }
+
     fn followup(&mut self, launch: &str, wanted: bool, progressed: bool) {
         if !wanted || progressed {
             self.stalls.remove(launch);
@@ -255,6 +284,7 @@ impl FileWatches {
             stamps: BTreeMap::new(),
             dirty: BTreeSet::new(),
             attention: BTreeSet::new(),
+            unseen: BTreeSet::new(),
             stalls: BTreeMap::new(),
             retry: BTreeMap::new(),
             fresh: false,
@@ -286,6 +316,7 @@ impl FileWatches {
             self.stamps.retain(|launch, _| self.active.contains(launch));
             self.dirty.retain(|launch| self.active.contains(launch));
             self.attention.retain(|launch| self.active.contains(launch));
+            self.unseen.retain(|launch| self.active.contains(launch));
             self.stalls.retain(|launch, _| self.active.contains(launch));
             self.retry.retain(|launch, _| self.active.contains(launch));
         }
@@ -368,7 +399,7 @@ impl FileWatches {
             .or_else(|| {
                 order().find(|index| {
                     let launch = &units[*index].launch_id;
-                    self.attention.contains(launch)
+                    self.urgent(launch)
                         && self
                             .checked
                             .get(launch)
@@ -384,19 +415,17 @@ impl FileWatches {
                         .is_some_and(|root| self.roots.contains(root));
                     self.checked.get(&unit.launch_id).is_none_or(|last| {
                         last.elapsed()
-                            >= Duration::from_secs(
-                                if watched && !self.attention.contains(&unit.launch_id) {
-                                    30
-                                } else {
-                                    1
-                                },
-                            )
+                            >= Duration::from_secs(if watched && !self.urgent(&unit.launch_id) {
+                                30
+                            } else {
+                                1
+                            })
                     })
                 })
             })?;
         self.retry.remove(&units[index].launch_id);
         self.fresh = self.dirty.remove(&units[index].launch_id)
-            || self.attention.contains(&units[index].launch_id)
+            || self.urgent(&units[index].launch_id)
             || pending == Some(&units[index].launch_id);
         self.checked
             .insert(units[index].launch_id.clone(), tokio::time::Instant::now());
@@ -755,42 +784,6 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
         }
     }
     Ok(value)
-}
-
-async fn bind_session(
-    service: &Service,
-    unit: &Unit,
-    session: &str,
-    root: airship_engine::storage::LaunchRoot,
-    evidence: airship_engine::units::SessionEvidence,
-) -> Result<(), ErrorRecord> {
-    let managed = root.managed().map_err(storage_error)?;
-    if !NativeProcessInspector
-        .inspect(managed.process.pid)
-        .is_ok_and(|current| current.identity == managed.process)
-    {
-        return Err(error("caller_unverified", "session root changed"));
-    }
-    airship_engine::units::request(
-        &service.writer,
-        airship_engine::units::Request::BindSession {
-            unit: unit.id.clone(),
-            launch: unit.launch_id.clone(),
-            revision: unit.revision,
-            expected: unit.session_id.clone(),
-            session: session.into(),
-            runtime: unit.spec.runtime.clone(),
-            pane: unit
-                .pane
-                .clone()
-                .ok_or_else(|| error("caller_unverified", "session pane unavailable"))?,
-            root,
-            evidence,
-        },
-    )
-    .await
-    .map_err(storage_error)?;
-    Ok(())
 }
 
 #[cfg(test)]

@@ -563,7 +563,7 @@ fn codex_discovery_resumes_after_verification_budget_expires()
         for _ in 0..2 {
             assert_eq!(files.select(&[&unit], 0, Some(&unit.launch_id)), Some(0));
             assert!(!verification.matches(&reader, "❯ ", 1, &changed));
-            let progress = poll::followup_progress(&reader, before, true, true);
+            let progress = followup_progress(&reader, before, true, true);
             files.followup(&unit.launch_id, true, progress);
             assert_eq!(files.select(&[&unit], 0, None), None);
         }

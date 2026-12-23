@@ -12,6 +12,16 @@ pub(super) fn conversation_with_prompt(
     flags: &str,
     prompt: &str,
 ) -> TestResult<(Fixture, Value)> {
+    conversation_with_environment(label, runtime, flags, prompt, |_| Vec::new())
+}
+
+pub(super) fn conversation_with_environment(
+    label: &str,
+    runtime: &str,
+    flags: &str,
+    prompt: &str,
+    extra: impl FnOnce(&std::path::Path) -> Vec<(String, String)>,
+) -> TestResult<(Fixture, Value)> {
     let fixture = Fixture::start_with(label, "250", |root| {
         let root = root.canonicalize()?;
         let bin = root.join("bin");
@@ -26,7 +36,7 @@ pub(super) fn conversation_with_prompt(
             ),
         )?;
         std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
-        Ok(vec![
+        let mut environment = vec![
             (
                 "PATH".into(),
                 format!(
@@ -36,7 +46,9 @@ pub(super) fn conversation_with_prompt(
                 ),
             ),
             ("HOME".into(), root.join("user").display().to_string()),
-        ])
+        ];
+        environment.extend(extra(&root));
+        Ok(environment)
     })?;
     let work = fixture.root.join("work");
     let started = fixture
