@@ -419,7 +419,36 @@ pub(super) fn ingest(
     deadline: Instant,
 ) -> Result<bool> {
     let mut remaining = LIMIT;
-    let mut started = false;
+    ingest_bounded(
+        authority,
+        index,
+        references,
+        warnings,
+        deadline,
+        &mut remaining,
+        0,
+    )
+    .map(|progress| progress.complete)
+}
+
+pub(super) struct Ingestion {
+    pub complete: bool,
+    pub serviced: BTreeSet<String>,
+}
+
+pub(super) fn ingest_bounded(
+    authority: &Connection,
+    index: &mut Connection,
+    references: &[Reference],
+    warnings: &mut Vec<Value>,
+    deadline: Instant,
+    remaining: &mut usize,
+    reserve: usize,
+) -> Result<Ingestion> {
+    let mut progress = Ingestion {
+        complete: false,
+        serviced: BTreeSet::new(),
+    };
     let mut seen = BTreeSet::new();
     for reference in references {
         let key = reference.key();
@@ -454,8 +483,10 @@ pub(super) fn ingest(
         if complete {
             continue;
         }
-        if remaining == 0 || started && Instant::now() >= deadline {
-            return Ok(false);
+        if *remaining <= reserve
+            || (!progress.serviced.is_empty() || reserve > 0) && Instant::now() >= deadline
+        {
+            return Ok(progress);
         }
         let mut file = match File::open(&path) {
             Ok(file) => file,
@@ -487,7 +518,7 @@ pub(super) fn ingest(
                 deadline,
                 0,
             )?;
-            return Ok(false);
+            return Ok(progress);
         }
         let pending = {
             let mut statement = index.prepare("SELECT payload FROM versions WHERE source=?1 AND dead IS NULL AND json_extract(payload,'$.tool.status') IN ('running','interrupted') ORDER BY json_extract(payload,'$.tool.status') = 'running' DESC, position DESC LIMIT 129")?;
@@ -542,7 +573,7 @@ pub(super) fn ingest(
             if !same {
                 restart(index, &key, &path, &signature, target)?;
                 warn(warnings, &reference.runtime, &reference.session, CHANGED);
-                return Ok(false);
+                return Ok(progress);
             }
         }
         file.seek(SeekFrom::Start(offset))?;
@@ -551,8 +582,9 @@ pub(super) fn ingest(
         let mut line = Vec::new();
         let mut warning: Option<&str> = None;
         let mut done = false;
-        let first = !std::mem::replace(&mut started, true);
-        while remaining > 0 && (first || Instant::now() < deadline) {
+        let first = progress.serviced.is_empty();
+        progress.serviced.insert(key.clone());
+        while *remaining > reserve && (first && reserve == 0 || Instant::now() < deadline) {
             line.clear();
             let count = (&mut reader)
                 .take((RECORD + 1) as u64)
@@ -566,6 +598,9 @@ pub(super) fn ingest(
                 done = true;
                 break;
             }
+            if reserve > 0 && count > remaining.saturating_sub(reserve) {
+                break;
+            }
             if line.last() != Some(&b'\n') {
                 done = true;
                 break;
@@ -573,7 +608,7 @@ pub(super) fn ingest(
             let start = offset;
             offset += count as u64;
             seen.update(&line);
-            remaining = remaining.saturating_sub(count);
+            *remaining = remaining.saturating_sub(count);
             let record: Value = match serde_json::from_slice(&line) {
                 Ok(record) => record,
                 Err(_) => {
@@ -661,7 +696,7 @@ pub(super) fn ingest(
             transaction.rollback()?;
             restart(index, &key, &path, &signature, target)?;
             warn(warnings, &reference.runtime, &reference.session, CHANGED);
-            return Ok(false);
+            return Ok(progress);
         }
         transaction.execute(
             "INSERT OR REPLACE INTO checkpoints VALUES(?1,?2,?3)",
@@ -680,10 +715,11 @@ pub(super) fn ingest(
             warn(warnings, &reference.runtime, &reference.session, warning);
         }
         if !done {
-            return Ok(false);
+            return Ok(progress);
         }
     }
-    Ok(true)
+    progress.complete = true;
+    Ok(progress)
 }
 
 fn searchable(event: &Value) -> String {

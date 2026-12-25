@@ -165,40 +165,50 @@ pub(super) fn history(
     if rows.is_empty() {
         return Ok(json!(rows));
     }
-    let sessions: BTreeSet<_> = rows
+    let sessions: BTreeMap<_, _> = rows
         .iter()
-        .filter_map(|row| {
+        .enumerate()
+        .rev()
+        .filter_map(|(position, row)| {
             Some((
-                row.record["runtime"].as_str()?,
-                row.record["session_id"].as_str()?,
+                (
+                    row.record["runtime"].as_str()?,
+                    row.record["session_id"].as_str()?,
+                ),
+                position,
             ))
         })
         .collect();
     let references: Vec<_> = index::references(connection, "")?
         .into_iter()
         .filter(|reference| {
-            sessions.contains(&(reference.runtime.as_str(), reference.session.as_str()))
+            sessions.contains_key(&(reference.runtime.as_str(), reference.session.as_str()))
         })
         .collect();
     let mut warnings = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);
-    let prepared = index::prepare(
+    let mut priority = references.clone();
+    priority.sort_by_key(|reference| {
+        sessions[&(reference.runtime.as_str(), reference.session.as_str())]
+    });
+    let prepared = refresh(
         connection,
         &mut index,
         &references,
+        &priority,
         &mut warnings,
         deadline,
-        0,
     )?;
-    let references = &references[..prepared];
-    let _ = index::ingest(connection, &mut index, references, &mut warnings, deadline)?;
     let mut usage = BTreeMap::new();
-    for reference in references {
+    for reference in &references {
         let pair = (reference.runtime.as_str(), reference.session.as_str());
         if usage.contains_key(&pair) {
             continue;
         }
         let key = reference.key();
+        if !prepared.contains(&key) {
+            continue;
+        }
         let path: Option<String> = index
             .query_row(
                 "SELECT path FROM sources WHERE id=?1 AND complete AND warning IS NULL",
@@ -235,21 +245,88 @@ pub(super) fn history(
     Ok(json!(rows))
 }
 
+fn refresh(
+    connection: &Connection,
+    index: &mut Connection,
+    references: &[index::Reference],
+    priority: &[index::Reference],
+    warnings: &mut Vec<Value>,
+    deadline: Instant,
+) -> Result<BTreeSet<String>> {
+    let priority_deadline = Instant::now() + deadline.saturating_duration_since(Instant::now()) / 2;
+    let preferred = index::prepare(connection, index, priority, warnings, priority_deadline, 0)?;
+    let mut remaining = index::LIMIT;
+    let progress = index::ingest_bounded(
+        connection,
+        index,
+        &priority[..preferred],
+        warnings,
+        priority_deadline,
+        &mut remaining,
+        index::LIMIT / 2,
+    )?;
+    let (revisit, backlog): (Vec<_>, Vec<_>) = references
+        .iter()
+        .cloned()
+        .partition(|reference| progress.serviced.contains(&reference.key()));
+    let mut prepared: BTreeSet<_> = priority[..preferred]
+        .iter()
+        .map(index::Reference::key)
+        .collect();
+    for references in [backlog, revisit] {
+        let count = index::prepare(connection, index, &references, warnings, deadline, 0)?;
+        let references = &references[..count];
+        index::ingest_bounded(
+            connection,
+            index,
+            references,
+            warnings,
+            deadline,
+            &mut remaining,
+            0,
+        )?;
+        prepared.extend(references.iter().map(index::Reference::key));
+    }
+    Ok(prepared)
+}
+
 pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) -> Result<Value> {
     let references = index::references(connection, "")?;
     let mut index = index::open(paths, now)?;
     index::synchronize_retention(&index, connection)?;
     let mut warnings = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);
-    let prepared = index::prepare(
+    let mut statement = connection.prepare(
+        "SELECT id,session_id FROM units WHERE closed IS NULL AND session_id IS NOT NULL LIMIT 10001",
+    )?;
+    let active = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+    if active.len() > 10_000 {
+        return Err(crate::storage::Error::StoreBusy);
+    }
+    let priority_sessions: BTreeSet<_> = references
+        .iter()
+        .filter(|reference| active.contains(&(reference.unit.clone(), reference.session.clone())))
+        .map(|reference| (reference.runtime.as_str(), reference.session.as_str()))
+        .collect();
+    let priority: Vec<_> = references
+        .iter()
+        .filter(|reference| {
+            priority_sessions.contains(&(reference.runtime.as_str(), reference.session.as_str()))
+        })
+        .cloned()
+        .collect();
+    let prepared = refresh(
         connection,
         &mut index,
         &references,
+        &priority,
         &mut warnings,
         deadline,
-        0,
     )?;
-    let _ = index::ingest(connection, &mut index, &references, &mut warnings, deadline)?;
     let mut accounts_seen = BTreeSet::new();
     let account_deadline = Instant::now() + Duration::from_secs(2);
     let moves: bool = connection.query_row(
@@ -263,7 +340,9 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
     let mut sessions = BTreeSet::new();
     let mut total = None::<u64>;
     let mut host_split = TokenSplit::default();
-    let mut complete = prepared == references.len();
+    let mut complete = references
+        .iter()
+        .all(|reference| prepared.contains(&reference.key()));
     let mut observed = 0.0f64;
     for reference in &references {
         let moved: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM unit_history h JOIN unit_history_details d ON d.launch=h.launch_id WHERE h.unit_id=?1 AND h.session_id=?2 AND json_extract(d.payload,'$.moved_to') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM units u WHERE u.id=h.unit_id AND u.closed IS NULL AND u.session_id=h.session_id))",params![reference.unit,reference.session],|row|row.get(0))?;
