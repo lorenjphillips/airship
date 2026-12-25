@@ -934,6 +934,15 @@ history is excluded. Session totals include earlier resumed/moved work, so they 
 usage attributed to the collecting host. Purged, child and unrecorded one-shot sessions are
 outside this scope. Neither token totals nor context usage estimates plan utilization.
 
+Under an indexing backlog, usage prioritizes sessions currently bound to open units. History
+prioritizes the newest returned records, including named reads. Priority work receives up to half
+of the existing per-read byte allowance and time window; the retained backlog receives the remaining
+allowance in its existing order. Unused priority bytes remain available to the backlog. Checkpoints
+preserve progress across reads, including when current sessions keep growing. Priority applies to
+distinct runtime/session pairs; both phases retain the same first source reference for each pair.
+Totals stay unknown
+until a source is complete. Public row ordering, search indexing and read limits are unchanged.
+
 Unit and host rows also split `tokens` by kind, because prices differ by kind. `token_kinds` holds
 `input` (fresh, uncached), `cache_write`, `cache_read` and `output`, which add up to `tokens` when
 the runtime reports a split. `cache_write_5m` and `cache_write_1h` divide `cache_write` by lifetime,

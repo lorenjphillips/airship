@@ -419,6 +419,26 @@ pub(super) fn ingest(
     deadline: Instant,
 ) -> Result<bool> {
     let mut remaining = LIMIT;
+    ingest_bounded(
+        authority,
+        index,
+        references,
+        warnings,
+        deadline,
+        &mut remaining,
+        0,
+    )
+}
+
+pub(super) fn ingest_bounded(
+    authority: &Connection,
+    index: &mut Connection,
+    references: &[Reference],
+    warnings: &mut Vec<Value>,
+    deadline: Instant,
+    remaining: &mut usize,
+    reserve: usize,
+) -> Result<bool> {
     let mut started = false;
     let mut seen = BTreeSet::new();
     for reference in references {
@@ -454,7 +474,7 @@ pub(super) fn ingest(
         if complete {
             continue;
         }
-        if remaining == 0 || started && Instant::now() >= deadline {
+        if *remaining <= reserve || (started || reserve > 0) && Instant::now() >= deadline {
             return Ok(false);
         }
         let mut file = match File::open(&path) {
@@ -552,7 +572,7 @@ pub(super) fn ingest(
         let mut warning: Option<&str> = None;
         let mut done = false;
         let first = !std::mem::replace(&mut started, true);
-        while remaining > 0 && (first || Instant::now() < deadline) {
+        while *remaining > reserve && (first && reserve == 0 || Instant::now() < deadline) {
             line.clear();
             let count = (&mut reader)
                 .take((RECORD + 1) as u64)
@@ -566,6 +586,9 @@ pub(super) fn ingest(
                 done = true;
                 break;
             }
+            if reserve > 0 && count > remaining.saturating_sub(reserve) {
+                break;
+            }
             if line.last() != Some(&b'\n') {
                 done = true;
                 break;
@@ -573,7 +596,7 @@ pub(super) fn ingest(
             let start = offset;
             offset += count as u64;
             seen.update(&line);
-            remaining = remaining.saturating_sub(count);
+            *remaining = remaining.saturating_sub(count);
             let record: Value = match serde_json::from_slice(&line) {
                 Ok(record) => record,
                 Err(_) => {
