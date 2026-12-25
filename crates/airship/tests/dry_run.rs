@@ -157,21 +157,31 @@ fn prepare(root: &Path) -> std::io::Result<Vec<(String, String)>> {
 }
 
 fn files(directory: &Path, state: &mut BTreeSet<String>) -> Outcome {
-    for entry in std::fs::read_dir(directory)? {
-        let path = entry?.path();
-        let kind = std::fs::symlink_metadata(&path)?.file_type();
-        let name = path.display().to_string();
-        if name.contains("control.sqlite3") || directory.ends_with("home/run") {
-            continue;
-        }
-        if kind.is_dir() {
-            files(&path, state)?;
-            state.insert(name);
-        } else if kind.is_file() {
-            state.insert(format!("{name} {:?}", std::fs::read(&path)?));
-        } else {
-            state.insert(name);
-        }
+    for entry in std::fs::read_dir(directory)
+        .map_err(|error| format!("read_dir {}: {error}", directory.display()))?
+    {
+        snapshot_entry(directory, &entry?.path(), state)?;
+    }
+    Ok(())
+}
+
+fn snapshot_entry(directory: &Path, path: &Path, state: &mut BTreeSet<String>) -> Outcome {
+    let name = path.display().to_string();
+    if name.contains("control.sqlite3") || directory.ends_with("home/run") {
+        return Ok(());
+    }
+    let kind = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("symlink_metadata {}: {error}", path.display()))?
+        .file_type();
+    if kind.is_dir() {
+        files(path, state)?;
+        state.insert(name);
+    } else if kind.is_file() {
+        let bytes =
+            std::fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+        state.insert(format!("{name} {bytes:?}"));
+    } else {
+        state.insert(name);
     }
     Ok(())
 }
@@ -256,7 +266,7 @@ fn check(
         }
         let words: Vec<_> = case.split(' ').map(str::to_owned).collect();
         let reply = dry(fixture, &words)?;
-        let after = snapshot(fixture)?;
+        let after = snapshot(fixture).map_err(|error| format!("snapshot after {case}: {error}"))?;
         let code = reply["error"]["code"].as_str().unwrap_or_default();
         if code != *expected {
             problems.push(format!("{case}: expected {expected:?}: {reply}"));
@@ -300,6 +310,48 @@ fn ready(fixture: &Fixture, name: &str) -> Outcome {
     until(fixture, &["show", name], |data| {
         data["unit"]["activity"] == "idle" && data["unit"]["observation_complete"] == true
     })?;
+    Ok(())
+}
+
+#[test]
+fn snapshot_skips_entries_removed_after_enumeration() -> Outcome {
+    let fixture = Fixture::start_with("dry-snapshot", "600000", prepare)?;
+    let directory = fixture.root.join("synthetic").join("home/run");
+    std::fs::create_dir_all(&directory)?;
+    let socket = directory.join("sample");
+    let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    std::fs::write(socket.with_extension("probe"), b"sample")?;
+    let entries = std::fs::read_dir(&directory)?.collect::<Result<Vec<_>, _>>()?;
+    drop(listener);
+    std::fs::remove_file(&socket)?;
+    std::fs::remove_file(socket.with_extension("probe"))?;
+    let mut state = BTreeSet::new();
+    for entry in entries {
+        snapshot_entry(&directory, &entry.path(), &mut state)?;
+    }
+    let directory = fixture.root.join("synthetic").join("home/state");
+    std::fs::create_dir_all(&directory)?;
+    let sidecar = directory.join("control.sqlite3-wal");
+    std::fs::write(&sidecar, b"sample")?;
+    let entry = std::fs::read_dir(&directory)?
+        .next()
+        .ok_or("missing entry")??;
+    std::fs::remove_file(&sidecar)?;
+    snapshot_entry(&directory, &entry.path(), &mut state)?;
+    assert!(state.is_empty());
+
+    let persistent = directory.join("persistent");
+    std::fs::write(&persistent, b"before")?;
+    let mut before = BTreeSet::new();
+    files(&directory, &mut before)?;
+    std::fs::write(&persistent, b"after")?;
+    files(&directory, &mut state)?;
+    assert_ne!(before, state);
+    std::fs::remove_file(&persistent)?;
+    assert!(snapshot_entry(&directory, &persistent, &mut state).is_err());
+    let mut after = BTreeSet::new();
+    files(&directory, &mut after)?;
+    assert_ne!(state, after);
     Ok(())
 }
 
@@ -412,5 +464,23 @@ fn dry_run_changes_nothing_for_every_write_command() -> Outcome {
     fixture.serve()?;
     check(&fixture, CONTROLLER, &names, &mut problems)?;
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let before = snapshot(&fixture)?;
+    std::fs::write(fixture.root.join("persistent"), b"mutation")?;
+    let after = snapshot(&fixture)?;
+    assert_ne!(before, after);
+    let database = Connection::open(fixture.root.join("home/state/control.sqlite3"))?;
+    database.execute_batch("CREATE TABLE dry_run_mutations(value TEXT); INSERT INTO dry_run_mutations VALUES('mutation');")?;
+    let after = snapshot(&fixture)?;
+    assert!(
+        after
+            .iter()
+            .any(|line| line.starts_with("dry_run_mutations "))
+    );
+    let panes = fixture
+        .tmux(&["new-session", "-d", "-s", "mutation", "/bin/cat"])
+        .ok_or("tmux")?;
+    assert!(panes.status.success());
+    let after = snapshot(&fixture)?;
+    assert!(after.iter().any(|line| line.starts_with("mutation ")));
     Ok(())
 }
