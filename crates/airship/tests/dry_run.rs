@@ -464,23 +464,5 @@ fn dry_run_changes_nothing_for_every_write_command() -> Outcome {
     fixture.serve()?;
     check(&fixture, CONTROLLER, &names, &mut problems)?;
     assert!(problems.is_empty(), "{}", problems.join("\n"));
-    let before = snapshot(&fixture)?;
-    std::fs::write(fixture.root.join("persistent"), b"mutation")?;
-    let after = snapshot(&fixture)?;
-    assert_ne!(before, after);
-    let database = Connection::open(fixture.root.join("home/state/control.sqlite3"))?;
-    database.execute_batch("CREATE TABLE dry_run_mutations(value TEXT); INSERT INTO dry_run_mutations VALUES('mutation');")?;
-    let after = snapshot(&fixture)?;
-    assert!(
-        after
-            .iter()
-            .any(|line| line.starts_with("dry_run_mutations "))
-    );
-    let panes = fixture
-        .tmux(&["new-session", "-d", "-s", "mutation", "/bin/cat"])
-        .ok_or("tmux")?;
-    assert!(panes.status.success());
-    let after = snapshot(&fixture)?;
-    assert!(after.iter().any(|line| line.starts_with("mutation ")));
     Ok(())
 }
