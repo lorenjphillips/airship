@@ -937,11 +937,12 @@ outside this scope. Neither token totals nor context usage estimates plan utiliz
 Under an indexing backlog, usage prioritizes sessions currently bound to open units. History
 prioritizes the newest returned records, including named reads. Priority work receives up to half
 of the existing per-read byte allowance and time window; the retained backlog receives the remaining
-allowance in its existing order. Unused priority bytes remain available to the backlog. Checkpoints
-preserve progress across reads, including when current sessions keep growing. Priority applies to
-distinct runtime/session pairs; both phases retain the same first source reference for each pair.
-Totals stay unknown
-until a source is complete. Public row ordering, search indexing and read limits are unchanged.
+allowance, advancing other sources in retained order before revisiting keys serviced by priority.
+This also applies to history when every reference is prioritized. Unused priority bytes remain
+available to the backlog. Checkpoints preserve progress across reads, including when current
+sessions keep growing. Priority applies to distinct runtime/session pairs; both phases retain the
+same first source reference for each pair. Totals stay unknown until a source is complete. Public
+row ordering, search indexing and read limits are unchanged.
 
 Unit and host rows also split `tokens` by kind, because prices differ by kind. `token_kinds` holds
 `input` (fresh, uncached), `cache_write`, `cache_read` and `output`, which add up to `tokens` when

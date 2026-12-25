@@ -428,6 +428,12 @@ pub(super) fn ingest(
         &mut remaining,
         0,
     )
+    .map(|progress| progress.complete)
+}
+
+pub(super) struct Ingestion {
+    pub complete: bool,
+    pub serviced: BTreeSet<String>,
 }
 
 pub(super) fn ingest_bounded(
@@ -438,8 +444,11 @@ pub(super) fn ingest_bounded(
     deadline: Instant,
     remaining: &mut usize,
     reserve: usize,
-) -> Result<bool> {
-    let mut started = false;
+) -> Result<Ingestion> {
+    let mut progress = Ingestion {
+        complete: false,
+        serviced: BTreeSet::new(),
+    };
     let mut seen = BTreeSet::new();
     for reference in references {
         let key = reference.key();
@@ -474,8 +483,10 @@ pub(super) fn ingest_bounded(
         if complete {
             continue;
         }
-        if *remaining <= reserve || (started || reserve > 0) && Instant::now() >= deadline {
-            return Ok(false);
+        if *remaining <= reserve
+            || (!progress.serviced.is_empty() || reserve > 0) && Instant::now() >= deadline
+        {
+            return Ok(progress);
         }
         let mut file = match File::open(&path) {
             Ok(file) => file,
@@ -507,7 +518,7 @@ pub(super) fn ingest_bounded(
                 deadline,
                 0,
             )?;
-            return Ok(false);
+            return Ok(progress);
         }
         let pending = {
             let mut statement = index.prepare("SELECT payload FROM versions WHERE source=?1 AND dead IS NULL AND json_extract(payload,'$.tool.status') IN ('running','interrupted') ORDER BY json_extract(payload,'$.tool.status') = 'running' DESC, position DESC LIMIT 129")?;
@@ -562,7 +573,7 @@ pub(super) fn ingest_bounded(
             if !same {
                 restart(index, &key, &path, &signature, target)?;
                 warn(warnings, &reference.runtime, &reference.session, CHANGED);
-                return Ok(false);
+                return Ok(progress);
             }
         }
         file.seek(SeekFrom::Start(offset))?;
@@ -571,7 +582,8 @@ pub(super) fn ingest_bounded(
         let mut line = Vec::new();
         let mut warning: Option<&str> = None;
         let mut done = false;
-        let first = !std::mem::replace(&mut started, true);
+        let first = progress.serviced.is_empty();
+        progress.serviced.insert(key.clone());
         while *remaining > reserve && (first && reserve == 0 || Instant::now() < deadline) {
             line.clear();
             let count = (&mut reader)
@@ -684,7 +696,7 @@ pub(super) fn ingest_bounded(
             transaction.rollback()?;
             restart(index, &key, &path, &signature, target)?;
             warn(warnings, &reference.runtime, &reference.session, CHANGED);
-            return Ok(false);
+            return Ok(progress);
         }
         transaction.execute(
             "INSERT OR REPLACE INTO checkpoints VALUES(?1,?2,?3)",
@@ -703,10 +715,11 @@ pub(super) fn ingest_bounded(
             warn(warnings, &reference.runtime, &reference.session, warning);
         }
         if !done {
-            return Ok(false);
+            return Ok(progress);
         }
     }
-    Ok(true)
+    progress.complete = true;
+    Ok(progress)
 }
 
 fn searchable(event: &Value) -> String {

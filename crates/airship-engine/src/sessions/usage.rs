@@ -256,7 +256,7 @@ fn refresh(
     let priority_deadline = Instant::now() + deadline.saturating_duration_since(Instant::now()) / 2;
     let preferred = index::prepare(connection, index, priority, warnings, priority_deadline, 0)?;
     let mut remaining = index::LIMIT;
-    index::ingest_bounded(
+    let progress = index::ingest_bounded(
         connection,
         index,
         &priority[..preferred],
@@ -265,21 +265,29 @@ fn refresh(
         &mut remaining,
         index::LIMIT / 2,
     )?;
-    let prepared = index::prepare(connection, index, references, warnings, deadline, 0)?;
-    index::ingest_bounded(
-        connection,
-        index,
-        references,
-        warnings,
-        deadline,
-        &mut remaining,
-        0,
-    )?;
-    Ok(priority[..preferred]
+    let (revisit, backlog): (Vec<_>, Vec<_>) = references
         .iter()
-        .chain(&references[..prepared])
+        .cloned()
+        .partition(|reference| progress.serviced.contains(&reference.key()));
+    let mut prepared: BTreeSet<_> = priority[..preferred]
+        .iter()
         .map(index::Reference::key)
-        .collect())
+        .collect();
+    for references in [backlog, revisit] {
+        let count = index::prepare(connection, index, &references, warnings, deadline, 0)?;
+        let references = &references[..count];
+        index::ingest_bounded(
+            connection,
+            index,
+            references,
+            warnings,
+            deadline,
+            &mut remaining,
+            0,
+        )?;
+        prepared.extend(references.iter().map(index::Reference::key));
+    }
+    Ok(prepared)
 }
 
 pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) -> Result<Value> {
