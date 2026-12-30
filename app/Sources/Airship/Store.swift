@@ -71,9 +71,11 @@ enum ConnectionPhase: String {
         get { frameTable }
         set { frameTable.replace(with: newValue) }
     }
-    private(set) var units: [(String, Unit)] = []
+    let completions = OrchestratorSummaries()
+    private(set) var units: [(String, Unit)] = [] { didSet { completions.invalidate() } }
     private(set) var decisions: [(String, Decision)] = []
-    private(set) var historyCount = 0; private(set) var laneRoll = LaneRoll()
+    private(set) var historyCount = 0
+    private(set) var laneRoll = LaneRoll() { didSet { completions.invalidate() } }
     private var unitKeys: Set<String> = []
     @ObservationIgnored private var unitRows: [String: UnitRow] = [:]
     func unit(_ host: String, _ name: String) -> Unit? {
@@ -85,12 +87,16 @@ enum ConnectionPhase: String {
     @ObservationIgnored var historyPages = HistoryPages()
     private var supportingLoaded = false
     private var supportingLoading = false
-    private var inventoryLive = false
+    private(set) var inventoryLive = false
     @ObservationIgnored var inventoryWatch = InventoryWatch()
     private var ensuredService = false
-    @ObservationIgnored var lastSeen: [String: Date] = [:] { didSet { refreshStale() } }
-    private var frameTimes: [String: Double] = [:]
-    var feedUp = false { didSet { refreshStale() } }
+    @ObservationIgnored private var seenTimes: [String: Date] = [:]
+    var lastSeen: [String: Date] {
+        get { seenTimes }
+        set { seenTimes = newValue; refreshStale() }
+    }
+    @ObservationIgnored private(set) var reports = HostReports()
+    var feedUp = false { didSet { if !feedUp { reports = HostReports() }; refreshStale() } }
     private(set) var active = true
     @ObservationIgnored var healthTime = Date() { didSet { refreshStale() } }
     private(set) var feedInterval = 5 { didSet { refreshStale() } }
@@ -108,16 +114,18 @@ enum ConnectionPhase: String {
     var writtenFiles: [String] = []
     var framework = FrameworkDescribe()
     var frameworkList = FrameworkList()
-    var pendingSession: ThreadDraft?
+    @ObservationIgnored lazy var newDrafts = NewThreadDrafts(sessionPreferences)
+    var pendingSession: ThreadDraft? { willSet { switchNewDraft(to: newValue) } }
     let launchCatalog: LaunchCatalog
     var terminal: TermTarget? {
-        willSet { if terminal?.id != newValue?.id { laneDetails.invalidate(); fileDropHover = nil } }
+        willSet { if terminal?.id != newValue?.id { laneDetails.invalidate(); fileDropHover = nil; fileDropGeneration += 1 } }
     }
     var terminalModes: [String: Bool] = [:] {
         didSet {
             guard oldValue != terminalModes else { return }
             if let target = terminal, oldValue[target.id] != terminalModes[target.id] {
                 laneDetails.invalidate()
+                fileDropGeneration += 1
                 if showsTerminal(target) { chat.close() }
             }
             persistTerminalModes()
@@ -169,23 +177,28 @@ enum ConnectionPhase: String {
     @ObservationIgnored private(set) lazy var fileDrops = FileDropForwarder(store: self)
     let laneDetails = LaneDetailReader()
     var sheet: AppSheet?
-    var settingsOpen = false
-    var settingsTab = "General"
-    var settingsModelHost: String?
+    var settingsOpen = false { didSet { if !settingsOpen { settingsAccountHost = nil } } }
+    var settingsTab = "General" { didSet { if settingsTab != "Accounts" { settingsAccountHost = nil } } }
+    var settingsAccountHost: String?; var settingsModelHost: String?
     var settingsOverridesOpen = false
     var focusedDecision: String?
-    var paletteOpen = false
-    var paletteQuery = ""
-    var paletteIndex = 0
+    var paletteOpen = false; var paletteIndex = 0
+    var paletteQuery = "" { didSet { if oldValue != paletteQuery { paletteIndex = 0 } } }
+    let paletteResults = PaletteResults()
     var toast: Toast?
     var movesEnabled: Bool
     var evacuateOffer: String? { didSet { if evacuateOffer == nil { notifier.withdraw("evacuate") } } }
     var showNumbers = false
     var fileTransfers: [String: FileTransfer] = [:]
-    @ObservationIgnored var fileUploads: [String: Int] = [:]
+    @ObservationIgnored var pendingFileDrops: [String: Int] = [:]
+    @ObservationIgnored private(set) var fileDropGeneration = 0
     var fileDropHover: String?
     var explorerOpen: Bool
-    var cli: any CLIRunner
+    private var client: any CLIRunner
+    var cli: any CLIRunner {
+        get { client }
+        set { client = feedsEnabled && !mock ? HostCommands(newValue, store: self) : newValue }
+    }
     var machineApprovals: Set<String> = []
     private var answeringDialogs: Set<String> = []
     private var clearedDialogs: [String: String] = [:]
@@ -197,12 +210,12 @@ enum ConnectionPhase: String {
     let answers: AnswerQueue
     let notifier: Notifier
     private var feed: Feed?
-    private(set) var launchID = UUID()
+    private(set) var launchID = UUID() { didSet { frameworkReads.reset() } }
     private var retrying: Set<String> = []
     private var moveDetailCache: [String: (Date, MoveShow)] = [:]
     private var rosterCache: [String: (Date, ModelsList, ModelsDefaults)] = [:]
     var readGenerations: [String: UUID] = [:]
-    private var frameworkIdentity: [String: String] = [:]
+    let frameworkReads = FrameworkReads()
     private var toastGeneration = 0
     @ObservationIgnored private var resumeAfterWake = false
     @ObservationIgnored let reconnects = ReconnectQueue()
@@ -219,11 +232,12 @@ enum ConnectionPhase: String {
         mock = env["AIRSHIP_MOCK"] == "1"
         explorerOpen = env["AIRSHIP_EXPLORER"] == "1" || (!mock && UserDefaults.standard.bool(forKey: "explorerOpen"))
         fixtures = mock ? Fixtures.directory(env: env) : nil
-        cli = runner ?? (mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey))))
+        client = runner ?? (mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey))))
         answers = AnswerQueue(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("queued-answers.json"))
         launchCatalog = LaunchCatalog(cache: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("launch-options.json"))
         notifier = Notifier(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("notified.json"), enabled: !mock && runner == nil, preferences: mock || runner != nil ? nil : preferences)
         snapshots = SnapshotCache(directory: mock ? nil : snapshotDirectory ?? (runner != nil ? nil : AirshipPaths.support.appendingPathComponent("Snapshots", isDirectory: true)))
+        cli = client
         reconnects.reconnect = { [weak self] host in if let self, self.isAnswering(host) { self.reloadHistory(host) } }
         frameTable.onChange = { [weak self] _ in self?.refreshStale(); self?.rebuildRows() }
         restoreSnapshot(); connectNotifications()
@@ -266,11 +280,6 @@ enum ConnectionPhase: String {
         return ordered.compactMap(\.id) + frames.keys.filter { id in !ordered.contains { $0.id == id } }.sorted()
     }
     func label(_ host: String) -> String { HostNames.display(host, inventory: inventory.first { $0.id == host }?.label, frame: frames[host]?.label, fresh: !isStale(host)) }
-    func isStale(_ host: String, now: Date? = nil) -> Bool {
-        guard let now else { return frames[host] == nil || staleHosts.contains(host) }
-        return stale(host, now: now)
-    }
-    private func stale(_ host: String, now: Date) -> Bool { !feedUp || frames[host] == nil || frames[host]?.reachable == false || frames[host]?.error != nil || now.timeIntervalSince(lastSeen[host] ?? .distantPast) >= Double(feedInterval * 2) }
     private func refreshStale() {
         let next = Set(frames.keys.filter { stale($0, now: healthTime) })
         if next != staleHosts { staleHosts = next }
@@ -302,8 +311,8 @@ enum ConnectionPhase: String {
         async let versionRead = cli.retrying(["version"])
         async let doctorRead = cli.run(["doctor"])
         async let inventoryRead = reloadInventory(report: false)
-        async let frameworkRead = reloadFramework(report: false)
-        let (version, doctor, inventory, framework) = await (versionRead, doctorRead, inventoryRead, frameworkRead)
+        let frameworkRead = frameworkReads.request(self, refresh: false, report: false)
+        let (version, doctor, inventory, framework) = await (versionRead, doctorRead, inventoryRead, frameworkRead.value)
         guard launchID == id, !Task.isCancelled else { return }
         guard version.succeeded else { stopFeed(); failConnection(version, args: ["version"]); return }
         let v = version.data(as: VersionInfo.self)
@@ -321,7 +330,7 @@ enum ConnectionPhase: String {
                 return
             }
             connection = frames.isEmpty ? .connecting : .reconnecting
-            feed?.restart()
+            restartFeed()
             await loadSupporting(id)
             return
         }
@@ -338,14 +347,23 @@ enum ConnectionPhase: String {
     }
     private func stopFeed() { feed?.stop(); feed = nil; feedUp = false }
 
+    private func restartFeed() { reports = HostReports(); refreshStale(); feed?.restart() }
+
+    func feedLaunched(interval: Int) {
+        reports = HostReports()
+        if feedInterval == interval { refreshStale() } else { feedInterval = interval }
+    }
+
     private func startFeed(_ id: UUID) {
         guard feedsEnabled else { return }
         let f = Feed(path: mock ? nil : cli.path, fixtures: fixtures, onLine: { [weak self] line in
-            guard let self, self.launchID == id else { return }; self.apply(line)
+            guard let self, self.launchID == id else { return }; self.applyFeedLine(line)
         }, onState: { [weak self] up in
             guard let self, self.launchID == id else { return }; self.feedState(up)
         }, onInterval: { [weak self] interval in
-            guard let self, self.launchID == id else { return }; self.feedInterval = interval
+            guard let self, self.launchID == id else { return }; self.feedLaunched(interval: interval)
+        }, onBatchEnd: { [weak self] in
+            guard let self, self.launchID == id else { return }; self.finishFeedBatch()
         })
         feed = f
         f.start(interval: 5)
@@ -354,7 +372,7 @@ enum ConnectionPhase: String {
     func preparePreviewFeed() -> Bool {
         guard mock, ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1", let fixtures,
               let text = try? String(contentsOf: fixtures.appendingPathComponent("status.jsonl"), encoding: .utf8) else { return false }
-        feed?.stop(); feed = nil; launchID = UUID(); frameTimes = [:]
+        stopFeed(); launchID = UUID()
         for raw in text.split(separator: "\n") {
             guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8)),
                   let data = try? JSONEncoder().encode(Fixtures.relativize(value)) else { return false }
@@ -378,7 +396,6 @@ enum ConnectionPhase: String {
             }
         } else {
             laneDetails.invalidate()
-            frameTimes.removeAll()
             feedFailures += 1
             if let connectionFailure, !CLIArgs.connectionFailure(connectionFailure) || connectionFailure.error?.details?["retryable"]?.bool == false { connection = .failed }
             else { connection = feedFailures >= 4 ? .offline : frames.isEmpty ? .connecting : .reconnecting }
@@ -391,17 +408,16 @@ enum ConnectionPhase: String {
         connection = CLIArgs.connectionFailure(result) && result.error?.details?["retryable"]?.bool != false ? .offline : .failed
     }
 
-    var localConnectionHost: String { localHost ?? inventory.first(where: \.isLocal)?.id ?? "local" }
     func recoverConnection(_ host: String? = nil) {
         guard !recovering else { return }
         recovering = true
-        let id = launchID
+        let id = launchID, generation = reports.generation
         Task {
             defer { recovering = false }
             guard launchID == id else { return }
             if let host, host != localConnectionHost {
                 let result = await cli.run(["status", "--all"], host: host)
-                guard launchID == id else { return }
+                guard launchID == id, generation == reports.generation, feedUp else { return }
                 if result.succeeded, let snapshot = result.data(as: StatusData.self) {
                     for status in snapshot.hosts ?? [] where status.id == host { apply(.host(id: host, status: status, ts: snapshot.ts)) }
                 } else if !result.succeeded { show(result, args: ["status"], host: host) }
@@ -416,13 +432,6 @@ enum ConnectionPhase: String {
         if host == localConnectionHost { connectionFailure = nil }
     }
 
-    func canMutate(_ host: String) -> Bool {
-        guard active else { return false }
-        let host = host == "local" ? localConnectionHost : host
-        if mock || !feedsEnabled { return frames[host]?.reachable != false }
-        return connection == .connected && !isStale(host)
-    }
-
     @discardableResult func reloadInventory(report: Bool = true) async -> Envelope {
         let id = launchID
         let reading = UUID(); readGenerations["inventory"] = reading; inventoryWatch.readAt = Date()
@@ -430,23 +439,15 @@ enum ConnectionPhase: String {
         guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return e }
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
             let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
-            for id in removed { inventoryWatch.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); historyPages.remove(id); snapshots.remove(host: id) }
-            let changed = inventoryLive && Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
+            for id in removed { frameworkReads.forget(id); inventoryWatch.forget(id); reports.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); historyPages.remove(id); snapshots.remove(host: id) }
+            let changed = Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
             if inventory != hosts { inventory = hosts; snapshots.save(inventory: hosts) }
-            inventoryLive = true
+            let wasLive = inventoryLive; inventoryLive = true
             localHost = hosts.first(where: \.isLocal)?.id ?? localHost
-            if changed { feed?.restart() }
+            if wasLive && changed { restartFeed() }
             for id in hosts.compactMap(\.id) where lastSeen[id] == nil { lastSeen[id] = Date() }
-            if changed, launchCatalog.requested { refreshLaunchCatalog(force: true) }
+            if changed || !wasLive, launchCatalog.requested { refreshLaunchCatalog(force: true) }
         } else if !e.succeeded, report { show(e, args: ["host", "ls"]) }
-        return e
-    }
-    @discardableResult func reloadFramework(report: Bool = true) async -> Envelope {
-        let id = launchID
-        let reading = UUID(); readGenerations["framework"] = reading
-        let e = await cli.run(["framework", "describe"])
-        guard launchID == id, readGenerations["framework"] == reading, !Task.isCancelled else { return e }
-        if e.succeeded { framework = e.data(as: FrameworkDescribe.self) ?? FrameworkDescribe() } else if report { show(e, args: ["framework", "describe"]) }
         return e
     }
     func roster(_ host: String, fresh: Bool = false) async -> (ModelsList, ModelsDefaults) {
@@ -472,17 +473,17 @@ enum ConnectionPhase: String {
         moveDetailCache[id] = (Date(), detail)
         return detail
     }
-    func apply(_ line: FeedLine) {
+    func applyFeedLine(_ line: FeedLine) {
         switch line {
         case .host(let id, let status, let timestamp):
-            if status.reachable == false, status.units == nil {
-                var error = status.error ?? BriefError(code: "unreachable", message: "Machine unreachable")
-                error.reachable = false
-                apply(.hostError(id: id, error: error, ts: timestamp))
+            if status.units == nil, status.reachable == false || feedsEnabled && !mock {
+                let offline = status.reachable == false
+                var error = status.error ?? BriefError(code: offline ? "unreachable" : "incomplete_status", message: offline ? "Machine unreachable" : "Status omitted the unit list")
+                error.reachable = !offline
+                applyFeedLine(.hostError(id: id, error: error, ts: timestamp))
                 return
             }
-            if let timestamp, let newest = frameTimes[id], timestamp < newest { return }
-            if let timestamp { frameTimes[id] = timestamp }
+            guard reports.accept(id, timestamp: timestamp, healthy: status.reachable != false && status.error == nil && status.units != nil) else { return }
             let reconnected = frames[id]?.reachable == false || frames[id]?.error != nil
             var visible = status
             visible.history = pagedHistory(id, recent: status.history)
@@ -545,18 +546,14 @@ enum ConnectionPhase: String {
             }
             if inventoryLive, !mock, inventoryWatch.stale(id, frame: status, inventory: inventory.first(where: { $0.id == id })) || inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             notifier.consume(host: id, label: label(id), frame: visible)
-            if let identity = status.framework?.identity, identity != frameworkIdentity[id] {
-                frameworkIdentity[id] = identity
-                Task { await reloadFramework() }
-            }
+            if let identity = status.framework?.identity { frameworkReads.observe(identity, host: id, store: self) }
             Task { await retryAnswers() }
         case .beat(let id, _):
-            lastSeen[id] = Date()
+            if reports.confirmed.contains(id) { seenTimes[id] = Date() }
             if inventoryLive, !mock, inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             Task { await retryAnswers() }
         case .hostError(let id, let error, let timestamp):
-            if let timestamp, let newest = frameTimes[id], timestamp < newest { return }
-            if let timestamp { frameTimes[id] = timestamp }
+            guard reports.accept(id, timestamp: timestamp, healthy: false) else { return }
             if frames[id] == nil { frames[id] = HostStatus(id: id) }
             frames[id]?.reachable = error.reachable ?? error.answered; frames[id]?.error = error
             if lastSeen[id] == nil { lastSeen[id] = Date() }
@@ -565,12 +562,12 @@ enum ConnectionPhase: String {
                 chat.close(); chat.ended = true
             }
         case .resync:
-            frameTimes.removeAll()
+            reports = HostReports()
             lastSeen.removeAll()
         case .final(let e):
             if let snapshot = e.data(as: StatusData.self) {
                 for status in snapshot.hosts ?? [] {
-                    if let id = status.id { apply(.host(id: id, status: status, ts: snapshot.ts)) }
+                    if let id = status.id { applyFeedLine(.host(id: id, status: status, ts: snapshot.ts)) }
                 }
             }
             if !e.succeeded {
@@ -579,16 +576,6 @@ enum ConnectionPhase: String {
             }
         case .invalid: break
         }
-        updateHealth()
-        PowerWatch.updateAssertion(store: self)
-    }
-
-    func updateHealth(now: Date = Date()) {
-        healthTime = now
-        let n = needsYouCount
-        if !mock { let badge = n > 0 ? String(n) : hosts.contains(where: { isStale($0) }) ? "!" : nil; if NSApp.dockTile.badgeLabel != badge { NSApp.dockTile.badgeLabel = badge } }
-        for host in hosts { notifier.unreachable(host, label: label(host), stale: isStale(host), seen: lastSeen[host], now: now) }
-        announceFinishedOrchestrators(now: now)
     }
 
     @discardableResult func action(_ args: [String], host: String? = nil, silent: Bool = false) async -> Envelope {
@@ -650,13 +637,12 @@ enum ConnectionPhase: String {
         if let next { selectedUnit = (id, next); retainedUnits[id] = next }
         if destination.isPane { terminalModes[id] = true }
         chat.selectDraft(destination, store: self)
-        saveNewDraft(pendingSession)
         pendingSession = nil
         chat.activateHistory(destination, store: self)
         terminal = destination; activateViewer(destination)
         if terminals.peek(id)?.ended != false { endedTerminals.remove(id) }
     }
-    func closeTerminal() { viewer.showSession(); saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
+    func closeTerminal() { viewer.showSession(); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
     func newAgent(in dir: String) {
         beginNew(host: inventory.first(where: \.isLocal)?.id ?? "local", folder: dir)
@@ -693,7 +679,7 @@ enum ConnectionPhase: String {
     }
 
     func answer(_ decision: Decision, host: String, text: String? = nil, accept: Bool = false) async {
-        guard let id = decision.id, !decision.isDeliveryUnknown else { return }
+        guard canMutate(host), let id = decision.id, !decision.isDeliveryUnknown else { return }
         if decision.action?.kind == "host.add", accept || text == decision.recommendation {
             let result = await approveMachine(decision)
             if !result.succeeded { show(result, args: ["host", "approve", id, "--operator"]) }
@@ -713,10 +699,11 @@ enum ConnectionPhase: String {
     }
     func retryAnswers() async {
         for item in answers.items where !retrying.contains(item.id) {
-            if decisions.contains(where: { $0.1.id == item.id && $0.1.isDeliveryUnknown }) {
-                answers.remove(item.id, matching: item); continue
+            if let (host, _) = decisions.first(where: { $0.1.id == item.id && $0.1.isDeliveryUnknown }) {
+                if canMutate(host) { answers.remove(item.id, matching: item) }
+                continue
             }
-            guard answers.items.contains(item), let (host, _) = decisions.first(where: { $0.1.id == item.id && !$0.1.isMoving }) else { continue }
+            guard answers.items.contains(item), let (host, _) = decisions.first(where: { $0.1.id == item.id && !$0.1.isMoving && canMutate($0.0) }) else { continue }
             retrying.insert(item.id)
             let e = await action(item.argv, host: host)
             if e.succeeded || ["decision_delivery_unknown", "already_answered", "operation_outcome_unknown", "terminal_delivery_unknown"].contains(e.code ?? "") { answers.remove(item.id, matching: item) }
@@ -731,10 +718,11 @@ enum ConnectionPhase: String {
     }
     func wake() {
         laneDetails.invalidate()
+        restartFeed()
         notifier.settle(); updateHealth()
         releaseBackgroundTerminals()
         resumeAfterWake = true
-        if feed == nil { recoverConnection() } else { feed?.restart() }
+        if feed == nil { recoverConnection() }
     }
     func visibility(_ visible: Bool, locked: Bool = false) {
         chatVisible = visible && !locked
@@ -743,5 +731,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { reconnects.cancel(); viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { reconnects.cancel(); viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); stopFeed(); notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
 }

@@ -288,12 +288,52 @@ import Foundation
         show("stopped")
         store.openTerminal("box-a", "worker")
         chat.selectDraft(target, store: store)
-        precondition(!ChatQueue.canEdit(target, store: store) && !chat.visibleQueueMessages(store.unitForDisplay(target)).isEmpty)
+        precondition(!ChatQueue.canEdit(target, store: store) && !chat.queueProjection(store.unitForDisplay(target)).messages.isEmpty)
         runner.calls = []; runner.replies = [try reply(9, [message])]
         await edit(target)
         precondition(runner.calls.isEmpty, "A finished session's queue is read-only")
         await ChatQueue.refresh(target, chat: chat, store: store)
         precondition(runner.calls == [["queue", "ls", "u-worker"]] && chat.queue(nil).revision == 9 && chat.queueFailure == nil)
+    }
+
+    @MainActor static func projectionUpdates() {
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: QueueRunner())
+        let chat = store.chat
+        var sent = row("tracked", revision: 2)
+        sent.operation = "tracked-op"
+        var other = row("other", revision: 2)
+        other.operation = "other-op"
+        let waiting = MessageQueue(revision: 3, messages: [sent, other])
+        let unit = Unit(name: "worker", activity: "working", queue: waiting, unit_id: "u-worker", conversation_revision: 2)
+        store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [unit])
+        store.openTerminal("box-a", "worker")
+        let target = store.terminal!
+        defer { store.shutdown() }
+        let input = ConversationInput(text: sent.text, command: ["send", "u-worker"], operationID: sent.operation,
+                                      unitID: "u-worker", conversationRevision: 2, phase: .queued)
+        chat.inputs = [input]
+        let before = chat.queueProjection(unit)
+        precondition(before.inputs.isEmpty && before.messages.map(\.id) == [sent.id, other.id])
+        for _ in 0..<120 {
+            chat.draft += "x"
+            precondition(chat.queueProjection(unit) === before, "Typing keeps the shared queue projection")
+        }
+        chat.beginQueueEdit(other, revision: waiting.revision)
+        let editing = chat.queueProjection(unit)
+        chat.queueEditText = "Uncommitted"
+        precondition(editing !== before && chat.queueProjection(unit) === editing)
+
+        sent.status = "delivered"
+        sent.native_event_id = "tracked-native-event"
+        chat.observeQueue(MessageQueue(revision: waiting.revision, messages: [sent, other]), target: target)
+        let delivered = chat.queueProjection(unit)
+        precondition(delivered.messages.map(\.id) == [other.id] && delivered.inputs.map(\.id) == [input.id])
+        precondition(delivered.inputs.first?.phase == .delivered && chat.queueEditText == "Uncommitted")
+
+        other.text = "Changed on host"
+        chat.observeQueue(MessageQueue(revision: waiting.revision, messages: [sent, other]), target: target)
+        precondition(chat.queueProjection(unit).messages.first?.text == other.text, "A same-revision snapshot can update a visible row")
+        print("Queue projection reused for 120 composer edits")
     }
 
     @MainActor static func inspections() async {
@@ -341,6 +381,7 @@ import Foundation
         sentences()
         reasons()
         projection()
+        await projectionUpdates()
         try await sessions()
         await inspections()
         print("PASS queue")

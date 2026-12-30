@@ -82,7 +82,7 @@ struct MoveSheet: View {
             .disabled(busy)
         } footer: {
             ASheetActions(primary: state.afterBlockers ? "Move after it finishes" : "Move",
-                          disabled: checking || busy || !state.checked || !state.canMove, loading: busy, disabledReason: disabledReason,
+                          disabled: busy || disabledReason != nil, loading: busy, disabledReason: disabledReason,
                           leading: { AButton("Check again", kind: .quiet, key: Shortcuts.key(.sheetCheckAgain), loading: checking) { Task { await check() } }.chord(Shortcuts.key(.sheetCheckAgain)).padding(.leading, -Space.x12) },
                           onCancel: { dismiss() }, onPrimary: { Task { await move() } })
         }
@@ -102,6 +102,7 @@ struct MoveSheet: View {
     private var disabledReason: String? {
         if checking { return "Checking the destination" }
         if error != nil { return "Check again before moving" }
+        if !store.canMutate(state.pending.source.host) || !store.canMutate(state.pending.to) { return "Wait for both machines to report" }
         if !state.checked { return "Check the current destination and folder" }
         if !state.canMove { return "A check failed · leave the item behind or fix it" }
         return nil
@@ -181,7 +182,7 @@ struct MoveSheet: View {
         }
     }
     private func move() async {
-        guard !checking, !busy, state.checked, state.canMove else { return }
+        guard !busy, disabledReason == nil else { return }
         busy = true
         let args = state.argv()
         let e = await store.action(args)

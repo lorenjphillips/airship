@@ -99,7 +99,7 @@ import Foundation
                     older["before"] = .string("earlier-\(batch)")
                     older["events"] = .array((0..<100).map { .object(["id": .string("older-\(batch)-\($0)"), "kind": .string("assistant"), "text": .string("Earlier reply")]) })
                     runner.pending?.resume(returning: .success(.object(older))); runner.pending = nil
-                    await reading.value
+                    try check(await reading.value, "Successful prepend can restore its anchor")
                 }
                 try check(store.chat.history.needsLatest && store.chat.history.browsing && !store.chat.history.items.contains { $0.id == "original" }, "Backward paging evicts the live tail")
                 await store.chat.latest(target, store: store)
@@ -109,12 +109,12 @@ import Foundation
             }
             for method in ["earlier", "full-event", "full-page", "hit"] {
                 await store.chat.open(target, store: store)
-                try await until { store.chat.history.items.contains { $0.id == "original" } }
+                try await until { !store.chat.loading && store.chat.history.items.contains { $0.id == "original" } }
                 let reading = Task {
                     switch method {
-                    case "earlier": await store.chat.earlier(target, store: store)
+                    case "earlier": _ = await store.chat.earlier(target, store: store)
                     case "hit": await store.chat.showHit(HistoryHit(host: "box-a", unit: unit.unit_id!, session_id: unit.session_id!, event_id: "original", snippet: "Original reply"), target: target, store: store)
-                    default: await store.chat.full(TranscriptEvent(id: "original"), target: target, store: store)
+                    default: await store.chat.full(store.chat.history.items.first { $0.id == "original" }!, target: target, store: store)
                     }
                 }
                 try await until { runner.pending != nil }

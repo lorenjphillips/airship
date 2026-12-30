@@ -91,26 +91,31 @@ struct CLIWarning: Codable, Equatable, Hashable, Sendable {
     var hint: String?
 }
 
-struct Envelope: Codable, Equatable, Sendable {
+typealias Envelope = CommandEnvelope<JSONValue>
+
+struct CommandEnvelope<Payload: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
     var schema: String?
     var ok: Bool?
     var command: String?
     var host: String?
-    var data: JSONValue?
+    var data: Payload?
     var error: CLIError?
     var warnings: [CLIWarning]?
 
     var succeeded: Bool { ok == true }
     var code: String? { error?.code }
+
+    static func local(_ code: String, _ message: String, hint: String? = nil, command: String? = nil) -> Self {
+        Self(schema: Schema.id, ok: false, command: command, host: nil, data: nil,
+             error: CLIError(kind: "internal", code: code, message: message, hint: hint, details: nil), warnings: [])
+    }
+}
+
+extension CommandEnvelope where Payload == JSONValue {
     func data<T: Decodable>(as type: T.Type) -> T? { data?.decode(T.self) }
 
-    static func local(_ code: String, _ message: String, hint: String? = nil, command: String? = nil) -> Envelope {
-        Envelope(schema: Schema.id, ok: false, command: command, host: nil, data: nil,
-                 error: CLIError(kind: "internal", code: code, message: message, hint: hint, details: nil), warnings: [])
-    }
-
-    static func success(_ data: JSONValue = .object([:]), command: String? = nil) -> Envelope {
-        Envelope(schema: Schema.id, ok: true, command: command, host: nil, data: data, error: nil, warnings: [])
+    static func success(_ data: JSONValue = .object([:]), command: String? = nil) -> Self {
+        Self(schema: Schema.id, ok: true, command: command, host: nil, data: data, error: nil, warnings: [])
     }
 }
 

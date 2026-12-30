@@ -93,16 +93,7 @@ pub(super) async fn publish(service: &Service, data: &mut Value) -> Result<(), E
 }
 
 fn framework(home: &Path, raw: &Value) -> airship_engine::framework::Framework {
-    let mut loader = airship_engine::framework::Loader::new(home);
-    loader.native_modes = airship_framework_default::NATIVE_MODES
-        .iter()
-        .copied()
-        .collect();
-    loader.bundled = airship_framework_default::RESOURCES
-        .iter()
-        .map(|resource| (resource.path, resource.bytes))
-        .collect();
-    loader.setting_overrides = raw["framework_settings"].clone();
+    let loader = crate::framework_builtin::loader(home, raw, false);
     loader.active(
         raw["framework"].as_str().unwrap_or("default"),
         &raw["framework_overrides"],
