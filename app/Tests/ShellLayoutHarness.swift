@@ -57,6 +57,15 @@ import SwiftUI
         func updateNSView(_ view: Marker, context: Context) {}
     }
 
+    @MainActor static func accessibilityButton(in element: Any, named title: String) -> NSAccessibilityProtocol? {
+        guard let node = element as? NSAccessibilityProtocol else { return nil }
+        if node.accessibilityRole() == .button, node.accessibilityLabel()?.hasPrefix(title) == true { return node }
+        for child in node.accessibilityChildren() ?? [] {
+            if let button = accessibilityButton(in: child, named: title) { return button }
+        }
+        return nil
+    }
+
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
@@ -193,6 +202,16 @@ import SwiftUI
             }
             draft.busy = false; draft.text = ""
         }
+        store.frames["box-a"]?.units = [Unit(title: "Palette activation", name: "activation-target")]
+        store.paletteQuery = "Palette activation"
+        store.paletteOpen = true
+        await settle(window)
+        let pressed = accessibilityButton(in: host, named: "Palette activation,")?.accessibilityPerformPress() == true
+        await settle(window)
+        if !pressed || store.paletteOpen || store.terminal?.target != "activation-target" {
+            failures.append("Palette result did not open its thread through native accessibility press")
+        }
+
         for failure in failures { print("FAIL: " + failure) }
         fflush(stdout)
         precondition(failures.isEmpty, "\(failures.count) shell layout failures across \(samples) window sizes")

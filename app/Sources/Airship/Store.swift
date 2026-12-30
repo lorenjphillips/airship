@@ -175,8 +175,9 @@ enum ConnectionPhase: String {
     var settingsOverridesOpen = false
     var focusedDecision: String?
     var paletteOpen = false
-    var paletteQuery = ""
+    var paletteQuery = "" { didSet { if oldValue != paletteQuery { paletteIndex = 0 } } }
     var paletteIndex = 0
+    let paletteResults = PaletteResults()
     var toast: Toast?
     var movesEnabled: Bool
     var evacuateOffer: String? { didSet { if evacuateOffer == nil { notifier.withdraw("evacuate") } } }
