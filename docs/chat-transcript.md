@@ -36,6 +36,27 @@ Incremental reads reuse the cursor's existing 8 MiB replay budget to reconstruct
 
 Retained search saves bounded message digests, source flags and offsets alongside the index position in one transaction. Each resumed pass restores that state. Completion, source replacement and removal discard the checkpoint.
 
+## Cursor rollover and older event expansion (P19 and P20)
+
+A follow or after cursor covers at most 64 MiB and replays at most 8 MiB of pending context. At rollover the reader first checks the cursor scope and bounds. The delta stays provisional until the entire previous range passes verification, including the prefix leaving the window. If the delta reaches the sampled file length, both SHA-256 states consume the shared bytes from one read. The new digest then incorporates the append. A short batch or incomplete final record keeps the separate hash over the actual committed window. A mismatch discards the delta and resets to a fresh tail.
+
+Expansion validates the complete first record, including its newline, within the 16 MiB line limit. The 4 KiB cursor prefix still determines scope. A foreign or malformed header fails expansion. A Claude header without a session ID requires a scan from zero and a matching ID by the requested row. Only a matching main-session `session_meta` establishes Codex ownership. If a scan cannot establish ownership of the requested event, expansion returns `invalid_value`.
+
+Only tail and expansion reads that cover the file from byte zero through the sampled end can supply hints. A backward page may miss a session change or model context, or stop between script output and the completed command. It never supplies hints. The index keeps up to 16 pages of 512 positions and event fingerprints with FIFO eviction. It stores no transcript text. The key includes adapter, path, session, device, inode, header fingerprint, length and change and modification times. An append invalidates prior hints.
+
+Replay starts at zero with the current parser and receipt authority. The last update must start within 8 MiB, and the reader consumes that whole record. Assistant hints require a model. Without a hint, the last 8 MiB can answer only a user row when the scan starts with positive session evidence. Missing ownership, an open tool, pending script detail, partial input, parser uncertainty or a mismatched replay forces a full scan. Expansion checks the path again before accepting a result or a miss. A changing source gets one retry and then reports a revision conflict.
+
+### Logical read budgets
+
+These are calculations from the synthetic fixtures and assertions for the gate. No runtime timings or disk measurements were collected. The cursor counter covers hash input reads. The expansion counter includes buffered read-ahead during scans. Both exclude the separate header reads, which can add a full first record during expansion.
+
+| Fixture | Separate reads or cold scan | Expected with reuse |
+| --- | ---: | ---: |
+| Full 64 MiB cursor, 70,613 B appended | 134,217,728 B | 67,179,477 B |
+| Full cursor, short batch or torn final record crossing the limit | 134,217,728 B | 134,217,728 B |
+| Early tool pair in a 10 MiB transcript | At least 18 MiB | At most 64 KiB |
+| Early 64 KiB message before a 17 MiB record | Tail plus scan from zero | At most 128 KiB |
+
 ## Follower startup (issue 138)
 
 A failed process launch or a 30-second wait without a first page ends the follower. Deliver the failure and end together so the session releases the dead reader and can reconnect while the selected unit remains live and visible. Only a read is retried. An explicit retry or a different projection gets a fresh retry budget. For automatic retries, the 20-second stability period starts at the first accepted page. Counting time spent waiting for that page would let every timeout renew the four retries.

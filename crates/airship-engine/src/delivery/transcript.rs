@@ -1,5 +1,6 @@
 pub(crate) mod cursor;
 mod projection;
+mod replay;
 
 use crate::{
     operations::hash,
@@ -71,6 +72,7 @@ pub fn owns(cursor: &str) -> bool {
 #[derive(Default)]
 struct Scan {
     events: Vec<Value>,
+    skip: usize,
     positions: BTreeMap<String, usize>,
     first: Vec<u64>,
     offsets: BTreeMap<String, u64>,
@@ -80,6 +82,8 @@ struct Scan {
     torn: bool,
     partial: bool,
     reconcile: bool,
+    unowned: bool,
+    replayable: bool,
     replay: Option<u64>,
     seen: Option<Sha256>,
 }
@@ -100,6 +104,8 @@ fn scan(
     range: Range,
     (mut parser, mut submitted): Feed,
 ) -> Result<Scan> {
+    #[cfg(test)]
+    let file = tests::expansion::Measured(file);
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut offset = range.start;
     let mut last = *b"\n";
@@ -118,6 +124,7 @@ fn scan(
         seen: range.verify.then(Sha256::new),
         ..Scan::default()
     };
+    let mut owned = false;
     let mut line = Vec::new();
     while offset < range.stop {
         line.clear();
@@ -150,16 +157,25 @@ fn scan(
         result.end = offset;
         result.seen = seen;
         if oversized {
+            owned = false;
             continue;
         }
         let Ok(record) = serde_json::from_slice::<Value>(&line) else {
+            owned = false;
             continue;
         };
         if record
             .get("sessionId")
             .is_some_and(|id| id.as_str() != Some(session))
         {
+            owned = false;
             continue;
+        }
+        if let Some(matches) = parser.chat_owner(&record, session) {
+            owned = matches;
+            if start == result.start {
+                result.replayable = owned;
+            }
         }
         let (events, reconcile) = parser.feed_chat(&record, start, submitted.as_mut())?;
         result.reconcile |= reconcile && start >= range.emit;
@@ -181,6 +197,7 @@ fn scan(
             if start >= range.limit && known.is_none() {
                 continue;
             }
+            result.unowned |= !owned;
             result.offsets.insert(id.clone(), start);
             let mut value = serde_json::to_value(event)?;
             if update_only || known.is_some_and(|i| result.events[i]["update_only"] == true) {
@@ -210,6 +227,11 @@ fn scan(
         }
     }
     result.replay = parser.replay_offset(result.end.saturating_sub(PENDING));
+    result.replayable &= !result.unowned
+        && !result.partial
+        && !result.reconcile
+        && result.open.is_empty()
+        && !parser.pending_script();
     Ok(result)
 }
 
@@ -254,27 +276,37 @@ fn backwards(
         } else {
             (start > 0).then_some(result.start)
         };
-        result.events.drain(..cut);
-        result.first.drain(..cut);
+        result.skip = cut;
         return Ok((result, before));
     }
 }
 
 pub(crate) fn read(
+    adapter: crate::runtimes::ReadAdapter,
     path: &Path,
     session: &str,
     window: Window,
     mut feed: impl FnMut(super::Source) -> Feed,
 ) -> Result<Snapshot> {
-    match read_once(path, session, window, &mut feed, SystemTime::now(), false) {
-        Err(Error::RevisionChanged) => {
-            read_once(path, session, window, &mut feed, SystemTime::now(), true)
-        }
+    let mut attempt = |growing| {
+        read_once(
+            adapter,
+            path,
+            session,
+            window,
+            &mut feed,
+            SystemTime::now(),
+            growing,
+        )
+    };
+    match attempt(false) {
+        Err(Error::RevisionChanged) => attempt(true),
         result => result,
     }
 }
 
 fn read_once(
+    adapter: crate::runtimes::ReadAdapter,
     path: &Path,
     session: &str,
     window: Window,
@@ -325,29 +357,22 @@ fn read_once(
     );
     let feed = &mut || feed(source(0));
     let length = metadata.len();
+    let revision = (length > PENDING && matches!(window, Window::Full(_) | Window::Tail(_)))
+        .then(|| replay::Revision::new(adapter, path, &scope, &metadata));
     let mut previous = None;
     let mut pending = Vec::new();
     let position = |offset: u64| format!("{PREFIX}.{scope}.{offset}");
     let mut reset = false;
-    let (result, before, full) = match window {
+    let (mut result, before, full) = match window {
         Window::Full(id) => {
-            let only = |start| Range {
-                start,
-                emit: 0,
-                limit: u64::MAX,
-                stop: u64::MAX,
-                only: Some(id),
-                batch: None,
-                verify: false,
-            };
-            let mut result = scan(&file, session, only(length.saturating_sub(PENDING)), feed())?;
-            if result.events.is_empty() && result.start > 0 {
-                result = scan(&file, session, only(0), feed())?;
+            let result = adapter.check_chat_header(&file, session).and_then(|owned| {
+                let verified = revision.as_ref().filter(|_| owned);
+                replay::full(&file, session, id, length, verified, feed)
+            });
+            if !replay::same_source(&metadata, &path.metadata()?) {
+                return Err(Error::RevisionChanged);
             }
-            if result.events.is_empty() {
-                return Err(Error::DeliveryCode("invalid_value"));
-            }
-            (result, None, true)
+            (result?, None, true)
         }
         Window::Before(token, count) => {
             let end = token
@@ -371,16 +396,17 @@ fn read_once(
         Window::After(token, count) | Window::Follow(token, count) => {
             let batch = matches!(window, Window::Follow(..)).then_some(count.max(1));
             let (token, offsets) = projection::split(token);
-            previous = cursor::validate(&file, &metadata, &scope, token)?;
-            let delta = match &previous {
-                Some(cursor) if cursor.end == length => Some(Scan {
-                    start: cursor.end,
-                    end: cursor.end,
-                    replay: Some(cursor.resume),
-                    seen: growing.then(Sha256::new),
-                    ..Scan::default()
-                }),
-                Some(cursor) => Some(scan(
+            let delta = cursor::delta(&file, &metadata, &scope, token, |cursor| {
+                if cursor.end == length {
+                    return Ok(Scan {
+                        start: cursor.end,
+                        end: cursor.end,
+                        replay: Some(cursor.resume),
+                        seen: growing.then(Sha256::new),
+                        ..Scan::default()
+                    });
+                }
+                scan(
                     &file,
                     session,
                     Range {
@@ -393,18 +419,17 @@ fn read_once(
                         verify: growing,
                     },
                     feed(),
-                )?),
-                None => None,
-            };
-            match delta.filter(|result| {
+                )
+            })?;
+            match delta.filter(|(_, result)| {
                 !result.reconcile && (batch.is_some() || result.events.len() <= count.max(1))
             }) {
-                Some(result) => {
+                Some((cursor, result)) => {
+                    previous = Some(cursor);
                     pending = offsets;
                     (result, None, false)
                 }
                 None => {
-                    previous = None;
                     reset = true;
                     let (result, before) = backwards(
                         &file,
@@ -449,7 +474,7 @@ fn read_once(
     if let Some(token) = &cursor
         && cursor::stamp(&metadata) != cursor::stamp(&after)
     {
-        let parsed = match result.seen {
+        let parsed = match result.seen.clone() {
             Some(seen) => {
                 let digest = cursor::fingerprint(seen);
                 cursor::unchanged(&file, result.start, result.end, &digest)?
@@ -460,6 +485,14 @@ fn read_once(
             return Err(Error::RevisionChanged);
         }
     }
+    if let Some(revision) = revision
+        && result.start == 0
+        && result.end == length
+        && replay::same_source(&metadata, &after)
+    {
+        revision.remember(&result, length);
+    }
+    result.events.drain(..result.skip);
     Ok(Snapshot {
         cursor,
         pending,
@@ -511,7 +544,14 @@ pub fn bound(event: &mut Value, full: bool) {
 #[cfg(test)]
 mod tests {
     mod cursors;
+    pub(super) mod expansion;
     mod interruption;
+    mod rollover;
+
+    thread_local! {
+        pub(super) static HASH_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
     use super::*;
     use crate::runtimes::ReadAdapter;
     use std::io::Write;
@@ -726,56 +766,6 @@ mod tests {
         let next = flooded["cursor"].as_str().ok_or(Error::NotFound)?;
         let idle = fixture.read(Window::After(next, 3))?.page();
         assert_eq!(idle["events"].as_array().map(Vec::len), Some(0));
-        Ok(())
-    }
-
-    #[test]
-    fn oversized_records_and_large_histories_are_read_from_the_tail() -> Result<()> {
-        let fixture = Fixture::new()?;
-        let filler = "x".repeat(64 * 1024);
-        let records: Vec<_> = (0..40).map(|index| user(index, &filler)).collect();
-        fixture.append(&records)?;
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(fixture.path())?;
-        file.write_all(b"{\"type\":\"user\",\"padding\":\"")?;
-        let block = vec![b'y'; 1024 * 1024];
-        for _ in 0..17 {
-            file.write_all(&block)?;
-        }
-        file.write_all(b"\"}\n")?;
-        drop(file);
-        fixture.append(&[user(41, &"é".repeat(9000)), user(42, "latest")])?;
-        let snapshot = fixture.read(Window::Tail(3))?;
-        let last = snapshot.events[1]["id"]
-            .as_str()
-            .ok_or(Error::NotFound)?
-            .to_owned();
-        let page = snapshot.page();
-        assert_eq!(page["events"].as_array().map(Vec::len), Some(3));
-        assert_eq!(page["events"][2]["text"], "latest");
-        assert_eq!(
-            page["events"][1]["text"].as_str().map(str::len),
-            Some(16384)
-        );
-        assert_eq!(page["events"][1]["truncated"], true);
-        assert!(page["before"].is_string());
-        let full = fixture.read(Window::Full(&last))?.page();
-        assert_eq!(
-            full["events"][0]["text"].as_str().map(str::len),
-            Some(18000)
-        );
-        let earliest = fixture.read(Window::Full(
-            fixture
-                .read(Window::Before(
-                    page["before"].as_str().ok_or(Error::NotFound)?,
-                    100,
-                ))?
-                .events[0]["id"]
-                .as_str()
-                .ok_or(Error::NotFound)?,
-        ))?;
-        assert_eq!(earliest.events.len(), 1);
         Ok(())
     }
 

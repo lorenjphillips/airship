@@ -4,6 +4,7 @@ use std::{fs::Metadata, os::unix::fs::MetadataExt, time::SystemTime};
 
 pub(super) struct Cursor<'a> {
     idle: Option<&'a str>,
+    digest: &'a str,
     start: u64,
     pub end: u64,
     pub resume: u64,
@@ -31,7 +32,12 @@ fn idle_revision(metadata: &Metadata, size: u64, started: SystemTime) -> String 
     }
 }
 
-pub(crate) fn extend(mut file: &File, history: &mut Sha256, start: u64, end: u64) -> Result<()> {
+fn stream(
+    mut file: &File,
+    mut start: u64,
+    end: u64,
+    mut consume: impl FnMut(u64, &[u8]),
+) -> Result<()> {
     file.seek(SeekFrom::Start(start))?;
     let mut reader = file.take(end - start);
     let mut buffer = [0; 64 * 1024];
@@ -40,9 +46,16 @@ pub(crate) fn extend(mut file: &File, history: &mut Sha256, start: u64, end: u64
         if count == 0 {
             return Err(Error::RevisionChanged);
         }
-        history.update(&buffer[..count]);
+        #[cfg(test)]
+        super::tests::HASH_READS.with(|n| n.set(n.get() + count as u64));
+        consume(start, &buffer[..count]);
+        start += count as u64;
     }
     Ok(())
+}
+
+pub(crate) fn extend(file: &File, history: &mut Sha256, start: u64, end: u64) -> Result<()> {
+    stream(file, start, end, |_, bytes| history.update(bytes))
 }
 
 pub(crate) fn unchanged(file: &File, start: u64, end: u64, digest: &str) -> Result<bool> {
@@ -62,15 +75,8 @@ pub(crate) fn fingerprint(history: Sha256) -> String {
         .collect()
 }
 
-pub(super) fn validate<'a>(
-    file: &File,
-    metadata: &Metadata,
-    scope: &str,
-    token: &'a str,
-) -> Result<Option<Cursor<'a>>> {
-    let Some(fields) = token.strip_prefix(&format!("{PREFIX}.{scope}.")) else {
-        return Ok(None);
-    };
+fn parse<'a>(metadata: &Metadata, scope: &str, token: &'a str) -> Option<Cursor<'a>> {
+    let fields = token.strip_prefix(&format!("{PREFIX}.{scope}."))?;
     let mut fields = fields.split('.');
     let [
         Some(start),
@@ -81,38 +87,103 @@ pub(super) fn validate<'a>(
         None,
     ] = std::array::from_fn(|_| fields.next())
     else {
-        return Ok(None);
+        return None;
     };
     let (Ok(start), Ok(end), Ok(resume)) = (
         start.parse::<u64>(),
         end.parse::<u64>(),
         resume.parse::<u64>(),
     ) else {
-        return Ok(None);
+        return None;
     };
     if start > resume
         || resume > end
         || end > metadata.len()
         || metadata.len() - end > LARGEST / 2
         || end - start > LARGEST
+        || end - resume > PENDING
+        || digest.len() != 64
+        || !digest.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return Ok(None);
+        return None;
     }
-    let mut history = Sha256::new();
-    let idle = revision == stamp(metadata);
-    if !idle {
-        extend(file, &mut history, start, end)?;
-        if fingerprint(history.clone()) != digest {
-            return Ok(None);
-        }
-    }
-    Ok(Some(Cursor {
-        idle: idle.then_some(token),
+    Some(Cursor {
+        idle: (revision == stamp(metadata)).then_some(token),
+        digest,
         start,
         end,
         resume,
-        history,
-    }))
+        history: Sha256::new(),
+    })
+}
+
+impl Cursor<'_> {
+    fn rollover(&self, length: u64) -> bool {
+        length - self.start > LARGEST
+    }
+
+    fn verify(&mut self, file: &File, drained: Option<u64>) -> Result<bool> {
+        if self.idle.is_some() {
+            return Ok(true);
+        }
+        let next = drained
+            .filter(|end| self.rollover(*end))
+            .map(|end| end - LARGEST);
+        let mut suffix = Sha256::new();
+        stream(file, self.start, self.end, |offset, bytes| {
+            self.history.update(bytes);
+            if let Some(start) = next
+                && let Some(overlap) = bytes.get(start.saturating_sub(offset) as usize..)
+            {
+                suffix.update(overlap);
+            }
+        })?;
+        if fingerprint(self.history.clone()) != self.digest {
+            return Ok(false);
+        }
+        if let Some(start) = next {
+            self.start = start;
+            self.history = suffix;
+        }
+        Ok(true)
+    }
+}
+
+pub(super) fn validate<'a>(
+    file: &File,
+    metadata: &Metadata,
+    scope: &str,
+    token: &'a str,
+) -> Result<Option<Cursor<'a>>> {
+    let Some(mut cursor) = parse(metadata, scope, token) else {
+        return Ok(None);
+    };
+    Ok(cursor.verify(file, None)?.then_some(cursor))
+}
+
+pub(super) fn delta<'a>(
+    file: &File,
+    metadata: &Metadata,
+    scope: &str,
+    token: &'a str,
+    scan: impl FnOnce(&Cursor) -> Result<Scan>,
+) -> Result<Option<(Cursor<'a>, Scan)>> {
+    let Some(mut cursor) = parse(metadata, scope, token) else {
+        return Ok(None);
+    };
+    let rollover = cursor.rollover(metadata.len());
+    if !rollover && !cursor.verify(file, None)? {
+        return Ok(None);
+    }
+    let result = scan(&cursor)?;
+    let advanced = cursor.idle.take_if(|_| result.end > cursor.end).is_some();
+    if rollover || advanced {
+        let drained = (result.end == metadata.len() && !result.reconcile).then_some(result.end);
+        if !cursor.verify(file, drained)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some((cursor, result)))
 }
 
 pub(super) fn encode(
@@ -150,7 +221,7 @@ pub(super) fn encode(
         None => {
             let start = result
                 .first
-                .first()
+                .get(result.skip)
                 .copied()
                 .unwrap_or(end)
                 .min(resume)

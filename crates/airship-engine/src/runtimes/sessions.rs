@@ -14,6 +14,21 @@ pub enum Parser {
 }
 
 impl Parser {
+    pub(crate) fn chat_owner(&self, record: &Value, session: &str) -> Option<bool> {
+        match self {
+            Self::Claude(_) => record
+                .get("sessionId")
+                .map(|_| ReadAdapter::Claude.retained_header(record, session)),
+            Self::Codex(_) => (record["type"] == "session_meta")
+                .then(|| ReadAdapter::Codex.retained_header(record, session)),
+            Self::Antigravity => Some(false),
+        }
+    }
+
+    pub(crate) fn pending_script(&self) -> bool {
+        matches!(self, Self::Codex(parser) if parser.pending_script())
+    }
+
     pub(crate) fn feed_chat(
         &mut self,
         record: &Value,
@@ -115,6 +130,27 @@ pub struct Tokens {
 }
 
 impl ReadAdapter {
+    pub(crate) fn check_chat_header(
+        self,
+        mut file: &std::fs::File,
+        session: &str,
+    ) -> crate::storage::Result<bool> {
+        use crate::{delivery::transcript::LINE, storage::Error};
+        use std::io::{BufRead, BufReader, Read, Seek};
+        file.rewind()?;
+        let mut line = Vec::new();
+        BufReader::new(file.take(LINE)).read_until(b'\n', &mut line)?;
+        if line.last() != Some(&b'\n') {
+            return Err(Error::DeliveryCode("invalid_value"));
+        }
+        let header: Value =
+            serde_json::from_slice(&line).map_err(|_| Error::DeliveryCode("invalid_value"))?;
+        if !header.is_object() || !self.retained_header(&header, session) {
+            return Err(Error::DeliveryCode("invalid_value"));
+        }
+        Ok(!matches!(self, Self::Claude) || header.get("sessionId").is_some())
+    }
+
     pub fn read_chat<'a>(
         self,
         path: &Path,
@@ -145,12 +181,13 @@ impl ReadAdapter {
             Window::After(token, count) => Window::After(resume(token)?, count),
             other => other,
         };
-        let mut snapshot = crate::delivery::transcript::read(path, session, window, |source| {
+        let feed = |source| {
             let submitted = authority.map(|(paths, unit)| {
                 SubmittedInput::new(paths, unit, session, source, pending.clone())
             });
             (self.index_parser(session, Vec::new()), submitted)
-        })?;
+        };
+        let mut snapshot = crate::delivery::transcript::read(self, path, session, window, feed)?;
         if let (Some(cursor), Some(revision)) = (&mut snapshot.cursor, pending.get()) {
             cursor.push_str(&format!(".receipts-{revision}"));
         }

@@ -123,6 +123,10 @@ impl Checkpoint {
 }
 
 impl Parser {
+    pub(crate) fn pending_script(&self) -> bool {
+        self.checkpoint.script.is_some() || self.checkpoint.orphan.is_some()
+    }
+
     pub(crate) fn replay_offset(&self, floor: u64) -> Option<u64> {
         self.checkpoint
             .prompts
