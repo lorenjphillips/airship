@@ -260,7 +260,7 @@ import Observation
         history.reconcile(page)
         observeInputs(target: target)
         if store.mock, let state = store.findPreview {
-            find.show(); find.query = state == "zero" ? "unmatched phrase" : state == "one" ? "Conversation started" : "retry"
+            find.show(history.items); find.query = state == "zero" ? "unmatched phrase" : state == "one" ? "Conversation started" : "retry"
             find.update(history.items, scroll: true)
             if ["earlier", "loading", "error"].contains(state) {
                 find.earlier = true; find.history.query = "retry"

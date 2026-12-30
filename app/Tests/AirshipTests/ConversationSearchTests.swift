@@ -37,11 +37,19 @@ import SwiftUI
         let find = ConversationFind()
         let items = [ChatItem(TranscriptEvent(id: "first", kind: "assistant", text: "Retry then RETRY")),
                      ChatItem(TranscriptEvent(id: "second", kind: "tool", tool: TranscriptTool(title: "retry command")))]
-        find.query = "retry"; find.update(items)
+        find.query = "retry"; find.show(items)
         XCTAssertEqual(find.matches.count, 3)
         XCTAssertEqual(find.current?.event, "first")
         find.step(-1); XCTAssertEqual(find.current?.event, "second")
         find.step(1); XCTAssertEqual(find.selected, 0)
+        find.close()
+        var reads = 0
+        func revised() -> [ChatItem] { reads += 1; return [items[1]] }
+        for _ in 0..<10 { find.update(revised()) }
+        XCTAssertEqual(reads, 0)
+        find.show(revised())
+        XCTAssertEqual(find.matches.count, 1)
+        XCTAssertEqual(find.current?.event, "second")
         find.query = "absent"; find.update(items); XCTAssertTrue(find.matches.isEmpty)
         find.step(1); XCTAssertNil(find.current)
     }
@@ -55,7 +63,7 @@ import SwiftUI
     func testFindRespectsRetainedWindow() {
         let history = ChatHistory()
         history.apply((0..<500).map { TranscriptEvent(id: "event-\($0)", kind: "assistant", text: "retry \($0)") })
-        let find = ConversationFind(); find.query = "retry"; find.update(history.items)
+        let find = ConversationFind(); find.query = "retry"; find.show(history.items)
         XCTAssertEqual(find.matches.count, ChatHistory.limit)
         XCTAssertEqual(find.current?.event, "event-100")
     }

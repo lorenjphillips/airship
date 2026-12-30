@@ -176,7 +176,7 @@ import AppKit
         case .findPrevious: s.chat.find.step(-1)
         case .findClose: s.chat.find.close(); NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         case .filter:
-            if chatLive(s) && !st.sidebarFocused && !st.filterFocused { s.chat.find.show() }
+            if chatLive(s) && !st.sidebarFocused && !st.filterFocused { s.chat.find.show(s.chat.history.items) }
             else {
                 if st.filterFocused { st.filterText = "" }
                 NotificationCenter.default.post(name: .airshipFocusFilter, object: nil)
