@@ -137,6 +137,21 @@ fn release_rustflags(
     flags.join("\u{1f}")
 }
 
+fn publish_binary(
+    out: &Path,
+    name: &str,
+    prepare: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let stage = out.join(format!(".stage-{}", std::process::id()));
+    fs::create_dir(&stage)?;
+    let binary = stage.join(name);
+    let result = prepare(&binary).and_then(|()| fs::rename(&binary, out.join(name)));
+    if result.is_err() {
+        let _ = fs::remove_file(binary);
+    }
+    result.and(fs::remove_dir(stage))
+}
+
 fn build(platform: &str, out: &Path) -> io::Result<()> {
     let targets = PLATFORMS
         .iter()
@@ -184,26 +199,27 @@ fn build(platform: &str, out: &Path) -> io::Result<()> {
         )?;
     }
     fs::create_dir_all(out)?;
-    let binary = out.join(format!("airship-{platform}"));
-    if targets.len() == 1 {
-        fs::copy(executable(targets[0]), &binary)?;
-    } else {
-        let mut command = Command::new("/usr/bin/lipo");
-        command.arg("-create");
-        for target in targets {
-            command.arg(executable(target));
+    publish_binary(out, &format!("airship-{platform}"), |binary| {
+        if targets.len() == 1 {
+            fs::copy(executable(targets[0]), binary)?;
+        } else {
+            let mut command = Command::new("/usr/bin/lipo");
+            command.arg("-create");
+            for target in targets {
+                command.arg(executable(target));
+            }
+            checked(command.arg("-output").arg(binary))?;
         }
-        checked(command.arg("-output").arg(&binary))?;
-    }
-    if macos {
-        checked(Command::new("/usr/bin/strip").arg("-S").arg(&binary))?;
-        checked(
-            Command::new("/usr/bin/codesign")
-                .args(["--force", "--sign", "-"])
-                .arg(&binary),
-        )?;
-    }
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
+        if macos {
+            checked(Command::new("/usr/bin/strip").arg("-S").arg(binary))?;
+            checked(
+                Command::new("/usr/bin/codesign")
+                    .args(["--force", "--sign", "-"])
+                    .arg(binary),
+            )?;
+        }
+        fs::set_permissions(binary, fs::Permissions::from_mode(0o755))
+    })?;
     fs::copy(root().join("packaging/install.sh"), out.join("install.sh"))?;
     checksums(out)
 }
@@ -495,6 +511,21 @@ fn brand() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_preparation_never_publishes_partial_bytes() -> io::Result<()> {
+        let out = std::env::temp_dir().join(format!("airship-publish-{}", std::process::id()));
+        fs::create_dir(&out)?;
+        publish_binary(&out, "tool", |path| fs::write(path, b"ready"))?;
+        let failed = publish_binary(&out, "tool", |path| {
+            fs::write(path, b"partial")?;
+            Err(io::Error::other("signing failed"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read(out.join("tool"))?, b"ready");
+        fs::remove_file(out.join("tool"))?;
+        fs::remove_dir(out)
+    }
 
     #[test]
     fn release_flags_preserve_arguments_and_remap_build_paths() {
