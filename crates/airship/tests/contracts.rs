@@ -15,6 +15,7 @@ use airship_protocol::{
     public::{Envelope, ErrorRecord, EventLine, Warning},
     schema,
 };
+use clap::{error::ErrorKind, parser::ValueSource};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -70,7 +71,7 @@ fn minimal(spec: &CommandSpec, selected: Option<&ArgSpec>) -> Vec<String> {
     out
 }
 #[test]
-fn catalog_and_all_arguments_parse() {
+fn catalog_and_all_arguments_parse() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(catalog::COMMANDS.len(), CommandId::ALL.len());
     assert_eq!(
         catalog::COMMANDS
@@ -98,13 +99,26 @@ fn catalog_and_all_arguments_parse() {
                 arg.name
             );
         }
+        let mut argv = baseline;
+        argv.extend(args(&[
+            "--json",
+            "--host",
+            "sample",
+            "--dry-run",
+            "--quiet",
+            "--verbose",
+            "--version",
+        ]));
+        let matches = command_parser(spec)
+            .try_get_matches_from(&argv)
+            .map_err(|error| format!("{}: {argv:?}: {error}", spec.id.wire()))?;
         for global in catalog::GLOBAL_FLAGS {
-            let mut argv = baseline.clone();
-            add_arg(&mut argv, global);
-            assert!(
-                command_parser(spec).try_get_matches_from(&argv).is_ok(),
-                "{}: {argv:?}",
-                spec.id.wire()
+            assert_eq!(
+                matches.value_source(global.name),
+                Some(ValueSource::CommandLine),
+                "{}: {} was not set by {argv:?}",
+                spec.id.wire(),
+                global.name
             );
         }
         for group in spec.required_groups {
@@ -116,13 +130,46 @@ fn catalog_and_all_arguments_parse() {
             {
                 add_arg(&mut argv, arg);
             }
-            assert!(
-                command_parser(spec).try_get_matches_from(argv).is_err(),
+            assert_eq!(
+                command_parser(spec)
+                    .try_get_matches_from(argv)
+                    .err()
+                    .map(|error| error.kind()),
+                Some(ErrorKind::MissingRequiredArgument),
                 "{} missing {group}",
                 spec.id.wire()
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn short_global_flags_register_and_input_conflicts_are_rejected()
+-> Result<(), Box<dyn std::error::Error>> {
+    let version = catalog::find("version").ok_or("missing version")?;
+    let short = command_parser(version).try_get_matches_from(["-q", "-v", "-V"])?;
+    for flag in ["quiet", "verbose", "version"] {
+        assert!(short.get_flag(flag));
+    }
+
+    let send = catalog::find("send").ok_or("missing send")?;
+    let conflict = command_parser(send)
+        .try_get_matches_from(["sample", "--text", "message", "--stdin", "--json"]);
+    assert_eq!(
+        conflict.err().map(|error| error.kind()),
+        Some(ErrorKind::ArgumentConflict)
+    );
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "long option names must be unique, but 'json'")]
+fn command_flag_cannot_collide_with_global_json() {
+    command_parser(&catalog::COMMANDS[0])
+        .arg(clap::Arg::new("collision").long("json"))
+        .debug_assert();
 }
 
 #[test]

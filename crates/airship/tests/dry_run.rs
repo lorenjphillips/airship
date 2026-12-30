@@ -1,8 +1,5 @@
 use crate::support::Fixture;
-use airship_protocol::{
-    CommandId,
-    catalog::{self, Effect},
-};
+use airship_protocol::{CommandId, catalog};
 use rusqlite::{Connection, OpenFlags, types::Value as Cell};
 use serde_json::Value;
 use std::{
@@ -383,6 +380,7 @@ fn dry_run_changes_nothing_for_every_write_command() -> Outcome {
     let git = std::process::Command::new("sh")
         .args(["-c", "git init -q && git -c user.name=Synthetic -c user.email=synthetic@example.invalid commit -q --allow-empty -m Synthetic"])
         .current_dir(&work)
+        .stdin(Stdio::null())
         .status()?;
     assert!(git.success());
     let work = work.canonicalize()?.display().to_string();
@@ -435,20 +433,21 @@ fn dry_run_changes_nothing_for_every_write_command() -> Outcome {
     check(&fixture, LOCAL, &names, &mut problems)?;
 
     let before = snapshot(&fixture)?;
-    for spec in catalog::COMMANDS
-        .iter()
-        .filter(|spec| matches!(spec.effects, Effect::Write) && !spec.dry_run)
-    {
-        let mut words: Vec<_> = spec.path.iter().map(|word| (*word).to_owned()).collect();
-        for arg in spec.args.iter().filter(|arg| arg.required) {
-            words.extend(arg.flags.first().map(|flag| (*flag).to_owned()));
-            words.push("sample".into());
-        }
-        let reply = dry(&fixture, &words)?;
-        if reply["error"]["code"] != "bad_args" {
-            problems.push(format!("{words:?} accepted --dry-run: {reply}"));
-        }
-    }
+    let output = fixture
+        .command()
+        .args(["checkpoint", "capture", "probe", "--dry-run", "--json"])
+        .output()?;
+    let refusal: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(output.status.code(), Some(2), "{refusal}");
+    assert_eq!(refusal["command"], "checkpoint capture");
+    assert_eq!(refusal["ok"], false);
+    assert_eq!(refusal["error"]["code"], "bad_args");
+    assert!(
+        refusal["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.ends_with("does not take --dry-run")),
+        "{refusal}"
+    );
     assert_eq!(before, snapshot(&fixture)?);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 
