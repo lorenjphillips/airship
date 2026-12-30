@@ -1,5 +1,6 @@
 mod binding;
 use binding::bind_session;
+mod followers;
 mod hooks;
 pub use hooks::hook;
 #[cfg(test)]
@@ -42,6 +43,7 @@ fn watch_root(path: &Path) -> Option<&Path> {
 
 pub struct Observers {
     pub(super) transcripts: tokio::sync::broadcast::Sender<String>,
+    pub(super) transcript_refreshes: Arc<Semaphore>,
     readers: tokio::sync::Mutex<BTreeMap<String, Reader>>,
     next: std::sync::atomic::AtomicUsize,
     discovery: Arc<std::sync::Mutex<Option<Discovery>>>,
@@ -94,6 +96,7 @@ impl Default for Observers {
         let changed = Arc::new(tokio::sync::Notify::new());
         Self {
             transcripts: tokio::sync::broadcast::channel(64).0,
+            transcript_refreshes: Arc::new(Semaphore::new(8)),
             files: std::sync::Mutex::new(FileWatches::new(changed.clone())),
             changed,
             idle: std::sync::atomic::AtomicBool::new(false),
@@ -118,6 +121,7 @@ type FileStamp = (u64, u64, u64, i64, i64, i64, i64);
 
 struct FileWatches {
     watcher: Option<NativeWatcher>,
+    followers: followers::Followers,
     changes: Arc<std::sync::Mutex<FileChanges>>,
     roots: BTreeSet<PathBuf>,
     active: BTreeSet<String>,
@@ -196,8 +200,13 @@ impl FileWatches {
     fn new(changed: Arc<tokio::sync::Notify>) -> Self {
         let changes = Arc::new(std::sync::Mutex::new(FileChanges::default()));
         let received = changes.clone();
+        let followers = followers::Followers::default();
+        let subscribed = followers.clone();
         let watcher = NativeWatcher::new(
             move |event: notify::Result<notify::Event>| {
+                if let Ok(event) = &event {
+                    subscribed.notify(&event.paths);
+                }
                 if let Ok(mut changes) = received.lock() {
                     match event {
                         Ok(event) => {
@@ -227,6 +236,7 @@ impl FileWatches {
         .ok();
         Self {
             watcher,
+            followers,
             changes,
             roots: BTreeSet::new(),
             active: BTreeSet::new(),

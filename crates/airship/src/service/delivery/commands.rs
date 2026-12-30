@@ -1,21 +1,45 @@
 use super::*;
 
+pub(super) async fn chat_work<T: Send + 'static>(
+    limit: Option<&Arc<Semaphore>>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> storage::Result<T> {
+    let permit = match limit {
+        Some(limit) => Some(
+            limit
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| storage::Error::Closed)?,
+        ),
+        None => None,
+    };
+    let mut task = JoinSet::new();
+    task.spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    });
+    task.join_next()
+        .await
+        .ok_or(storage::Error::Closed)?
+        .map_err(|_| storage::Error::Io(io::Error::other("transcript reader failed")))
+}
+
 async fn chat_snapshot(
     service: &Service,
     adapter: ReadAdapter,
     unit: String,
     session: String,
+    limit: Option<&Arc<Semaphore>>,
     read: impl FnOnce(&str, &str) -> storage::Result<Option<delivery::transcript::Snapshot>>
     + Send
     + 'static,
 ) -> storage::Result<Option<delivery::transcript::Snapshot>> {
-    let failed = |_| storage::Error::Io(io::Error::other("transcript reader failed"));
-    let (unit, session, snapshot) = tokio::task::spawn_blocking(move || {
+    let (unit, session, snapshot) = chat_work(limit, move || {
         let snapshot = read(&unit, &session);
         (unit, session, snapshot)
     })
-    .await
-    .map_err(failed)?;
+    .await?;
     let Some(snapshot) = snapshot? else {
         return Ok(None);
     };
@@ -31,10 +55,129 @@ async fn chat_snapshot(
     let Reply::Receipts(receipts) = delivery::request(&service.writer, request).await? else {
         return Err(storage::Error::Closed);
     };
-    tokio::task::spawn_blocking(move || snapshot.project_receipts(adapter, &session, &receipts))
+    chat_work(limit, move || {
+        snapshot.project_receipts(adapter, &session, &receipts)
+    })
+    .await?
+    .map(Some)
+}
+
+pub(super) async fn transcript(
+    service: &Service,
+    invocation: &Invocation,
+    unit: &Unit,
+    limit: Option<&Arc<Semaphore>>,
+) -> DispatchResult {
+    let full = text(invocation, "full");
+    let before = text(invocation, "before");
+    let after = text(invocation, "after");
+    if [full, before, after]
+        .iter()
+        .filter(|value| !value.is_empty())
+        .count()
+        > 1
+        || !full.is_empty() && flag(invocation, "follow")
+    {
+        return Err(error(
+            "bad_args",
+            "full, before, after and follow select different reads",
+        ));
+    }
+    let tail = if invocation.arguments.get("tail").is_none_or(Value::is_null) {
+        Some(200)
+    } else {
+        number(invocation, "tail")
+    }
+    .filter(|tail| *tail > 0)
+    .and_then(|tail| usize::try_from(tail).ok())
+    .ok_or_else(|| error("invalid_value", "tail must be positive"))?;
+    let requested = text(invocation, "session");
+    let selected_session = if requested.is_empty() {
+        unit.session_id.clone()
+    } else {
+        Some(requested.to_owned())
+    };
+    let projection = observations::projection(service, unit).await?;
+    let base = json!({"unit":unit.name,"unit_id":unit.id,"launch_id":unit.launch_id,"conversation_revision":unit.conversation_revision,"host":service.host,"runtime":unit.spec.runtime,"session_id":selected_session,"events":[],"before":null,"cursor":null});
+    let Some(session) = selected_session.as_ref() else {
+        let mut value = base;
+        value["reason"] = json!("session_unknown");
+        return Ok((value, None));
+    };
+    let Ok(adapter) = adapter(service, unit) else {
+        let mut value = base;
+        value["reason"] = json!("runtime_unsupported");
+        return Ok((value, None));
+    };
+    let observed = (selected_session == unit.session_id)
+        .then(|| source(&projection))
+        .flatten()
+        .map(|source| std::path::PathBuf::from(source.path));
+    let config = adapter.config_home(&unit.spec.launch.env);
+    let cwd = std::path::PathBuf::from(&unit.spec.cwd);
+    let paths = service
+        .units
+        .as_ref()
+        .map(|context| context.launcher.paths.clone());
+    let selection = [full, before, after].map(str::to_owned);
+    let following = flag(invocation, "follow");
+    let read = || {
+        let (observed, config, cwd) = (observed.clone(), config.clone(), cwd.clone());
+        let (paths, selection) = (paths.clone(), selection.clone());
+        let (unit_id, session) = (unit.id.clone(), session.clone());
+        async move {
+            chat_snapshot(
+                service,
+                adapter,
+                unit_id,
+                session,
+                limit,
+                move |unit_id, session| {
+                    use delivery::transcript::Window;
+                    let path = match observed {
+                        Some(path) => Some(path),
+                        None => adapter.retained_transcript(&config, &cwd, session)?,
+                    };
+                    let [full, before, after] = &selection;
+                    let window = if !full.is_empty() {
+                        Window::Full(full)
+                    } else if !before.is_empty() {
+                        Window::Before(before, tail)
+                    } else if following && !after.is_empty() {
+                        Window::Follow(after, tail)
+                    } else if !after.is_empty() {
+                        Window::After(after, tail)
+                    } else {
+                        Window::Tail(tail)
+                    };
+                    path.map(|path| {
+                        let authority = paths.as_ref().map(|paths| (paths, unit_id));
+                        adapter.read_chat(&path, session, window, authority)
+                    })
+                    .transpose()
+                },
+            )
+            .await
+        }
+    };
+    let Some(snapshot) = super::super::retry::settled(read)
         .await
-        .map_err(failed)?
-        .map(Some)
+        .map_err(super::super::retry::conflict)?
+    else {
+        let mut value = base;
+        value["reason"] = json!("transcript_missing");
+        if following && !after.is_empty() {
+            value["cursor"] = json!(after);
+        }
+        return Ok((value, None));
+    };
+    let mut result = base;
+    if let Some(fields) = snapshot.page().as_object() {
+        for (key, value) in fields {
+            result[key] = value.clone();
+        }
+    }
+    Ok((result, None))
 }
 
 pub async fn dispatch(
@@ -134,115 +277,6 @@ pub async fn dispatch(
                 reconcile_all(service).await?;
             }
         }
-    }
-    if invocation.command == CommandId::Transcript {
-        let unit = find_unit(service, text(invocation, "target")).await?;
-        let full = text(invocation, "full");
-        let before = text(invocation, "before");
-        let after = text(invocation, "after");
-        if [full, before, after]
-            .iter()
-            .filter(|value| !value.is_empty())
-            .count()
-            > 1
-            || !full.is_empty() && flag(invocation, "follow")
-        {
-            return Err(error(
-                "bad_args",
-                "full, before, after and follow select different reads",
-            ));
-        }
-        let tail = if invocation.arguments.get("tail").is_none_or(Value::is_null) {
-            Some(200)
-        } else {
-            number(invocation, "tail")
-        }
-        .filter(|tail| *tail > 0)
-        .and_then(|tail| usize::try_from(tail).ok())
-        .ok_or_else(|| error("invalid_value", "tail must be positive"))?;
-        let requested = text(invocation, "session");
-        let selected_session = if requested.is_empty() {
-            unit.session_id.clone()
-        } else {
-            Some(requested.to_owned())
-        };
-        let projection = observations::projection(service, &unit).await?;
-        let base = json!({"unit":unit.name,"unit_id":unit.id,"launch_id":unit.launch_id,"conversation_revision":unit.conversation_revision,"host":service.host,"runtime":unit.spec.runtime,"session_id":selected_session,"events":[],"before":null,"cursor":null});
-        let Some(session) = selected_session.as_ref() else {
-            let mut value = base;
-            value["reason"] = json!("session_unknown");
-            return Ok((value, None));
-        };
-        let Ok(adapter) = adapter(service, &unit) else {
-            let mut value = base;
-            value["reason"] = json!("runtime_unsupported");
-            return Ok((value, None));
-        };
-        let observed = (selected_session == unit.session_id)
-            .then(|| source(&projection))
-            .flatten()
-            .map(|source| std::path::PathBuf::from(source.path));
-        let config = adapter.config_home(&unit.spec.launch.env);
-        let cwd = std::path::PathBuf::from(&unit.spec.cwd);
-        let paths = service
-            .units
-            .as_ref()
-            .map(|context| context.launcher.paths.clone());
-        let selection = [full, before, after].map(str::to_owned);
-        let following = flag(invocation, "follow");
-        let read = || {
-            let (observed, config, cwd) = (observed.clone(), config.clone(), cwd.clone());
-            let (paths, selection) = (paths.clone(), selection.clone());
-            let (unit_id, session) = (unit.id.clone(), session.clone());
-            async move {
-                chat_snapshot(
-                    service,
-                    adapter,
-                    unit_id,
-                    session,
-                    move |unit_id, session| {
-                        use delivery::transcript::Window;
-                        let path = match observed {
-                            Some(path) => Some(path),
-                            None => adapter.retained_transcript(&config, &cwd, session)?,
-                        };
-                        let [full, before, after] = &selection;
-                        let window = if !full.is_empty() {
-                            Window::Full(full)
-                        } else if !before.is_empty() {
-                            Window::Before(before, tail)
-                        } else if following && !after.is_empty() {
-                            Window::Follow(after, tail)
-                        } else if !after.is_empty() {
-                            Window::After(after, tail)
-                        } else {
-                            Window::Tail(tail)
-                        };
-                        path.map(|path| {
-                            let authority = paths.as_ref().map(|paths| (paths, unit_id));
-                            adapter.read_chat(&path, session, window, authority)
-                        })
-                        .transpose()
-                    },
-                )
-                .await
-            }
-        };
-        let Some(snapshot) = super::super::retry::settled(read)
-            .await
-            .map_err(super::super::retry::conflict)?
-        else {
-            let mut value = base;
-            value["reason"] = json!("transcript_missing");
-            return Ok((value, None));
-        };
-        let mut result = base;
-        if let Some(fields) = snapshot.page().as_object() {
-            for (key, value) in fields {
-                result[key] = value.clone();
-            }
-        }
-        return Ok((result, None));
     }
     let unit = if matches!(
         invocation.command,

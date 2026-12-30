@@ -24,7 +24,12 @@ impl Drop for Fixture {
 pub(in crate::service) fn failure(error: ErrorRecord) -> io::Error {
     io::Error::other(format!("{}: {}", error.code, error.message))
 }
-pub(super) fn local(uid: u32, host: &str, unit: &str, launch: &str) -> TestResult<VerifiedCaller> {
+pub(in crate::service) fn local(
+    uid: u32,
+    host: &str,
+    unit: &str,
+    launch: &str,
+) -> TestResult<VerifiedCaller> {
     let inspector = super::super::status_tests::Inspector(uid);
     Ok(identity::verify_local(
         PeerCredentials {

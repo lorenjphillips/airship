@@ -46,24 +46,61 @@ pub async fn dispatch(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
-    let following = invocation.command == CommandId::Transcript && flag(invocation, "follow");
-    let changes = service
+    if invocation.command != CommandId::Transcript {
+        return Box::pin(commands::dispatch(service, caller, invocation, key, None)).await;
+    }
+    let observers = service
         .units
         .as_ref()
-        .filter(|_| following)
-        .map(|context| context.observers.transcripts.subscribe());
-    let mut reply = Box::pin(commands::dispatch(service, caller, invocation, key, None)).await?;
-    if let Some(changes) = changes {
-        wait_for_transcript(changes, &mut reply.0, text(invocation, "after")).await;
-    }
-    Ok(reply)
+        .filter(|_| flag(invocation, "follow"))
+        .map(|context| &context.observers);
+    let changes = observers.map(|observers| observers.transcripts.subscribe());
+    let unit = find_unit(service, text(invocation, "target")).await?;
+    let file = observers.map(|observers| observers.transcript_change(&unit.launch_id));
+    let reply = Box::pin(commands::transcript(service, invocation, &unit, None)).await?;
+    let (Some(observers), Some(changes), Some(file)) = (observers, changes, file) else {
+        return Ok(reply);
+    };
+    wait_for_transcript(changes, file, reply, text(invocation, "after"), async {
+        if matches!(
+            caller.verification_evidence(),
+            identity::VerificationEvidence::Delegated(_)
+        ) {
+            caller
+                .revalidate(
+                    &NativeProcessInspector,
+                    &scope(&service.host, service.uid, &[]),
+                )
+                .map_err(|e| error(e.code(), e.to_string()))?;
+        } else if caller.verified() {
+            revalidate(service, caller).await?;
+        }
+        if matches!(caller.principal(), Principal::Helper { .. }) {
+            airship_engine::operations::authorize_callback(caller, invocation, None)
+                .map_err(storage_error)?;
+        }
+        let current = units::snapshot(service)
+            .await?
+            .units
+            .iter()
+            .find(|saved| saved.id == unit.id && saved.closed.is_none())
+            .cloned()
+            .ok_or_else(|| error("unit_not_found", "managed unit unavailable"))?;
+        let limit = Some(&observers.transcript_refreshes);
+        Box::pin(commands::transcript(service, invocation, &current, limit)).await
+    })
+    .await
 }
 
 async fn wait_for_transcript(
     mut changes: tokio::sync::broadcast::Receiver<String>,
-    page: &mut Value,
+    file: impl Future<Output = ()>,
+    mut reply: (Value, Option<Receipt>),
     after: &str,
-) {
+    refresh: impl Future<Output = DispatchResult>,
+) -> DispatchResult {
+    use tokio::sync::broadcast::error::RecvError;
+    let page = &reply.0;
     if let Some(unit) = page["unit_id"].as_str()
         && page["events"].as_array().is_some_and(Vec::is_empty)
         && page["reset"] != true
@@ -74,43 +111,31 @@ async fn wait_for_transcript(
         )
     {
         let wake = async {
-            while let Ok(changed) = changes.recv().await {
-                if changed == unit {
-                    break;
+            loop {
+                match changes.recv().await {
+                    Ok(changed) if changed != unit => continue,
+                    Ok(_) | Err(RecvError::Lagged(_)) => return true,
+                    Err(RecvError::Closed) => return false,
                 }
             }
         };
-        let _ = tokio::time::timeout(Duration::from_secs(1), wake).await;
-        page["follow_waited"] = json!(true);
+        let update = async {
+            if matches!(race(wake, file).await, Left(true) | Right(())) {
+                Some(refresh.await)
+            } else {
+                None
+            }
+        };
+        if let Ok(Some(fresh)) = tokio::time::timeout(Duration::from_secs(1), update).await {
+            reply = fresh?;
+        }
+        reply.0["follow_waited"] = json!(true);
     }
+    Ok(reply)
 }
 
 #[cfg(test)]
-#[tokio::test(start_paused = true)]
-async fn transcript_wait_matches_unit_and_cursor() {
-    let (tx, rx) = tokio::sync::broadcast::channel(4);
-    let mut page = json!({"unit_id":"one","cursor":"current","events":[]});
-    wait_for_transcript(rx, &mut page, "previous").await;
-    assert!(page.get("follow_waited").is_none());
-    let mut waiting = Box::pin(wait_for_transcript(tx.subscribe(), &mut page, "current"));
-    assert!(tx.send("two".into()).is_ok());
-    tokio::select! {
-        _ = &mut waiting => panic!("other unit woke reader"),
-        _ = tokio::task::yield_now() => {}
-    }
-    assert!(tx.send("one".into()).is_ok());
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), waiting)
-            .await
-            .is_ok()
-    );
-    assert_eq!(page["follow_waited"], true);
-    let start = tokio::time::Instant::now();
-    let mut unknown = json!({"unit_id":"one","reason":"session_unknown","events":[]});
-    wait_for_transcript(tx.subscribe(), &mut unknown, "").await;
-    assert_eq!(unknown["follow_waited"], true);
-    assert!(start.elapsed() >= Duration::from_secs(1));
-}
+mod transcript_tests;
 
 pub(super) fn require_staged_remote_attachments(
     invocation: &Invocation,
