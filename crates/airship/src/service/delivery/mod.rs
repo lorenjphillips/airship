@@ -57,8 +57,8 @@ pub async fn dispatch(
     let changes = observers.map(|observers| observers.transcripts.subscribe());
     let unit = find_unit(service, text(invocation, "target")).await?;
     let file = observers.map(|observers| observers.transcript_change(&unit.launch_id));
-    let reply = Box::pin(commands::transcript(service, invocation, &unit)).await?;
-    let (Some(changes), Some(file)) = (changes, file) else {
+    let reply = Box::pin(commands::transcript(service, invocation, &unit, None)).await?;
+    let (Some(observers), Some(changes), Some(file)) = (observers, changes, file) else {
         return Ok(reply);
     };
     wait_for_transcript(changes, file, reply, text(invocation, "after"), async {
@@ -86,7 +86,8 @@ pub async fn dispatch(
             .find(|saved| saved.id == unit.id && saved.closed.is_none())
             .cloned()
             .ok_or_else(|| error("unit_not_found", "managed unit unavailable"))?;
-        Box::pin(commands::transcript(service, invocation, &current)).await
+        let limit = Some(&observers.transcript_refreshes);
+        Box::pin(commands::transcript(service, invocation, &current, limit)).await
     })
     .await
 }

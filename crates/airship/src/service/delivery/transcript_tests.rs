@@ -6,6 +6,36 @@ fn page() -> Value {
     json!({"unit_id":"one","cursor":"current","events":[]})
 }
 
+#[test]
+fn cancelled_refresh_keeps_running_work_bounded_and_skips_queued_reads() -> io::Result<()> {
+    use tokio::sync::oneshot;
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()?
+        .block_on(async {
+            let limit = Arc::new(Semaphore::new(2));
+            let (start, started) = oneshot::channel();
+            let (release, wait) = oneshot::channel();
+            let running = commands::chat_work(Some(&limit), move || {
+                let _ = start.send(());
+                let _ = wait.blocking_recv();
+            });
+            assert!(matches!(race(running, started).await, Right(Ok(()))));
+            assert!(limit.try_acquire_many(2).is_err());
+
+            let (ran, result) = oneshot::channel();
+            let queued = commands::chat_work(Some(&limit), move || ran.send(()));
+            assert!(matches!(
+                race(queued, std::future::ready(())).await,
+                Right(())
+            ));
+            assert!(release.send(()).is_ok());
+            assert!(result.await.is_err());
+            assert!(limit.acquire_many(2).await.is_ok());
+            Ok(())
+        })
+}
+
 #[tokio::test(start_paused = true)]
 async fn transcript_wait_matches_unit_and_cursor() -> Result<(), String> {
     let (tx, rx) = broadcast::channel(4);

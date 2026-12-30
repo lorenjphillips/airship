@@ -1,21 +1,45 @@
 use super::*;
 
+pub(super) async fn chat_work<T: Send + 'static>(
+    limit: Option<&Arc<Semaphore>>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> storage::Result<T> {
+    let permit = match limit {
+        Some(limit) => Some(
+            limit
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| storage::Error::Closed)?,
+        ),
+        None => None,
+    };
+    let mut task = JoinSet::new();
+    task.spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    });
+    task.join_next()
+        .await
+        .ok_or(storage::Error::Closed)?
+        .map_err(|_| storage::Error::Io(io::Error::other("transcript reader failed")))
+}
+
 async fn chat_snapshot(
     service: &Service,
     adapter: ReadAdapter,
     unit: String,
     session: String,
+    limit: Option<&Arc<Semaphore>>,
     read: impl FnOnce(&str, &str) -> storage::Result<Option<delivery::transcript::Snapshot>>
     + Send
     + 'static,
 ) -> storage::Result<Option<delivery::transcript::Snapshot>> {
-    let failed = |_| storage::Error::Io(io::Error::other("transcript reader failed"));
-    let (unit, session, snapshot) = tokio::task::spawn_blocking(move || {
+    let (unit, session, snapshot) = chat_work(limit, move || {
         let snapshot = read(&unit, &session);
         (unit, session, snapshot)
     })
-    .await
-    .map_err(failed)?;
+    .await?;
     let Some(snapshot) = snapshot? else {
         return Ok(None);
     };
@@ -31,16 +55,18 @@ async fn chat_snapshot(
     let Reply::Receipts(receipts) = delivery::request(&service.writer, request).await? else {
         return Err(storage::Error::Closed);
     };
-    tokio::task::spawn_blocking(move || snapshot.project_receipts(adapter, &session, &receipts))
-        .await
-        .map_err(failed)?
-        .map(Some)
+    chat_work(limit, move || {
+        snapshot.project_receipts(adapter, &session, &receipts)
+    })
+    .await?
+    .map(Some)
 }
 
 pub(super) async fn transcript(
     service: &Service,
     invocation: &Invocation,
     unit: &Unit,
+    limit: Option<&Arc<Semaphore>>,
 ) -> DispatchResult {
     let full = text(invocation, "full");
     let before = text(invocation, "before");
@@ -105,6 +131,7 @@ pub(super) async fn transcript(
                 adapter,
                 unit_id,
                 session,
+                limit,
                 move |unit_id, session| {
                     use delivery::transcript::Window;
                     let path = match observed {
@@ -139,6 +166,9 @@ pub(super) async fn transcript(
     else {
         let mut value = base;
         value["reason"] = json!("transcript_missing");
+        if following && !after.is_empty() {
+            value["cursor"] = json!(after);
+        }
         return Ok((value, None));
     };
     let mut result = base;

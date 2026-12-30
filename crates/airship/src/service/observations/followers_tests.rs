@@ -51,7 +51,7 @@ async fn file_wakes_require_a_changed_stamp_and_coalesce_bursts() -> TestResult 
 async fn during_wait(
     observers: &Observers,
     reply: impl Future<Output = ReplyResult>,
-    change: impl FnOnce() -> TestResult,
+    change: impl Future<Output = TestResult>,
 ) -> ReplyResult {
     let tx = &observers.transcripts;
     let waiting = async {
@@ -67,42 +67,14 @@ async fn during_wait(
     match race(&mut reply, waiting).await {
         Left(result) => result,
         Right(()) => {
-            change().map_err(|e| error("internal", e.to_string()))?;
+            change.await.map_err(|e| error("internal", e.to_string()))?;
             reply.await
         }
     }
 }
 
-#[tokio::test]
-async fn outstanding_bridge_reply_delivers_complete_lines_without_an_observation_pass() -> TestResult
-{
-    let fixture = Fixture::new()?;
-    let mut service = service(&fixture.0).await?;
-    let session = "12345678-1234-4234-8234-123456789abc";
-    let path = fixture.0.join("session.jsonl");
-    let record = |id: &str| {
-        json!({"type":"user","sessionId":session,"uuid":id,
-        "timestamp":"2026-01-01T00:00:00Z","message":{"content":[{"type":"text","text":id}]}})
-    };
-    let mut file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .append(true)
-        .open(&path)?;
-    writeln!(file, "{}", record("first"))?;
-    service
-        .units
-        .as_mut()
-        .ok_or("context")?
-        .read_adapters
-        .insert("stub".into(), ReadAdapter::Claude);
-    launch_with(&service, "planner", None, 71, |spec| {
-        spec["launch"]["session_id"] = json!(session);
-        spec["launch"]["env"]["HOME"] = json!(fixture.0);
-    })
-    .await?;
-    let saved = units::snapshot(&service).await.map_err(failure)?;
-    let unit = saved.units.first().ok_or("unit")?;
-    let mut projection = projection(&service, unit).await.map_err(failure)?;
+async fn publish_transcript(service: &Service, unit: &Unit, path: &Path) -> TestResult {
+    let mut projection = projection(service, unit).await.map_err(failure)?;
     projection.data["transcript"] = json!(path);
     observations::request(
         &service.writer,
@@ -114,21 +86,54 @@ async fn outstanding_bridge_reply_delivers_complete_lines_without_an_observation
         },
     )
     .await?;
+    Ok(())
+}
+
+const SESSION: &str = "12345678-1234-4234-8234-123456789abc";
+
+fn record(session: &str, id: &str) -> Value {
+    json!({"type":"user","sessionId":session,"uuid":id,
+    "timestamp":"2026-01-01T00:00:00Z","message":{"content":[{"type":"text","text":id}]}})
+}
+
+async fn open_chat(
+    fixture: &Fixture,
+    path: &Path,
+    caller: &mut VerifiedCaller,
+) -> TestResult<(Service, Invocation, std::fs::File)> {
+    let mut service = service(&fixture.0).await?;
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(path)?;
+    writeln!(file, "{}", record(SESSION, "first"))?;
+    service
+        .units
+        .as_mut()
+        .ok_or("context")?
+        .read_adapters
+        .insert("stub".into(), ReadAdapter::Claude);
+    launch_with(&service, "planner", None, 71, |spec| {
+        spec["launch"]["session_id"] = json!(SESSION);
+        spec["launch"]["env"]["HOME"] = json!(fixture.0);
+    })
+    .await?;
+    let saved = units::snapshot(&service).await.map_err(failure)?;
+    let unit = saved.units.first().ok_or("unit")?;
+    publish_transcript(&service, unit, path).await?;
     let observers = &service.units.as_ref().ok_or("context")?.observers;
     {
         let mut files = observers.files.lock().map_err(|_| "file lock")?;
-        files.set_transcript(unit.launch_id.clone(), path);
+        files.set_transcript(unit.launch_id.clone(), path.to_owned());
         files.working.insert(unit.launch_id.clone());
         files.select(&[unit], 0, None);
     }
-    let (mut caller, mut origin, mut destination) =
-        delegated(&fixture.0, true, Default::default()).await?;
     let mut invocation = Invocation {
         command: CommandId::Transcript,
         arguments: serde_json::from_value(json!({"target":unit.id}))?,
         options: Default::default(),
     };
-    let tail = dispatch(&service, &mut caller, &invocation, None, None)
+    let tail = dispatch(&service, caller, &invocation, None, None)
         .await
         .map_err(failure)?;
     assert_eq!(tail.data["events"][0]["text"], "first");
@@ -136,12 +141,25 @@ async fn outstanding_bridge_reply_delivers_complete_lines_without_an_observation
     invocation
         .arguments
         .insert("after".into(), tail.data["cursor"].clone());
+    Ok((service, invocation, file))
+}
 
+#[tokio::test]
+async fn outstanding_bridge_reply_delivers_complete_lines_without_an_observation_pass() -> TestResult
+{
+    let fixture = Fixture::new()?;
+    let (mut caller, mut origin, mut destination) =
+        delegated(&fixture.0, true, Default::default()).await?;
+    let path = fixture.0.join("session.jsonl");
+    let (service, mut invocation, mut file) = open_chat(&fixture, &path, &mut caller).await?;
+    let observers = &service.units.as_ref().ok_or("context")?.observers;
+    let saved = units::snapshot(&service).await.map_err(failure)?;
+    let unit = saved.units.first().ok_or("unit")?;
     let partial = during_wait(
         observers,
         dispatch(&service, &mut caller, &invocation, None, None),
-        || {
-            write!(file, "{}", record("second"))?;
+        async {
+            write!(file, "{}", record(SESSION, "second"))?;
             Ok(())
         },
     )
@@ -179,7 +197,7 @@ async fn outstanding_bridge_reply_delivers_complete_lines_without_an_observation
                 Some(request.request_key.clone()),
                 None,
             ),
-            || {
+            async {
                 writeln!(file)?;
                 Ok(())
             },
@@ -217,9 +235,9 @@ async fn outstanding_bridge_reply_delivers_complete_lines_without_an_observation
     let replaced = during_wait(
         observers,
         dispatch(&service, &mut caller, &invocation, None, None),
-        || {
+        async {
             file.set_len(0)?;
-            writeln!(file, "{}", record("replacement"))?;
+            writeln!(file, "{}", record(SESSION, "replacement"))?;
             Ok(())
         },
     )
@@ -234,7 +252,7 @@ async fn outstanding_bridge_reply_delivers_complete_lines_without_an_observation
     let refused = during_wait(
         observers,
         dispatch(&service, &mut caller, &invocation, None, None),
-        || {
+        async {
             destination.close();
             observers.transcripts.send(unit.id.clone())?;
             Ok(())
@@ -245,5 +263,107 @@ async fn outstanding_bridge_reply_delivers_complete_lines_without_an_observation
         refused.err().map(|e| e.code).as_deref(),
         Some("caller_unverified")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn outstanding_follow_resets_on_file_recreation_and_session_change() -> TestResult {
+    let fixture = Fixture::new()?;
+    let (mut caller, _origin, _destination) =
+        delegated(&fixture.0, true, Default::default()).await?;
+    let path = fixture.0.join("session.jsonl");
+    let (service, mut invocation, _file) = open_chat(&fixture, &path, &mut caller).await?;
+    let saved = units::snapshot(&service).await.map_err(failure)?;
+    let unit = saved.units.first().ok_or("unit")?;
+    let observers = &service.units.as_ref().ok_or("context")?.observers;
+    let followers = observers
+        .files
+        .lock()
+        .map_err(|_| "file lock")?
+        .followers
+        .clone();
+    let missing = during_wait(
+        observers,
+        dispatch(&service, &mut caller, &invocation, None, None),
+        async {
+            std::fs::remove_file(&path)?;
+            followers.notify(std::slice::from_ref(&path));
+            Ok(())
+        },
+    )
+    .await
+    .map_err(failure)?;
+    assert_eq!(missing.data["reason"], "transcript_missing");
+    assert_eq!(missing.data["cursor"], invocation.arguments["after"]);
+    assert_eq!(missing.data["events"], json!([]));
+
+    invocation
+        .arguments
+        .insert("after".into(), missing.data["cursor"].clone());
+    let recreated = during_wait(
+        observers,
+        dispatch(&service, &mut caller, &invocation, None, None),
+        async {
+            writeln!(
+                std::fs::File::create(&path)?,
+                "{}",
+                record(SESSION, "recreated")
+            )?;
+            followers.notify(std::slice::from_ref(&path));
+            Ok(())
+        },
+    )
+    .await
+    .map_err(failure)?;
+    assert_eq!(recreated.data["follow_waited"], true);
+    assert_eq!(recreated.data["reset"], true);
+    assert_eq!(recreated.data["events"][0]["text"], "recreated");
+
+    invocation
+        .arguments
+        .insert("after".into(), recreated.data["cursor"].clone());
+    let next_session = "22345678-1234-4234-8234-123456789abc";
+    let switched = during_wait(
+        observers,
+        dispatch(&service, &mut caller, &invocation, None, None),
+        async {
+            use airship_engine::units::{Request, SessionEvidence, request};
+            let root = saved
+                .launches
+                .first()
+                .and_then(|launch| launch.root.clone());
+            let bind = Request::BindSession {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                revision: unit.revision,
+                expected: unit.session_id.clone(),
+                session: next_session.into(),
+                runtime: unit.spec.runtime.clone(),
+                pane: unit.pane.clone().ok_or("pane")?,
+                root: root.ok_or("root")?,
+                evidence: SessionEvidence::ClearingHook,
+            };
+            request(&service.writer, bind).await?;
+            let current = units::snapshot(&service).await.map_err(failure)?;
+            let path = fixture.0.join("next.jsonl");
+            let event = record(next_session, "new session");
+            writeln!(std::fs::File::create(&path)?, "{event}")?;
+            publish_transcript(&service, current.units.first().ok_or("unit")?, &path).await?;
+            observers.transcripts.send(unit.id.clone())?;
+            Ok(())
+        },
+    )
+    .await
+    .map_err(failure)?;
+    assert_eq!(switched.data["follow_waited"], true);
+    assert_eq!(switched.data["launch_id"], unit.launch_id);
+    assert_eq!(switched.data["session_id"], next_session);
+    assert_eq!(
+        switched.data["conversation_revision"],
+        unit.conversation_revision + 1
+    );
+    assert_eq!(switched.data["reset"], true);
+    assert_eq!(switched.data["events"].as_array().map(Vec::len), Some(1));
+    assert_eq!(switched.data["events"][0]["text"], "new session");
     Ok(())
 }
