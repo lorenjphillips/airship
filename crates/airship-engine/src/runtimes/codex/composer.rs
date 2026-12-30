@@ -1,5 +1,5 @@
 use super::super::composer::Scrolled;
-use super::screen::status_footer;
+use super::screen::{status_footer, status_hints};
 use crate::runtimes::screen::composer_prefix;
 
 pub(super) fn first_row<'a>(
@@ -15,12 +15,20 @@ pub(super) fn first_row<'a>(
     })
 }
 
-pub(super) fn bordered_footer(rule: &str, first: &str, rest: &[&str]) -> bool {
+pub(super) fn bordered_footer(rule: &str, lines: &[&str]) -> bool {
+    let [first, rest @ ..] = lines else {
+        return false;
+    };
+    match first.trim() {
+        "" => return false,
+        "Main [default]" | "Main [default] · ← for agents" => return status_hints(rest),
+        _ => (),
+    }
     let wrapped = |(next, rest): (&&str, &[&str])| {
         let word = next.split_whitespace().next().unwrap_or_default();
         let first = first.trim_end();
         first.chars().count() + word.chars().count() > rule.chars().count()
             && status_footer(&format!("{first}{}", next.trim()), rest)
     };
-    status_footer(first, rest) || rest.split_first().is_some_and(wrapped)
+    status_hints(lines) || status_footer(first, rest) || rest.split_first().is_some_and(wrapped)
 }

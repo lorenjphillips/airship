@@ -30,6 +30,53 @@ fn bordered_gate_tick_with_agent_shortcuts_and_warnings() -> Result<(), &'static
 }
 
 #[test]
+fn bordered_composer_without_a_model_row() {
+    let adapter = ReadAdapter::Codex;
+    let pane = |width, input: &str, footer: &str| {
+        let rule = format!("\x1b[38;5;244m{}\x1b[39m", "─".repeat(width));
+        let history = "\n".repeat(20 - input.lines().count());
+        format!("• Done\n{history}{rule}\n\x1b[1m›\x1b[22m {input}\n{rule}\n  {footer}")
+    };
+    let mut tick = String::from(
+        "[airship-tick 12:00 lane-done] review 81 failed: Storage IO failure (other error) [fixture-review-81]",
+    );
+    for id in 71..81 {
+        tick.push_str(&format!(
+            "\nreview {id} done: No findings, ready [test-run-review-{id}]"
+        ));
+    }
+    tick.push_str("\nreview 69 done: 1 MAJOR · 1 MINOR, changes-needed [test-review-69]");
+    let wrapped = tick
+        .replace("other error", "other\nerror")
+        .replace('\n', "\n  ");
+    let frame = pane(80, &wrapped, &format!("{}{WARNINGS}", " ".repeat(52)));
+    assert!(
+        matches!(adapter.input_render(&frame, &tick), InputRender::Ready(clean) if empty_composer(&clean))
+    );
+    assert!(adapter.composer_holds_only(&frame, &tick));
+    for changed in [
+        frame.replace("failed", "passed"),
+        frame.replace("error)", "edit)"),
+        frame.replace("review 75", "review 85"),
+        frame.replace("1 MINOR", "2 MINOR"),
+        frame.replace(&wrapped, &format!("{wrapped}\n  another draft")),
+        frame.replace("to view", "to edit"),
+        format!("{frame}\n  another draft"),
+    ] {
+        assert_eq!(adapter.input_render(&changed, &tick), InputRender::Mismatch);
+    }
+    let idle = pane(
+        50,
+        "\x1b[2mTry a task\x1b[0m",
+        "Main [default] · ← for agents",
+    );
+    assert!(adapter.shows_input_box(&idle) && empty_composer(&idle));
+    let sent = pane(50, "payload", "Main [default]");
+    assert!(adapter.pasted_input_matches(&sent, "payload", 80));
+    assert!(!adapter.shows_input_box(&format!("{sent} edited")));
+}
+
+#[test]
 fn bordered_chat_keeps_wrapped_text_and_queue_state() -> Result<(), &'static str> {
     let text = "Please summarize the changes to the workspace, list the tests you ran, and explain how you verified the results. Include the remaining risks.";
     let wrapped = text.replace("remaining risks", "remaining\n  risks");
