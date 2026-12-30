@@ -18,7 +18,7 @@ private func stringBytes(_ strings: String?...) -> Int {
 private extension MarkdownBlock {
     var payloadBytes: Int {
         switch self {
-        case .paragraph(let text), .heading(_, let text): return text.utf8.count
+        case .paragraph(let text), .source(let text), .heading(_, let text): return text.utf8.count
         case .code(let language, let text): return stringBytes(language, text)
         case .list(_, _, let items): return items.reduce(0) { $0 + $1.blockBytes }
         case .quote(let blocks): return blocks.blockBytes

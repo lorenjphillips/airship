@@ -113,6 +113,14 @@ A completed script awaiting its first command detail keeps the script start in t
 
 For a legacy prompt starting with a context marker, current and retained Chat use the same confirmed submission checks as Claude reminder examples. The full text must match the delivery attempt. Explicit runtime context stays hidden. Confirmation refreshes cursors and retained history even without an append. When a confirmed `event_msg.user_message` arrives first, Chat displays it under the receipt ID. Matching response and completed-item records share that row. If the confirmed event lacks a turn ID, the first matching copy with a turn ID supplies it. Explicitly different turns remain separate.
 
+## Markdown tables and expanded tool details (UI37, UI41, UI45)
+
+A native table can contain up to 512 cells, including the header and empty padding. The parser checks the rectangle before padding any body row. Larger tables display as selectable monospaced source so copying preserves pipes, escapes, inline markup and whitespace after normal line-ending and container handling.
+
+For streamed Markdown, reparse from the last top-level block that started before the final two lines. This keeps a possible header and its preceding paragraph available while the delimiter can still turn into a rule, a list or a table.
+
+Tool input and output stay inline through 24 lines. The 25th line, including an empty trailing line, or a wrapping estimate of at least 25 lines at 60 UTF-8 bytes per line activates the 360-point scaled scroller.
+
 ## Fenced code in chat (issue 17)
 
 Each fence keeps a header newline, its text and a terminator in the message's storage, with an opaque code view drawn over them. The outer view keeps the pasteboard text. The code view mirrors the outer selection.

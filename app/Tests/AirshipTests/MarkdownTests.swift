@@ -213,6 +213,24 @@ final class MarkdownTests: XCTestCase {
         )])
     }
 
+    func testSparseTableLimitIncludesHeaderAndPadding() {
+        let header = String(repeating: "A|", count: 16) + "\n" + String(repeating: "---|", count: 16)
+        let atLimit = header + String(repeating: "\n|x", count: 31)
+        guard case .table(let titles, _, let rows) = blocks(atLimit).first else {
+            return XCTFail("The last row within the budget should still render as a table")
+        }
+        XCTAssertEqual(titles.count + rows.reduce(0) { $0 + $1.count }, 512)
+        let over = atLimit + "\n| **raw** \\| `a|b`  "
+        XCTAssertEqual(blocks("intro\n" + over + "\nafter"), [.paragraph("intro"), .source(over), .paragraph("after")])
+        let wide = String(repeating: "x|", count: 513) + "\n" + String(repeating: "-|", count: 513)
+        let tall = "|x|\n|-|" + String(repeating: "\n|y", count: 512)
+        for source in [wide, tall, header + String(repeating: "\n|", count: 5000)] {
+            XCTAssertEqual(blocks(source), [.source(source)])
+        }
+        let quoted = "> " + over.replacingOccurrences(of: "\n", with: "\n> ")
+        XCTAssertEqual(blocks(quoted), [.quote([.source(over)])])
+    }
+
     func testTableDirectlyAfterParagraph() {
         XCTAssertEqual(blocks("intro\nA | B\n- | -\nx | y\nafter"), [
             .paragraph("intro"), .table(header: ["A", "B"], alignments: [.leading, .leading], rows: [["x", "y"]]),

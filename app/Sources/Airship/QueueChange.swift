@@ -6,6 +6,7 @@ struct QueueChange: Equatable {
     var selector: String
     var message: QueuedMessage?
     var order: [String] = []
+    var originalOrder: [String] = []
     var text = ""
     var revision: Int
 
@@ -27,6 +28,9 @@ struct QueueChange: Equatable {
             let pending = rows.filter { $0.status == "pending" }.map(\.id)
             guard pending.count == order.count, Set(pending) == Set(order) else {
                 return refused("queue_changed", "The queued messages changed before the move applied")
+            }
+            guard pending == originalOrder else {
+                return .conflict(.local("queue_changed", "The queue was reordered somewhere else", hint: "Review the refreshed queue before moving messages again."))
             }
             return .again(next)
         case "cancel":
@@ -71,6 +75,17 @@ struct QueueEdit: Equatable {
 }
 
 extension ChatSession {
+    var queueEditDirty: Bool {
+        editingMessage.map { queueEditText != $0.text } ?? false
+    }
+
+    func beginQueueEdit(_ message: QueuedMessage, revision: Int?) {
+        guard !queueBusy, !queueEditDirty else { return }
+        openEdit = QueueEdit(message: message, text: message.text, revision: revision)
+    }
+
+    func cancelQueueEdit() { openEdit = nil }
+
     private var openEdit: QueueEdit? {
         get { editingMessage.map { QueueEdit(message: $0, text: queueEditText, revision: queueEditRevision) } }
         set { editingMessage = newValue?.message; queueEditText = newValue?.text ?? ""; queueEditRevision = newValue?.revision }

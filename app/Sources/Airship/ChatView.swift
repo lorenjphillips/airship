@@ -138,7 +138,7 @@ struct ChatPane: View {
                 .onScrollGeometryChange(for: ChatScrollRegion.self) { ChatScrollRegion($0) } action: { _, region in
                     scroll.moved(to: region, history: chat.history, page: { page(proxy) })
                 }
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in scroll.contentHeight = height }
+                .onScrollGeometryChange(for: ChatExtent.self) { ChatExtent($0) } action: { _, extent in scroll.extent = extent }
                 .onScrollGeometryChange(for: CGSize.self) { $0.containerSize } action: { _, _ in follow(proxy) }
                 .onChange(of: chat.visibleInputs(unit)) { _, _ in follow(proxy) }
                 .onChange(of: chat.interruptNotice) { _, _ in follow(proxy) }
@@ -280,11 +280,12 @@ struct ChatPane: View {
             ChatQueueFailure(failure: failure, target: term, chat: chat, store: store)
         }
         if let failure = chat.sendFailure, !inlineFailure {
-            ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: chat.sendUncertain), command: "airship " + Shell.join(CLIArgs.full(chat.sendUncertain ? chat.inspectionArguments() : chat.failedSendCommand, host: term.host)))
+            let input = chat.inputToInspect
+            let args = chat.sendUncertain ? chat.inspectionArguments(for: input, target: term, store: store) : chat.failedSendCommand
+            ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: chat.sendUncertain), command: "airship " + Shell.join(CLIArgs.full(args, host: term.host)))
             if chat.sendUncertain {
-                if let input = chat.inputs.last(where: { $0.fenced && $0.phase != .submitting }) {
-                    AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) { Task { await chat.inspectInput(input, target: term, store: store) } }
-                        .disabled(chat.inspecting)
+                if let input {
+                    AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) { Task { await chat.inspectInput(input, target: term, store: store) } }.disabled(chat.inspecting)
                 }
                 AButton("Check Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
             }
@@ -538,13 +539,13 @@ struct ChatEventRow: View, Equatable {
                         Text(input.label).textStyle(.caption).foregroundStyle(P.text3)
                             .padding(.horizontal, 12).padding(.top, 8)
                         detail(MessageRender.plain(input.text, size: 11, mono: true, tone: "text2"),
-                               lines: max(input.text.utf8.count / 60, input.text.split(separator: "\n", omittingEmptySubsequences: false).count))
+                               scroll: ToolDetail.needsScroll(input.text))
                     }
                     if !item.diff.isEmpty {
-                        detail(MessageRender.diff(item.diff, source: item.event.tool?.result?.diff ?? ""), lines: item.diff.count)
+                        detail(MessageRender.diff(item.diff, source: item.event.tool?.result?.diff ?? ""), scroll: item.diff.count > ToolDetail.lineLimit)
                     }
                     if let output = item.event.tool?.result?.text, !output.isEmpty {
-                        detail(MessageRender.plain(output, size: 11, mono: true, tone: "text2"), lines: output.utf8.count / 60)
+                        detail(MessageRender.plain(output, size: 11, mono: true, tone: "text2"), scroll: ToolDetail.needsScroll(output))
                     }
                     HStack {
                         Text(item.event.tool?.name ?? "Tool").textStyle(.caption).foregroundStyle(P.text3)
@@ -556,9 +557,9 @@ struct ChatEventRow: View, Equatable {
         }.background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous)).stroked(P.border, radius: Radius.r3)
             .clipShape(RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
     }
-    @ViewBuilder private func detail(_ content: NSAttributedString, lines: Int) -> some View {
+    @ViewBuilder private func detail(_ content: NSAttributedString, scroll: Bool) -> some View {
         let body = MessageText(text: content, query: findQuery).padding(12)
-        if lines > 24 { ScrollView(.vertical) { body }.frame(height: Space.scaled(360)) } else { body }
+        if scroll { ScrollView(.vertical) { body }.frame(height: Space.scaled(360)) } else { body }
     }
     private var toolStatus: String { item.event.tool?.statusLabel ?? "Tool" }
     private var toolGlyph: String { item.event.tool?.glyph ?? "wrench" }

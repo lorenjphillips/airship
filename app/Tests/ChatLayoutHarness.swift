@@ -170,7 +170,7 @@ private struct SplitMix: RandomNumberGenerator {
         chat.ended = false
         await pinned("pinned after the notice")
 
-        chat.find.show(); chat.find.query = "row-60:"; chat.find.update(chat.history.items, scroll: true)
+        chat.find.show(chat.history.items); chat.find.query = "row-60:"; chat.find.update(chat.history.items, scroll: true)
         await shown("find", "row-60")
         chat.find.close()
         await settle(0.1, "find closes")
@@ -215,7 +215,7 @@ private struct SplitMix: RandomNumberGenerator {
             await change(name + " quiet dock") { chat.inputs = []; chat.ended = false }
         }
 
-        chat.find.show()
+        chat.find.show(chat.history.items)
         for shape in 1...14 {
             let rows = Int.random(in: 40...380, using: &random), period = Int.random(in: 6...60, using: &random)
             let lines = Int.random(in: 40...130, using: &random), words = Int.random(in: 0..<4, using: &random)

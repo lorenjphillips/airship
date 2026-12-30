@@ -21,3 +21,17 @@ struct AChatToolStyle: ButtonStyle {
             .animation(Motion.hover, value: hover)
     }
 }
+
+enum ToolDetail {
+    static let lineLimit = 24
+
+    static func needsScroll(_ text: String) -> Bool {
+        if text.utf8.count / 60 > lineLimit { return true }
+        var lines = 1
+        for byte in text.utf8 where byte == 10 {
+            lines += 1
+            if lines > lineLimit { return true }
+        }
+        return false
+    }
+}
