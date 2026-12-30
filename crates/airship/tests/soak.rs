@@ -213,12 +213,87 @@ fn work_for(
     })
 }
 
-fn idle(fixture: &Fixture) -> bool {
+fn idle(fixture: &Fixture, count: usize) -> bool {
     fixture.run(&["ls"]).is_some_and(|reply| {
         reply["data"]["units"].as_array().is_some_and(|units| {
-            units.len() == 2 && units.iter().all(|unit| unit["activity"] == "idle")
+            units.len() == count && units.iter().all(|unit| unit["activity"] == "idle")
         })
     })
+}
+
+fn start_idle(
+    fixture: &Fixture,
+    names: &[impl AsRef<str>],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let work = fixture.root.join("work");
+    let work = work.to_str().ok_or("temporary path is not text")?;
+    for name in names {
+        let name = name.as_ref();
+        let reply = fixture
+            .run(&["start", name, "--runtime", "stub", "--cwd", work, "--idle"])
+            .ok_or("start produced no envelope")?;
+        assert_eq!(reply["ok"], true, "{}", reply["error"]);
+    }
+    let started = Instant::now();
+    while !idle(fixture, names.len()) {
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err("units did not become idle".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "opt-in cached CLI read benchmark"]
+fn cached_cli_reads() -> Result<(), Box<dyn std::error::Error>> {
+    if !std::env::var("AIRSHIP_BENCH").is_ok_and(|value| value == "1") {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let fixture = Fixture::start_with("reads", "250", |root| {
+        Ok(vec![("HOME".into(), root.display().to_string())])
+    })?;
+    let startup = started.elapsed();
+    let names = (0..100)
+        .map(|i| format!("agent-{i:02}"))
+        .collect::<Vec<_>>();
+    let count = names.len().to_string();
+    let slots = fixture
+        .run(&["config", "set", "hosts.local.slots", &count])
+        .ok_or("missing config reply")?;
+    assert_eq!(slots["ok"], true, "{}", slots["error"]);
+    start_idle(&fixture, &names)?;
+    println!("service startup {startup:?}, {count} idle agents");
+
+    let read = |args: &[&str], samples: &mut Vec<Duration>| {
+        let start = Instant::now();
+        let reply = fixture.run(args).ok_or("missing read reply")?;
+        samples.push(start.elapsed());
+        assert_eq!(reply["ok"], true, "{}", reply["error"]);
+        Ok::<_, &str>(reply)
+    };
+    let mut show = Vec::new();
+    let mut ls = Vec::new();
+    for name in std::iter::once(&names[0]).chain(&names) {
+        let shown = read(&["show", name], &mut show)?;
+        assert_eq!(shown["data"]["unit"]["name"], *name);
+        let listed = read(&["ls"], &mut ls)?;
+        let units = listed["data"]["units"].as_array().ok_or("missing units")?;
+        assert_eq!(units.len(), names.len());
+    }
+    for (command, mut samples) in [("show", show), ("ls", ls)] {
+        let warmup = samples.remove(0);
+        samples.sort_unstable();
+        let percentile = |p: usize| samples[(p * samples.len()).div_ceil(100) - 1];
+        println!(
+            "{command} --json warmup {warmup:?}, n={} p50 {:?} p95 {:?}",
+            samples.len(),
+            percentile(50),
+            percentile(95)
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -235,21 +310,7 @@ fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn s
     }
     seed_history(&mut fixture, CLOSED_UNITS)?;
     let pid = fixture.children[0].id();
-    let work = fixture.root.join("work");
-    let work = work.to_str().ok_or("temporary path is not text")?;
-    for name in ["first", "second"] {
-        let reply = fixture
-            .run(&["start", name, "--runtime", "stub", "--cwd", work, "--idle"])
-            .ok_or("start produced no envelope")?;
-        assert_eq!(reply["ok"], true, "{}", reply["error"]);
-    }
-    let started = Instant::now();
-    while !idle(&fixture) {
-        if started.elapsed() > Duration::from_secs(20) {
-            return Err("units did not become idle".into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    start_idle(&fixture, &["first", "second"])?;
     fixture.spawn(
         &[
             "status",
@@ -270,7 +331,7 @@ fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn s
         fixture.children[0].try_wait()?.is_none(),
         "service exited while idle"
     );
-    assert!(idle(&fixture), "units left the idle state");
+    assert!(idle(&fixture, 2), "units left the idle state");
     assert!(
         spent < IDLE_PROCESSOR_LIMIT,
         "idle service spent {spent:.2}s of processor time in {IDLE_WINDOW:?}"

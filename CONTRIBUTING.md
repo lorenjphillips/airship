@@ -38,3 +38,18 @@ See [release procedures](docs/releasing.md) for packaging and signing.
 
 Preserve [MIT licensing](LICENSE) and third-party notices.
 Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
+
+## Cached local CLI reads
+
+Run the opt-in benchmark from a local session with tmux on PATH.
+
+```sh
+AIRSHIP_TEST_NO_SERVICES=1 AIRSHIP_BENCH=1 CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test -p airship --test soak -- cached_cli_reads --exact --ignored --nocapture </dev/null
+```
+
+The fixture times service startup through readiness, then starts 100 idle stub agents
+on a private socket. After one warm-up pair, it alternates `show --json` once per
+agent with `ls --json` over all 100. The nearest-rank p50 and p95 include a fresh CLI
+process and harness JSON parsing for each read. Compare runs on the same machine
+and build profile. There is no latency threshold.
