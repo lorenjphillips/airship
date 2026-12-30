@@ -12,7 +12,6 @@ const SCREEN_STREAMS: usize = 4;
 struct Pane {
     master: Box<dyn MasterPty + Send>,
     state: state::State,
-    revision: u64,
 }
 
 struct Terminal {
@@ -26,16 +25,13 @@ impl Terminal {
             pane: Mutex::new(Pane {
                 master,
                 state: state::State::new(),
-                revision: 0,
             }),
             changed: Condvar::new(),
         }
     }
 
     fn output(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut pane = self.pane.lock().map_err(invalid)?;
-        pane.state.output(bytes);
-        pane.revision = pane.revision.wrapping_add(1);
+        self.pane.lock().map_err(invalid)?.state.output(bytes);
         self.changed.notify_all();
         Ok(())
     }
@@ -54,7 +50,7 @@ impl Terminal {
             })
             .map_err(invalid)?;
         pane.state.parser.screen_mut().set_size(rows, cols);
-        pane.revision = pane.revision.wrapping_add(1);
+        pane.state.revision = pane.state.revision.wrapping_add(1);
         self.changed.notify_all();
         Ok(())
     }
@@ -75,21 +71,17 @@ impl Terminal {
 
     fn follow(&self, stream: &mut UnixStream, mut history: Option<u64>) -> io::Result<()> {
         let mut revision = None;
-        let mut offset = None;
         loop {
             let mut reply = {
                 let pane = self.pane.lock().map_err(invalid)?;
                 let (mut pane, _) = self
                     .changed
                     .wait_timeout_while(pane, HEARTBEAT, |pane| {
-                        revision == Some(pane.revision) && !(pane.state.dead && pane.state.drained)
+                        revision == Some(pane.state.revision)
+                            && !(pane.state.dead && pane.state.drained)
                     })
                     .map_err(invalid)?;
-                if revision != Some(pane.revision) {
-                    offset = None;
-                }
-                revision = Some(pane.revision);
-                pane.state.screen(offset, history)
+                pane.state.screen(revision, history)
             };
             reply.following = true;
             send(stream, &reply)?;
@@ -97,7 +89,7 @@ impl Terminal {
                 return Ok(());
             }
             history = history.map(|_| reply.history);
-            offset = Some(reply.offset);
+            revision = Some(reply.offset);
         }
     }
 }
@@ -120,6 +112,20 @@ impl Supervisor {
             if envelope.version != 1 || envelope.token != receipt.token {
                 return Err(invalid("supervisor authentication failed"));
             }
+            if self.closed.load(Ordering::Acquire) {
+                return Err(invalid("supervisor is closed"));
+            }
+            if matches!(envelope.request, Request::Close) {
+                let pane = self.terminal.pane.lock().map_err(invalid)?;
+                if !pane.state.dead || !pane.state.drained {
+                    return Err(invalid("terminal is still live"));
+                }
+                drop(pane);
+                fs::remove_file(self.registry.path(&receipt.launch, "json")?)?;
+                let _ = send(&mut stream, &Reply::default());
+                self.closed.store(true, Ordering::Release);
+                return Ok(None);
+            }
             if let Request::Rename { unit, name } = &envelope.request {
                 if receipt.unit != *unit || !crate::units::valid_name(name) {
                     return Err(invalid("supervisor rename ownership changed"));
@@ -131,7 +137,6 @@ impl Supervisor {
                 *receipt = renamed;
                 return Ok(Some(Reply::default()));
             }
-            drop(receipt);
             if envelope.follow
                 && let Request::Screen {
                     offset: None,
@@ -139,11 +144,13 @@ impl Supervisor {
                 } = &envelope.request
                 && let Ok(_slot) = self.screens.try_acquire()
             {
+                drop(receipt);
                 drop(control.take());
                 let _ = self.terminal.follow(&mut stream, *history);
                 return Ok(None);
             }
-            handle(envelope.request, &self.terminal, &self.writer, &self.closed).map(Some)
+            drop(receipt);
+            handle(envelope.request, &self.terminal, &self.writer).map(Some)
         })();
         let reply = match response {
             Ok(Some(reply)) => reply,
@@ -302,23 +309,21 @@ pub fn serve(paths: Paths, unit: &str, launch: &str, argv: &[String]) -> io::Res
             let client = supervisor.clone();
             std::thread::spawn(move || client.respond(stream, permit));
         }
+        drop(listener);
+        let unlink = fs::remove_file(registry.path(launch, "sock")?);
         let _ = tokio::time::timeout(
             Duration::from_secs(5),
             supervisor.screens.acquire_many(SCREEN_STREAMS as u32),
         )
         .await;
-        Ok::<_, io::Error>(())
-    })?;
-    fs::remove_file(registry.path(launch, "json")?)?;
-    fs::remove_file(registry.path(launch, "sock")?)?;
-    Ok(())
+        unlink
+    })
 }
 
 fn handle(
     request: Request,
     terminal: &Terminal,
     writer: &Mutex<Box<dyn Write + Send>>,
-    closed: &AtomicBool,
 ) -> io::Result<Reply> {
     match request {
         Request::Capture {
@@ -374,14 +379,8 @@ fn handle(
             terminal.resize(rows, cols)?;
             Ok(Reply::default())
         }
-        Request::Rename { .. } => Err(invalid("supervisor rename was not authenticated")),
-        Request::Close => {
-            let state = &terminal.pane.lock().map_err(invalid)?.state;
-            if !state.dead || !state.drained {
-                return Err(invalid("terminal is still live"));
-            }
-            closed.store(true, Ordering::Release);
-            Ok(Reply::default())
+        Request::Rename { .. } | Request::Close => {
+            Err(invalid("supervisor request was not authenticated"))
         }
     }
 }
@@ -405,18 +404,22 @@ mod tests {
         let pair = native_pty_system()
             .openpty(PtySize::default())
             .map_err(invalid)?;
+        let registry = Registry::new(paths);
+        let receipt = Receipt {
+            unit: "unit".into(),
+            launch: "1".repeat(32),
+            owner: identity.clone(),
+            child: identity,
+            token: "fixture".into(),
+            registration: Registration::default(),
+        };
+        registry.save_receipt(&receipt)?;
+        let path = registry.path(&receipt.launch, "json")?;
         let supervisor = Arc::new(Supervisor {
             terminal: Arc::new(Terminal::new(pair.master)),
             writer: Mutex::new(Box::new(io::sink())),
-            registry: Registry::new(paths),
-            receipt: Mutex::new(Receipt {
-                unit: "unit".into(),
-                launch: "1".repeat(32),
-                owner: identity.clone(),
-                child: identity,
-                token: "fixture".into(),
-                registration: Registration::default(),
-            }),
+            registry,
+            receipt: Mutex::new(receipt),
             screens: Semaphore::new(SCREEN_STREAMS),
             closed: AtomicBool::new(false),
         });
@@ -438,14 +441,17 @@ mod tests {
             std::thread::spawn(move || worker.respond(server, permit));
             Ok(ScreenStream(client))
         };
-        let screen = || Request::Screen {
-            offset: None,
+        let screen = |offset| Request::Screen {
+            offset,
             history: Some(0),
         };
-        assert!(connect("wrong", screen())?.read().is_err());
+        assert!(connect("wrong", screen(None))?.read().is_err());
+        assert!(connect("fixture", Request::Close)?.read().is_err());
+        assert!(path.try_exists()?);
+        let _stalled_viewer = supervisor.screens.try_acquire().map_err(invalid)?;
         let mut viewers = Vec::new();
-        for _ in 0..4 {
-            let mut client = connect("fixture", screen())?;
+        for _ in 0..3 {
+            let mut client = connect("fixture", screen(None))?;
             let first = client.read()?;
             assert!(first.reset && first.following);
             client
@@ -453,10 +459,15 @@ mod tests {
                 .set_read_timeout(Some(Duration::from_millis(500)))?;
             viewers.push(client);
         }
-        assert!(!connect("fixture", screen())?.read()?.following);
+        let overflow = connect("fixture", screen(None))?.read()?;
+        assert!(!overflow.following);
         assert!(!connect("fixture", Request::Status)?.read()?.dead);
         let terminal = &supervisor.terminal;
         terminal.resize(3, 8)?;
+        let resized = connect("fixture", screen(Some(overflow.offset)))?.read()?;
+        assert!(resized.reset && !resized.bytes.is_empty());
+        let idle = connect("fixture", screen(Some(resized.offset)))?.read()?;
+        assert!(!idle.reset && idle.bytes.is_empty());
         for client in &mut viewers {
             let resized = client.read()?;
             assert!(resized.reset && !resized.dead);
@@ -469,6 +480,14 @@ mod tests {
             assert!(last.bytes.windows(5).any(|part| part == b"final"));
         }
         terminal.drained()?;
+        connect("fixture", Request::Close)?.read()?;
+        assert!(!path.try_exists()?);
+        let rename = Request::Rename {
+            unit: "unit".into(),
+            name: "new".into(),
+        };
+        assert!(connect("fixture", rename)?.read().is_err());
+        assert!(!path.try_exists()?);
         for client in &mut viewers {
             let end = client.read()?;
             assert!(end.dead && end.bytes.is_empty());

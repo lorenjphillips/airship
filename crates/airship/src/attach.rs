@@ -9,6 +9,7 @@ use sharing::{
 };
 use std::{
     io::{self, IsTerminal, Write},
+    os::fd::AsFd,
     os::unix::process::CommandExt,
     path::Path,
     process::Command,
@@ -37,19 +38,34 @@ pub fn supervisor_mode(args: &[String]) -> Option<std::process::ExitCode> {
     Some(match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "terminal: {error}");
+            let _ = write_now(&io::stderr(), format!("terminal: {error}\n").as_bytes());
             std::process::ExitCode::FAILURE
         }
     })
 }
 
-struct RawTerminal;
+fn write_now(out: &impl AsFd, bytes: &[u8]) -> io::Result<usize> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    let flags = fcntl_getfl(out)?;
+    fcntl_setfl(out, flags | OFlags::NONBLOCK)?;
+    let result = rustix::io::write(out, bytes);
+    rustix::io::retry_on_intr(|| fcntl_setfl(out, flags))?;
+    result.map_err(io::Error::from)
+}
+
+struct RawTerminal {
+    blocking_reset: bool,
+}
+
 impl Drop for RawTerminal {
     fn drop(&mut self) {
+        const RESTORE: &[u8] = b"\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b>\x1b[?1049l\x1b[?25h\x1b[0m";
         let _ = crossterm::terminal::disable_raw_mode();
-        let _ = io::stdout()
-            .lock()
-            .write_all(b"\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b>\x1b[?1049l\x1b[?25h\x1b[0m");
+        if self.blocking_reset {
+            let _ = io::stdout().lock().write_all(RESTORE);
+        } else {
+            let _ = write_now(&io::stdout(), RESTORE);
+        }
     }
 }
 
@@ -73,10 +89,14 @@ fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::R
     let registry = Registry::new(paths);
     registry.receipt(launch)?;
     crossterm::terminal::enable_raw_mode()?;
-    let _terminal = RawTerminal;
+    let mut terminal = RawTerminal {
+        blocking_reset: false,
+    };
     let history = (std::env::var("AIRSHIP_CLIENT").as_deref() == Ok("app")).then_some(0);
     if history.is_none() {
-        io::stdout().lock().write_all(b"\x1b[?1049h")?;
+        let mut out = io::stdout().lock();
+        out.write_all(b"\x1b[?1049h")?;
+        out.flush()?;
     }
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let signal_tx = tx.clone();
@@ -139,7 +159,7 @@ fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::R
             }
         }
     });
-    tokio::runtime::Builder::new_current_thread()
+    let result = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?
         .block_on(drive_attach(
@@ -149,30 +169,42 @@ fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::R
             size,
             terminal_size,
             |request| registry.request(launch, request),
-            &mut io::stdout().lock(),
-        ))
+            io::stdout().lock(),
+        ));
+    terminal.blocking_reset = result.is_ok();
+    result
 }
 
-fn render(stdout: &mut impl Write, reply: &Reply) -> io::Result<()> {
-    if reply.reset {
-        stdout.write_all(
-            b"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[2J\x1b[H",
-        )?;
-    }
-    stdout.write_all(&reply.bytes)?;
-    stdout.flush()
+fn frame_bytes(reply: &Reply) -> [&[u8]; 2] {
+    const RESET: &[u8] =
+        b"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[2J\x1b[H";
+    [if reply.reset { RESET } else { &[] }, &reply.bytes]
 }
 
-async fn drain_frames(rx: &mut tokio::sync::mpsc::Receiver<AttachEvent>, stdout: &mut impl Write) {
-    while let Some(event) = rx.recv().await {
-        match event {
-            AttachEvent::Frame(Ok(reply)) => {
-                if render(stdout, &reply).is_err() || reply.dead {
-                    break;
+async fn drain_frames(rx: &mut tokio::sync::mpsc::Receiver<AttachEvent>, stdout: &impl AsFd) {
+    use tokio::time::{Instant, sleep_until, timeout_at};
+    let deadline = Instant::now() + Duration::from_millis(250);
+    while Instant::now() < deadline {
+        let reply = match timeout_at(deadline, rx.recv()).await {
+            Ok(Some(AttachEvent::Frame(Ok(reply)))) => reply,
+            Ok(Some(AttachEvent::Input(_) | AttachEvent::Resize)) => continue,
+            _ => break,
+        };
+        for mut bytes in frame_bytes(&reply) {
+            while !bytes.is_empty() && Instant::now() < deadline {
+                match write_now(stdout, bytes) {
+                    Ok(0) => return,
+                    Ok(n) => bytes = &bytes[n..],
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        sleep_until(deadline.min(Instant::now() + Duration::from_millis(5))).await;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => return,
                 }
             }
-            AttachEvent::Stop | AttachEvent::Frame(Err(_)) => break,
-            _ => {}
+        }
+        if reply.dead {
+            break;
         }
     }
 }
@@ -184,12 +216,12 @@ async fn drive_attach(
     mut size: (u16, u16),
     mut measure: impl FnMut() -> io::Result<(u16, u16)>,
     mut request: impl FnMut(Request) -> io::Result<Reply>,
-    stdout: &mut impl Write,
+    mut stdout: impl Write + AsFd,
 ) -> io::Result<()> {
     let following = first.following;
     let mut offset = None;
     let mut event = AttachEvent::Frame(Ok(first));
-    loop {
+    let error = loop {
         let mut refresh = false;
         match event {
             AttachEvent::Stop => return Ok(()),
@@ -201,20 +233,16 @@ async fn drive_attach(
                     bytes,
                     paste: false,
                 }) {
-                    if following {
-                        let _ = tokio::time::timeout(
-                            Duration::from_millis(250),
-                            drain_frames(&mut rx, stdout),
-                        )
-                        .await;
-                    }
-                    return Err(error);
+                    break error;
                 }
                 refresh = true;
             }
             AttachEvent::Frame(frame) => {
                 let reply = frame?;
-                render(stdout, &reply)?;
+                for bytes in frame_bytes(&reply) {
+                    stdout.write_all(bytes)?;
+                }
+                stdout.flush()?;
                 if reply.dead {
                     return Ok(());
                 }
@@ -226,7 +254,9 @@ async fn drive_attach(
         let current = measure()?;
         if current != size {
             let (rows, cols) = current;
-            request(Request::Resize { rows, cols })?;
+            if let Err(error) = request(Request::Resize { rows, cols }) {
+                break error;
+            }
             size = current;
             offset = None;
             refresh = true;
@@ -245,7 +275,11 @@ async fn drive_attach(
             Some(None) => return Err(io::Error::other("terminal input disconnected")),
             None => AttachEvent::Frame(request(Request::Screen { offset, history })),
         };
+    };
+    if following {
+        drain_frames(&mut rx, &stdout).await;
     }
+    Err(error)
 }
 
 pub fn stub(args: &[String]) -> Option<std::process::ExitCode> {

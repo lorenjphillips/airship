@@ -132,18 +132,23 @@ request slots. A stream carries one initial snapshot, then wakes on output or
 resize. One second of inactivity produces an empty heartbeat so the client can
 check its size if it missed a window signal. Older supervisors and additional
 viewers use one-shot snapshots with a 30 ms idle interval. Input and window
-signals wake the client on both paths.
+signals wake the client on both paths. A screen offset tracks the revision of
+the viewport, so another viewer's resize invalidates even an idle snapshot.
+Raw replay offsets still count PTY bytes.
 
-Input uses a fresh authenticated request for each chunk. A failed write or
-missing reply stops input immediately. The client allows up to 250 ms for
-pending streamed frames, reports the error and never retries the input.
-Reattaching starts a new authentication and snapshot exchange.
+Input uses a fresh authenticated request for each chunk. If an input or resize
+request fails, the client stops sending requests and never retries the input.
+It allows up to 250 ms for pending streamed frames, including time spent
+writing them to the terminal, then returns the original error. Reattaching
+starts a new authentication and snapshot exchange.
 
 The PTY resize and parser size change share the output parser's lock. A failed
 resize leaves the parser unchanged. The supervisor writes snapshots outside
 that lock and tracks each viewer's history independently. It marks the last
-frame complete only after both child exit and PTY drain. An explicit close
-allows up to five seconds for existing streams to finish.
+frame complete only after both child exit and PTY drain. The supervisor
+removes the launch receipt before acknowledging close. It stops listening
+before giving existing streams up to five seconds to finish, so a stalled
+viewer cannot delay a replacement launch.
 
 ## 4. Event lines (streaming commands)
 

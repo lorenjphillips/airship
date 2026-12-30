@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::net::UnixStream;
 
 #[test]
 fn attach_plans_switch_attach_nest_and_shell_without_execution() -> Result<(), ErrorRecord> {
@@ -418,10 +419,24 @@ fn wait_timeout_keeps_the_last_activity_and_immediate_success_wins()
     Ok(())
 }
 
+fn frame(bytes: &[u8], dead: bool) -> AttachEvent {
+    AttachEvent::Frame(Ok(Reply {
+        bytes: bytes.to_vec(),
+        dead,
+        ..Reply::default()
+    }))
+}
+
+fn rendered(mut peer: UnixStream) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut peer, &mut bytes)?;
+    Ok(bytes)
+}
+
 #[tokio::test(start_paused = true)]
 async fn streamed_attach_wakes_on_keys_resize_and_final_output_without_polling() -> io::Result<()> {
     let (tx, rx) = tokio::sync::mpsc::channel(1);
-    let mut output = Vec::new();
+    let (output, peer) = UnixStream::pair()?;
     let mut sent = Vec::new();
     let mut received = Vec::new();
     let size = std::cell::Cell::new((24, 80));
@@ -434,27 +449,12 @@ async fn streamed_attach_wakes_on_keys_resize_and_final_output_without_polling()
             let byte = if key % 2 == 0 { b'X' } else { b'Z' };
             sent.push((byte, tokio::time::Instant::now()));
             assert!(tx.send(AttachEvent::Input(vec![byte])).await.is_ok());
-            assert!(
-                tx.send(AttachEvent::Frame(Ok(Reply {
-                    bytes: vec![byte],
-                    ..Reply::default()
-                })))
-                .await
-                .is_ok()
-            );
+            assert!(tx.send(frame(&[byte], false)).await.is_ok());
         }
         tokio::time::sleep(Duration::from_secs(3)).await;
         size.set((31, 91));
         assert!(tx.send(AttachEvent::Resize).await.is_ok());
-        assert!(
-            tx.send(AttachEvent::Frame(Ok(Reply {
-                bytes: b"done".to_vec(),
-                dead: true,
-                ..Reply::default()
-            })))
-            .await
-            .is_ok()
-        );
+        assert!(tx.send(frame(b"done", true)).await.is_ok());
     };
     let drive = drive_attach(
         rx,
@@ -476,32 +476,27 @@ async fn streamed_attach_wakes_on_keys_resize_and_final_output_without_polling()
             }
             Ok(Reply::default())
         },
-        &mut output,
+        output,
     );
     let (result, ()) = tokio::join!(drive, events);
     result?;
     assert_eq!(sent, received);
     assert_eq!(sizes, [(31, 91)]);
-    assert_eq!(output, [b"XZ".repeat(32), b"done".to_vec()].concat());
+    assert_eq!(
+        rendered(peer)?,
+        [b"XZ".repeat(32), b"done".to_vec()].concat()
+    );
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
-async fn uncertain_input_is_sent_once_and_pending_exit_is_rendered() {
+async fn fail_before_exit(event: AttachEvent, output: UnixStream) -> io::Result<()> {
     let (tx, rx) = tokio::sync::mpsc::channel(3);
-    for _ in 0..2 {
-        assert!(tx.try_send(AttachEvent::Input(vec![b'x'])).is_ok());
+    let resize = matches!(event, AttachEvent::Resize);
+    for event in [event, AttachEvent::Input(vec![b'x']), frame(b"last", true)] {
+        assert!(tx.try_send(event).is_ok());
     }
-    assert!(
-        tx.try_send(AttachEvent::Frame(Ok(Reply {
-            bytes: b"last".to_vec(),
-            dead: true,
-            ..Reply::default()
-        })))
-        .is_ok()
-    );
     let mut requests = 0;
-    let mut output = Vec::new();
+    let mut sizes = [(24, 80), (31, 91)].into_iter();
     let result = drive_attach(
         rx,
         Reply {
@@ -510,24 +505,52 @@ async fn uncertain_input_is_sent_once_and_pending_exit_is_rendered() {
         },
         None,
         (24, 80),
-        || Ok((24, 80)),
-        |_| {
+        || Ok(sizes.next().unwrap_or((31, 91))),
+        |request| {
             requests += 1;
+            assert_eq!(matches!(request, Request::Resize { .. }), resize);
             Err(io::ErrorKind::BrokenPipe.into())
         },
-        &mut output,
+        output,
     )
     .await;
-    assert!(result.is_err());
+    assert_eq!(
+        result.err().map(|e| e.kind()),
+        Some(io::ErrorKind::BrokenPipe)
+    );
     assert_eq!(requests, 1);
-    assert_eq!(output, b"last");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_input_or_resize_renders_pending_exit_without_replay() -> io::Result<()> {
+    for event in [AttachEvent::Input(vec![b'x']), AttachEvent::Resize] {
+        let (output, peer) = UnixStream::pair()?;
+        fail_before_exit(event, output).await?;
+        assert_eq!(rendered(peer)?, b"last");
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_output_cannot_extend_uncertain_input_drain() -> io::Result<()> {
+    let (mut output, _peer) = UnixStream::pair()?;
+    output.set_nonblocking(true)?;
+    while let Ok(1..) = output.write(&[0; 4096]) {}
+    output.set_nonblocking(false)?;
+    output.set_write_timeout(Some(Duration::from_secs(1)))?;
+    let start = tokio::time::Instant::now();
+    fail_before_exit(AttachEvent::Input(vec![b'x']), output.try_clone()?).await?;
+    assert_eq!(start.elapsed(), Duration::from_millis(250));
+    assert!(!rustix::fs::fcntl_getfl(output)?.contains(rustix::fs::OFlags::NONBLOCK));
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]
 async fn one_shot_fallback_paces_idle_reads_and_preserves_history() -> io::Result<()> {
     let (_tx, rx) = tokio::sync::mpsc::channel(1);
     let start = tokio::time::Instant::now();
-    let mut output = Vec::new();
+    let (output, peer) = UnixStream::pair()?;
     drive_attach(
         rx,
         Reply {
@@ -552,10 +575,10 @@ async fn one_shot_fallback_paces_idle_reads_and_preserves_history() -> io::Resul
                 ..Reply::default()
             })
         },
-        &mut output,
+        output,
     )
     .await?;
     assert!(start.elapsed() >= Duration::from_millis(30));
-    assert_eq!(output, b"end");
+    assert_eq!(rendered(peer)?, b"end");
     Ok(())
 }
