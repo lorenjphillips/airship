@@ -495,6 +495,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let execution = json!({"id":id,"directory":fixture.0,"window":format!("step-{id}"),
             "members":[],"dispatching":true,"stopped":false});
         let dispatching = steps::Request::Execution {
+            evidence_only: false,
             unit: failed.id.clone(),
             launch: failed.launch_id.clone(),
             key: intent.key,
@@ -725,6 +726,7 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
             Default::default(),
         )?
         .managed(Hosting::Unregistered);
+        let launcher = context.launcher.clone();
         let owner = launch(&service, "planner", None, 71).await?;
         let mut caller = identity::verify_local(
             PeerCredentials {
@@ -739,17 +741,22 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
         for (name, pid) in [(selected, 72), ("worker-two", 73)] {
             let lane = launch(&service, name, Some(&owner.id), pid).await?;
             finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
+            let released = Request::Released {
+                launch: lane.launch_id,
+            };
+            units::request(&service.writer, released).await?;
             units::request(
                 &service.writer,
-                Request::Transition {
+                Request::Complete {
                     unit: lane.id,
                     operation: lane.operation_id,
-                    phase: "stopped".into(),
-                    diagnostic: None,
+                    command: "start".into(),
+                    result: json!({}),
                 },
             )
             .await?;
         }
+        tokio::task::spawn_blocking(move || launcher.reconcile()).await??;
         let spec = airship_protocol::catalog::find("lane reap").ok_or("missing command")?;
         for (args, expected) in [
             (vec!["unknown", "--dry-run"], json!([])),

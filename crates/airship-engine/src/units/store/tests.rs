@@ -20,7 +20,7 @@ fn database() -> Result<Connection> {
     )?;
     Ok(connection)
 }
-fn begin_request(name: &str) -> Result<Begin> {
+pub(crate) fn begin_request(name: &str) -> Result<Begin> {
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"role":"agent","runtime":"fixture","cwd":"/fixture","tier":null,"model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,"launch":{"unit":name,"cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","model":null,"effort":null,"permission":"ask","allow":[],"brief":null,"prompt":null,"session_id":"session-fixture","resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}}),
     )?;
@@ -1265,6 +1265,7 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
         ..Default::default()
     };
     let claim = |revision| steps::Request::Execution {
+        evidence_only: false,
         unit: unit.id.clone(),
         launch: unit.launch_id.clone(),
         key: "agent".into(),
@@ -1294,6 +1295,7 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
         steps::apply(
             &mut connection,
             steps::Request::Execution {
+                evidence_only: false,
                 unit: unit.id.clone(),
                 launch: unit.launch_id.clone(),
                 key: "agent".into(),

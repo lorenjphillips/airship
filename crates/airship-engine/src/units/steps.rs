@@ -121,6 +121,7 @@ pub enum Request {
         launch: String,
         key: String,
         revision: u64,
+        evidence_only: bool,
         execution: Box<super::step_exec::Execution>,
     },
     Bind {
@@ -247,15 +248,17 @@ pub(super) fn verification_roots(
     connection: &Connection,
 ) -> Result<Vec<crate::identity::ManagedRoot>> {
     let mut statement = connection.prepare(
-        "SELECT s.payload FROM runner_steps s JOIN units u ON u.id=s.unit AND u.launch_id=s.launch WHERE u.closed IS NULL AND u.phase IN ('live','stop_intent','restart_intent') AND s.unfinished=1 AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 10001",
+        "SELECT s.payload,u.phase='launch_unknown' FROM runner_steps s JOIN units u ON u.id=s.unit AND u.launch_id=s.launch WHERE u.closed IS NULL AND u.phase IN ('live','launch_unknown','stop_intent','restart_intent') AND s.unfinished=1 AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 10001",
     )?;
     let mut roots = Vec::new();
     let mut bytes = 0;
     for (index, row) in statement
-        .query_map([], |row| row.get::<_, String>(0))?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })?
         .enumerate()
     {
-        let payload = row?;
+        let (payload, revoked) = row?;
         bytes += payload.len();
         if index >= 10000 || bytes > 8 * 1024 * 1024 {
             return Err(Error::StoreBusy);
@@ -266,6 +269,9 @@ pub(super) fn verification_roots(
             && let Some(root) = execution.root
         {
             let mut managed = root.managed()?;
+            if revoked {
+                managed.launch_id.clear();
+            }
             for member in execution.members {
                 managed
                     .known_descendants
@@ -277,7 +283,7 @@ pub(super) fn verification_roots(
     Ok(roots)
 }
 
-fn current(connection: &Connection, unit: &str) -> Result<Option<Step>> {
+pub(super) fn current(connection: &Connection, unit: &str) -> Result<Option<Step>> {
     let payload: Option<String> = connection.query_row("SELECT payload FROM runner_steps s WHERE unit=?1 AND unfinished=1 AND revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 1", [unit], |row| row.get(0)).optional()?;
     payload
         .map(|value| serde_json::from_str(&value).map_err(Error::from))
@@ -631,6 +637,7 @@ pub(super) fn apply(
                     | ("unfinished", "running")
                     | ("running", "finished")
             ) || (phase == "finished") != result.is_some()
+                || phase == "finished" && saved.execution.as_ref().is_some_and(|e| !e.stopped)
                 || serde_json::to_vec(&result)?.len() > 1024 * 1024
             {
                 return Err(Error::InvalidRequest("runner_transition"));
@@ -678,6 +685,7 @@ pub(super) fn apply(
             launch,
             key,
             revision,
+            evidence_only,
             execution,
         } => {
             let mut saved = read(&transaction, &unit, &key)?.ok_or(Error::NotFound)?;
@@ -687,8 +695,17 @@ pub(super) fn apply(
             {
                 return Err(Error::RevisionChanged);
             }
-            let current: bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase IN ('live','stop_intent','restart_intent'))",params![unit,launch],|row|row.get(0))?;
-            if !current {
+            let current: bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND (phase='live' OR (?3 AND phase IN ('launch_unknown','stop_intent','restart_intent'))))",params![unit,launch,evidence_only],|row|row.get(0))?;
+            if !current
+                || evidence_only
+                    && saved.execution.as_ref().is_none_or(|prior| {
+                        prior.stopped
+                            || prior.dispatching != execution.dispatching
+                            || prior.client != execution.client
+                            || !execution.members.starts_with(&prior.members)
+                            || prior.pane.is_some() && prior.pane != execution.pane
+                    })
+            {
                 return Err(Error::Refused);
             }
             if saved.execution.as_ref().is_none_or(|prior| {

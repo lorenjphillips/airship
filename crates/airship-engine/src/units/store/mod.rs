@@ -1082,6 +1082,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 return Ok(Reply::Updated);
             }
             if matches!(phase.as_str(), "stopped" | "closed") {
+                if steps::current(&transaction, &unit)?
+                    .and_then(|step| step.execution)
+                    .is_some_and(|execution| !execution.stopped)
+                {
+                    return Err(Error::RevisionChanged);
+                }
                 archive(&transaction, &saved, now)?;
                 transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1 AND NOT EXISTS(SELECT 1 FROM unit_jobs WHERE operation=?2 AND command='restart' AND phase<>'finished')",params![unit,operation])?;
             }
@@ -1164,4 +1170,4 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

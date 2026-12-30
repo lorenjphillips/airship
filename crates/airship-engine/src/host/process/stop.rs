@@ -1,4 +1,7 @@
-use super::super::process::{NativeProcessInspector, ProcessIdentity, ProcessInspector};
+use super::super::process::{
+    NativeProcessInspector, ProcessExited, ProcessIdentity, ProcessInspector, ProcessMetadata,
+};
+use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid, getsid};
 use std::{
     io,
@@ -41,35 +44,63 @@ fn zombie(candidate: u32) -> bool {
         .is_ok_and(|info| info.kp_proc.p_pid == candidate as i32 && info.kp_proc.p_stat == 5)
 }
 
-fn inspect(value: u32) -> io::Result<Option<super::super::process::ProcessMetadata>> {
+fn lookup(
+    result: io::Result<ProcessMetadata>,
+    probe: impl FnOnce() -> nix::Result<Pid>,
+) -> io::Result<Option<ProcessMetadata>> {
+    let error = match result {
+        Ok(record) => return Ok(Some(record)),
+        Err(error) => error,
+    };
+    if error.get_ref().is_some_and(|e| e.is::<ProcessExited>()) {
+        return Ok(None);
+    }
+    if error.raw_os_error() != Some(Errno::ESRCH as i32)
+        && error.raw_os_error() != Some(Errno::ENOENT as i32)
+    {
+        return Err(error);
+    }
+    match probe() {
+        Err(Errno::ESRCH) => Ok(None),
+        Err(cause) => Err(cause.into()),
+        Ok(_) => Err(changed()),
+    }
+}
+
+fn inspect(value: u32) -> io::Result<Option<ProcessMetadata>> {
+    let target = pid(value)?;
     let until = Instant::now() + Duration::from_millis(100);
     loop {
-        match NativeProcessInspector.inspect_metadata(value) {
-            Ok(record) => return Ok(Some(record)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        match lookup(NativeProcessInspector.inspect_metadata(value), || {
+            getsid(Some(target))
+        }) {
             Err(error) => {
                 #[cfg(target_os = "macos")]
-                {
-                    if libproc::libproc::proc_pid::pidinfo::<libproc::libproc::bsd_info::BSDInfo>(
-                        value as i32,
-                        0,
-                    )
-                    .is_ok_and(|record| record.pbi_pid == value && record.pbi_status == 5)
-                        || zombie(value)
-                        || !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
-                            .contains(&value)
-                    {
-                        return Ok(None);
-                    }
+                if error.kind() == io::ErrorKind::Other && zombie(value) {
+                    return Ok(None);
                 }
-                if Instant::now() >= until {
+                if error.kind() == io::ErrorKind::PermissionDenied || Instant::now() >= until {
                     return Err(error);
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
+            result => return result,
         }
     }
 }
+
+fn previous_boot(table: &impl ProcessTable, identity: &ProcessIdentity) -> io::Result<bool> {
+    let owner = table.owner()?;
+    if owner.uid != identity.uid || owner.boot_id.is_empty() || identity.boot_id.is_empty() {
+        return Err(changed());
+    }
+    Ok(owner.boot_id != identity.boot_id)
+}
+
+pub(crate) fn process_absent(identity: &ProcessIdentity) -> io::Result<bool> {
+    Ok(previous_boot(&NativeProcessInspector, identity)? || inspect(identity.pid)?.is_none())
+}
+
 pub(super) fn live(identity: &ProcessIdentity) -> io::Result<bool> {
     Ok(inspect(identity.pid)?.is_some_and(|record| record.identity == *identity))
 }
@@ -90,126 +121,121 @@ pub struct StopMember {
 }
 
 #[derive(Clone)]
-struct Member {
+pub(crate) struct Member {
     identity: ProcessIdentity,
     parent: u32,
     group: Pid,
     session: Pid,
 }
-#[cfg(target_os = "macos")]
-fn macos_record(
-    candidate: u32,
-    root: &ProcessIdentity,
-) -> io::Result<Option<(ProcessIdentity, u32)>> {
-    use super::super::process::NativeStartIdentity;
-    let until = Instant::now() + Duration::from_millis(100);
-    loop {
-        nix::errno::Errno::clear();
-        let result = libproc::libproc::proc_pid::pidinfo::<libproc::libproc::bsd_info::BSDInfo>(
-            candidate as i32,
-            0,
-        );
-        match result {
-            Ok(info) if info.pbi_status == 5 || info.pbi_uid != root.uid => return Ok(None),
-            Ok(info)
-                if info.pbi_pid == candidate
-                    && matches!(info.pbi_status, 2..=4)
-                    && info.pbi_start_tvusec < 1_000_000 =>
-            {
-                return Ok(Some((
-                    ProcessIdentity {
-                        boot_id: root.boot_id.clone(),
-                        pid: candidate,
-                        uid: info.pbi_uid,
-                        start: NativeStartIdentity::MacOs {
-                            seconds: info.pbi_start_tvsec,
-                            microseconds: info.pbi_start_tvusec,
-                        },
-                    },
-                    info.pbi_ppid,
-                )));
-            }
-            result => {
-                if zombie(candidate)
-                    || !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
-                        .contains(&candidate)
-                {
-                    return Ok(None);
-                }
-                if Instant::now() >= until {
-                    return Err(io::Error::other(
-                        result
-                            .err()
-                            .unwrap_or_else(|| "process metadata changed".into()),
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
+
+pub(crate) trait ProcessTable {
+    fn owner(&self) -> io::Result<ProcessIdentity>;
+    fn list(&self, uid: u32) -> io::Result<Vec<u32>>;
+    fn read(&self, value: u32) -> io::Result<Option<ProcessMetadata>>;
+    fn location(&self, target: Pid) -> nix::Result<(Pid, Pid)>;
+    fn signal(&self, members: &[Member], known: &[Member], kill: bool) -> io::Result<()>;
+    fn wait(&self);
+}
+
+impl ProcessTable for NativeProcessInspector {
+    fn owner(&self) -> io::Result<ProcessIdentity> {
+        Ok(self.inspect_metadata(std::process::id())?.identity)
+    }
+    fn list(&self, uid: u32) -> io::Result<Vec<u32>> {
+        let listed = candidates(uid)?;
+        if !listed.contains(&std::process::id()) {
+            return Err(changed());
         }
+        Ok(listed)
+    }
+
+    fn read(&self, value: u32) -> io::Result<Option<ProcessMetadata>> {
+        inspect(value)
+    }
+
+    fn location(&self, target: Pid) -> nix::Result<(Pid, Pid)> {
+        Ok((getpgid(Some(target))?, getsid(Some(target))?))
+    }
+
+    fn signal(&self, members: &[Member], _known: &[Member], kill: bool) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        for member in members.iter().rev() {
+            signal_member(member, kill)?;
+        }
+        #[cfg(target_os = "macos")]
+        signal_members(members, _known, kill)?;
+        Ok(())
+    }
+
+    fn wait(&self) {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
+fn member(table: &impl ProcessTable, value: u32, uid: u32) -> io::Result<Option<Member>> {
+    let Some(record) = table.read(value)?.filter(|r| r.identity.uid == uid) else {
+        return Ok(None);
+    };
+    let (group, session) = match table.location(pid(value)?) {
+        Ok(location) => location,
+        Err(Errno::ESRCH) if table.read(value)?.is_none() => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(Some(Member {
+        identity: record.identity,
+        parent: record.parent_pid,
+        group,
+        session,
+    }))
+}
+
 fn scan(
+    table: &impl ProcessTable,
     root: &ProcessIdentity,
     known: &mut Vec<Member>,
     groups: &mut Vec<Pid>,
 ) -> io::Result<Vec<Member>> {
     let root_pid = pid(root.pid)?;
-    if let Some(current) = inspect(root.pid)? {
-        if current.identity != *root {
-            return Err(changed());
-        }
-        match (getpgid(Some(root_pid)), getsid(Some(root_pid))) {
-            (Ok(group), Ok(session)) if group == root_pid && session == root_pid => {}
-            (Err(nix::errno::Errno::ESRCH), _) | (_, Err(nix::errno::Errno::ESRCH))
-                if inspect(root.pid)?.is_none() => {}
-            _ => return Err(changed()),
-        }
+    if let Some(current) = table.read(root.pid)?
+        && current.identity != *root
+    {
+        return Err(changed());
     }
     let mut records = Vec::new();
-    for candidate in candidates(root.uid)? {
+    for candidate in table.list(root.uid)? {
         if candidate <= 1 {
             continue;
         }
-        #[cfg(target_os = "macos")]
-        let record = match macos_record(candidate, root)? {
-            Some(record) => record,
-            None => continue,
+        let Some(record) = member(table, candidate, root.uid)? else {
+            continue;
         };
-        #[cfg(target_os = "linux")]
-        let record = {
-            let boundary = match NativeProcessInspector.inspect_boundary(candidate) {
-                Ok(record) => record,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            if boundary.identity.uid != root.uid {
-                continue;
-            }
-            let Some(record) = inspect(candidate)? else {
-                continue;
-            };
-            (record.identity, record.parent_pid)
-        };
-        let current = pid(candidate)?;
-        let (group, session) = match (getpgid(Some(current)), getsid(Some(current))) {
-            (Ok(group), Ok(session)) => (group, session),
-            (Err(nix::errno::Errno::ESRCH), _) | (_, Err(nix::errno::Errno::ESRCH)) => continue,
-            _ => return Err(changed()),
-        };
-        records.push(Member {
-            identity: record.0,
-            parent: record.1,
-            group,
-            session,
-        });
+        if candidate == root.pid && (record.identity != *root || record.group != root_pid)
+            || record.group == root_pid && record.session != root_pid
+        {
+            return Err(changed());
+        }
+        if known.iter().any(|previous| {
+            previous.identity.pid == candidate && previous.identity != record.identity
+                || previous.group == record.group && previous.session != record.session
+        }) {
+            return Err(changed());
+        }
+        if known
+            .iter()
+            .any(|saved| saved.session.as_raw() as u32 == candidate)
+            && candidate != root.pid
+            && !known.iter().any(|leader| {
+                leader.identity == record.identity && leader.session == record.session
+            })
+        {
+            return Err(changed());
+        }
+        records.push(record);
     }
-    for leader in known
-        .iter()
-        .filter(|member| member.identity.pid == member.group.as_raw() as u32)
-    {
-        if let Some(current) = inspect(leader.identity.pid)?
-            && current.identity != leader.identity
+    for previous in std::iter::once(root).chain(known.iter().map(|member| &member.identity)) {
+        if let Some(current) = table.read(previous.pid)?
+            && (current.identity != *previous
+                || !records.iter().any(|record| record.identity == *previous))
         {
             return Err(changed());
         }
@@ -233,7 +259,9 @@ fn scan(
             if record.identity == *root
                 || record.session == root_pid
                 || groups.contains(&record.group)
-                || known.iter().any(|known| known.identity == record.identity)
+                || known.iter().chain(&members).any(|owned| {
+                    owned.identity == record.identity || owned.session == record.session
+                })
                 || parent_owned
             {
                 if !groups.contains(&record.group) {
@@ -247,18 +275,6 @@ fn scan(
         }
         if before == members.len() {
             break;
-        }
-    }
-    for previous in known.iter() {
-        if !records
-            .iter()
-            .any(|record| record.identity == previous.identity)
-            && let Some(current) = inspect(previous.identity.pid)?
-            && (current.identity == previous.identity
-                || (current.identity.start == previous.identity.start
-                    && current.identity.boot_id == previous.identity.boot_id))
-        {
-            return Err(changed());
         }
     }
     for member in &members {
@@ -365,23 +381,33 @@ pub fn stop_tree_recorded(
     root: &ProcessIdentity,
     grace: Duration,
     saved: &[StopMember],
-    mut record: impl FnMut(&[StopMember]) -> io::Result<()>,
+    record: impl FnMut(&[StopMember]) -> io::Result<()>,
 ) -> io::Result<()> {
-    if grace > Duration::from_secs(5) || root.pid == std::process::id() {
-        return Err(changed());
+    if confirm_tree(&NativeProcessInspector, root, Some(grace), saved, record)? {
+        Ok(())
+    } else {
+        Err(changed())
     }
-    let owner = NativeProcessInspector
-        .inspect_metadata(std::process::id())?
-        .identity;
-    if owner.uid != root.uid {
+}
+
+pub(crate) fn tree_absent(
+    table: &impl ProcessTable,
+    root: &ProcessIdentity,
+    saved: &[StopMember],
+    record: impl FnMut(&[StopMember]) -> io::Result<()>,
+) -> io::Result<bool> {
+    confirm_tree(table, root, None, saved, record)
+}
+
+fn confirm_tree(
+    table: &impl ProcessTable,
+    root: &ProcessIdentity,
+    grace: Option<Duration>,
+    saved: &[StopMember],
+    mut record: impl FnMut(&[StopMember]) -> io::Result<()>,
+) -> io::Result<bool> {
+    if grace.is_some_and(|time| time > Duration::from_secs(5)) || root.pid == std::process::id() {
         return Err(changed());
-    }
-    if owner.boot_id != root.boot_id {
-        return if owner.boot_id.is_empty() || root.boot_id.is_empty() {
-            Err(changed())
-        } else {
-            Ok(())
-        };
     }
     if saved.len() > 8192
         || saved
@@ -389,6 +415,9 @@ pub fn stop_tree_recorded(
             .any(|member| member.process.uid != root.uid || member.process.boot_id != root.boot_id)
     {
         return Err(changed());
+    }
+    if previous_boot(table, root)? {
+        return Ok(true);
     }
     let mut known = saved
         .iter()
@@ -408,11 +437,10 @@ pub fn stop_tree_recorded(
         }
     }
     let started = Instant::now();
-    let deadline = started + grace + Duration::from_secs(2);
+    let deadline = started + grace.unwrap_or_default() + Duration::from_secs(2);
     let mut empty_passes = 0;
     let mut term_started = None::<Instant>;
-    for _ in 0..256 {
-        let members = scan(root, &mut known, &mut groups)?;
+    let mut persist = |known: &[Member]| {
         let evidence: Vec<_> = known
             .iter()
             .map(|member| StopMember {
@@ -422,11 +450,18 @@ pub fn stop_tree_recorded(
                 session: member.session.as_raw() as u32,
             })
             .collect();
-        record(&evidence)?;
+        record(&evidence)
+    };
+    for _ in 0..256 {
+        let previous = known.len();
+        let members = scan(table, root, &mut known, &mut groups)?;
+        if known.len() != previous {
+            persist(&known)?;
+        }
         if members.is_empty() {
             empty_passes += 1;
             if empty_passes == 2 {
-                return Ok(());
+                return Ok(true);
             }
         } else {
             empty_passes = 0;
@@ -434,15 +469,15 @@ pub fn stop_tree_recorded(
         if Instant::now() >= deadline {
             break;
         }
-        let kill = term_started.is_some_and(|started| started.elapsed() >= grace);
-        #[cfg(target_os = "linux")]
-        for member in members.iter().rev() {
-            signal_member(member, kill)?;
+        if !members.is_empty() {
+            let Some(grace) = grace else {
+                return Ok(false);
+            };
+            let kill = term_started.is_some_and(|started| started.elapsed() >= grace);
+            table.signal(&members, &known, kill)?;
+            term_started.get_or_insert_with(Instant::now);
         }
-        #[cfg(target_os = "macos")]
-        signal_members(&members, &known, kill)?;
-        term_started.get_or_insert_with(Instant::now);
-        std::thread::sleep(Duration::from_millis(10));
+        table.wait();
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
@@ -461,7 +496,7 @@ pub(crate) fn helper_children(root: &ProcessIdentity) -> io::Result<()> {
     let started = Instant::now();
     let mut empty = 0;
     for _ in 0..256 {
-        let members = scan(root, &mut known, &mut groups)?
+        let members = scan(&NativeProcessInspector, root, &mut known, &mut groups)?
             .into_iter()
             .filter(|member| member.identity.pid != root.pid)
             .collect::<Vec<_>>();
@@ -483,19 +518,18 @@ pub(crate) fn helper_children(root: &ProcessIdentity) -> io::Result<()> {
             break;
         }
         let kill = started.elapsed() >= Duration::from_millis(500);
-        #[cfg(target_os = "linux")]
-        for member in members.iter().rev() {
-            signal_member(member, kill)?;
-        }
-        #[cfg(target_os = "macos")]
-        signal_members(&members, &known, kill)?;
-        std::thread::sleep(Duration::from_millis(10));
+        NativeProcessInspector.signal(&members, &known, kill)?;
+        NativeProcessInspector.wait();
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
         "helper child stop not confirmed",
     ))
 }
+
+#[cfg(test)]
+#[path = "stop_tests.rs"]
+mod stop_tests;
 
 #[cfg(test)]
 mod boot_tests {
@@ -506,10 +540,13 @@ mod boot_tests {
         let mut root = NativeProcessInspector
             .inspect_metadata(std::process::id())?
             .identity;
-        root.pid = u32::MAX;
+        assert!(!process_absent(&root)?);
         root.boot_id = "fixture-earlier-boot".into();
+        assert!(process_absent(&root)?);
+        root.pid = u32::MAX;
         stop_tree(&root, Duration::from_millis(500))?;
         root.boot_id.clear();
+        assert!(process_absent(&root).is_err());
         assert!(stop_tree(&root, Duration::from_millis(500)).is_err());
         Ok(())
     }
