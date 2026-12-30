@@ -43,7 +43,7 @@ final class ChatScroll {
     private var paged = false
     private var pendingTop = false
     private var aiming: Task<Void, Never>?
-    private static let corrections = 30, detourLimit = 5, detourWait = 3
+    private static let corrections = 30, detours = [2, 8, 32, 128, 1], detourWait = 2
     var extent: ChatExtent?
     var visibleRows: Int?
 
@@ -58,13 +58,13 @@ final class ChatScroll {
                 let blank = self.visibleRows == 0, short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
                 if away, blank, waited < Self.detourWait {
                     waited += 1
-                } else if !away, blank, detours < Self.detourLimit {
+                } else if !away, blank, detours < Self.detours.count {
                     detours += 1
                     waited = 0
                     away = true
-                    detour([8, 32, 128][(detours - 1) % 3])
+                    detour(Self.detours[detours - 1])
                 } else if away || returned || short || self.extent?.height != height {
-                    let toRow = detours > 0 && (away || !short)
+                    let toRow = detours > 0 && (away || returned || blank || !short)
                     returned = away
                     away = false
                     height = self.extent?.height
@@ -73,7 +73,7 @@ final class ChatScroll {
             }
             if away { scroll(true) }
         }
-        scroll(toBottom)
+        scroll(false)
     }
 
     @MainActor func show(_ id: String, in history: ChatHistory, _ proxy: ScrollViewProxy) {
