@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -152,6 +152,136 @@ fn publish_binary(
     result.and(fs::remove_dir(stage))
 }
 
+fn cargo_output(args: &[&str]) -> io::Result<String> {
+    let output = Command::new("cargo")
+        .current_dir(root())
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("cannot resolve release dependencies"));
+    }
+    String::from_utf8(output.stdout).map_err(io::Error::other)
+}
+
+const RING_ISC: &str = "Copyright 2016 David Judd.
+Copyright 2016 Simon Sapin.
+Copyright 2018 Trent Clarke.
+Copyright (c) 2014, Intel Corporation.
+Copyright (c) 2014, Google Inc.
+Copyright (c) 2015, Google Inc.
+Copyright (c) 2019, Google Inc.
+Portions Copyright (c) 2014, 2015, Google Inc.
+Portions Copyright (c) 2014, Google Inc.
+Portions Copyright (c) 2016, Google Inc.
+";
+
+fn license_files(dir: &Path, name: &str) -> io::Result<Vec<String>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let file = entry?.file_name().to_string_lossy().into_owned();
+        if file.starts_with("LICENSE")
+            || matches!(file.as_str(), "NOTICE" | "COPYRIGHT" | "UNLICENSE")
+        {
+            files.push(file);
+        }
+    }
+    if !files
+        .iter()
+        .any(|file| file.starts_with("LICENSE") || file == "UNLICENSE")
+    {
+        return Err(io::Error::other(format!("missing license for {name}")));
+    }
+    match name {
+        "ring" => files.extend(
+            [
+                "third_party/fiat/LICENSE",
+                "src/polyfill/once_cell/LICENSE-APACHE",
+                "src/polyfill/once_cell/LICENSE-MIT",
+            ]
+            .map(String::from),
+        ),
+        "regex-syntax" => files.push("src/unicode_tables/LICENSE-UNICODE".into()),
+        _ => {}
+    }
+    Ok(files)
+}
+
+fn notices(targets: &[&str]) -> io::Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        packages: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+        manifest_path: PathBuf,
+        source: Option<String>,
+    }
+    let mut texts = BTreeMap::<String, BTreeSet<String>>::new();
+    for target in targets {
+        let tree = cargo_output(&[
+            "tree",
+            "--color=never",
+            "--locked",
+            "-p",
+            "airship",
+            "--target",
+            target,
+            "-e",
+            "normal,no-proc-macro",
+            "--prefix",
+            "none",
+        ])?;
+        let mut crates = tree
+            .lines()
+            .map(|line| line.split(" (").next().unwrap_or_default())
+            .collect::<BTreeSet<_>>();
+        let metadata: Metadata = serde_json::from_str(&cargo_output(&[
+            "metadata",
+            "--locked",
+            "--format-version",
+            "1",
+            "--filter-platform",
+            target,
+        ])?)?;
+        for package in metadata.packages {
+            let id = format!("{} v{}", package.name, package.version);
+            if !crates.remove(id.as_str()) || package.source.is_none() {
+                continue;
+            }
+            let mut dir = package.manifest_path;
+            dir.pop();
+            for file in license_files(&dir, &package.name)? {
+                let mut text = fs::read_to_string(dir.join(&file))?;
+                if package.name == "ring" && file == "LICENSE-other-bits" {
+                    text.insert_str(0, RING_ISC);
+                }
+                texts
+                    .entry(text)
+                    .or_default()
+                    .insert(format!("{id} / {file}"));
+            }
+        }
+        if !crates.is_empty() {
+            return Err(io::Error::other(format!(
+                "missing release metadata for {crates:?}"
+            )));
+        }
+    }
+    let mut result = fs::read_to_string(root().join("LICENSE"))?;
+    for (text, sources) in texts {
+        result.push_str("\n----------------------------------------\n");
+        for source in sources {
+            result.push_str(&format!("{source}\n"));
+        }
+        result.push_str(&format!("\n{text}\n"));
+    }
+    Ok(result)
+}
+
 fn build(platform: &str, out: &Path) -> io::Result<()> {
     let targets = PLATFORMS
         .iter()
@@ -221,6 +351,10 @@ fn build(platform: &str, out: &Path) -> io::Result<()> {
         fs::set_permissions(binary, fs::Permissions::from_mode(0o755))
     })?;
     fs::copy(root().join("packaging/install.sh"), out.join("install.sh"))?;
+    fs::write(
+        out.join(format!("LICENSES-{platform}.txt")),
+        notices(targets)?,
+    )?;
     checksums(out)
 }
 
@@ -513,6 +647,18 @@ fn brand() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_license_blocks_packaging() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("airship-license-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("COPYRIGHT"), b"fixture")?;
+        assert!(license_files(&dir, "fixture").is_err());
+        fs::write(dir.join("LICENSE.md"), b"terms")?;
+        let files = license_files(&dir, "fixture")?;
+        assert_eq!(files.len(), 2);
+        fs::remove_dir_all(dir)
+    }
 
     #[test]
     fn failed_preparation_never_publishes_partial_bytes() -> io::Result<()> {

@@ -5,14 +5,44 @@ Third-party code, fonts and provider marks retain their own terms.
 
 ## Rust dependencies
 
-The inventory below comes from `cargo metadata --locked --format-version 1` for
-`Cargo.lock`. It includes transitive, build, test and target-specific packages;
-not every package is included in every executable. License expressions are the
-upstream manifest declarations, including legacy slash notation. They are not a
-selection of a license alternative or a substitute for upstream license texts
-and copyright notices. Binary distributions must carry the notices required by
-the dependencies they include, including bundled native code such as SQLite and
-ring's BoringSSL-derived code. Regenerate this inventory when the lockfile changes.
+The table covers all 193 third-party packages in the locked workspace, including
+build, test and other-target dependencies. Regenerate it with
+`cargo metadata --locked --format-version 1` after lockfile changes. The license
+column preserves upstream declarations, including legacy slash notation.
+
+For each target in `xtask/src/release.rs`, check
+`cargo tree --locked -p airship --target TARGET -e normal,no-proc-macro`.
+Counting unique third-party name/version pairs gives 84 shared packages plus
+the following OS-specific dependencies. Both architectures agree within each
+OS. The universal Mac release combines both Mac graphs. This measures Cargo
+dependencies before linker dead-code elimination.
+
+- macOS (97 total) adds byteorder, core-foundation-sys, darwin-libproc,
+  darwin-libproc-sys, kqueue, kqueue-sys, libproc, mach2, nix 0.30.1, psutil,
+  sysctl, sysinfo and thiserror 2.0.21.
+- Linux GNU (87 total) adds inotify, inotify-sys and linux-raw-sys.
+
+### CLI distribution
+
+Publish the checksummed `LICENSES-<platform>.txt` from `cargo xtask release build`
+with each executable. It collects the root MIT license and upstream license
+files from the locked sources, retaining alternatives and grouping identical
+texts. Preserve the complete notices, including the BSD conditions and disclaimer
+for subtle, the ISC terms for rustls-webpki and Linux inotify, and the Unicode
+data notice for regex-syntax's enabled Perl character classes.
+
+- rusqlite 0.41.1 enables `libsqlite3-sys` 0.39.1's bundled SQLite 3.54.1
+  (`sqlite3/sqlite3.c`). The SQLite authors disclaim copyright and offer a
+  blessing. Both Rust wrappers retain their own MIT notices.
+- ring 0.17.14 uses both ISC and Apache 2.0. Keep `LICENSE-other-bits`,
+  `LICENSE-BoringSSL`, `third_party/fiat/LICENSE` and the once_cell polyfill
+  licenses. BoringSSL's Go and Chromium support-code sections describe
+  test and build infrastructure. Check individual ISC headers on upgrades.
+
+The installer, Homebrew formula and Mac app staging currently omit the CLI
+license file. Supply it with the corresponding distribution materials until
+those paths carry it. Review source-level exceptions, generated data and the
+linked Rust toolchain separately when preparing a release.
 
 | Crate | Locked version | Declared license |
 | --- | --- | --- |
@@ -110,8 +140,6 @@ ring's BoringSSL-derived code. Regenerate this inventory when the lockfile chang
 | num-conv | 0.2.2 | MIT OR Apache-2.0 |
 | num-integer | 0.1.47 | MIT OR Apache-2.0 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
-| objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
-| objc2-core-services | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | oid-registry | 0.8.1 | MIT OR Apache-2.0 |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
@@ -146,6 +174,7 @@ ring's BoringSSL-derived code. Regenerate this inventory when the lockfile chang
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |
 | serde_json | 1.0.154 | MIT OR Apache-2.0 |
 | serial2 | 0.2.39 | BSD-2-Clause OR Apache-2.0 |
+| sha1 | 0.11.0 | MIT OR Apache-2.0 |
 | sha2 | 0.11.1 | MIT OR Apache-2.0 |
 | shared_library | 0.1.9 | Apache-2.0/MIT |
 | shell-words | 1.1.1 | MIT/Apache-2.0 |
