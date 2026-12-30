@@ -5,6 +5,7 @@ pub(super) struct State {
     pub parser: vt100::Parser,
     replay: VecDeque<u8>,
     offset: u64,
+    pub revision: u64,
     history: u64,
     escape_pending: bool,
     pub dead: bool,
@@ -18,6 +19,7 @@ impl State {
             parser: vt100::Parser::new(24, 80, SCROLLBACK_LINES),
             replay: VecDeque::new(),
             offset: 0,
+            revision: 0,
             history: 0,
             escape_pending: false,
             dead: false,
@@ -50,6 +52,7 @@ impl State {
         self.process_run(&bytes[start..]);
         self.parser.screen_mut().set_scrollback(0);
         self.offset += bytes.len() as u64;
+        self.revision = self.revision.wrapping_add(1);
         self.replay.extend(bytes);
         let excess = self.replay.len().saturating_sub(REPLAY_BYTES);
         self.replay.drain(..excess);
@@ -115,8 +118,8 @@ impl State {
         screen.set_scrollback(0);
     }
 
-    pub fn screen(&mut self, offset: Option<u64>, history: Option<u64>) -> Reply {
-        let reset = offset != Some(self.offset);
+    pub fn screen(&mut self, revision: Option<u64>, history: Option<u64>) -> Reply {
+        let reset = revision != Some(self.revision);
         let mut bytes = Vec::new();
         if reset {
             if let Some(since) = history {
@@ -131,7 +134,7 @@ impl State {
             } else {
                 self.history
             },
-            offset: self.offset,
+            offset: self.revision,
             reset,
             dead: self.dead && self.drained,
             exit_status: self.exit_status,

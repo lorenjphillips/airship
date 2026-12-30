@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::net::UnixStream;
 
 #[test]
 fn attach_plans_switch_attach_nest_and_shell_without_execution() -> Result<(), ErrorRecord> {
@@ -415,5 +416,169 @@ fn wait_timeout_keeps_the_last_activity_and_immediate_success_wins()
         wait_reply(true)?.map_err(|failure| io::Error::other(failure.message))?["met"],
         true
     );
+    Ok(())
+}
+
+fn frame(bytes: &[u8], dead: bool) -> AttachEvent {
+    AttachEvent::Frame(Ok(Reply {
+        bytes: bytes.to_vec(),
+        dead,
+        ..Reply::default()
+    }))
+}
+
+fn rendered(mut peer: UnixStream) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut peer, &mut bytes)?;
+    Ok(bytes)
+}
+
+#[tokio::test(start_paused = true)]
+async fn streamed_attach_wakes_on_keys_resize_and_final_output_without_polling() -> io::Result<()> {
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let (output, peer) = UnixStream::pair()?;
+    let mut sent = Vec::new();
+    let mut received = Vec::new();
+    let size = std::cell::Cell::new((24, 80));
+    let mut sizes = Vec::new();
+    let events = async {
+        let mut seed = 301_u32;
+        for key in 0..64 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            tokio::time::sleep(Duration::from_millis(1 + u64::from(seed % 47))).await;
+            let byte = if key % 2 == 0 { b'X' } else { b'Z' };
+            sent.push((byte, tokio::time::Instant::now()));
+            assert!(tx.send(AttachEvent::Input(vec![byte])).await.is_ok());
+            assert!(tx.send(frame(&[byte], false)).await.is_ok());
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        size.set((31, 91));
+        assert!(tx.send(AttachEvent::Resize).await.is_ok());
+        assert!(tx.send(frame(b"done", true)).await.is_ok());
+    };
+    let drive = drive_attach(
+        rx,
+        Reply {
+            following: true,
+            ..Reply::default()
+        },
+        None,
+        size.get(),
+        || Ok(size.get()),
+        |request| {
+            match request {
+                Request::Input {
+                    bytes,
+                    paste: false,
+                } => received.push((bytes[0], tokio::time::Instant::now())),
+                Request::Resize { rows, cols } => sizes.push((rows, cols)),
+                _ => return Err(io::Error::other("unexpected request")),
+            }
+            Ok(Reply::default())
+        },
+        output,
+    );
+    let (result, ()) = tokio::join!(drive, events);
+    result?;
+    assert_eq!(sent, received);
+    assert_eq!(sizes, [(31, 91)]);
+    assert_eq!(
+        rendered(peer)?,
+        [b"XZ".repeat(32), b"done".to_vec()].concat()
+    );
+    Ok(())
+}
+
+async fn fail_before_exit(event: AttachEvent, output: UnixStream) -> io::Result<()> {
+    let (tx, rx) = tokio::sync::mpsc::channel(3);
+    let resize = matches!(event, AttachEvent::Resize);
+    for event in [event, AttachEvent::Input(vec![b'x']), frame(b"last", true)] {
+        assert!(tx.try_send(event).is_ok());
+    }
+    let mut requests = 0;
+    let mut sizes = [(24, 80), (31, 91)].into_iter();
+    let result = drive_attach(
+        rx,
+        Reply {
+            following: true,
+            ..Reply::default()
+        },
+        None,
+        (24, 80),
+        || Ok(sizes.next().unwrap_or((31, 91))),
+        |request| {
+            requests += 1;
+            assert_eq!(matches!(request, Request::Resize { .. }), resize);
+            Err(io::ErrorKind::BrokenPipe.into())
+        },
+        output,
+    )
+    .await;
+    assert_eq!(
+        result.err().map(|e| e.kind()),
+        Some(io::ErrorKind::BrokenPipe)
+    );
+    assert_eq!(requests, 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_input_or_resize_renders_pending_exit_without_replay() -> io::Result<()> {
+    for event in [AttachEvent::Input(vec![b'x']), AttachEvent::Resize] {
+        let (output, peer) = UnixStream::pair()?;
+        fail_before_exit(event, output).await?;
+        assert_eq!(rendered(peer)?, b"last");
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_output_cannot_extend_uncertain_input_drain() -> io::Result<()> {
+    let (mut output, _peer) = UnixStream::pair()?;
+    output.set_nonblocking(true)?;
+    while let Ok(1..) = output.write(&[0; 4096]) {}
+    output.set_nonblocking(false)?;
+    output.set_write_timeout(Some(Duration::from_secs(1)))?;
+    let start = tokio::time::Instant::now();
+    fail_before_exit(AttachEvent::Input(vec![b'x']), output.try_clone()?).await?;
+    assert_eq!(start.elapsed(), Duration::from_millis(250));
+    assert!(!rustix::fs::fcntl_getfl(output)?.contains(rustix::fs::OFlags::NONBLOCK));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_shot_fallback_paces_idle_reads_and_preserves_history() -> io::Result<()> {
+    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let start = tokio::time::Instant::now();
+    let (output, peer) = UnixStream::pair()?;
+    drive_attach(
+        rx,
+        Reply {
+            offset: 5,
+            history: 2,
+            ..Reply::default()
+        },
+        Some(0),
+        (24, 80),
+        || Ok((24, 80)),
+        |request| {
+            assert!(matches!(
+                request,
+                Request::Screen {
+                    offset: Some(5),
+                    history: Some(2)
+                }
+            ));
+            Ok(Reply {
+                bytes: b"end".to_vec(),
+                dead: true,
+                ..Reply::default()
+            })
+        },
+        output,
+    )
+    .await?;
+    assert!(start.elapsed() >= Duration::from_millis(30));
+    assert_eq!(rendered(peer)?, b"end");
     Ok(())
 }
