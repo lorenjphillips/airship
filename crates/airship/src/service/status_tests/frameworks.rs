@@ -88,7 +88,7 @@ fn row<'a>(host: &'a Value, name: &str) -> TestResult<&'a Value> {
 }
 
 #[test]
-fn status_shares_each_resolved_framework_and_keeps_failures_local() -> TestResult {
+fn status_and_ls_share_each_resolved_framework_and_keep_failures_local() -> TestResult {
     run(FRAMEWORK_READS.scope(Default::default(), mixed_status()))
 }
 
@@ -168,6 +168,8 @@ async fn mixed_status() -> TestResult {
     assert!(brief.get("units").is_none());
     assert_eq!(brief["framework"], host["framework"]);
 
+    assert_eq!(list(&service).await?["units"], host["units"]);
+
     collect(
         &service,
         &other.identity,
@@ -179,7 +181,7 @@ async fn mixed_status() -> TestResult {
     let updated = delivery::host_status_with_view(&service, &status, false, Some(view))
         .await
         .map_err(failure)?;
-    assert_eq!(FRAMEWORK_READS.with(std::cell::Cell::get), 5);
+    assert_eq!(FRAMEWORK_READS.with(std::cell::Cell::get), 7);
     assert!(updated["framework"]["identity"].is_null());
     assert_eq!(
         updated["framework"]["errors"][0]["code"],
@@ -191,5 +193,21 @@ async fn mixed_status() -> TestResult {
     );
     assert_eq!(row(&updated, "beta")?["framework"]["data"]["new"], true);
     assert!(row(&updated, "gamma")?["framework"].is_null());
+    assert_eq!(list(&service).await?["units"], updated["units"]);
     Ok(())
+}
+
+async fn list(service: &Service) -> TestResult<Value> {
+    let mut caller = units::start_tests::local(service.uid, &service.host, "fixture", "launch")?;
+    let invocation = Invocation {
+        command: CommandId::Ls,
+        arguments: Default::default(),
+        options: Default::default(),
+    };
+    let before = FRAMEWORK_READS.with(std::cell::Cell::get);
+    let (data, _) = units::dispatch(service, &mut caller, &invocation, None)
+        .await
+        .map_err(failure)?;
+    assert_eq!(FRAMEWORK_READS.with(std::cell::Cell::get) - before, 2);
+    Ok(data)
 }

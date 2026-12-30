@@ -384,17 +384,16 @@ pub(super) async fn view(service: &Service) -> Result<units::view::Snapshot, Err
 pub(super) async fn public_view(
     service: &Service,
     host_framework: &Value,
-    view: units::view::Snapshot,
+    mut view: units::view::Snapshot,
 ) -> Result<(Vec<Value>, Vec<Value>), ErrorRecord> {
-    public_rows(
-        service,
-        host_framework,
-        view.units
-            .into_iter()
-            .map(|row| (std::borrow::Cow::Owned(row.unit), row.value)),
+    let rows = view
+        .units
+        .iter_mut()
+        .map(|row| (&row.unit, Some(row.value.take())));
+    Ok((
+        public_rows(service, host_framework, rows).await?,
         view.history,
-    )
-    .await
+    ))
 }
 
 pub(super) async fn public_shared_view(
@@ -402,23 +401,24 @@ pub(super) async fn public_shared_view(
     host_framework: &Value,
     view: Arc<units::view::Snapshot>,
 ) -> Result<(Vec<Value>, Vec<Value>), ErrorRecord> {
-    public_rows(
-        service,
-        host_framework,
-        view.units
-            .iter()
-            .map(|row| (std::borrow::Cow::Borrowed(&row.unit), row.value.clone())),
+    let rows = view
+        .units
+        .iter()
+        .map(|row| (&row.unit, Some(row.value.clone())));
+    Ok((
+        public_rows(service, host_framework, rows).await?,
         view.history.clone(),
-    )
-    .await
+    ))
 }
 
 async fn public_rows<'a>(
     service: &Service,
     host_framework: &Value,
-    rows: impl Iterator<Item = (std::borrow::Cow<'a, units::Unit>, Value)> + Send,
-    history: Vec<Value>,
-) -> Result<(Vec<Value>, Vec<Value>), ErrorRecord> {
+    rows: impl ExactSizeIterator<Item = (&'a units::Unit, Option<Value>)> + Send,
+) -> Result<Vec<Value>, ErrorRecord> {
+    if rows.len() == 0 {
+        return Ok(Vec::new());
+    }
     let records = match airship_engine::moves::request(
         &service.writer,
         airship_engine::moves::Request::List { active_only: false },
@@ -429,25 +429,37 @@ async fn public_rows<'a>(
         airship_engine::moves::Reply::Records(records) => records,
         _ => return Err(error("internal", "unexpected move view")),
     };
-    let askers = settle::askers(service).await?;
     let mut frameworks = session_cmds::FrameworkRows::default();
-    let mut values = Vec::new();
-    for (unit, mut value) in rows {
-        super::lane_run::decorate(service, &unit, &mut value)?;
-        super::moves::decorate_records(&unit, &mut value, &records);
-        frameworks.add(service, host_framework, &unit, values.len());
+    let mut values = Vec::with_capacity(rows.len());
+    let mut has_lanes = false;
+    for (unit, prepared) in rows {
+        has_lanes |= unit.spec.role == "lane";
+        let at = now();
+        let mut value = if let Some(mut value) = prepared {
+            super::lane_run::decorate(service, unit, &mut value)?;
+            value
+        } else {
+            let mut value = super::observations::observed_unit(service, unit).await?;
+            airship_engine::delivery::omit_delivered(&mut value);
+            value
+        };
+        super::moves::decorate_records(unit, &mut value, &records);
+        frameworks.add(service, host_framework, unit, values.len());
         value["framework"] = Value::Null;
-        decorate_capabilities(service, &unit, &mut value);
-        airship_engine::delivery::mark_waiting(&mut value, now());
+        decorate_capabilities(service, unit, &mut value);
+        airship_engine::delivery::mark_waiting(&mut value, at);
         values.push(value);
     }
     frameworks
         .apply(service, host_framework, &mut values)
         .await?;
-    for value in &mut values {
-        settle::decorate(service, value, &askers)?;
+    if has_lanes {
+        let askers = settle::askers(service).await?;
+        for lane in values.iter_mut().filter(|value| value["role"] == "lane") {
+            settle::decorate(service, lane, &askers)?;
+        }
     }
-    Ok((values, history))
+    Ok(values)
 }
 
 pub(super) fn decorate_capabilities(service: &Service, unit: &units::Unit, value: &mut Value) {
