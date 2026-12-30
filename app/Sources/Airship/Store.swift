@@ -85,7 +85,7 @@ enum ConnectionPhase: String {
     @ObservationIgnored var historyPages = HistoryPages()
     private var supportingLoaded = false
     private var supportingLoading = false
-    private var inventoryLive = false
+    private(set) var inventoryLive = false
     @ObservationIgnored var inventoryWatch = InventoryWatch()
     private var ensuredService = false
     @ObservationIgnored var lastSeen: [String: Date] = [:] { didSet { refreshStale() } }
@@ -431,13 +431,13 @@ enum ConnectionPhase: String {
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
             let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
             for id in removed { inventoryWatch.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); historyPages.remove(id); snapshots.remove(host: id) }
-            let changed = inventoryLive && Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
+            let changed = Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
             if inventory != hosts { inventory = hosts; snapshots.save(inventory: hosts) }
-            inventoryLive = true
+            let wasLive = inventoryLive; inventoryLive = true
             localHost = hosts.first(where: \.isLocal)?.id ?? localHost
-            if changed { feed?.restart() }
+            if wasLive && changed { feed?.restart() }
             for id in hosts.compactMap(\.id) where lastSeen[id] == nil { lastSeen[id] = Date() }
-            if changed, launchCatalog.requested { refreshLaunchCatalog(force: true) }
+            if changed || !wasLive, launchCatalog.requested { refreshLaunchCatalog(force: true) }
         } else if !e.succeeded, report { show(e, args: ["host", "ls"]) }
         return e
     }

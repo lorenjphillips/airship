@@ -64,7 +64,8 @@ struct SavedThreadDraft: Codable, Equatable {
     func refreshLaunchCatalog(force: Bool = false) {
         guard active else { return }
         let before = launchCatalog.snapshot
-        launchCatalog.refresh(runner: cli, inventory: hosts, force: force)
+        let pickerHosts = inventoryLive ? inventory.compactMap(\.id) : hosts
+        launchCatalog.refresh(runner: cli, inventory: pickerHosts, inventoryIsCurrent: inventoryLive, force: force)
         Task {
             await launchCatalog.settle()
             guard active, launchCatalog.snapshot != before, let draft = pendingSession, draft.opened == nil, !draft.busy, !draft.keepsSentTarget else { return }
