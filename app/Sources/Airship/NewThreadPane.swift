@@ -202,7 +202,7 @@ struct NewThreadPane: View {
                 NewThreadNote(text: blocked, warns: true)
             } else if let issue = LaunchResolver.issue(draft.target, snapshot: snapshot) {
                 NewThreadNote(text: issue.message, warns: true, action: issue == .signedOut || issue == .notInstalled ? "Accounts…" : nil) {
-                    store.settingsTab = "Accounts"; store.settingsOpen = true
+                    store.openAccounts(host: draft.target.host)
                 }
             } else if draft.text.hasPrefix("/") {
                 NewThreadNote(text: "Commands run once the thread exists; this text is kept as its first draft.")
@@ -272,7 +272,7 @@ struct NewThreadPane: View {
                     AButton("Raise limit…", kind: .quiet, size: .sm) { store.settingsTab = "Hosts"; store.settingsOpen = true }
                 }
                 if ["runtime_logged_out", "runtime_not_installed"].contains(failure.code ?? "") {
-                    AButton("Accounts…", kind: .quiet, size: .sm) { store.settingsTab = "Accounts"; store.settingsOpen = true }
+                    AButton("Accounts…", kind: .quiet, size: .sm) { store.openAccounts(host: draft.requestedLane?.host ?? draft.attempt?.target.host ?? draft.target.host) }
                 }
                 if failure.code == "invalid_value", draft.pendingText.isEmpty {
                     AButton("Choose folder…", kind: .quiet, size: .sm) { NotificationCenter.default.post(name: .airshipSessionChip, object: ComposerChipKey.place.rawValue) }

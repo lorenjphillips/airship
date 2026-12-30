@@ -170,9 +170,9 @@ enum ConnectionPhase: String {
     @ObservationIgnored private(set) lazy var fileDrops = FileDropForwarder(store: self)
     let laneDetails = LaneDetailReader()
     var sheet: AppSheet?
-    var settingsOpen = false
-    var settingsTab = "General"
-    var settingsModelHost: String?
+    var settingsOpen = false { didSet { if !settingsOpen { settingsAccountHost = nil } } }
+    var settingsTab = "General" { didSet { if settingsTab != "Accounts" { settingsAccountHost = nil } } }
+    var settingsAccountHost: String?; var settingsModelHost: String?
     var settingsOverridesOpen = false
     var focusedDecision: String?
     var paletteOpen = false

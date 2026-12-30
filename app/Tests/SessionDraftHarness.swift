@@ -69,6 +69,7 @@ private final class DraftPreferences: UserDefaults {
         case "accounts": return legacy ? .local("usage", "unknown command accounts") : .success(.object(["accounts": .array([])]), command: "accounts ls")
         case "models":
             return args.contains("defaults") ? .success(.object(["runtimes": .object([:])])) : .success(.object(["hosts": .array([.object(["id": .string(host ?? "studio"), "runtimes": .object(["claude": .object(["installed": .bool(true), "models": Self.models()])])])])]))
+        case "restart": return .local("runtime_logged_out", "Sign in first")
         case "start":
             if rejectRequestID, args.contains("--request-id") {
                 var failure = Envelope.local("usage", "unexpected argument --request-id")
@@ -316,6 +317,29 @@ private final class DraftPreferences: UserDefaults {
             store.shutdown()
             relaunched.shutdown()
         }
+    }
+    @MainActor private static func accounts(_ prefs: UserDefaults, _ check: (Bool, String) -> Void) async {
+        let runner = DraftRunner()
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner, preferences: prefs)
+        defer { store.shutdown() }
+        store.inventory = [InventoryHost(id: "build-box"), InventoryHost(id: "studio", local: true), InventoryHost(id: "test-box")]
+        let draft = ThreadDraft(LaunchTarget(host: "build-box", runtime: "claude"))
+        store.settingsModelHost = "studio"
+        store.openAccounts(host: draft.target.host)
+        check(store.settingsOpen && store.settingsTab == "Accounts" && store.accountsHost == "build-box", "A draft opens Accounts on its machine")
+        store.openAccounts(host: "test-box")
+        check(store.accountsHost == "test-box" && store.settingsModelHost == "studio", "An open Accounts pane follows the picker without rerouting Defaults")
+        store.settingsAccountHost = "studio"
+        store.openAccounts(host: "test-box")
+        check(store.accountsHost == "test-box" && runner.calls.isEmpty, "Reopening the same target overrides a manual machine choice immediately")
+        store.settingsOpen = false
+        check(store.accountsHost == "studio", "A later unscoped visit starts on the local machine")
+
+        let unit = Unit(name: "planner", unit_id: "unit-1", account: "claude:default")
+        let failure = await store.switchAccount(unit, to: "claude:team", host: draft.target.host)
+        let attempted = ["restart", "unit-1", "--account", "team", "--host", "build-box", "--json"]
+        check(runner.calls == [attempted] && failure?.result.code == "runtime_logged_out", "Switching restarts the remote unit under the selected account once")
+        check(failure?.command == "airship " + Shell.join(attempted), "The copyable failure repeats the destination and machine of the attempted switch")
     }
 
     @MainActor static func main() async throws {
@@ -603,6 +627,7 @@ private final class DraftPreferences: UserDefaults {
         ShellState.shared.selection = nil
         store.closeTerminal(); ShellState.shared.selection = nil
 
+        await accounts(prefs) { check($0, $1) }
         try await machines(prefs) { check($0, $1) }
 
         let old = DraftRunner(); old.rejectRequestID = true
