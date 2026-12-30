@@ -13,13 +13,12 @@ pub const BINARY_LIMIT: u64 = 512 * 1024 * 1024;
 pub const CHUNK_LEN: usize = 128 * 1024;
 const RETAINED_LIMIT: usize = 32 * 1024 * 1024;
 static RETAINED: AtomicUsize = AtomicUsize::new(0);
-static TRANSFERS: AtomicUsize = AtomicUsize::new(0);
-
 #[derive(Debug)]
 pub enum Error {
     TooLarge,
     Invalid,
     Capacity,
+    TransferCapacity,
     Json(serde_json::Error),
     Io(io::Error),
 }
@@ -28,9 +27,22 @@ impl fmt::Display for Error {
         match self {
             Self::TooLarge => write!(f, "content_too_large: UTF-8 ceiling is {TEXT_LIMIT} bytes"),
             Self::Invalid => f.write_str("invalid bulk content, order, length or SHA-256"),
-            Self::Capacity => f.write_str("store_busy: bulk byte or transfer budget exhausted"),
+            Self::Capacity => f.write_str("store_busy: bulk byte budget exhausted"),
+            Self::TransferCapacity => f.write_str("bulk_transfer_capacity"),
             Self::Json(e) => write!(f, "invalid bulk JSON: {e}"),
             Self::Io(e) => write!(f, "bulk IO: {e}"),
+        }
+    }
+}
+impl Error {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::TooLarge => "content_too_large",
+            Self::Invalid => "bulk_invalid",
+            Self::Capacity => "bulk_capacity",
+            Self::TransferCapacity => "bulk_transfer_capacity",
+            Self::Json(_) => "bulk_json",
+            Self::Io(_) => "bulk_io",
         }
     }
 }
@@ -62,23 +74,6 @@ impl Drop for Reservation {
         RETAINED.fetch_sub(self.0, Ordering::AcqRel);
     }
 }
-pub struct Transfer;
-impl Transfer {
-    pub fn new() -> Result<Self, Error> {
-        TRANSFERS
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < 2).then_some(n + 1)
-            })
-            .map_err(|_| Error::Capacity)?;
-        Ok(Self)
-    }
-}
-impl Drop for Transfer {
-    fn drop(&mut self) {
-        TRANSFERS.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Content {
@@ -346,7 +341,6 @@ pub struct Assembly {
     current: Option<Verifier>,
     bytes: Vec<u8>,
     reservation: Reservation,
-    _transfer: Transfer,
 }
 impl Assembly {
     pub fn new(frame: Frame) -> Result<Self, Error> {
@@ -390,7 +384,6 @@ impl Assembly {
             current: None,
             bytes: Vec::new(),
             reservation: Reservation::new(total)?,
-            _transfer: Transfer::new()?,
         })
     }
     pub fn push(&mut self, frame: Frame) -> Result<(), Error> {

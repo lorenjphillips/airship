@@ -9,7 +9,7 @@ use super::{
 use crate::identity::VerifiedCaller;
 use airship_protocol::ipc::{
     self, ChannelBinding, ChannelMessage, ChannelRecord, DelegatedRequest, HostHome, Invocation,
-    Message, RequestKey, TargetScope,
+    Message, RequestKey, TargetScope, bulk::Assembly,
 };
 use rustls::{ClientConfig, ServerConfig, server::WebPkiClientVerifier};
 use sha2::{Digest, Sha256};
@@ -577,12 +577,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         if admitted.request.binding != self.binding || admitted.expires <= Instant::now() {
             return Err(Error::Delegation);
         }
-        let _transfer = ipc::bulk::Transfer::new().map_err(|_| Error::Capacity)?;
         let mut verifier = ipc::bulk::Verifier::new(content.clone(), ipc::bulk::BINARY_LIMIT)
             .map_err(|_| Error::Codec)?;
         let result = tokio::time::timeout(
             admitted.expires.saturating_duration_since(Instant::now()),
             guard(&self.authority, async {
+                let _transfer = super::bulk_slot().await.map_err(|_| Error::Capacity)?;
                 let stream = self.stream.as_mut().ok_or(Error::Revoked)?;
                 send(
                     stream,
@@ -790,7 +790,8 @@ async fn receive_charged(
     let ChannelMessage::Bulk { frame } = message else {
         return Ok((message, None));
     };
-    let mut assembly = ipc::bulk::Assembly::new(frame).map_err(|_| Error::Capacity)?;
+    let _transfer = super::bulk_slot().await.map_err(|_| Error::Capacity)?;
+    let mut assembly = Assembly::new(frame).map_err(|_| Error::Capacity)?;
     loop {
         let ChannelMessage::Bulk { frame } = receive_frame(stream).await? else {
             return Err(Error::Codec);
@@ -818,12 +819,13 @@ async fn send_frame(stream: &mut (impl AsyncWrite + Unpin), message: ChannelMess
 }
 
 async fn send(stream: &mut (impl AsyncWrite + Unpin), message: ChannelMessage) -> Result<()> {
-    let value =
-        serde_json::to_value(ChannelRecord::new(message.clone())).map_err(|_| Error::Codec)?;
+    let record = ChannelRecord::new(message);
+    let value = serde_json::to_value(&record).map_err(|_| Error::Codec)?;
     let Some(plan) = ipc::bulk::Plan::new(value).map_err(|_| Error::Codec)? else {
-        return send_frame(stream, message).await;
+        return send_frame(stream, record.message).await;
     };
-    let _transfer = ipc::bulk::Transfer::new().map_err(|_| Error::Capacity)?;
+    drop(record);
+    let _transfer = super::bulk_slot().await.map_err(|_| Error::Capacity)?;
     let ipc::bulk::Frame::Begin { contents, .. } = &plan.begin else {
         return Err(Error::Codec);
     };
@@ -859,7 +861,7 @@ async fn send_binary(
     content: &ipc::bulk::Content,
     source: &mut (dyn std::io::Read + Send),
 ) -> Result<()> {
-    let _transfer = ipc::bulk::Transfer::new().map_err(|_| Error::Capacity)?;
+    let _transfer = super::bulk_slot().await.map_err(|_| Error::Capacity)?;
     let mut verifier = ipc::bulk::Verifier::new(content.clone(), ipc::bulk::BINARY_LIMIT)
         .map_err(|_| Error::Codec)?;
     let mut buffer = vec![0; ipc::bulk::CHUNK_LEN];

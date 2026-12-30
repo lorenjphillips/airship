@@ -1410,6 +1410,16 @@ never client times; wall-clock rollback cannot revalidate a pruned key. Results 
 tombstones 8 days; unknown/unresolved never prune. New ordinary mutations stop at 180,000 of
 200,000 operation rows, reserving 10% for lookup/cancel/recovery, with store_busy remedy.
 
+Bulk content has two active transfer slots per process, shared by local IPC and authenticated
+channels. Up to 16 callers may wait for a slot; excess callers receive a capacity error.
+Waiting uses semaphore notification, lasts at most 30 seconds, and counts toward the caller's
+existing frame or request deadline. Cancellation and timeout release admission and any acquired
+slot. Receiving reserves retained bytes only after acquiring a transfer slot. Byte-budget
+exhaustion still fails immediately. Storage IO summaries retain allowlisted typed bulk cause codes
+(`bulk_transfer_capacity`, `bulk_capacity`, `content_too_large`, `bulk_invalid`, `bulk_json`,
+`bulk_io`) and `deadline_exceeded` for elapsed async deadlines. Unknown IO errors retain only their
+error kind; summaries never append arbitrary error text or paths.
+
 An intentional public text ceiling is 16 MiB UTF-8 bytes per value; existing smaller field limits
 remain. Above 512 KiB use hashed chunked bulk content rather than oversized control frames;
 content_too_large refuses beyond the public ceiling before native input. A saved unit operation has a

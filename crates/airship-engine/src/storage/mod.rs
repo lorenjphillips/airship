@@ -19,6 +19,7 @@ mod maintenance;
 
 pub mod canary;
 mod deadline;
+mod io_error;
 mod migration;
 use crate::decisions::{Asker, CreateDecision, Decision, DecisionInput, DecisionLimits};
 use crate::events::{Cursor, Event, Frame, Subscriber, Subscription};
@@ -75,7 +76,7 @@ impl fmt::Display for Error {
                     other => other.fmt(formatter),
                 }
             }
-            Self::Io(error) => write!(formatter, "Storage IO failure ({})", error.kind()),
+            Self::Io(error) => io_error::display(error, formatter),
             Self::Sqlite(error) => match error.sqlite_error_code() {
                 Some(code) => write!(formatter, "Storage database failure ({code:?})"),
                 None => formatter.write_str("Storage database failure"),
