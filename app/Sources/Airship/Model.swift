@@ -847,9 +847,6 @@ struct DraftAttachment: Codable, Equatable, Identifiable, Sendable {
     var thumbnail: Data?
     var lineStart: Int?
     var lineEnd: Int?
-    func isUnsupported(by support: AttachmentSupport?) -> Bool {
-        support?.files == false || (kind == "image" && support?.images == false)
-    }
     var lines: String { lineStart.map { "\($0):\(lineEnd ?? $0)" } ?? "" }
     var arguments: [String] {
         lineStart == nil ? ["--attach", path] : ["--attach-range", "\(path):\(lines)"]

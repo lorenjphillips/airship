@@ -175,3 +175,9 @@ struct AttachmentWorker: Sendable {
         return url
     }
 }
+
+extension DraftAttachment {
+    func isUnsupported(by support: AttachmentSupport?) -> Bool {
+        support?.files == false || (kind == "image" && support?.images == false)
+    }
+}
