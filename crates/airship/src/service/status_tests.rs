@@ -260,10 +260,13 @@ fn memo_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             airship_engine::notifications::Request::AppSeen,
         )
         .await?;
-        let (rebuilt, _) = status_memo::reuse(&service, false, build)
-            .await
-            .map_err(message)?;
-        assert_eq!(rebuilt.host["build"], 2);
+        status_memo::reuse(&service, false, || async {
+            let (refreshed, _) = status_memo::reuse(&service, false, build).await?;
+            assert_eq!(refreshed.host["build"], 2);
+            Ok(json!({"build":"late"}))
+        })
+        .await
+        .map_err(message)?;
         let (reused, _) = status_memo::reuse(&service, false, build)
             .await
             .map_err(message)?;

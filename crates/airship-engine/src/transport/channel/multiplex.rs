@@ -2,6 +2,8 @@ use super::*;
 
 type ChannelWriter = Pin<Box<dyn AsyncWrite + Send>>;
 
+const MAX_LONG_POLLS: usize = 3;
+
 struct Sending {
     writer: ChannelWriter,
     sequence: u64,
@@ -14,6 +16,7 @@ struct MultiplexedState {
     sending: Mutex<Sending>,
     pending: StdMutex<BTreeMap<u64, mpsc::Sender<Message>>>,
     capacity: Arc<Semaphore>,
+    polls: Arc<Semaphore>,
     global_capacity: Arc<Semaphore>,
     issued: std::sync::atomic::AtomicU64,
     _permit: Option<OwnedSemaphorePermit>,
@@ -27,6 +30,24 @@ impl Drop for MultiplexedState {
 
 #[derive(Clone)]
 pub struct MultiplexedChannel(Arc<MultiplexedState>);
+
+pub struct ReservedPoll {
+    channel: MultiplexedChannel,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl ReservedPoll {
+    pub async fn forward(
+        self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+        flushed: tokio::sync::oneshot::Sender<()>,
+    ) -> Result<Message> {
+        self.channel
+            .forward_inner(request, caller, |_| async { Ok(()) }, Some(flushed))
+            .await
+    }
+}
 
 struct PendingRequest {
     state: Arc<MultiplexedState>,
@@ -87,6 +108,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
             }),
             pending: StdMutex::new(BTreeMap::new()),
             capacity: Arc::new(Semaphore::new(limit)),
+            polls: Arc::new(Semaphore::new(MAX_LONG_POLLS)),
             global_capacity: self.request_capacity.clone(),
             issued: std::sync::atomic::AtomicU64::new(self.sequence),
             _permit: self._permit.take(),
@@ -266,19 +288,23 @@ impl MultiplexedChannel {
         F: FnMut(Message) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
-        self.forward_inner(request, caller, accepted, std::future::pending())
-            .await?
-            .ok_or(Error::OutcomeUnknown)
+        self.forward_inner(request, caller, accepted, None).await
     }
 
-    pub async fn forward_interruptible(
-        &self,
-        request: ForwardRequest,
-        caller: &VerifiedCaller,
-        interrupt: impl Future<Output = ()>,
-    ) -> Result<Option<Message>> {
-        self.forward_inner(request, caller, |_| async { Ok(()) }, interrupt)
-            .await
+    pub async fn reserve_poll(&self) -> Result<ReservedPoll> {
+        let _permit = guard(&self.0.authority, async {
+            self.0
+                .polls
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| Error::Capacity)
+        })
+        .await?;
+        Ok(ReservedPoll {
+            channel: self.clone(),
+            _permit,
+        })
     }
 
     async fn forward_inner<F, Fut>(
@@ -286,8 +312,8 @@ impl MultiplexedChannel {
         request: ForwardRequest,
         caller: &VerifiedCaller,
         mut accepted: F,
-        interrupt: impl Future<Output = ()>,
-    ) -> Result<Option<Message>>
+        flushed: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<Message>
     where
         F: FnMut(Message) -> Fut,
         Fut: Future<Output = Result<()>>,
@@ -350,19 +376,11 @@ impl MultiplexedChannel {
                 }
                 pending.written = true;
                 drop(sending);
-                let mut interrupt = std::pin::pin!(interrupt);
+                if let Some(flushed) = flushed {
+                    let _ = flushed.send(());
+                }
                 loop {
-                    let response = std::future::poll_fn(|cx| {
-                        if interrupt.as_mut().poll(cx).is_ready() {
-                            return std::task::Poll::Ready(None);
-                        }
-                        rx.poll_recv(cx).map(Some)
-                    })
-                    .await;
-                    let Some(response) = response else {
-                        return Ok(None);
-                    };
-                    match response.ok_or(Error::OutcomeUnknown)? {
+                    match rx.recv().await.ok_or(Error::OutcomeUnknown)? {
                         ref response @ Message::Accepted {
                             id: ref received, ..
                         } if received == &id => accepted(response.clone()).await?,
@@ -378,7 +396,7 @@ impl MultiplexedChannel {
                             && envelope.schema == airship_protocol::SCHEMA
                             && envelope.ok == envelope.error.is_none() =>
                         {
-                            return Ok(Some(response.clone()));
+                            return Ok(response.clone());
                         }
                         _ => {
                             self.0.authority.close();

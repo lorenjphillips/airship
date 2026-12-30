@@ -88,22 +88,30 @@ where
     }) {
         return Ok((memo.clone(), true));
     }
-    let host = build().await?;
-    let mut memos = MEMOS.lock().await;
-    memos.retain(|memo| {
-        !(memo.home == service.home && memo.brief == brief)
-            && memo.built.into_std().elapsed() < FRESH
-    });
     static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
+    let built = Instant::now();
+    let snapshot = NEXT_SNAPSHOT.fetch_add(1, Ordering::Relaxed);
+    let host = build().await?;
     let memo = Arc::new(Memo {
         generation: service.generation.clone(),
-        snapshot: NEXT_SNAPSHOT.fetch_add(1, Ordering::Relaxed),
+        snapshot,
         home: service.home.clone(),
         brief,
         revision,
-        built: Instant::now(),
+        built,
         host,
     });
-    memos.push(memo.clone());
+    let mut memos = MEMOS.lock().await;
+    let same_view = |other: &Arc<Memo>| other.home == service.home && other.brief == brief;
+    let superseded = memos.iter().any(|other| {
+        same_view(other)
+            && other.built.elapsed() < FRESH
+            && (other.snapshot > snapshot
+                || (other.generation == service.generation && other.revision > revision))
+    });
+    if !superseded && built.elapsed() < FRESH {
+        memos.retain(|other| !same_view(other) && other.built.into_std().elapsed() < FRESH);
+        memos.push(memo.clone());
+    }
     Ok((memo, false))
 }

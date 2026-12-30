@@ -38,14 +38,12 @@ struct Remote {
 }
 
 impl Remote {
-    async fn poll(
+    async fn prepare(
         &mut self,
         channel: &transport::MultiplexedChannel,
-        mut request: ForwardRequest,
-        caller: &VerifiedCaller,
         refresh: &mut watch::Receiver<u64>,
         force: &mut bool,
-    ) -> Result<Option<Message>, transport::Error> {
+    ) -> Result<Option<transport::ReservedPoll>, transport::Error> {
         if self.connection != channel.connection_id() {
             self.connection = channel.connection_id().to_owned();
             self.heartbeat = channel
@@ -54,24 +52,15 @@ impl Remote {
                 .any(|cap| cap == airship_protocol::ipc::STATUS_HEARTBEAT);
             *force = true;
         }
-        if *force || refresh.has_changed().unwrap_or(false) {
-            refresh.borrow_and_update();
-            *force = true;
-            self.cursor = Value::Null;
-        }
-        request.body = Some(self.cursor.to_string());
-        if self.cursor.is_null() {
-            let response = channel.forward(request, caller).await?;
-            if *force {
-                refresh.borrow_and_update();
+        if !*force && !self.cursor.is_null() {
+            if let Some(slot) = reserve(channel, refresh).await? {
+                return Ok(Some(slot));
             }
-            return Ok(Some(response));
+            *force = true;
         }
-        channel
-            .forward_interruptible(request, caller, async {
-                let _ = refresh.changed().await;
-            })
-            .await
+        *force |= refresh.borrow_and_update().has_changed();
+        self.cursor = Value::Null;
+        Ok(None)
     }
 
     fn frame(
@@ -105,6 +94,47 @@ impl Remote {
         }
         frame
     }
+}
+
+pub(super) async fn reserve(
+    channel: &transport::MultiplexedChannel,
+    refresh: &mut watch::Receiver<u64>,
+) -> Result<Option<transport::ReservedPoll>, transport::Error> {
+    match race(
+        refresh.changed(),
+        tokio::time::timeout(WATCH_DEADLINE, channel.reserve_poll()),
+    )
+    .await
+    {
+        Left(_) => Ok(None),
+        Right(slot) => slot.map_err(|_| transport::Error::Capacity)?.map(Some),
+    }
+}
+
+pub(super) async fn poll(
+    jobs: &Jobs,
+    slot: transport::ReservedPoll,
+    request: ForwardRequest,
+    caller: VerifiedCaller,
+    refresh: &mut watch::Receiver<u64>,
+) -> Result<Option<Message>, transport::Error> {
+    let (flushed, sent) = tokio::sync::oneshot::channel();
+    let (reply, response) = tokio::sync::oneshot::channel();
+    jobs.spawn(async move {
+        let _ = reply.send(slot.forward(request, &caller, flushed).await);
+    })
+    .await;
+    let result = if sent.await.is_ok() {
+        match race(refresh.changed(), response).await {
+            Left(_) => return Ok(None),
+            Right(result) => result,
+        }
+    } else {
+        response.await
+    };
+    result
+        .map_err(|_| transport::Error::OutcomeUnknown)?
+        .map(Some)
 }
 
 pub(in crate::service) async fn watch(
@@ -184,6 +214,7 @@ where
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut force = true;
             loop {
+                let started = tokio::time::Instant::now();
                 changes.borrow_and_update();
                 let result = async {
                     let mut caller = identity::verify_local_with_helpers(
@@ -206,6 +237,10 @@ where
                         ));
                     }
                     let channel = connect(service.clone(), host.clone()).await?;
+                    let slot = remote
+                        .prepare(&channel, &mut refresh, &mut force)
+                        .await
+                        .map_err(|failure| watch_failure(&service, &host, failure))?;
                     revalidate(&service, &mut caller, &invocation).await?;
                     let policy_revision = framework::policy(&service).await?;
                     let key = airship_engine::operations::RequestKey::generate(now())
@@ -215,29 +250,30 @@ where
                     request
                         .arguments
                         .insert("interval".into(), json!(interval.min(5.0).to_string()));
-                    let response = remote
-                        .poll(
-                            &channel,
-                            ForwardRequest {
-                                invocation: request,
-                                body: None,
-                                request_key: airship_protocol::ipc::RequestKey {
-                                    random: key.random,
-                                    issued_at: key.issued_at,
-                                },
-                                scope: TargetScope {
-                                    host: host.clone(),
-                                    unit: None,
-                                },
-                                remaining: WATCH_DEADLINE,
-                                policy_revision,
-                            },
-                            &caller,
-                            &mut refresh,
-                            &mut force,
-                        )
-                        .await
-                        .map_err(|failure| watch_failure(&service, &host, failure))?;
+                    let request = ForwardRequest {
+                        invocation: request,
+                        body: Some(remote.cursor.to_string()),
+                        request_key: airship_protocol::ipc::RequestKey {
+                            random: key.random,
+                            issued_at: key.issued_at,
+                        },
+                        scope: TargetScope {
+                            host: host.clone(),
+                            unit: None,
+                        },
+                        remaining: WATCH_DEADLINE,
+                        policy_revision,
+                    };
+                    let response = if let Some(slot) = slot {
+                        poll(&service.jobs, slot, request, caller, &mut refresh).await
+                    } else {
+                        let reply = channel.forward(request, &caller).await;
+                        if force && reply.is_ok() {
+                            refresh.borrow_and_update();
+                        }
+                        reply.map(Some)
+                    }
+                    .map_err(|failure| watch_failure(&service, &host, failure))?;
                     match response {
                         Some(Message::Reply { envelope, .. }) => Ok(Some(envelope)),
                         None => Ok(None),
@@ -254,7 +290,12 @@ where
                     return;
                 }
                 if host != service.host && remote.cursor.is_object() {
-                    force = false;
+                    let next = started + presentation.min(Duration::from_secs(5));
+                    force = kind == "host_beat"
+                        && matches!(
+                            race(refresh.changed(), tokio::time::sleep_until(next)).await,
+                            Left(_)
+                        );
                     continue;
                 }
                 if force {

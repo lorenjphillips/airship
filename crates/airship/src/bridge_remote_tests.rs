@@ -491,20 +491,17 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
         assert_eq!(event(&mut client, "host").await?["units"], json!([1]));
         let held = requests.receive().await?;
         assert_eq!(held.request().body, Some(legacy.to_string()));
+        let refresh = Message::Subscribe {
+            id: "status".into(),
+            view: json!({"command":"status","refresh":true}),
+            cursor: None,
+        };
         for _ in 0..3 {
-            wire::send(
-                &mut client,
-                Message::Subscribe {
-                    id: "status".into(),
-                    view: json!({"command":"status","refresh":true}),
-                    cursor: None,
-                },
-            )
-            .await?;
+            wire::send(&mut client, refresh.clone()).await?;
         }
-        let refresh = requests.receive().await?;
-        assert_eq!(refresh.request().body.as_deref(), Some("null"));
-        answer(&responder, &refresh, full(3)).await?;
+        let forced = requests.receive().await?;
+        assert_eq!(forced.request().body.as_deref(), Some("null"));
+        answer(&responder, &forced, full(3)).await?;
         assert_eq!(event(&mut client, "host").await?["units"], json!([3]));
         let next = requests.receive().await?;
         assert_eq!(next.request().body, Some(cursor(3).to_string()));
@@ -517,12 +514,20 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
         .await?;
         assert!(event(&mut client, "host_beat").await?.is_null());
 
-        let poll = requests.receive().await?;
-        assert_eq!(poll.request().body, Some(cursor(3).to_string()));
+        tokio::time::pause();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), requests.receive())
+                .await
+                .is_err()
+        );
+        tokio::time::resume();
+        wire::send(&mut client, refresh).await?;
+        let poll = tokio::time::timeout(Duration::from_secs(1), requests.receive()).await??;
+        assert_eq!(poll.request().body.as_deref(), Some("null"));
         let (new, mut incoming, reply) = bridge_pair(&local, &peer).await?;
         replace.send_replace(new);
         answer(&responder, &poll, full(3)).await?;
-        event(&mut client, "host_beat").await?;
+        event(&mut client, "host").await?;
         let reconnected = incoming.receive().await?;
         assert_eq!(reconnected.request().body.as_deref(), Some("null"));
         answer(&reply, &reconnected, full(3)).await?;
@@ -637,26 +642,10 @@ async fn remote_status_idle_bytes_and_snapshot_fallbacks() -> TestResult {
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
-async fn remote_status_revalidates_delegation_after_waiting() -> TestResult {
-    let fixture = Fixture::new("exit 255")?;
-    let service = fixture.service().await?;
-    let (local, peer) = contexts(&fixture, &service).await?;
-    let (channel, mut requests, _responder) = bridge_pair(&peer, &local).await?;
-    let invocation = watch_invocation("box-a");
-    let full = read_status(
-        &service,
-        &mut caller(&service)?,
-        &invocation,
-        &Value::Null,
-        true,
-    )
-    .await?;
-    let body = " ".repeat(8192) + &full["watch_cursor"].to_string();
-    let caller = local_caller("box-b", service.uid)?;
+fn status_request(body: String) -> TestResult<ForwardRequest> {
     let key = airship_engine::operations::RequestKey::generate(now())?;
-    let request = ForwardRequest {
-        invocation: invocation.clone(),
+    Ok(ForwardRequest {
+        invocation: watch_invocation("box-a"),
         request_key: airship_protocol::ipc::RequestKey {
             random: key.random,
             issued_at: key.issued_at,
@@ -668,12 +657,116 @@ async fn remote_status_revalidates_delegation_after_waiting() -> TestResult {
         body: Some(body),
         remaining: Duration::from_secs(8),
         policy_revision: 0,
+    })
+}
+
+async fn interrupt(
+    service: &Service,
+    channel: &transport::MultiplexedChannel,
+    body: String,
+) -> TestResult<bool> {
+    let (tx, mut refresh) = watch::channel(0);
+    let (slot, _) = tokio::join!(biased;
+        watch_hosts::reserve(channel, &mut refresh),
+        async { tx.send_replace(1) },
+    );
+    let Some(slot) = slot? else { return Ok(false) };
+    let caller = local_caller("box-b", service.uid)?;
+    let request = status_request(body)?;
+    let reply = watch_hosts::poll(&service.jobs, slot, request, caller, &mut refresh).await?;
+    assert!(reply.is_none());
+    Ok(true)
+}
+
+#[tokio::test]
+async fn interrupted_polls_leave_inbound_room_for_refresh_and_commands() -> TestResult {
+    let fixture = Fixture::new("exit 255")?;
+    let service = fixture.service().await?;
+    let (local, peer) = contexts(&fixture, &service).await?;
+    let (client, server) = UnixStream::pair()?;
+    let exercise = async {
+        let channel = AuthenticatedChannel::connect(
+            client,
+            &peer.identity,
+            &peer.trust,
+            &local.identity.endpoint().identity,
+            &peer.pool,
+        )
+        .await?
+        .multiplex()?;
+        let caller = local_caller("box-b", service.uid)?;
+        let mut cursor = Value::Null;
+        let mut interrupted = 0;
+        let attempts = 12;
+        for _ in 0..=attempts {
+            if !cursor.is_null() && interrupt(&service, &channel, cursor.to_string()).await? {
+                interrupted += 1;
+            }
+            let request = status_request("null".into())?;
+            let Message::Reply { envelope, .. } = channel.forward(request, &caller).await? else {
+                return Err("expected refreshed status".into());
+            };
+            assert_eq!(envelope.data["hosts"][0]["id"], "box-a");
+            cursor = envelope.data["watch_cursor"].clone();
+        }
+        assert!((2..attempts).contains(&interrupted));
+        let mut other = status_request("null".into())?;
+        other.body = None;
+        other.invocation.command = CommandId::Ls;
+        other.invocation.arguments.clear();
+        assert!(matches!(
+            channel.forward(other, &caller).await?,
+            Message::Reply { exit: 0, .. }
+        ));
+        airship_engine::notifications::request(
+            &service.writer,
+            airship_engine::notifications::Request::AppSeen,
+        )
+        .await?;
+        service.jobs.drain().await;
+        assert!(interrupt(&service, &channel, cursor.to_string()).await?);
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     };
+    let serving = inbound(server, service.clone());
+    match tokio::time::timeout(Duration::from_secs(4), race(exercise, serving)).await? {
+        Left(result) => result,
+        Right(result) => Err(format!("inbound ended early: {result:?}").into()),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_polls_without_replies_release_capacity_at_deadline() -> TestResult {
+    let fixture = Fixture::new("exit 255")?;
+    let service = fixture.service().await?;
+    let (local, peer) = contexts(&fixture, &service).await?;
+    let (channel, mut requests, _responder) = bridge_pair(&peer, &local).await?;
+    let start = tokio::time::Instant::now();
+    for _ in 0..8 {
+        if !interrupt(&service, &channel, "{}".into()).await? {
+            break;
+        }
+        requests.receive().await?;
+    }
+    tokio::time::timeout(Duration::from_secs(9), channel.reserve_poll()).await??;
+    assert!(start.elapsed() >= Duration::from_secs(8));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_status_revalidates_delegation_after_waiting() -> TestResult {
+    let fixture = Fixture::new("exit 255")?;
+    let service = fixture.service().await?;
+    let (local, peer) = contexts(&fixture, &service).await?;
+    let (channel, mut requests, _responder) = bridge_pair(&peer, &local).await?;
+    let invocation = watch_invocation("box-a");
+    let mut operator = caller(&service)?;
+    let full = read_status(&service, &mut operator, &invocation, &Value::Null, true).await?;
+    let body = " ".repeat(8192) + &full["watch_cursor"].to_string();
     let (sent, received) = tokio::join!(
-        channel.forward_interruptible(request, &caller, std::future::ready(())),
+        interrupt(&service, &channel, body),
         tokio::time::timeout(Duration::from_secs(2), requests.receive()),
     );
-    assert!(sent?.is_none());
+    assert!(sent?);
     let admitted = received??;
     let mut delegated = identity::verify_delegate(&admitted, &Restrictions::default())?;
     let mut waiting = std::pin::pin!(watch_hosts::changed_status(
