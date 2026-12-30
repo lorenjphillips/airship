@@ -221,7 +221,7 @@ pub(super) fn encode(
         None => {
             let start = result
                 .first
-                .first()
+                .get(result.skip)
                 .copied()
                 .unwrap_or(end)
                 .min(resume)

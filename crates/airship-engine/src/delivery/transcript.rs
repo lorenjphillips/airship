@@ -72,6 +72,7 @@ pub fn owns(cursor: &str) -> bool {
 #[derive(Default)]
 struct Scan {
     events: Vec<Value>,
+    skip: usize,
     positions: BTreeMap<String, usize>,
     first: Vec<u64>,
     offsets: BTreeMap<String, u64>,
@@ -81,6 +82,8 @@ struct Scan {
     torn: bool,
     partial: bool,
     reconcile: bool,
+    unowned: bool,
+    replayable: bool,
     replay: Option<u64>,
     seen: Option<Sha256>,
 }
@@ -102,7 +105,7 @@ fn scan(
     (mut parser, mut submitted): Feed,
 ) -> Result<Scan> {
     #[cfg(test)]
-    let file = tests::Measured(file);
+    let file = tests::expansion::Measured(file);
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut offset = range.start;
     let mut last = *b"\n";
@@ -121,6 +124,7 @@ fn scan(
         seen: range.verify.then(Sha256::new),
         ..Scan::default()
     };
+    let mut owned = false;
     let mut line = Vec::new();
     while offset < range.stop {
         line.clear();
@@ -153,16 +157,25 @@ fn scan(
         result.end = offset;
         result.seen = seen;
         if oversized {
+            owned = false;
             continue;
         }
         let Ok(record) = serde_json::from_slice::<Value>(&line) else {
+            owned = false;
             continue;
         };
         if record
             .get("sessionId")
             .is_some_and(|id| id.as_str() != Some(session))
         {
+            owned = false;
             continue;
+        }
+        if let Some(matches) = parser.chat_owner(&record, session) {
+            owned = matches;
+            if start == result.start {
+                result.replayable = owned;
+            }
         }
         let (events, reconcile) = parser.feed_chat(&record, start, submitted.as_mut())?;
         result.reconcile |= reconcile && start >= range.emit;
@@ -184,6 +197,7 @@ fn scan(
             if start >= range.limit && known.is_none() {
                 continue;
             }
+            result.unowned |= !owned;
             result.offsets.insert(id.clone(), start);
             let mut value = serde_json::to_value(event)?;
             if update_only || known.is_some_and(|i| result.events[i]["update_only"] == true) {
@@ -213,6 +227,11 @@ fn scan(
         }
     }
     result.replay = parser.replay_offset(result.end.saturating_sub(PENDING));
+    result.replayable &= !result.unowned
+        && !result.partial
+        && !result.reconcile
+        && result.open.is_empty()
+        && !parser.pending_script();
     Ok(result)
 }
 
@@ -257,8 +276,7 @@ fn backwards(
         } else {
             (start > 0).then_some(result.start)
         };
-        result.events.drain(..cut);
-        result.first.drain(..cut);
+        result.skip = cut;
         return Ok((result, before));
     }
 }
@@ -339,21 +357,18 @@ fn read_once(
     );
     let feed = &mut || feed(source(0));
     let length = metadata.len();
-    let revision = (length > PENDING
-        && matches!(
-            window,
-            Window::Full(_) | Window::Tail(_) | Window::Before(..)
-        ))
-    .then(|| replay::Revision::new(adapter, path, &scope, &metadata));
+    let revision = (length > PENDING && matches!(window, Window::Full(_) | Window::Tail(_)))
+        .then(|| replay::Revision::new(adapter, path, &scope, &metadata));
     let mut previous = None;
     let mut pending = Vec::new();
     let position = |offset: u64| format!("{PREFIX}.{scope}.{offset}");
     let mut reset = false;
-    let (result, before, full) = match window {
+    let (mut result, before, full) = match window {
         Window::Full(id) => {
-            let result = adapter
-                .check_chat_header(&file, session, first)
-                .and_then(|()| replay::full(&file, session, id, length, revision.as_ref(), feed));
+            let result = adapter.check_chat_header(&file, session).and_then(|owned| {
+                let verified = revision.as_ref().filter(|_| owned);
+                replay::full(&file, session, id, length, verified, feed)
+            });
             if !replay::same_source(&metadata, &path.metadata()?) {
                 return Err(Error::RevisionChanged);
             }
@@ -471,11 +486,13 @@ fn read_once(
         }
     }
     if let Some(revision) = revision
-        && (!full || result.end == length || result.partial)
+        && result.start == 0
+        && result.end == length
         && replay::same_source(&metadata, &after)
     {
         revision.remember(&result, length);
     }
+    result.events.drain(..result.skip);
     Ok(Snapshot {
         cursor,
         pending,
@@ -527,27 +544,12 @@ pub fn bound(event: &mut Value, full: bool) {
 #[cfg(test)]
 mod tests {
     mod cursors;
-    mod expansion;
+    pub(super) mod expansion;
     mod interruption;
     mod rollover;
 
     thread_local! {
         pub(super) static HASH_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-        static SCAN_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    }
-
-    pub(super) struct Measured<'a>(pub(super) &'a File);
-    impl Read for Measured<'_> {
-        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-            let n = self.0.read(bytes)?;
-            SCAN_READS.with(|reads| reads.set(reads.get() + n as u64));
-            Ok(n)
-        }
-    }
-    impl Seek for Measured<'_> {
-        fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
-            self.0.seek(from)
-        }
     }
 
     use super::*;

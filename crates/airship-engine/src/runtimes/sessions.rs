@@ -14,6 +14,21 @@ pub enum Parser {
 }
 
 impl Parser {
+    pub(crate) fn chat_owner(&self, record: &Value, session: &str) -> Option<bool> {
+        match self {
+            Self::Claude(_) => record
+                .get("sessionId")
+                .map(|_| ReadAdapter::Claude.retained_header(record, session)),
+            Self::Codex(_) => (record["type"] == "session_meta")
+                .then(|| ReadAdapter::Codex.retained_header(record, session)),
+            Self::Antigravity => Some(false),
+        }
+    }
+
+    pub(crate) fn pending_script(&self) -> bool {
+        matches!(self, Self::Codex(parser) if parser.pending_script())
+    }
+
     pub(crate) fn feed_chat(
         &mut self,
         record: &Value,
@@ -119,31 +134,21 @@ impl ReadAdapter {
         self,
         mut file: &std::fs::File,
         session: &str,
-        prefix: &[u8],
-    ) -> crate::storage::Result<()> {
+    ) -> crate::storage::Result<bool> {
+        use crate::{delivery::transcript::LINE, storage::Error};
         use std::io::{BufRead, BufReader, Read, Seek};
-        if matches!(self, Self::Claude) {
-            if let Ok(record) = serde_json::from_slice::<Value>(prefix)
-                && record.get("sessionId").is_some_and(|id| id != session)
-            {
-                return Err(crate::storage::Error::DeliveryCode("invalid_value"));
-            }
-            return Ok(());
-        }
+        file.rewind()?;
         let mut line = Vec::new();
-        let header = if prefix.len() == 4096 {
-            file.rewind()?;
-            BufReader::new(file.take(1024 * 1024)).read_until(b'\n', &mut line)?;
-            &line
-        } else {
-            prefix
-        };
-        if !serde_json::from_slice(header)
-            .is_ok_and(|record| self.retained_header(&record, session))
-        {
-            return Err(crate::storage::Error::DeliveryCode("invalid_value"));
+        BufReader::new(file.take(LINE)).read_until(b'\n', &mut line)?;
+        if line.last() != Some(&b'\n') {
+            return Err(Error::DeliveryCode("invalid_value"));
         }
-        Ok(())
+        let header: Value =
+            serde_json::from_slice(&line).map_err(|_| Error::DeliveryCode("invalid_value"))?;
+        if !header.is_object() || !self.retained_header(&header, session) {
+            return Err(Error::DeliveryCode("invalid_value"));
+        }
+        Ok(!matches!(self, Self::Claude) || header.get("sessionId").is_some())
     }
 
     pub fn read_chat<'a>(
@@ -176,13 +181,13 @@ impl ReadAdapter {
             Window::After(token, count) => Window::After(resume(token)?, count),
             other => other,
         };
-        let mut snapshot =
-            crate::delivery::transcript::read(self, path, session, window, |source| {
-                let submitted = authority.map(|(paths, unit)| {
-                    SubmittedInput::new(paths, unit, session, source, pending.clone())
-                });
-                (self.index_parser(session, Vec::new()), submitted)
-            })?;
+        let feed = |source| {
+            let submitted = authority.map(|(paths, unit)| {
+                SubmittedInput::new(paths, unit, session, source, pending.clone())
+            });
+            (self.index_parser(session, Vec::new()), submitted)
+        };
+        let mut snapshot = crate::delivery::transcript::read(self, path, session, window, feed)?;
         if let (Some(cursor), Some(revision)) = (&mut snapshot.cursor, pending.get()) {
             cursor.push_str(&format!(".receipts-{revision}"));
         }

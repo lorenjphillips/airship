@@ -23,7 +23,6 @@ pub(super) struct Revision {
 
 #[derive(Clone, Copy)]
 struct Span {
-    start: u64,
     first: u64,
     last: u64,
     event: u64,
@@ -73,6 +72,9 @@ impl Revision {
     }
 
     pub(super) fn remember(self, result: &Scan, length: u64) {
+        if !result.replayable {
+            return;
+        }
         let spans: Vec<_> = result
             .events
             .iter()
@@ -83,21 +85,15 @@ impl Revision {
                 let last = *result.offsets.get(id)?;
                 if id.len() > 64
                     || first >= length.saturating_sub(PENDING)
-                    || last.saturating_sub(first) > PENDING
+                    || last > PENDING
+                    || (event["kind"] == "assistant" && !event["model"].is_string())
                     || event["update_only"] == true
-                    || result.open.contains_key(id)
                 {
                     return None;
                 }
-                let start = if event.get("model").is_some() && last - result.start <= PENDING {
-                    result.start
-                } else {
-                    first
-                };
                 Some((
                     id.to_owned(),
                     Span {
-                        start,
                         first,
                         last,
                         event: fingerprint(event),
@@ -144,29 +140,33 @@ pub(super) fn full(
             feed(),
         )
     };
-    if let Some(span) = revision.and_then(|r| r.lookup(id))
-        && span.start <= span.first
-        && span.first <= span.last
-        && span.last - span.start <= PENDING
-        && span.last < length
-    {
-        let replay = read(span.start, span.last + 1)?;
-        if replay.start == span.start
-            && replay.first.first() == Some(&span.first)
-            && replay.offsets.get(id) == Some(&span.last)
-            && replay
-                .events
-                .first()
-                .is_some_and(|event| fingerprint(event) == span.event)
-        {
-            return Ok(replay);
+    if let Some(revision) = revision {
+        if let Some(span) = revision.lookup(id) {
+            let replay = read(0, span.last + 1)?;
+            if replay.replayable
+                && replay.first.first() == Some(&span.first)
+                && replay.offsets.get(id) == Some(&span.last)
+                && replay
+                    .events
+                    .first()
+                    .is_some_and(|event| fingerprint(event) == span.event)
+            {
+                return Ok(replay);
+            }
+        } else {
+            let tail = read(length.saturating_sub(PENDING), u64::MAX)?;
+            if tail.replayable
+                && tail
+                    .events
+                    .first()
+                    .is_some_and(|event| event["kind"] == "user")
+            {
+                return Ok(tail);
+            }
         }
     }
-    let mut result = read(length.saturating_sub(PENDING), u64::MAX)?;
-    if result.events.is_empty() && result.start > 0 {
-        result = read(0, u64::MAX)?;
-    }
-    if result.events.is_empty() {
+    let result = read(0, u64::MAX)?;
+    if result.unowned || result.events.is_empty() {
         return Err(Error::DeliveryCode("invalid_value"));
     }
     Ok(result)

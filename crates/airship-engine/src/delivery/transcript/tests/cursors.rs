@@ -84,18 +84,19 @@ fn rewrite_and_growth_after_validation_retry_with_current_events() -> Result<()>
         .map(|record| format!("{record}\n"))
         .concat();
     let mut attempts = 0;
+    let feed = |_| {
+        attempts += 1;
+        if attempts == 1 {
+            assert!(std::fs::write(&path, &replacement).is_ok());
+        }
+        (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
+    };
     let snapshot = read(
         ReadAdapter::Claude,
         &path,
         SESSION,
         Window::Follow(token, 10),
-        |_| {
-            attempts += 1;
-            if attempts == 1 {
-                assert!(std::fs::write(&path, &replacement).is_ok());
-            }
-            (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
-        },
+        feed,
     )?;
     assert_eq!(attempts, 2);
     assert!(!snapshot.reset);
@@ -120,18 +121,13 @@ fn a_transcript_that_grows_during_every_read_still_yields_a_followable_page() ->
             Some(true) => Window::Follow(token, 100),
         };
         let mut next = 3;
-        let snapshot = read(
-            ReadAdapter::Claude,
-            &fixture.path(),
-            SESSION,
-            window,
-            |_| {
-                let record = user(next, &format!("grown-{next}"));
-                assert!(fixture.append(&[record]).is_ok());
-                next += 1;
-                (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
-            },
-        )?;
+        let feed = |_| {
+            let record = user(next, &format!("grown-{next}"));
+            assert!(fixture.append(&[record]).is_ok());
+            next += 1;
+            (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
+        };
+        let snapshot = read(ReadAdapter::Claude, &fixture.path(), SESSION, window, feed)?;
         assert!(!snapshot.reset);
         let cursor = snapshot.cursor.clone().ok_or(Error::NotFound)?;
         fixture.append(&[user(99, "later")])?;
@@ -153,20 +149,21 @@ fn growth_never_hides_history_rewritten_during_the_read() -> Result<()> {
     let token = initial.cursor.as_deref().ok_or(Error::NotFound)?;
     fixture.append(&[user(2, "next")])?;
     let mut attempts = 0;
+    let feed = |_| {
+        attempts += 1;
+        if attempts == 2 {
+            let text = std::fs::read_to_string(fixture.path()).unwrap_or_default();
+            assert!(std::fs::write(fixture.path(), text.replace("old", "new")).is_ok());
+        }
+        assert!(fixture.append(&[user(2 + attempts, "grown")]).is_ok());
+        (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
+    };
     let result = read(
         ReadAdapter::Claude,
         &fixture.path(),
         SESSION,
         Window::Follow(token, 10),
-        |_| {
-            attempts += 1;
-            if attempts == 2 {
-                let text = std::fs::read_to_string(fixture.path()).unwrap_or_default();
-                assert!(std::fs::write(fixture.path(), text.replace("old", "new")).is_ok());
-            }
-            assert!(fixture.append(&[user(2 + attempts, "grown")]).is_ok());
-            (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
-        },
+        feed,
     );
     assert_eq!(attempts, 2);
     assert!(matches!(result, Err(Error::RevisionChanged)));
@@ -358,7 +355,7 @@ fn rebuilding_pending_calls_ignores_old_unmatched_results() -> Result<()> {
     Ok(())
 }
 
-fn script_records(fixture: &Fixture) -> Result<(Snapshot, Value, Value)> {
+pub(super) fn script_records(fixture: &Fixture) -> Result<(Snapshot, Value, Value)> {
     let (mut records, output) = tool_records(ReadAdapter::Codex, &["later".into()]);
     records[1]["payload"]["name"] = json!("exec");
     records[1]["payload"]["arguments"] = json!({"input":"echo 1"});
