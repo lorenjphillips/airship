@@ -165,11 +165,15 @@ fn short_global_flags_register_and_input_conflicts_are_rejected()
 
 #[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "long option names must be unique, but 'json'")]
 fn command_flag_cannot_collide_with_global_json() {
-    command_parser(&catalog::COMMANDS[0])
-        .arg(clap::Arg::new("collision").long("json"))
-        .debug_assert();
+    let command = || command_parser(&catalog::COMMANDS[0]);
+    command().debug_assert();
+    let collision = std::panic::catch_unwind(|| {
+        command()
+            .arg(clap::Arg::new("collision").long("json"))
+            .debug_assert();
+    });
+    assert!(collision.is_err());
 }
 
 #[test]
