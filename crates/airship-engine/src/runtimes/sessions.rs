@@ -115,6 +115,37 @@ pub struct Tokens {
 }
 
 impl ReadAdapter {
+    pub(crate) fn check_chat_header(
+        self,
+        mut file: &std::fs::File,
+        session: &str,
+        prefix: &[u8],
+    ) -> crate::storage::Result<()> {
+        use std::io::{BufRead, BufReader, Read, Seek};
+        if matches!(self, Self::Claude) {
+            if let Ok(record) = serde_json::from_slice::<Value>(prefix)
+                && record.get("sessionId").is_some_and(|id| id != session)
+            {
+                return Err(crate::storage::Error::DeliveryCode("invalid_value"));
+            }
+            return Ok(());
+        }
+        let mut line = Vec::new();
+        let header = if prefix.len() == 4096 {
+            file.rewind()?;
+            BufReader::new(file.take(1024 * 1024)).read_until(b'\n', &mut line)?;
+            &line
+        } else {
+            prefix
+        };
+        if !serde_json::from_slice(header)
+            .is_ok_and(|record| self.retained_header(&record, session))
+        {
+            return Err(crate::storage::Error::DeliveryCode("invalid_value"));
+        }
+        Ok(())
+    }
+
     pub fn read_chat<'a>(
         self,
         path: &Path,
@@ -145,12 +176,13 @@ impl ReadAdapter {
             Window::After(token, count) => Window::After(resume(token)?, count),
             other => other,
         };
-        let mut snapshot = crate::delivery::transcript::read(path, session, window, |source| {
-            let submitted = authority.map(|(paths, unit)| {
-                SubmittedInput::new(paths, unit, session, source, pending.clone())
-            });
-            (self.index_parser(session, Vec::new()), submitted)
-        })?;
+        let mut snapshot =
+            crate::delivery::transcript::read(self, path, session, window, |source| {
+                let submitted = authority.map(|(paths, unit)| {
+                    SubmittedInput::new(paths, unit, session, source, pending.clone())
+                });
+                (self.index_parser(session, Vec::new()), submitted)
+            })?;
         if let (Some(cursor), Some(revision)) = (&mut snapshot.cursor, pending.get()) {
             cursor.push_str(&format!(".receipts-{revision}"));
         }
