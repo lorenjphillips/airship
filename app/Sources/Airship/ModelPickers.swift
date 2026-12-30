@@ -49,6 +49,22 @@ enum DefaultContextSelection {
     }
 }
 
+struct CustomModelEdit {
+    private(set) var editing = false
+    var text = ""
+
+    mutating func begin(_ model: String) {
+        text = model
+        editing = true
+    }
+
+    mutating func commit(to model: Binding<String>) {
+        guard editing else { return }
+        editing = false
+        if text != model.wrappedValue { model.wrappedValue = text }
+    }
+}
+
 struct ModelPopup: View {
     @Binding var model: String
     let models: [ModelEntry]
@@ -58,7 +74,7 @@ struct ModelPopup: View {
     var defaultDetail: String? = nil
     var size: AButtonSize = .md
     @State private var showHidden = false
-    @State private var custom = false
+    @State private var custom = CustomModelEdit()
 
     private var sorted: [ModelEntry] {
         ProviderModelChoices.sorted(models.filter { $0.id != nil && (provider != nil || $0.provider == nil) && (showHidden || $0.hidden != true || $0.id == model) })
@@ -82,19 +98,20 @@ struct ModelPopup: View {
         }
         if !model.isEmpty, !models.contains(where: { $0.id == model && ($0.provider ?? "") == (provider?.wrappedValue ?? "") }) { out.append(AMenuItem(display.name, id: (provider?.wrappedValue ?? "") + ":" + model, modelDisplay: display) {}) }
         if models.contains(where: { $0.hidden == true }) { out.append(AMenuItem(showHidden ? "Hide hidden models" : "Show hidden models", id: "hidden", separatorBefore: true) { showHidden.toggle() }) }
-        out.append(AMenuItem("Add model id…", id: "custom", separatorBefore: true) { custom = true })
+        out.append(AMenuItem("Add model id…", id: "custom", separatorBefore: true) { custom.begin(model) })
         return out
     }
     var body: some View {
-        if custom {
+        if custom.editing {
             HStack(spacing: Space.x8) {
-                AField(text: $model, placeholder: "model id", mono: true, clearable: true, onSubmit: { custom = false })
-                AButton("Done", kind: .quiet, size: .sm, key: "⏎") { custom = false }
+                AField(text: $custom.text, placeholder: "model id", mono: true, clearable: true, onSubmit: commit)
+                AButton("Done", kind: .quiet, size: .sm, key: "⏎", action: commit)
             }
         } else {
             APopup(value: value, items: items, selected: model.isEmpty ? "" : (provider?.wrappedValue ?? "") + ":" + model, size: size, help: display.help, modelDisplay: model.isEmpty ? nil : display)
         }
     }
+    private func commit() { custom.commit(to: $model) }
 }
 
 struct EffortControl: View {
@@ -143,33 +160,69 @@ struct WindowCaption: View {
     private func commit() { if let n = Int(text) { onSet?(n); editing = false } }
 }
 
+@MainActor @Observable final class DefaultsReader {
+    private(set) var host = ""
+    private(set) var scope = ""
+    private(set) var loaded = false
+    private var roster = ModelsList()
+    private(set) var defaults = ModelsDefaults()
+    var config: JSONValue?
+    var failure: Envelope?
+    var failedArgs: [String] = []
+
+    func select(_ scope: String?, local: String?) {
+        self.scope = scope ?? ""
+        let next = self.scope.isEmpty ? (local ?? "local") : self.scope
+        if host != next {
+            host = next
+            failure = nil
+            defaults = ModelsDefaults()
+        }
+    }
+
+    func models(_ rt: String) -> [ModelEntry] {
+        roster.hosts?.first(where: { $0.id == host })?.runtimes?[rt]?.models ?? []
+    }
+
+    func load(_ cli: any CLIRunner, host requested: String) async {
+        func current() -> Bool { !Task.isCancelled && !requested.isEmpty && host == requested }
+        guard current() else { return }
+        let cfg = await cli.run(["config", "get"])
+        guard current() else { return }
+        let modelArgs = ["models", "ls", "--all"]
+        let models = await cli.run(modelArgs, host: requested)
+        guard current() else { return }
+        let rows = await cli.run(["models", "defaults"], host: requested)
+        guard current() else { return }
+        config = cfg.data?["config"]
+        roster = models.data(as: ModelsList.self) ?? ModelsList()
+        defaults = rows.data(as: ModelsDefaults.self) ?? ModelsDefaults()
+        if !cfg.succeeded { failure = cfg; failedArgs = ["config", "get"] }
+        else if !models.succeeded { failure = models; failedArgs = CLIArgs.full(modelArgs, host: requested) }
+        else if !rows.succeeded { failure = rows; failedArgs = CLIArgs.full(["models", "defaults"], host: requested) }
+        loaded = true
+    }
+}
+
 struct DefaultsSettings: View {
     @Environment(AirshipStore.self) var store
-    @State private var host = ""
-    @State private var scope = ""
+    @State private var reader = DefaultsReader()
     @State private var role = "orchestrator"
     @State private var overrides = false
-    @State private var roster = ModelsList()
-    @State private var defaults = ModelsDefaults()
-    @State private var config: JSONValue?
     @State private var frameworks = FrameworkList()
-    @State private var loaded = false
     @State private var saving = false
-    @State private var failure: Envelope?
-    @State private var failedArgs: [String] = []
 
-    private var runtime: String { config?["defaults"]?["orchestrator_runtime"]?.string ?? defaults.role_runtimes?["orchestrator"] ?? "" }
+    private var scope: String { reader.scope }
+    private var runtime: String { reader.config?["defaults"]?["orchestrator_runtime"]?.string ?? reader.defaults.role_runtimes?["orchestrator"] ?? "" }
     private func row(_ rt: String, _ role: String, scope: String = "") -> DefaultRow {
-        let raw = scope.isEmpty ? config : config?["hosts"]?[scope]
+        let raw = scope.isEmpty ? reader.config : reader.config?["hosts"]?[scope]
         return DefaultRow(model: raw?["models"]?[rt]?[role]?["model"]?.string,
                           provider: raw?["models"]?[rt]?[role]?["provider"]?.string,
                           effort: raw?["models"]?[rt]?[role]?["effort"]?.string)
     }
-    private func models(_ rt: String) -> [ModelEntry] { roster.hosts?.first(where: { $0.id == host })?.runtimes?[rt]?.models ?? [] }
-
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x20) {
-            if !loaded { LoadingBlock(inset: false) }
+            if !reader.loaded { LoadingBlock(inset: false) }
             else {
                 HStack {
                     Text("Start with").textStyle(.small).foregroundStyle(P.text2)
@@ -181,7 +234,7 @@ struct DefaultsSettings: View {
                     ForEach(RuntimeName.all, id: \.self) { rt in
                         HStack(alignment: .top, spacing: Space.x12) {
                             Text(RuntimeName.label(rt)).textStyle(.small).foregroundStyle(P.text2).frame(width: Space.scaled(96), height: Space.scaled(24), alignment: .leading)
-                            DefaultModelCell(runtime: rt, role: "default", host: nil, models: models(rt), defaults: row(rt, "default"), compact: true, onSaved: reloadConfig)
+                            DefaultModelCell(runtime: rt, role: "default", host: nil, models: reader.models(rt), defaults: row(rt, "default"), compact: true, onSaved: reloadConfig)
                                 .frame(maxWidth: .infinity, alignment: .trailing)
                         }
                     }
@@ -191,18 +244,18 @@ struct DefaultsSettings: View {
                 ADisclosure("Overrides & framework", inset: 0, isExpanded: $overrides) {
                     VStack(alignment: .leading, spacing: Space.x16) {
                         HStack(spacing: Space.x8) {
-                            APopup(value: scope.isEmpty ? "All hosts" : store.label(scope), items: [AMenuItem("All hosts", id: "") { scope = "" }] + store.hosts.map { h in AMenuItem(store.label(h), id: h) { scope = h; host = h } }, selected: scope, size: .sm)
+                            APopup(value: scope.isEmpty ? "All hosts" : store.label(scope), items: [AMenuItem("All hosts", id: "") { select(nil) }] + store.hosts.map { h in AMenuItem(store.label(h), id: h) { select(h) } }, selected: scope, size: .sm)
                             APopup(value: role.capitalized, items: ["orchestrator", "agent", "lane", "default"].map { r in AMenuItem(r.capitalized, id: r) { role = r } }, selected: role, size: .sm)
                         }
                         if scope.isEmpty, role != "default" {
-                            APopup(label: "Runtime", value: RuntimeName.label(config?["defaults"]?[role + "_runtime"]?.string ?? defaults.role_runtimes?[role] ?? ""), items: RuntimeName.all.map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: [role]) } } }, size: .sm)
+                            APopup(label: "Runtime", value: RuntimeName.label(reader.config?["defaults"]?[role + "_runtime"]?.string ?? reader.defaults.role_runtimes?[role] ?? ""), items: RuntimeName.all.map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: [role]) } } }, size: .sm)
                         }
                         ForEach(RuntimeName.all, id: \.self) { rt in
                             VStack(alignment: .leading, spacing: Space.x8) {
                                 Text(RuntimeName.label(rt)).textStyle(.small).foregroundStyle(P.text2)
-                                DefaultModelCell(runtime: rt, role: role, host: scope.isEmpty ? nil : scope, models: models(rt), defaults: row(rt, role, scope: scope), compact: true, inherited: true, onSaved: reloadConfig)
+                                DefaultModelCell(runtime: rt, role: role, host: scope.isEmpty ? nil : scope, models: reader.models(rt), defaults: row(rt, role, scope: scope), compact: true, inherited: true, onSaved: reloadConfig)
                                     .id("\(rt):\(role):\(scope)")
-                                ContextDefaultRow(runtime: rt, host: scope.isEmpty ? nil : scope, defaults: defaults.row(rt, "default"))
+                                ContextDefaultRow(runtime: rt, host: scope.isEmpty ? nil : scope, defaults: reader.defaults.row(rt, "default"))
                                     .id("ctx:\(rt):\(scope)")
                             }
                         }
@@ -216,58 +269,40 @@ struct DefaultsSettings: View {
                         frameworks = e.data(as: FrameworkList.self) ?? FrameworkList()
                     }
                 }
-                if let failure { ErrorBlock(message: failure.error?.message ?? "Could not save defaults", hint: failure.error?.hint, command: "airship " + Shell.join(CLIArgs.full(failedArgs, host: nil))) }
+                if let failure = reader.failure { ErrorBlock(message: failure.error?.message ?? "Could not save defaults", hint: failure.error?.hint, command: "airship " + Shell.join(CLIArgs.full(reader.failedArgs, host: nil))) }
             }
         }
-        .task {
-            host = store.settingsModelHost ?? store.inventory.first(where: \.isLocal)?.id ?? store.hosts.first ?? "local"
-            scope = store.settingsModelHost ?? ""; overrides = !scope.isEmpty || store.settingsOverridesOpen
+        .onChange(of: store.settingsModelHost, initial: true) { _, value in
+            select(value)
+            overrides = !scope.isEmpty || store.settingsOverridesOpen
             store.settingsOverridesOpen = false
-            await load()
         }
-        .task(id: host) { if !host.isEmpty { await load() } }
-        .onChange(of: store.settingsModelHost) { _, value in
-            scope = value ?? ""; overrides = value != nil
-            host = value ?? store.inventory.first(where: \.isLocal)?.id ?? store.hosts.first ?? "local"
-        }
+        .task(id: reader.host) { [host = reader.host] in await reader.load(store.cli, host: host) }
         .onChange(of: store.settingsOverridesOpen) { _, value in
             if value { overrides = true; store.settingsOverridesOpen = false }
         }
+    }
+    private func select(_ scope: String?) {
+        reader.select(scope, local: store.hosts.first)
     }
     private var runtimeItems: [AMenuItem] {
         RuntimeName.all.map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: ["orchestrator", "agent", "lane"]) } } }
     }
     private func setRuntime(_ rt: String, roles: [String]) async {
-        saving = true; failure = nil
+        saving = true; reader.failure = nil
         for role in roles {
             let args = ["config", "set", "defaults." + role + "_runtime", rt]
             let e = await store.cli.run(args)
-            if !e.succeeded { failure = e; failedArgs = args; break }
+            if !e.succeeded { reader.failure = e; reader.failedArgs = args; break }
         }
-        await load(); saving = false
+        await reader.load(store.cli, host: reader.host); saving = false
     }
     private func reloadConfig() {
         Task {
             let e = await store.cli.run(["config", "get"])
-            if e.succeeded { config = e.data?["config"] }
-            else { failure = e; failedArgs = ["config", "get"] }
+            if e.succeeded { reader.config = e.data?["config"] }
+            else { reader.failure = e; reader.failedArgs = ["config", "get"] }
         }
-    }
-    private func load() async {
-        let requested = host
-        guard !requested.isEmpty else { return }
-        let cfg = await store.cli.run(["config", "get"])
-        let modelArgs = ["models", "ls", "--all"]
-        let models = await store.cli.run(modelArgs, host: requested)
-        let rows = await store.cli.run(["models", "defaults"], host: requested)
-        guard host == requested else { return }
-        config = cfg.data?["config"]
-        roster = models.data(as: ModelsList.self) ?? ModelsList()
-        defaults = rows.data(as: ModelsDefaults.self) ?? ModelsDefaults()
-        if !cfg.succeeded { failure = cfg; failedArgs = ["config", "get"] }
-        else if !models.succeeded { failure = models; failedArgs = CLIArgs.full(modelArgs, host: requested) }
-        else if !rows.succeeded { failure = rows; failedArgs = CLIArgs.full(["models", "defaults"], host: requested) }
-        loaded = true
     }
 }
 

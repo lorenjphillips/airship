@@ -30,6 +30,13 @@ import Foundation
         check(ComposerMatch.command("/review-other", in: rows) == nil, "no partial dispatch")
         check(ComposerMatch.nativeText("/unknown a", command: nil) == "/unknown a", "unknown command remains exact")
         check(ComposerMatch.command("/resume", in: rows)?.behavior == "unsupported", "session command is unavailable in Chat")
+        func completion(_ text: String, selected: Int = 0) -> ComposerCommand? {
+            ComposerMatch.completion(ComposerMatch.filter(rows, ComposerMatch.query(text) ?? ""), selected: selected)
+        }
+        check(completion("/tmp/synthetic") == nil, "A literal path falls through to Send")
+        check(completion("/resume") == nil, "An unsupported command falls through to send validation")
+        check(completion("/review", selected: 1)?.name == "review-changes", "Return completes the selected match")
+        check(completion("/review", selected: 2) == nil, "A stale selection cannot consume Return")
         let tolerant = try JSONDecoder().decode(ComposerCommand.self, from: Data(#"{"name":"test","unknown":true}"#.utf8))
         check(tolerant.behavior == "unsupported", "unknown behavior fails closed")
         check(tolerant.invocation == "/test", "missing native prefix defaults")

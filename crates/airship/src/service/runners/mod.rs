@@ -17,7 +17,7 @@ use rehydration::trusted_rehydrate;
 
 use super::*;
 use airship_engine::{
-    framework::{Framework, Loader},
+    framework::Framework,
     operations::{RunnerRoute, authorize_runner},
     runtimes::{LaunchPlan, Runtime},
     units::{

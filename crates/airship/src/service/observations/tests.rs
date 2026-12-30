@@ -1,4 +1,5 @@
 use super::*;
+use crate::service::units::start_tests::{Fixture, TestResult};
 
 fn units() -> Result<Vec<Unit>, Box<dyn std::error::Error>> {
     (0..20)
@@ -258,6 +259,64 @@ fn directory_change_schedules_every_transcript() -> Result<(), Box<dyn std::erro
     }
     assert_eq!(selected.len(), units.len());
     assert_eq!(files.select(&live, 0, None), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_file_changes_refresh_transcript_observations() -> TestResult {
+    async fn refresh(
+        changed: &tokio::sync::Notify,
+        files: &mut FileWatches,
+        live: &[&Unit],
+    ) -> Result<(), tokio::time::error::Elapsed> {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                changed.notified().await;
+                if files.select(live, 0, None) == Some(0) {
+                    assert!(files.fresh);
+                    return;
+                }
+            }
+        })
+        .await
+    }
+
+    let fixture = Fixture::new()?;
+    let root = fixture.0.canonicalize()?;
+    let path = root.join("session.jsonl");
+    let renamed = root.join("renamed.jsonl");
+    let units = units().map_err(|error| std::io::Error::other(error.to_string()))?;
+    let live = [&units[0]];
+    let launch = &units[0].launch_id;
+    let changed = Arc::new(tokio::sync::Notify::new());
+    let mut files = FileWatches::new(changed.clone());
+    files.watcher.as_ref().ok_or("native watcher unavailable")?;
+    files.set_transcript(launch.clone(), path.clone());
+    assert_eq!(files.select(&live, 0, None), Some(0));
+
+    std::fs::write(&path, b"first")?;
+    if cfg!(target_os = "macos") {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(files.select(&live, 0, None), Some(0));
+        assert!(files.fresh);
+        tokio::time::resume();
+    } else {
+        refresh(&changed, &mut files, &live)
+            .await
+            .map_err(|_| "creation did not refresh the observation")?;
+    }
+
+    std::fs::rename(&path, &renamed)?;
+    refresh(&changed, &mut files, &live)
+        .await
+        .map_err(|_| "rename did not refresh the observation")?;
+    files.set_transcript(launch.clone(), renamed.clone());
+    assert_eq!(files.select(&live, 0, Some(launch)), Some(0));
+    std::fs::remove_file(renamed)?;
+    refresh(&changed, &mut files, &live)
+        .await
+        .map_err(|_| "removal did not refresh the observation")?;
     Ok(())
 }
 

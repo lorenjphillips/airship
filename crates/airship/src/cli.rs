@@ -304,16 +304,26 @@ pub fn execute(args: &[String], include_test_runtime: bool) -> Envelope {
         include_test_runtime,
         &config::home(),
         std::env::var("AIRSHIP_FRAMEWORK").ok().as_deref(),
+        #[cfg(test)]
+        || Ok(()),
     )
 }
 pub fn execute_with_home(args: &[String], include_test_runtime: bool, home: &Path) -> Envelope {
-    execute_at(args, include_test_runtime, home, None)
+    execute_at(
+        args,
+        include_test_runtime,
+        home,
+        None,
+        #[cfg(test)]
+        || Ok(()),
+    )
 }
 fn execute_at(
     args: &[String],
     include_test_runtime: bool,
     home: &Path,
     framework_override: Option<&str>,
+    #[cfg(test)] before_dispatch: impl FnOnce() -> Result<(), ErrorRecord>,
 ) -> Envelope {
     let mut config = None;
     let mut service_envelope = None;
@@ -359,6 +369,8 @@ fn execute_at(
             config = Config::load(home).ok();
             return Err(error);
         }
+        #[cfg(test)]
+        before_dispatch()?;
         if spec.id == CommandId::InternalRuntimeHelper {
             let socket = strings(&matches, "socket")
                 .first()
@@ -803,33 +815,8 @@ mod render;
 pub use render::{render, render_with_args};
 #[cfg(test)]
 mod render_tests;
-
 #[cfg(test)]
-mod move_render_tests {
-    use super::*;
-
-    #[test]
-    fn status_uses_verified_host_framework_warnings_and_falls_back_on_errors() {
-        let mut envelope = Envelope::success(
-            "status",
-            "fixture-host",
-            json!({"hosts":[{"id":"fixture-host","framework":{"identity":"synthetic@1","errors":[],"warnings":[{"code":"framework_changed","message":"Synthetic change","hint":null}]}}]}),
-        );
-        let warnings =
-            status_framework_choices(&envelope, "fixture-host").map(|choices| choices.warnings);
-        assert_eq!(warnings.as_ref().map(Vec::len), Some(1));
-        assert_eq!(
-            warnings.as_ref().map(|rows| rows[0].code.as_str()),
-            Some("framework_changed")
-        );
-        assert!(status_framework_choices(&envelope, "other-host").is_none());
-        envelope.data["hosts"][0]["framework"]["errors"] = json!([{"message":"unavailable"}]);
-        assert!(status_framework_choices(&envelope, "fixture-host").is_none());
-        envelope.data["hosts"][0]["framework"]["errors"] = json!([]);
-        envelope.ok = false;
-        assert!(status_framework_choices(&envelope, "fixture-host").is_none());
-    }
-}
+mod validation_tests;
 
 #[derive(Default)]
 struct FrameworkChoices {

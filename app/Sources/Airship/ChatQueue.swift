@@ -11,13 +11,12 @@ struct ChatQueue: View {
     @State private var overflows = false
     private var rowHeight: CGFloat { Space.scaled(30) }
     var body: some View {
-        let visible = chat.visibleQueueMessages(unit)
-        let inline = chat.inlineMessage(unit)
-        if !visible.isEmpty || inline != nil || chat.editingMessage != nil || chat.inputs.contains(where: { !$0.settled && $0.phase == .queued }) {
+        let projection = chat.queueProjection(unit)
+        let visible = projection.messages
+        if !visible.isEmpty || projection.inline != nil || chat.editingMessage != nil || projection.hasQueuedInput {
             let hasUncertain = visible.contains { $0.status == "delivery_unknown" }
-            let summary = QueueSummary(visible: visible, inline: inline, current: chat.isCurrentConversation)
-            let snapshot = chat.queue(unit)
-            let pending = (snapshot.messages ?? []).filter { $0.status == "pending" }
+            let summary = projection.summary
+            let pending = projection.pending
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: Space.x8) {
                     Text((available ? "Queue · " : "Saved queue · ") + summary.label).textStyle(.captionMedium).foregroundStyle(P.text2).monospacedDigit()
@@ -40,7 +39,7 @@ struct ChatQueue: View {
                     ScrollView {
                         VStack(spacing: 0) {
                             ForEach(Array(visible.enumerated()), id: \.element.id) { index, message in
-                                row(message, index: index, total: visible.count, ahead: summary.ahead(of: message), pending: pending, revision: snapshot.revision)
+                                row(message, index: index, total: visible.count, ahead: summary.ahead(of: message), pending: pending, revision: projection.revision)
                             }
                         }
                     }

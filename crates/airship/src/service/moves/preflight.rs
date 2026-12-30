@@ -139,16 +139,7 @@ pub(super) async fn preflight_probe(
         .ok_or_else(|| error("invalid_value", "Probe move identity missing"))?;
     let requested = request["workspace"].as_str();
     let raw = units::raw_config(&service.home)?;
-    let mut loader = airship_engine::framework::Loader::new(&service.home);
-    loader.native_modes = airship_framework_default::NATIVE_MODES
-        .iter()
-        .copied()
-        .collect();
-    loader.bundled = airship_framework_default::RESOURCES
-        .iter()
-        .map(|resource| (resource.path, resource.bytes))
-        .collect();
-    loader.setting_overrides = raw["framework_settings"].clone();
+    let loader = crate::framework_builtin::loader(&service.home, &raw, false);
     let framework = loader.active(
         saved.spec.framework.split('@').next().unwrap_or("none"),
         &raw["framework_overrides"],

@@ -7,6 +7,10 @@ import AppKit
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(args); hosts.append(host)
         if args.first == "send" { return .success(.object(["result": .string("queued"), "message_id": .string("message-1"), "status": .string("pending")])) }
+        if args.first == "unit-commands" { return .success(.object(["commands": .array([
+            .object(["name": .string("resume"), "behavior": .string("unsupported")]),
+            .object(["name": .string("review"), "behavior": .string("send")])
+        ])])) }
         return .success()
     }
     nonisolated func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { preconditionFailure("No detached process") }
@@ -18,6 +22,20 @@ import AppKit
         _ = NSApplication.shared; NSApp.setActivationPolicy(.prohibited)
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
+        let layout = PromptLayout()
+        let font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        let paragraph = String(repeating: "wrapped phrase ", count: 13)
+        func height(_ text: String, width: CGFloat, cap: CGFloat = 144) -> CGFloat {
+            layout.height(text: text, width: width, font: font, inset: 6, minimum: 60, maximum: cap)
+        }
+        let wide = height(paragraph, width: 1000), narrow = height(paragraph, width: 340)
+        check(wide == 60 && narrow > wide && narrow < 144, "A narrower width grows the editor for a single paragraph")
+        check(height(paragraph, width: 340, cap: 70) == 70, "Chat respects the viewport cap")
+        check(height(paragraph, width: 100) == 144, "Long wrapped input reaches the scroll cap")
+        let lines = "one\ntwo\nthree\nfour"
+        check(height(lines + "\n", width: 340) > height(lines, width: 340), "A trailing blank line reserves space for the insertion point")
+        check(height("", width: 100) == 60, "Clearing a tall prompt restores the minimum height")
+        print("Prompt heights at widths 1000 and 340 pt: \(wide), \(narrow) pt")
         func settle(_ done: () -> Bool = { false }) async {
             for _ in 0..<2000 where !done() { await Task.yield() }
         }
@@ -43,6 +61,24 @@ import AppKit
 
         let root = try unit(#"{"id":"box-a:root","name":"root","role":"orchestrator","process_kind":"session","runtime":"example","unit_id":"u-root","activity":"idle","caps":{"inbox":true,"oneshot":false}}"#)
         let child = try unit(#"{"id":"box-a:planner","name":"planner","host":"box-a","role":"orchestrator","process_kind":"session","runtime":"example","unit_id":"u-planner","launch_id":"launch-1","conversation_revision":0,"session_id":"first","parent":"box-a:u-root","activity":"working","caps":{"refresh":true,"inbox":true,"restart":true,"oneshot":false},"move":null}"#)
+        do {
+            let (store, runner, target) = open([root, child], "planner")
+            let chat = store.chat
+            chat.draft = "/tmp/synthetic"
+            check(!chat.canSubmit(target, store: store), "Slash text waits for discovery")
+            await chat.composerCommands.load(target, identity: ComposerCommands.identity(target, store: store), store: store)
+            chat.draft = "/resume"
+            check(!chat.canSubmit(target, store: store), "Send validation still blocks a known unsupported command")
+            chat.send(target, store: store)
+            chat.draft = "/tmp/synthetic"
+            check(chat.canSubmit(target, store: store), "A literal path can send after discovery")
+            chat.send(target, store: store)
+            await settle { chat.inputs.last?.phase == .queued }
+            let send = runner.calls.first { $0.first == "send" }
+            check(runner.count("send") == 1 && send?.dropFirst(2).prefix(2).elementsEqual(["--text", "/tmp/synthetic"]) == true,
+                  "Normal send passes the literal slash text through unchanged")
+            store.shutdown()
+        }
         do {
             let (store, runner, target) = open([root, child], "planner")
             check(store.canCompose(target) && store.composerState(target) == .ready, "A working child orchestrator is typeable with no click")
@@ -198,10 +234,15 @@ import AppKit
             store.frames["box-a"]?.reachable = false
             check(store.composerState(target) == .offline, "An unreachable host is offline while connecting")
             store.frames["box-a"]?.reachable = true
-            store.lastSeen["box-a"] = Date(); store.feedUp = true; store.connection = .connected
-            check(store.composerState(target) == .ready, "The notice clears once connected")
+            store.feedState(true)
+            store.apply(.beat(id: "box-a", ts: 1))
+            check(store.composerState(target) == .offline && !store.canSend(target), "A heartbeat leaves the cached conversation read-only")
+            store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [root, child], history: []), ts: 2))
+            check(store.composerState(target) == .ready, "The notice clears on a fresh host report")
             store.lastSeen["box-a"] = .distantPast
             check(store.composerState(target) == .offline, "A stale host is offline")
+            store.apply(.beat(id: "box-a", ts: 3))
+            check(store.composerState(target) == .ready, "A heartbeat renews a confirmed report within its generation")
             store.shutdown()
         }
         print("Composer state: \(checks) checks passed")

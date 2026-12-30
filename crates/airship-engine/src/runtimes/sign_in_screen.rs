@@ -1,7 +1,7 @@
 use super::{
     AdapterError, ReadAdapter,
-    claude::screen::{option, pointer},
     dialog_identity::layout_lines,
+    screen::{option, pointer},
 };
 use crate::moves::{session::error, sign_in::SCREEN};
 

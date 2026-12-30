@@ -11,6 +11,7 @@ struct ChatPrompt: NSViewRepresentable {
     var onFocusChange: (Bool) -> Void = { _ in }
     var argumentHint = ""
     var onCommandKey: ((NSEvent) -> Bool)? = nil
+    var maximumHeight = Space.scaled(144)
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -56,8 +57,21 @@ struct ChatPrompt: NSViewRepresentable {
         editor.textColor = P.nsColor(enabled && environmentEnabled ? "text" : "text4"); editor.insertionPointColor = P.nsColor("text")
         editor.needsDisplay = true
     }
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0,
+              let editor = nsView.documentView as? PromptTextView else { return nil }
+        let contentWidth = NSScrollView.contentSize(forFrameSize: NSSize(width: width, height: maximumHeight),
+            horizontalScrollerClass: nil, verticalScrollerClass: nsView.verticalScroller.map { type(of: $0) },
+            borderType: nsView.borderType, controlSize: nsView.verticalScroller?.controlSize ?? .regular,
+            scrollerStyle: nsView.scrollerStyle).width
+        let height = context.coordinator.layout.height(text: editor.hasMarkedText() ? editor.string : text,
+            width: contentWidth, font: .systemFont(ofSize: Space.scaled(14)), inset: Space.x6,
+            minimum: Space.scaled(60), maximum: maximumHeight)
+        return CGSize(width: width, height: height)
+    }
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ChatPrompt
+        let layout = PromptLayout()
         var focusObserver: NSObjectProtocol?
         init(_ parent: ChatPrompt) { self.parent = parent }
         deinit { if let focusObserver { NotificationCenter.default.removeObserver(focusObserver) } }
@@ -66,6 +80,32 @@ struct ChatPrompt: NSViewRepresentable {
         }
     }
 }
+
+@MainActor final class PromptLayout {
+    private let storage = NSTextStorage()
+    private let layout = NSLayoutManager()
+    private let container = NSTextContainer(size: .zero)
+    private var font: NSFont?
+
+    init() {
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+    }
+
+    func height(text: String, width: CGFloat, font: NSFont, inset: CGFloat, minimum: CGFloat, maximum: CGFloat) -> CGFloat {
+        if storage.string != text || self.font != font {
+            storage.setAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+            self.font = font
+        }
+        let line = layout.defaultLineHeight(for: font)
+        let size = NSSize(width: max(1, width), height: maximum + line)
+        if container.size != size { container.size = size }
+        layout.ensureLayout(for: container)
+        let used = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY, line)
+        return min(maximum, max(minimum, ceil(used + 2 * inset)))
+    }
+}
+
 final class PromptTextView: NSTextView {
     var onSend: (() -> Void)?
     var onCommandKey: ((NSEvent) -> Bool)?

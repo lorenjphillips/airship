@@ -53,7 +53,7 @@ struct UsagePanel: View {
                          read(force: true)
                          if !board.machines.isEmpty || !board.machineFailures.isEmpty { board.readMachines(runner: store.cli, hosts: store.answeringHosts, force: true) }
                      },
-                     manage: { close(); store.settingsTab = "Accounts"; store.settingsOpen = true },
+                     manage: { host in close(); store.openAccounts(host: host) },
                      expand: { board.readMachines(runner: store.cli, hosts: store.answeringHosts) })
             .task { read(force: false) }
     }
@@ -88,13 +88,13 @@ struct UsagePopover: View {
     var machineReading: Set<String> = []
     var machineFailures: [UsageFailure] = []
     var refresh: (() -> Void)? = nil
-    var manage: (() -> Void)? = nil
+    var manage: ((String?) -> Void)? = nil
     var expand: (() -> Void)? = nil
     @State private var machinesOpen: Bool
 
     init(accounts: [PlanAccount], labels: [String: String] = [:], reading: Bool = false, failures: [UsageFailure] = [], machineHosts: [String] = [],
          machines: [String: HostUsage] = [:], machineReading: Set<String> = [], machineFailures: [UsageFailure] = [],
-         machinesOpen: Bool = false, refresh: (() -> Void)? = nil, manage: (() -> Void)? = nil, expand: (() -> Void)? = nil) {
+         machinesOpen: Bool = false, refresh: (() -> Void)? = nil, manage: ((String?) -> Void)? = nil, expand: (() -> Void)? = nil) {
         self.accounts = accounts; self.labels = labels; self.reading = reading; self.failures = failures; self.machineHosts = machineHosts
         self.machines = machines; self.machineReading = machineReading; self.machineFailures = machineFailures
         self.refresh = refresh; self.manage = manage; self.expand = expand
@@ -135,7 +135,7 @@ struct UsagePopover: View {
                     if reading { LoadingBlock(rows: [0.5, 0.9, 0.7], inset: false) }
                     else if failures.isEmpty {
                         Text("No signed-in accounts reported yet.").textStyle(.small).foregroundStyle(P.text2)
-                        if let manage { AButton("Accounts…", kind: .secondary, size: .sm, help: "Add or sign in to a Claude Code or Codex account", action: manage) }
+                        if let manage { AButton("Accounts…", kind: .secondary, size: .sm, help: "Add or sign in to a Claude Code or Codex account") { manage(nil) } }
                     }
                 }
                 ForEach(failures) { failure in
@@ -169,7 +169,7 @@ struct UsageAccountCard: View {
     var account: PlanAccount
     var machine: String
     var now: Double
-    var manage: (() -> Void)?
+    var manage: ((String?) -> Void)?
 
     var body: some View {
         let note = account.note(at: now)
@@ -192,7 +192,7 @@ struct UsageAccountCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: Space.x8) {
                     Text(hint).textStyle(.caption).foregroundStyle(note == .exhausted ? P.badFg : P.text2).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    if note == .signedOut, let manage { AButton("Sign in…", kind: .secondary, size: .sm, help: "Open Settings, Accounts", action: manage) }
+                    if note == .signedOut, let manage { AButton("Sign in…", kind: .secondary, size: .sm, help: "Open Settings, Accounts") { manage(account.host) } }
                 }
             }
         }

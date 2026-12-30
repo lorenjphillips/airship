@@ -781,35 +781,6 @@ fn codex_usage_tail_uses_exact_session_and_ignores_partial_record() -> Result {
 }
 
 #[test]
-fn codex_same_length_middle_rewrite_preserves_anchor() -> Result {
-    let clock = paused_clock()?;
-    let _clock = clock.enter();
-    let scratch = Scratch::new()?;
-    let path = scratch.0.join("rollout.jsonl");
-    write_records(
-        &path,
-        &[
-            meta(SID, &scratch.0),
-            message(1, "Original λ"),
-            message(2, &"tail".repeat(2000)),
-        ],
-    )?;
-    let mut reader = transcript::Reader::new(SID);
-    assert!(!reader.read(&path).pending);
-    let before = fs::read(&path)?;
-    let after = String::from_utf8(before.clone())?
-        .replace("Original", "Modified")
-        .into_bytes();
-    assert_eq!(before.len(), after.len());
-    assert_eq!(&before[before.len() - 256..], &after[after.len() - 256..]);
-    fs::write(&path, after)?;
-    let batch = reader.read(&path);
-    assert!(batch.reset && batch.reconcile);
-    assert!(batch.events.iter().any(|e| e.text == "Modified λ"));
-    Ok(())
-}
-
-#[test]
 fn codex_visible_authentication_errors_block_empty_composer() -> Result {
     let mut errors = vec!["Invalid API key".to_owned(), "Not logged in".to_owned()];
     for name in [
@@ -856,40 +827,77 @@ fn codex_visible_authentication_errors_block_empty_composer() -> Result {
 }
 
 #[test]
-fn codex_growing_middle_rewrite_preserves_anchor() -> Result {
+fn codex_middle_rewrites_reset_stale_events() -> Result {
     let clock = paused_clock()?;
     let _clock = clock.enter();
     let scratch = Scratch::new()?;
-    let path = scratch.0.join("rollout.jsonl");
-    write_records(
-        &path,
-        &[
-            meta(SID, &scratch.0),
-            message(1, "Original λ"),
-            message(2, &"tail".repeat(2000)),
-        ],
-    )?;
-    let mut reader = transcript::Reader::new(SID);
-    assert!(!reader.read(&path).pending);
-    let original = fs::read_to_string(&path)?;
-    fs::write(
-        &path,
-        format!(
-            "{}{}\n",
-            original.replace("Original", "Modified"),
-            message(3, "appended")
-        ),
-    )?;
-    let batch = reader.read(&path);
-    assert!(batch.reset && batch.reconcile);
-    assert!(batch.events.iter().any(|e| e.text == "Modified λ"));
-    assert!(
-        !reader
-            .parser
-            .snapshot()
-            .iter()
-            .any(|e| e.text == "Original λ")
-    );
+    let tail = "tail".repeat(2000);
+    let records = [
+        meta(SID, &scratch.0),
+        message(1, "Original λ"),
+        message(2, &tail),
+    ];
+    for (case, appended) in [("same-length", false), ("rewrite-and-append", true)] {
+        let path = scratch.0.join(format!("{case}.jsonl"));
+        write_records(&path, &records)?;
+        let mut reader = transcript::Reader::new(SID);
+        let initial = reader.read(&path);
+        assert!(!initial.pending, "{case}");
+        assert!(
+            initial
+                .events
+                .iter()
+                .any(|event| event.text == "Original λ"),
+            "{case}"
+        );
+
+        let original = fs::read_to_string(&path)?;
+        let mut rewritten = original.replace("Original", "Modified");
+        assert_eq!(original.len(), rewritten.len(), "{case}");
+        let anchor = original.len() - 256;
+        assert_eq!(
+            original.as_bytes()[anchor..],
+            rewritten.as_bytes()[anchor..],
+            "{case}"
+        );
+        let mut file = fs::OpenOptions::new().write(true).open(&path)?;
+        if appended {
+            rewritten.push_str(&format!("{}\n", message(3, "appended")));
+        }
+        file.write_all(rewritten.as_bytes())?;
+        if !appended {
+            file.set_times(
+                fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)),
+            )?;
+        }
+
+        let batch = reader.read(&path);
+        assert!(batch.reset && batch.reconcile && !batch.pending, "{case}");
+        let mut expected = vec!["Modified λ", tail.as_str()];
+        if appended {
+            expected.push("appended");
+        }
+        assert!(
+            batch
+                .events
+                .iter()
+                .filter(|event| event.kind == "assistant")
+                .map(|event| event.text.as_str())
+                .eq(expected.iter().copied()),
+            "{case}"
+        );
+        assert!(
+            reader
+                .parser
+                .snapshot()
+                .iter()
+                .filter(|event| event.kind == "assistant")
+                .map(|event| event.text.as_str())
+                .eq(expected),
+            "{case}"
+        );
+    }
     Ok(())
 }
 

@@ -5,21 +5,11 @@ use airship_engine::{
         Check, Level, Report, power,
         probe::{self, NativeRunner, Runner},
     },
-    framework::Loader,
     runtimes::{ReadAdapter, roster, signin},
 };
 
 fn framework_row(home: &Path, settings: &Value) -> Check {
-    let mut loader = Loader::new(home);
-    loader.bundled = airship_framework_default::RESOURCES
-        .iter()
-        .map(|r| (r.path, r.bytes))
-        .collect();
-    loader.native_modes = airship_framework_default::NATIVE_MODES
-        .iter()
-        .copied()
-        .collect();
-    loader.setting_overrides = settings["framework_settings"].clone();
+    let loader = crate::framework_builtin::loader(home, settings, false);
     match loader.load(
         settings["framework"].as_str().unwrap_or("default"),
         &settings["framework_overrides"],

@@ -167,7 +167,9 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(first.frames.isEmpty)
         await first.launch()
         first.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [Unit(name: "worker")]), ts: 1))
-        first.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, units: [Unit(name: "remote")]), ts: 1))
+        let remote = HostStatus(id: "box-b", reachable: true, units: [Unit(name: "remote")],
+                                decisions: [Decision(id: "d-remote", status: "open")], history: [])
+        first.apply(.host(id: "box-b", status: remote, ts: 1))
         first.apply(.hostError(id: "box-b", error: BriefError(code: "unreachable", message: "offline"), ts: 2))
         first.shutdown()
         let second = AirshipStore(env: [:], runner: runner, feedsEnabled: true, snapshotDirectory: dir)
@@ -178,7 +180,31 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(second.isStale("box-a") && !second.canMutate("box-a"), "Cached rows are shown but never trusted for actions")
         second.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [Unit(name: "fresh")]), ts: 5))
         check(second.units.map(\.1.name) == ["fresh", "remote"])
-        check(!(second.isStale("box-a")))
+        check(!second.isStale("box-a") && second.canMutate("local"))
+        check(second.isStale("box-b") && second.isStale("box-b", now: Date()) && !second.canMutate("box-b"),
+              "A recent snapshot stays read-only when a different host connects")
+        let target = TermTarget(host: "box-b", target: "remote", title: "remote")
+        let answer = QueuedAnswer(id: "d-remote", host: "box-b", text: "keep this", accept: false)
+        second.answers.put(answer)
+        second.apply(.beat(id: "box-b", ts: 6))
+        await second.reloadInventory()
+        await second.retryAnswers()
+        check(!second.canSend(target) && second.answers.items == [answer] && !runner.calls.contains(answer.argv),
+              "Inventory and heartbeats cannot release an answer to a cached decision")
+        let write = ["restart", "remote"]
+        let refused = await second.action(write, host: "box-b")
+        let inline = await second.cli.run(["start", "--host=box-b", "--prompt", "--dry-run"], host: "box-a")
+        let detached = second.detach(["adopt", "remote"], host: "box-b")
+        check(!inline.succeeded && !detached.succeeded && !runner.calls.contains { $0.first == "start" },
+              "The explicit destination controls admission even when input looks like an option")
+        let read = await second.action(["doctor"], host: "box-b")
+        check(!refused.succeeded && !runner.calls.contains(write) && read.succeeded, "Stale rows allow diagnostics only")
+        second.apply(.host(id: "box-b", status: remote, ts: 7))
+        await second.retryAnswers()
+        let sent = await second.action(write, host: "box-b")
+        check(second.canSend(target) && sent.succeeded && runner.calls.filter { $0 == write }.count == 1,
+              "An identical live snapshot enables actions without replaying a refused command")
+        check(second.answers.items.isEmpty && runner.calls.filter { $0 == answer.argv }.count == 1)
         second.shutdown()
         let mock = AirshipStore(env: ["AIRSHIP_MOCK": "1"], snapshotDirectory: dir.appendingPathComponent("mock"))
         mock.apply(.host(id: "studio", status: HostStatus(id: "studio", reachable: true), ts: 1))
@@ -510,8 +536,34 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         store.feedState(false)
         check(store.units.count == 3, "A feed outage keeps every row")
         check(!(store.canMutate("box-a")))
-        store.apply(.beat(id: "box-a", ts: 4)); store.feedState(true)
-        check(store.connection == .connected); check(store.canMutate("box-a"), "The feed returning restores actions without a manual reconnect")
+        store.feedState(true)
+        store.apply(.beat(id: "box-a", ts: 4))
+        check(store.connection == .connected && !store.canMutate("box-a") && !store.canMutate("box-b"),
+              "A transport connection and a heartbeat cannot confirm the previous generation")
+        let local = HostStatus(id: "box-a", reachable: true, units: [Unit(name: "local")])
+        let remote = HostStatus(id: "box-b", reachable: true, units: [Unit(name: "remote"), Unit(name: "new")])
+        store.apply(.host(id: "box-a", status: local, ts: 1))
+        store.apply(.beat(id: "box-b", ts: 2))
+        check(store.canMutate("box-a") && store.isStale("box-b") && !store.canMutate("box-b") && store.units.count == 3)
+        store.apply(.hostError(id: "box-b", error: BriefError(code: "store_busy", reachable: true), ts: 3))
+        store.apply(.host(id: "box-b", status: remote, ts: 2))
+        store.apply(.beat(id: "box-b", ts: 4))
+        check(!store.canMutate("box-b"), "An older report and a heartbeat cannot override an error")
+        store.apply(.host(id: "box-b", status: remote, ts: 5))
+        check(store.canMutate("box-b"))
+        store.feedLaunched(interval: 5)
+        store.apply(.host(id: "box-a", status: local, ts: 0))
+        check(store.connection == .connected && store.canMutate("box-a") && !store.canMutate("box-b"),
+              "A same-interval relaunch invalidates reports without a visible disconnect")
+        store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true), ts: 0))
+        check(!store.canMutate("box-b") && store.units.count == 3, "Incomplete reports preserve the previous rows")
+        store.apply(.host(id: "box-b", status: remote, ts: 1))
+        check(store.canMutate("box-b"), "Ordering restarts with each feed")
+        store.apply(.resync)
+        store.apply(.beat(id: "box-b", ts: 1))
+        check(store.isStale("box-b") && !store.canMutate("box-b") && store.units.count == 3)
+        store.apply(.host(id: "box-b", status: remote, ts: nil))
+        check(store.canMutate("box-b") && !store.canMutate("box-a"))
     }
 
     @MainActor static func testBatchHealthAndCompletionDeadlines() {
@@ -832,8 +884,17 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
     }
 
     @MainActor static func testTypingStaysInMemoryUntilThreadSwitchOrQuit() {
+        final class HeldDefaults: UserDefaults {
+            let gate = DispatchSemaphore(value: 0)
+            override func set(_ value: Any?, forKey key: String) {
+                if key == DraftWriter.storageKey("box-a|alpha"), data(forKey: key) == nil {
+                    precondition(gate.wait(timeout: .now() + 5) == .success, "Navigation must not wait for the writer")
+                }
+                super.set(value, forKey: key)
+            }
+        }
         let suite = "airship-data-typing-" + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = HeldDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AirshipStore(env: [:], runner: DataRunner(), preferences: defaults)
         store.chat = ChatSession(draftPreferences: defaults)
@@ -844,15 +905,17 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         for count in 1...40 { store.chat.draft = String(repeating: "a", count: count) }
         check(saved("box-a|alpha") == nil, "Typing only touches memory")
         store.openTerminal("box-a", "beta")
-        check(saved("box-a|alpha")?.text.count == 40, "Switching threads writes the draft at once")
+        check(saved("box-a|alpha") == nil, "A switch can finish before disk writes")
         check(store.chat.draft.isEmpty, "The next thread starts with its own draft")
         for count in 1...12 { store.chat.draft = String(repeating: "b", count: count) }
         check(saved("box-a|beta") == nil, "Typing in the next thread stays in memory")
         store.openTerminal("box-a", "alpha")
-        check(store.chat.draft.count == 40 && saved("box-a|beta")?.text.count == 12, "Returning restores one draft and keeps the other")
+        check(store.chat.draft.count == 40, "Returning restores the draft while the writer is held")
+        defaults.gate.signal()
         store.chat.draft = "Unsaved at quit"
         store.shutdown()
         check(saved("box-a|alpha")?.text == "Unsaved at quit", "Quitting writes the last keystroke")
+        check(saved("box-a|beta")?.text.count == 12, "Quitting also drains the previous conversation")
     }
 
     @MainActor static func main() async throws {
