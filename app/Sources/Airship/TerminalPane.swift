@@ -105,6 +105,7 @@ enum AirshipTerminal {
 
 final class AirshipGhosttyView: AppTerminalView {
     private var wheel = TerminalWheel()
+    private var terminalWindow = TerminalWindow()
     var drops: FileDropForwarder?
     var onSubmit: (() -> Void)?
 
@@ -120,7 +121,31 @@ final class AirshipGhosttyView: AppTerminalView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        updateVisibility()
         registerForDraggedTypes(FileDropDecoder.types)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+            center.removeObserver(self, name: name, object: nil)
+            if let window {
+                center.addObserver(self, selector: #selector(occlusionChanged(_:)), name: name, object: window)
+            }
+        }
+        updateVisibility()
+    }
+
+    @objc private func occlusionChanged(_ notification: Notification) { updateVisibility() }
+
+    override func viewDidHide() { super.viewDidHide(); updateVisibility() }
+    override func viewDidUnhide() { super.viewDidUnhide(); updateVisibility() }
+
+    private func updateVisibility() {
+        terminalWindow.update(occlusionVisible: window?.occlusionState.contains(.visible),
+                              minimized: window?.isMiniaturized == true, hidden: isHiddenOrHasHiddenAncestor,
+                              apply: setSurfaceVisible)
     }
 
     @available(*, unavailable)
@@ -244,8 +269,10 @@ private struct TerminalHost: NSViewRepresentable {
                 })
             }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak mount] event in
-                guard let view = mount?.terminal?.view, view.window?.firstResponder === view,
-                      event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .numericPad]) == .command
+                guard event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .numericPad]) == .command,
+                      let mount, let view = mount.terminal?.view, view.superview === mount, let window = view.window,
+                      TerminalWindow.acceptsClipboard(eventWindow: event.window, window: window, isKey: window.isKeyWindow,
+                                                      responder: window.firstResponder, terminal: view, composing: view.hasMarkedText())
                 else { return event }
                 switch event.charactersIgnoringModifiers {
                 case "c": view.copySelectedTextToPasteboard()

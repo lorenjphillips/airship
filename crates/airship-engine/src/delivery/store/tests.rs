@@ -1,5 +1,9 @@
 use super::*;
 use crate::operations::RequestKey;
+
+#[path = "receipt_validation_tests.rs"]
+mod receipt_validation_tests;
+
 #[test]
 fn clear_receipt_requires_its_original_owned_submit_boundary() -> Result<()> {
     for invalid in [
@@ -1321,49 +1325,6 @@ fn stop_intent_survives_reopen_without_stdout_and_never_replays() -> Result<()> 
     assert!(confirmed(&mut db, evidence(&attempt))?);
     assert!(decision(&db, "d-fixture")?.delivered);
     assert!(begin(&mut db, None, "Stop")?.is_none());
-    Ok(())
-}
-#[test]
-fn receipts_reject_partial_assistant_old_offset_wrong_identity_and_launch() -> Result<()> {
-    for index in 0..8 {
-        let mut db = database()?;
-        let id = enqueue(&mut db, "whole message")?;
-        let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
-        submit(&mut db, &attempt)?;
-        let mut cases = vec![];
-        let mut value = evidence(&attempt);
-        value.text = "whole".into();
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        value.user = false;
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        value.ts = 998.0;
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        value.launch = "new-launch".into();
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        value.session = "other-session".into();
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        if let Some(source) = value.source.as_mut() {
-            source.offset = 99;
-        }
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        if let Some(source) = value.source.as_mut() {
-            source.inode = 3;
-        }
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        value.source = None;
-        cases.push(value);
-        assert!(!confirmed(&mut db, cases.remove(index))?);
-        assert!(confirmed(&mut db, evidence(&attempt))?);
-        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
-        assert!(!confirmed(&mut db, evidence(&attempt))?);
-    }
     Ok(())
 }
 fn unsubmitted_native_attempt(db: &mut Connection, text: &str) -> Result<Attempt> {

@@ -64,6 +64,7 @@ extension TranscriptEvent {
     var document: MarkdownDocument { markdown.document }
     private(set) var diff: [String]
 
+    @ObservationIgnored private(set) var version = 0
     @ObservationIgnored private(set) var payloadBytes = 0
     init(_ event: TranscriptEvent) {
         id = event.id
@@ -77,6 +78,7 @@ extension TranscriptEvent {
     }
 
     func update(_ event: TranscriptEvent) {
+        version += 1
         if self.event.text != event.text {
             markdown = event.prepared ?? PreparedMarkdown(document.updating(from: self.event.text ?? "", to: event.text ?? ""))
         }
@@ -148,6 +150,7 @@ final class ChatPreparation: @unchecked Sendable {
     private(set) var gaps: [String: Double] = [:]
     private(set) var recoveryAnchor: String?
     private(set) var needsLatest = false
+    var earlierRequest: UUID?
     var canPage: Bool { before != nil || recoveryAnchor != nil }
     var earlierArguments: [String] {
         if let recoveryAnchor { return ["--around", recoveryAnchor] }
@@ -236,18 +239,18 @@ final class ChatPreparation: @unchecked Sendable {
     func reset() {
         items = []; indices = [:]; clearDeferred(); anchors = [:]; anchorAttempt = 0; expanded = []
         scrollAnchor = nil; recoveryAnchor = nil; needsLatest = false; gaps = [:]
-        before = nil; browsing = false; revision += 1; epoch += 1; session = nil
+        before = nil; resume(); revision += 1; epoch += 1; session = nil
     }
 
     func browse() { browsing = true }
 
-    func resume() { browsing = false }
+    func resume() { earlierRequest = nil; browsing = false }
 
     func follow() {
         guard !needsLatest else { return }
         let waiting = held.filter { $0.update_only != true }
         guard browsing || !waiting.isEmpty else { return }
-        browsing = false
+        resume()
         held.removeAll { $0.update_only != true }
         deferredBytes = held.reduce(0) { $0 + $1.payloadBytes }
         if !waiting.isEmpty { apply(waiting) }
@@ -259,6 +262,11 @@ final class ChatPreparation: @unchecked Sendable {
 
     func toggle(_ id: String) {
         if expanded.remove(id) == nil { expanded.insert(id) }
+    }
+
+    func retains(_ item: ChatItem) -> Bool {
+        guard let index = indices[item.id] else { return false }
+        return items[index] === item
     }
 
     func apply(_ events: [TranscriptEvent], earlier: Bool = false) {
@@ -325,7 +333,7 @@ final class ChatPreparation: @unchecked Sendable {
         learn(page)
         before = page.before
         if (page.events?.count ?? 0) > Self.limit { before = nil; recoveryAnchor = items.first?.id }
-        browsing = false; clearDeferred(); revision += 1
+        resume(); clearDeferred(); revision += 1
     }
 
     func prepend(_ page: TranscriptPage) {

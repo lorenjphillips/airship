@@ -234,10 +234,15 @@ import AppKit
             store.frames["box-a"]?.reachable = false
             check(store.composerState(target) == .offline, "An unreachable host is offline while connecting")
             store.frames["box-a"]?.reachable = true
-            store.lastSeen["box-a"] = Date(); store.feedUp = true; store.connection = .connected
-            check(store.composerState(target) == .ready, "The notice clears once connected")
+            store.feedState(true)
+            store.apply(.beat(id: "box-a", ts: 1))
+            check(store.composerState(target) == .offline && !store.canSend(target), "A heartbeat leaves the cached conversation read-only")
+            store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [root, child], history: []), ts: 2))
+            check(store.composerState(target) == .ready, "The notice clears on a fresh host report")
             store.lastSeen["box-a"] = .distantPast
             check(store.composerState(target) == .offline, "A stale host is offline")
+            store.apply(.beat(id: "box-a", ts: 3))
+            check(store.composerState(target) == .ready, "A heartbeat renews a confirmed report within its generation")
             store.shutdown()
         }
         print("Composer state: \(checks) checks passed")

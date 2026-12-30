@@ -100,3 +100,136 @@ enum ChatScrollHarness {
         print("Chat scroll passed 100000 passive samples, 100000 gesture samples, paging, search, follow and reset")
     }
 }
+
+private final class SuspendedTranscript: CLIRunner {
+    let path: String? = nil
+    let reads = AsyncStream<CheckedContinuation<Envelope, Never>>.makeStream()
+
+    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
+        guard args.first == "transcript" else { return .success() }
+        return await withCheckedContinuation { reads.continuation.yield($0) }
+    }
+
+    func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope {
+        preconditionFailure("Transcript reads must stay attached")
+    }
+}
+
+extension ChatScrollHarness {
+    @MainActor static func historyReads() async {
+        let runner = SuspendedTranscript()
+        var reads = runner.reads.stream.makeAsyncIterator()
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+        defer { store.shutdown() }
+        store.openTerminal("studio", "first")
+        let chat = store.chat, target = store.terminal!, history = chat.history
+        let rows = (0..<400).map { TranscriptEvent(id: "row-\($0)", text: "Preview", truncated: true) }
+        let tail = TranscriptPage(session_id: "session", events: rows, before: "cursor")
+        let older = Envelope.success(.object(["session_id": .string("session"), "events": .array(
+            (0..<101).map { .object(["id": .string("old-\($0)")]) }
+        )]))
+        let failure = Envelope.local("offline", "Read failed")
+        for result in [older, failure] {
+            history.replace(tail)
+            let page = Task { await chat.earlier(target, store: store) }
+            let reply = await reads.next()!
+            history.apply([TranscriptEvent(id: "live")])
+            await chat.latest(target, store: store)
+            precondition(!chat.paging && !history.browsing && history.pending == 0)
+            reply.resume(returning: result)
+            let restored = await page.value
+            precondition(!restored && chat.failure == nil && !history.needsLatest)
+            precondition(history.items.count == 400 && history.items.last?.id == "live")
+        }
+
+        history.replace(tail)
+        let stale = Task { await chat.earlier(target, store: store) }
+        let staleReply = await reads.next()!
+        history.follow()
+        let current = Task { await chat.earlier(target, store: store) }
+        let currentReply = await reads.next()!
+        staleReply.resume(returning: older)
+        let moved = await stale.value
+        precondition(!moved && chat.paging && history.items.first?.id == "row-0")
+        currentReply.resume(returning: failure)
+        let failed = await current.value
+        precondition(!failed && !chat.paging && chat.failure == failure && history.canPage)
+        let retry = Task { await chat.earlier(target, store: store) }
+        await reads.next()!.resume(returning: older)
+        let restored = await retry.value
+        precondition(restored && chat.failure == nil && history.items.first?.id == "old-0" && history.needsLatest)
+
+        history.replace(tail)
+        let overlap = Task { await chat.earlier(target, store: store) }
+        let same = JSONValue.object(["id": .string("row-0"), "text": .string("Preview"), "truncated": .bool(true)])
+        await reads.next()!.resume(returning: .success(.object(["session_id": .string("session"), "events": .array([same])])))
+        let reposition = await overlap.value
+        precondition(!reposition && !history.canPage && !chat.paging)
+
+        let full = JSONValue.object(["id": .string("row-0"), "text": .string("Complete")])
+        let page = JSONValue.object(["session_id": .string("session"), "events": .array([
+            .object(["id": .string("unrelated")]), full
+        ])])
+        for response in [full, page] {
+            history.replace(tail)
+            let original = history.items[0]
+            let evicted = Task { await chat.full(original, target: target, store: store) }
+            let reply = await reads.next()!
+            history.apply((0...100).map { TranscriptEvent(id: "live-\($0)") })
+            precondition(history.items.first?.id == "row-101")
+            reply.resume(returning: .success(response))
+            await evicted.value
+            precondition(history.items.count == 400 && history.items.last?.id == "live-100" && history.pending == 0)
+
+            history.replace(tail)
+            let removed = history.items[0]
+            let reused = Task { await chat.full(removed, target: target, store: store) }
+            let old = await reads.next()!
+            history.apply((0...100).map { TranscriptEvent(id: "live-\($0)") })
+            history.browse()
+            history.prepend(TranscriptPage(events: [rows[0]]))
+            old.resume(returning: .success(response))
+            await reused.value
+            precondition(history.items[0] !== removed && history.items[0].event == rows[0] && history.pending == 0)
+
+            history.replace(tail)
+            let retained = history.items[0]
+            let superseded = Task { await chat.full(retained, target: target, store: store) }
+            let late = await reads.next()!
+            history.apply([TranscriptEvent(id: "row-0", text: "Streamed")])
+            late.resume(returning: .success(response))
+            await superseded.value
+            precondition(retained.event.text == "Streamed")
+
+            history.browse()
+            let valid = Task { await chat.full(retained, target: target, store: store) }
+            let ready = await reads.next()!
+            history.apply([TranscriptEvent(id: "pending")])
+            ready.resume(returning: .success(response))
+            await valid.value
+            precondition(history.items[0] === retained && retained.event.text == "Complete")
+            precondition(history.items.last?.id == "row-399" && history.pending == 1)
+        }
+        history.replace(tail)
+        let disclosure = ChatDisclosure(), scroll = ChatScroll()
+        scroll.moved(to: .middle, history: history) { preconditionFailure() }
+        let switched = disclosure.toggle("row-0", chat: chat, scroll: scroll, delay: .zero)
+        precondition(!disclosure.follows(history))
+        store.openTerminal("studio", "second")
+        let next = chat.history
+        precondition(next !== history && disclosure.follows(next))
+        await switched.value
+        precondition(disclosure.follows(next) && !history.browsing)
+        next.apply([TranscriptEvent(id: "tool", kind: "tool")])
+        let first = disclosure.toggle("tool", chat: chat, scroll: scroll, delay: .zero)
+        let second = disclosure.toggle("tool", chat: chat, scroll: scroll)
+        await first.value
+        precondition(!disclosure.follows(next) && !next.browsing)
+        disclosure.cancel()
+        await second.value
+        precondition(disclosure.follows(next))
+        await disclosure.toggle("tool", chat: chat, scroll: scroll, delay: .zero).value
+        precondition(next.browsing)
+        print("Chat history passed late pages, overlapping reads, full messages across trim and disclosure switches")
+    }
+}
