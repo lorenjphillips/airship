@@ -18,7 +18,7 @@ check:
 	$(CARGO) xtask scrub --tree
 
 check-full: check
-	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace --test suite --test soak -- --ignored < /dev/null
+	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace --test suite --test live_state --test soak -- --ignored < /dev/null
 
 lint:
 	$(CARGO) xtask lint < /dev/null

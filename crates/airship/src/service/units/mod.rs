@@ -440,6 +440,7 @@ async fn public_rows<'a>(
             value["framework"] = extras["units"][&unit.name].clone();
         }
         decorate_capabilities(service, &unit, &mut value);
+        airship_engine::delivery::mark_waiting(&mut value, now());
         settle::decorate(service, &mut value, &askers)?;
         values.push(value);
     }
@@ -461,7 +462,6 @@ pub(super) fn decorate_capabilities(service: &Service, unit: &units::Unit, value
         }
         value["attachment_support"] = adapter.attachment_support();
     }
-    airship_engine::delivery::mark_waiting(value, now());
 }
 
 fn target<'a>(service: &Service, target: &'a str) -> Result<&'a str, ErrorRecord> {
