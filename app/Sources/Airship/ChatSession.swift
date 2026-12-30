@@ -593,7 +593,7 @@ import Observation
         defer { inspecting = false }
         let scope = input.draftKey ?? key(target)
         var updated = input
-        if let operation = input.operationID {
+        if let operation = input.inspectionOperationID {
             let result = await read(["operation", "show", operation], host: target.host, store: store)
             guard store.active, reading == token, !Task.isCancelled else { return }
             updated = drafts.get(scope).inputs?.first(where: { $0.id == input.id }) ?? updated
@@ -602,7 +602,7 @@ import Observation
                 else if record["phase"]?.string == "cancelled", record["outcome"]?.string == "confirmed", let data = record["result"], data["result"]?.string == "cancelled", updated.messageID == nil || data["message_id"]?.string == updated.messageID { updated.complete(.success(data)) }
             } else if draftTarget == target.id, draftKey == scope { queueFailure = result; queueCommand = ["operation", "show", operation] }
         }
-        guard let selector = input.unitID ?? (input.session != nil && input.session == store.unitForDisplay(target)?.session_id ? target.target : nil) else {
+        guard let selector = inspectionQueueSelector(for: input, target: target, store: store) else {
             if !updated.fenced { updated.failure = nil }
             finishInput(updated, target: target)
             return
@@ -677,13 +677,13 @@ import Observation
         }
         return snapshot
     }
-    func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {
+    func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], originalOrder: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {
         guard store.terminal?.id == target.id, draftTarget == target.id,
               store.unitForDisplay(target)?.conversationBinding == draftBinding,
               store.canCompose(target), !queueBusy else { return }
         if action == "edit", let message, !isCurrentConversation(message) { return }
         let scope = key(target), selector = requestTarget(target, store: store), owner = draftBinding
-        var change = QueueChange(action: action, selector: selector, message: message, order: order, text: queueEditText, revision: revision ?? queue(nil).revision ?? 0)
+        var change = QueueChange(action: action, selector: selector, message: message, order: order, originalOrder: originalOrder, text: queueEditText, revision: revision ?? queue(nil).revision ?? 0)
         queueBusy = true; queueFailure = nil; queueCommand = change.arguments
         Task {
             var result = await store.cli.run(change.arguments, host: target.host)
