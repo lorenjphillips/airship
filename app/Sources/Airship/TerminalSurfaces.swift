@@ -50,7 +50,7 @@ import GhosttyTerminal
     private(set) var ended = false
     var onEnded: ((TimeInterval) -> Void)?
     private let started = Date()
-    var settled: Bool { Date().timeIntervalSince(started) >= 1 }
+    private var dropSurfaceID = UUID()
     private let exitMarker = FileManager.default.temporaryDirectory.appendingPathComponent("airship-term-\(UUID().uuidString)")
     private var exitWatch: DispatchSourceFileSystemObject?
     private var session: InMemoryTerminalSession?
@@ -125,9 +125,15 @@ import GhosttyTerminal
         }
     }
 
-    func paste(_ text: String) {
-        if text.contains("\n") || text.contains("\r") { view.onSubmit?() }
-        _ = view.paste(text: text)
+    var dropSurface: TerminalDropSurface {
+        let mounted = (view.superview as? TerminalMount)?.terminal === self
+            && view.window != nil && !view.isHiddenOrHasHiddenAncestor
+        return TerminalDropSurface(attachment: attachment, id: dropSurfaceID, ended: ended || session != nil,
+                                   ready: mounted && surface != nil && Date().timeIntervalSince(started) >= 1) { [weak self] text in
+            guard let self, self.view.paste(text: text) else { return false }
+            view.acquireProgrammaticFocus()
+            return true
+        }
     }
 
     func close() {
@@ -141,7 +147,7 @@ import GhosttyTerminal
     }
 
     func terminalDidAttachSurface(_ surface: TerminalSurface) { self.surface = surface }
-    func terminalDidDetachSurface() { surface = nil }
+    func terminalDidDetachSurface() { surface = nil; dropSurfaceID = UUID() }
 
     func screenText() -> String {
         guard let surface, view.performBindingAction("select_all") else { return "" }

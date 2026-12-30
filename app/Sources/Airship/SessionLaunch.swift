@@ -299,7 +299,7 @@ struct SavedThreadDraft: Codable, Equatable {
     }
 
     private func deliverStaged(_ staged: [URL], to target: TermTarget, unit: Unit, showing: Bool, terminal: Bool) {
-        if showing, acceptsFileDrop(target) { dropFiles(DroppedFiles(urls: staged), on: target, mounting: true); return }
+        if showing, acceptsFileDrop(target) { dropFiles(DroppedFiles(urls: staged), on: target); return }
         guard !mock else { return }
         if !terminal { terminalModes[target.id] = false }
         chat.attachFiles(staged, target: target, store: self, scope: unit.unit_id.map { target.host + "|unit:" + $0 })

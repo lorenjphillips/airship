@@ -234,14 +234,6 @@ private struct TerminalHost: NSViewRepresentable {
                 observers.append(NotificationCenter.default.addObserver(forName: .airshipFocusTerminal, object: nil, queue: .main) { [weak mount] _ in
                     MainActor.assumeIsolated { _ = mount?.terminal?.view.acquireProgrammaticFocus() }
                 })
-                observers.append(NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { [weak mount] note in
-                    guard let text = note.object as? String else { return }
-                    let key = note.userInfo?["target"] as? String
-                    MainActor.assumeIsolated {
-                        guard let terminal = mount?.terminal, key == nil || key == terminal.attachment.key else { return }
-                        terminal.paste(text)
-                    }
-                })
             }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak mount] event in
                 guard let view = mount?.terminal?.view, view.window?.firstResponder === view,

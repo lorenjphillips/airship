@@ -478,17 +478,20 @@ import Foundation
         check(dropped.attachments.map(\.path) == [notes.path], "A drop made on a draft is staged on that draft once its files load")
         dropped.attachments = []; store.saveNewDraft(dropped)
         var typedPaths: [String] = []
-        let pasteObserver = NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { note in
-            if let value = note.object as? String { typedPaths.append(value) }
-        }
-        defer { NotificationCenter.default.removeObserver(pasteObserver) }
+        var mounted: TerminalDropSurface?
+        store.fileDrops.surface = { _ in mounted }
+        var resumeMount: CheckedContinuation<Void, Never>?
+        store.fileDrops.waitForMount = { await withCheckedContinuation { resumeMount = $0 } }
         dropped.attach([notes])
         await store.launchDraft(dropped, terminal: true)
         let typed = dropped.opened!
         check(store.showsTerminal(typed) && typedPaths.isEmpty && store.fileTransfers[typed.id]?.busy == true && store.fileTransfers[typed.id]?.failed == false,
               "Files staged for a Terminal start wait for the terminal to mount instead of being typed into nothing")
+        for _ in 0..<200 where resumeMount == nil { await Task.yield() }
+        mounted = TerminalDropSurface(attachment: store.terminalAttachment(typed)) { typedPaths.append($0); return true }
         store.closeTerminal()
-        for _ in 0..<200 where store.fileTransfers[typed.id]?.failed != true { try await Task.sleep(for: .milliseconds(10)) }
+        resumeMount?.resume()
+        for _ in 0..<200 where store.fileTransfers[typed.id]?.failed != true { await Task.yield() }
         check(typedPaths.isEmpty && store.fileTransfers[typed.id]?.failed == true && store.fileTransfers[typed.id]?.command == Shell.join([notes.path]) && store.fileTransfers[typed.id]?.copyLabel == "Copy paths",
               "Files that could not be typed stay visible as copyable paths")
         ShellState.shared.selection = nil
