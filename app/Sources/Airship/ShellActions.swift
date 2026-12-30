@@ -157,8 +157,8 @@ import AppKit
             let mapped: [ShortcutID: ShortcutID] = [.close: .viewerClose, .filter: .viewerFind, .findNext: .viewerNextMatch, .findPrevious: .viewerPreviousMatch]
             if let action = mapped[id] { ViewerCommands.perform(action, s); return }
         }
-        if [.focusComposer, .focusTerminal, .focusList, .chatMode].contains(id) { s.viewer.showSession() }
         let st = ShellState.shared
+        if [.focusComposer, .focusTerminal, .chatMode].contains(id) { s.viewer.showSession() }
         switch id {
         case .palette:
             if s.settingsOpen {
@@ -175,7 +175,7 @@ import AppKit
             else if s.sheet != nil { s.sheet = nil }
             else if s.terminal != nil || s.pendingSession != nil { s.closeTerminal() }
             else { NSApp.keyWindow?.performClose(nil) }
-        case .closeWindow: (st.mainWindow ?? NSApp.keyWindow)?.performClose(nil)
+        case .closeWindow: (NSApp.keyWindow ?? st.mainWindow)?.performClose(nil)
         case .copyCommand: if let c = s.toast?.command { copyText(c) }
         case .historySearch: s.sheet = .historySearch
         case .savedDrafts: s.sheet = .savedDrafts
@@ -224,7 +224,10 @@ import AppKit
         case .fontBigger: ZoomState.shared.step(1); logZoom()
         case .fontSmaller: ZoomState.shared.step(-1); logZoom()
         case .fontReset: ZoomState.shared.set(0); logZoom()
-        case .focusList: NotificationCenter.default.post(name: .airshipFocusList, object: nil)
+        case .focusList:
+            st.terminalAutofocus = false
+            s.viewer.showSession(restoreFocus: false)
+            NotificationCenter.default.post(name: .airshipFocusList, object: nil)
         case .focusTerminal: NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         case .nextUnit: step(s, 1)
         case .previousUnit: step(s, -1)

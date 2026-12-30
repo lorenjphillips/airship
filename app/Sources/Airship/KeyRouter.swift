@@ -22,6 +22,9 @@ import AppKit
                 DispatchQueue.main.async { MainActor.assumeIsolated { ShellState.shared.refreshFocus() } }
             })
         }
+        observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didUpdateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ShellState.shared.refreshSidebarFocus() }
+        })
     }
     func stop() {
         for m in eventMonitors { NSEvent.removeMonitor(m) }
@@ -53,16 +56,12 @@ import AppKit
                 ShellActions.perform(id, s); return nil
             }
         }
-        if GuidedTour.shared.active {
-            if e.keyCode == 53 || Shortcuts.cancelChord.match(e) != nil { GuidedTour.shared.finish(s); return nil }
-            let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function])
-            if mods.isEmpty, let step = GuidedTour.shared.step {
-                if e.keyCode == 36 || e.keyCode == 124 { GuidedTour.shared.go(step + 1, s); return nil }
-                if e.keyCode == 123 { GuidedTour.shared.go(max(0, step - 1), s); return nil }
-                if !s.paletteOpen { return e }
-            }
+        if s.paletteOpen {
+            let window = e.window ?? (NSApp as NSApplication?)?.keyWindow ?? PreviewWindow.window
+            return Self.palette(e, s, responder: window?.firstResponder)
         }
-        if s.paletteOpen { return palette(e, s) }
+        if Self.tour(e, s) { return nil }
+        if GuidedTour.shared.active, Self.navigationModifiers(e).isEmpty { return e }
         if Shortcuts.find(.settings).chord?.match(e) != nil, s.sheet == nil { ShellActions.perform(.settings, s); return nil }
         if ViewerCommands.route(e, store: s) { return nil }
         for id: ShortcutID in [.sessionNext, .sessionPrevious, .pickWhere, .pickAgent, .pickModel] {
@@ -93,8 +92,7 @@ import AppKit
         }
         if st.explorerFocused || ViewerCommands.owns(s) { return e }
         let modsOnly = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask))
-        if !st.fieldFocused && !st.terminalFocused && modsOnly.isEmpty && [123, 124].contains(e.keyCode),
-           SidebarTree.disclose(e.keyCode == 124, s) { return nil }
+        if SidebarTree.handleDisclosure(e, s) { return nil }
         if !st.terminalFocused && !st.sidebarFocused && ShellActions.chatLive(s) {
             for id in Shortcuts.chatCommands + [.stop, .closeToHistory] where Shortcuts.find(id).chord?.match(e) != nil {
                 if id == .chatSend, let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.hasMarkedText() { return e }
@@ -142,17 +140,39 @@ import AppKit
         return e
     }
 
-    private func palette(_ e: NSEvent, _ s: AirshipStore) -> NSEvent? {
-        let mods = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function]))
+    private static func navigationModifiers(_ event: NSEvent) -> Mods {
+        Mods(event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function]))
+    }
+
+    private static func tour(_ event: NSEvent, _ store: AirshipStore) -> Bool {
+        guard let step = GuidedTour.shared.step else { return false }
+        if event.keyCode == 53 || Shortcuts.cancelChord.match(event) != nil {
+            GuidedTour.shared.finish(store)
+            return true
+        }
+        guard navigationModifiers(event).isEmpty else { return false }
+        switch event.keyCode {
+        case 36, 124: GuidedTour.shared.go(step + 1, store)
+        case 123: GuidedTour.shared.go(max(0, step - 1), store)
+        default: return false
+        }
+        return true
+    }
+
+    static func palette(_ e: NSEvent, _ s: AirshipStore, responder: NSResponder?) -> NSEvent? {
+        if [36, 76, 125, 126].contains(e.keyCode),
+           let editor = responder as? NSTextView, editor.hasMarkedText() { return e }
+        if tour(e, s) { return nil }
+        let mods = navigationModifiers(e)
         if Shortcuts.cancelChord.match(e) != nil { s.paletteOpen = false; return nil }
         switch (e.keyCode, mods) {
         case (53, []): s.paletteOpen = false; return nil
         case (125, []): Palette.move(s, 1); return nil
         case (126, []): Palette.move(s, -1); return nil
-        case (126, .command): s.paletteIndex = 0; return nil
-        case (125, .command): s.paletteIndex = max(0, Palette.results(s).count - 1); return nil
-        case (36, []): Palette.run(s); return nil
-        case (36, .command): Palette.run(s, keepOpen: true); return nil
+        case (126, .command): Palette.jump(s, toEnd: false); return nil
+        case (125, .command): Palette.jump(s, toEnd: true); return nil
+        case (36, []), (76, []): Palette.run(s); return nil
+        case (36, .command), (76, .command): Palette.run(s, keepOpen: true); return nil
         default: return e
         }
     }

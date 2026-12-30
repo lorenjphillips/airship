@@ -46,13 +46,14 @@ struct PendingMessage: View {
     let unit: Unit?
     let chat: ChatSession
     let input: ConversationInput
+    let queue: QueueProjection
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            let inline = chat.inlineMessage(unit).flatMap { input.matches($0) ? $0 : nil }
+            let inline = queue.inline.flatMap { input.matches($0) ? $0 : nil }
             let pending = inline?.status == "pending" && !input.fenced ? inline : nil
             let label = queueLabel(inline)
-            let revision = chat.queue(unit).revision
+            let revision = queue.revision
             PendingInputRow(text: input.queuedText ?? input.text, attachments: input.attachments.map(\.name), label: label,
                             edit: pending.map { message in {
                                 chat.beginQueueEdit(message, revision: revision)
@@ -64,6 +65,20 @@ struct PendingMessage: View {
                 let args = input.fenced ? chat.inspectionArguments(for: input, target: term, store: store)
                     : input.id == chat.inputs.last?.id ? chat.failedSendCommand : input.command
                 ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: input.fenced), command: "airship " + Shell.join(CLIArgs.full(args, host: term.host)))
+            }
+            if input.canRecoverDraft {
+                HStack {
+                    if !input.text.isEmpty {
+                        AButton("Copy text", kind: .quiet, size: .sm) { copyText(input.text) }
+                    }
+                    if !input.attachments.isEmpty {
+                        AButton("Copy paths", kind: .quiet, size: .sm) { copyText(Shell.join(input.attachments.map(\.path))) }
+                    }
+                    let canRestore = chat.canRestoreInput(input, target: term, store: store)
+                    AButton("Restore draft", kind: .quiet, size: .sm, help: "Restore this input to an empty composer in its original conversation") {
+                        chat.restoreInput(input, target: term, store: store)
+                    }.disabled(!canRestore)
+                }
             }
             if inline == nil && input.fenced && input.phase != .submitting {
                 HStack {

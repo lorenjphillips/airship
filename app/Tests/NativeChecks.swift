@@ -78,7 +78,7 @@ final class NativeChecks {
     }
 
     static let regressions = ["ViewerIntegrationHarness", "RenderStateHarness", "AppDataHarness", "TranscriptRecoveryHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ReconnectHarness", "ConversationLifecycleHarness", "ComposerStateHarness", "ShellLayoutHarness"]
-    static let shared = ["ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness", "ChatLayoutHarness"]
+    static let shared = ["AttachmentPreparationHarness", "ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness", "ChatLayoutHarness"]
 
     func concurrently(_ jobs: [() throws -> Void]) throws {
         let queue = OperationQueue()
@@ -225,6 +225,7 @@ final class NativeChecks {
             try text("Tests/RenderStateHarness.swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent("RenderStateHarness.swift"), atomically: true, encoding: .utf8)
         } else {
             let markers = [
+                ("CommandPalette.swift", ".id(cmd.id)", #"palette \(cmd.id)"#),
                 ("ConnectionStatus.swift", ".hairline(.bottom)", "connection banner"),
                 ("ConnectionStatus.swift", "{ store.recoverConnection(host) }", "Reconnect"),
                 ("DesignSystem/States.swift", ".chord(KeyCap.copyCommand)", "Copy")
@@ -241,7 +242,7 @@ final class NativeChecks {
                 let url = sources.appendingPathComponent(file)
                 var source = try String(contentsOf: url, encoding: .utf8)
                 guard let match = source.range(of: anchor) else { throw CheckFailure(description: "Missing shell probe: " + label) }
-                source.insert(contentsOf: ".background(ShellLayoutHarness.Probe(label: \"\(label)\"))", at: match.upperBound)
+                source.insert(contentsOf: ".background(ShellLayoutHarness.Probe(label: \"\(label)\").allowsHitTesting(false))", at: match.upperBound)
                 try source.write(to: url, atomically: true, encoding: .utf8)
             }
             let names = Self.regressions + Self.shared
@@ -331,6 +332,7 @@ struct NativeChecksMain {
         case "harnesses": try checks.harnesses()
         case "explorer": try checks.shared(["ExplorerListingHarness"])
         case "drafts": try checks.shared(["DraftHarness"])
+        case "attachments": try checks.shared(["AttachmentPreparationHarness"])
         case "composer": try checks.shared(["ComposerStateHarness", "SessionDraftHarness", "ProgrammaticHarness"])
         case "queue": try checks.shared(["QueueHarness"])
         case "transcript": try checks.shared(["TranscriptHarness"])

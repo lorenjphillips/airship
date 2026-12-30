@@ -36,6 +36,69 @@ import Foundation
         }
         precondition(ready(), "Synthetic action did not complete")
     }
+    @MainActor static func testChatEntry(_ prefs: UserDefaults) async {
+        let runner = DialogRunner()
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner, preferences: prefs)
+        defer { store.shutdown() }
+        let target = TermTarget(host: "box-a", target: "planner", title: "planner")
+        var unit = Unit(name: target.target, activity: "needs_you", unit_id: "u-planner")
+        func block(_ fingerprint: String) {
+            unit.blocked = Blocked(kind: "permission", fingerprint: fingerprint)
+            store.apply(.host(id: target.host, status: HostStatus(id: target.host, units: [unit]), ts: nil))
+            runner.dialogResult = .success(.object([
+                "blocked": .object(["kind": .string("permission"), "fingerprint": .string(fingerprint)]),
+                "screen_tail": .string("output-" + fingerprint)
+            ]))
+        }
+        func reads() -> Int { runner.calls.filter { $0 == ["dialog", "u-planner"] }.count }
+        block("first")
+        store.openTerminal(target.host, target.target)
+        runner.delayDialog = true
+        let mounted = Task { await store.chat.readDialog(target, store: store) }
+        await settle { runner.dialogRead != nil }
+        runner.delayDialog = false
+        await store.chat.open(target, store: store, restarting: false)
+        await store.chat.readDialog(target, store: store)
+        runner.dialogRead?.resume(returning: runner.dialogResult)
+        runner.dialogRead = nil
+        await mounted.value
+        precondition(reads() == 1 && store.chat.dialogOutput == "output-first", "Opening the transcript preserves the single pending dialog read")
+
+        block("second")
+        await store.chat.readDialog(target, store: store)
+        await store.chat.readDialog(target, store: store)
+        precondition(reads() == 2 && store.chat.dialogOutput == "output-second", "Each new fingerprint is read once")
+        await store.chat.readDialog(target, blocked: unit.blocked, store: store)
+        precondition(reads() == 3, "An explicit retry can reread the same prompt")
+
+        store.historyHit = HistoryHit(host: target.host, unit: target.target, session_id: "old", event_id: "event", snippet: "")
+        await store.chat.readDialog(target, store: store)
+        precondition(reads() == 3 && store.chat.dialogOutput == nil, "History cannot display live terminal output")
+        store.historyHit = nil
+        store.visibility(false)
+        await store.chat.readDialog(target, store: store)
+        precondition(reads() == 3, "A hidden session does not read a dialog")
+        store.visibility(true)
+        await store.chat.readDialog(target, store: store)
+        precondition(reads() == 4 && store.chat.dialogOutput == "output-second", "Chat re-entry refreshes an unchanged prompt")
+
+        store.apply(.hostError(id: target.host, error: BriefError(code: "offline", reachable: false), ts: nil))
+        block("second")
+        await store.chat.readDialog(target, store: store)
+        precondition(reads() == 5 && store.chat.dialogOutput == "output-second", "A reconnect restores the dialog even when its fingerprint survives")
+
+        unit.conversation_revision = 2
+        block("second")
+        runner.delayDialog = true
+        let switched = Task { await store.chat.readDialog(target, store: store) }
+        await settle { runner.dialogRead != nil }
+        store.openTerminal(target.host, "other")
+        runner.dialogRead?.resume(returning: runner.dialogResult)
+        runner.dialogRead = nil
+        await switched.value
+        precondition(reads() == 6 && store.chat.dialogOutput == nil && store.chat.dialog == nil, "A previous projection cannot publish after switching")
+    }
+
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
@@ -44,6 +107,7 @@ import Foundation
         let suite = "dialog-harness-" + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
         defer { prefs.removePersistentDomain(forName: suite) }
+        await testChatEntry(prefs)
         let runner = DialogRunner()
         let store = AirshipStore(env: [:], runner: runner, preferences: prefs)
         let target = TermTarget(host: "box-a", target: "fresh", title: "fresh")

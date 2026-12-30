@@ -2,10 +2,19 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-struct DroppedFiles: Equatable {
+struct DroppedFiles: Equatable, Sendable {
     var urls: [URL] = []
     var images: [Data] = []
     var isEmpty: Bool { urls.isEmpty && images.isEmpty }
+    var limitIssue: AttachmentIssue? {
+        guard urls.count + images.count <= AttachmentWorker.maxItems else { return .selectionLimit }
+        var remaining = AttachmentWorker.maxFileBytes
+        for image in images {
+            guard image.count <= remaining else { return .selectionLimit }
+            remaining -= image.count
+        }
+        return nil
+    }
 }
 
 enum FileDropDecoder {
@@ -18,7 +27,7 @@ enum FileDropDecoder {
     static func read(_ pasteboard: NSPasteboard) -> DroppedFiles {
         var urls: [URL] = []
         if let data = pasteboard.data(forType: selectionType), let paths = try? JSONDecoder().decode([String].self, from: data) {
-            urls = paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
+            urls = paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0, isDirectory: false) }
         }
         if urls.isEmpty {
             urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter(\.isFileURL)
@@ -27,13 +36,23 @@ enum FileDropDecoder {
         urls = urls.filter { seen.insert($0.path).inserted }
         guard urls.isEmpty else { return DroppedFiles(urls: urls) }
         if let png = pasteboard.data(forType: .png) { return DroppedFiles(images: [png]) }
-        if let tiff = pasteboard.data(forType: .tiff), let bitmap = NSBitmapImageRep(data: tiff),
-           let png = bitmap.representation(using: .png, properties: [:]) { return DroppedFiles(images: [png]) }
+        if let tiff = pasteboard.data(forType: .tiff) { return DroppedFiles(images: [tiff]) }
         return DroppedFiles()
     }
 
+    @MainActor static func urls(_ providers: [NSItemProvider]) async -> [URL] {
+        var urls: [URL] = []
+        for provider in providers {
+            let url: URL? = await withCheckedContinuation { continuation in
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
+            }
+            if let url, url.isFileURL, !urls.contains(url) { urls.append(url) }
+        }
+        return urls
+    }
+
     static func provider(path: String, selection: Set<String>) -> NSItemProvider {
-        let provider = NSItemProvider(object: URL(fileURLWithPath: path) as NSURL)
+        let provider = NSItemProvider(object: URL(fileURLWithPath: path, isDirectory: false) as NSURL)
         let paths = selection.contains(path) ? selection.sorted() : [path]
         provider.registerDataRepresentation(forTypeIdentifier: selectionType.rawValue, visibility: .ownProcess) { completion in
             completion(try? JSONEncoder().encode(paths), nil); return nil
@@ -56,11 +75,68 @@ struct FileTransfer: Equatable {
     var command: String?
     var failed = false
     var copyLabel = "Copy command"
+
+    static func unpasted(_ paths: [String], reason: String) -> FileTransfer {
+        FileTransfer(message: FileDropNotice.untyped(paths.count), hint: reason + " Copy the paths to use them.",
+                     command: Shell.join(paths), failed: true, copyLabel: "Copy paths")
+    }
+}
+
+struct TerminalDropSurface {
+    let attachment: TerminalAttachment
+    var id = UUID()
+    var ended = false
+    var ready = true
+    let paste: @MainActor (String) -> Bool
+}
+
+@MainActor private final class FileDropDestination {
+    let attachment: TerminalAttachment
+    private let selection: Int
+    private let generation: Int
+    private var surfaceID: UUID?
+
+    init(_ target: TermTarget, store: AirshipStore) {
+        attachment = store.terminalAttachment(target)
+        selection = store.fileDropGeneration
+        generation = store.termGeneration
+        surfaceID = store.showsTerminal(target) ? store.fileDrops.surface(target.id)?.id : nil
+    }
+
+    func matches(_ store: AirshipStore, surface: TerminalDropSurface?) -> Bool {
+        let target = attachment.target
+        return selection == store.fileDropGeneration && generation == store.termGeneration
+            && (surfaceID == nil || surfaceID == surface?.id)
+            && store.acceptsFileDrop(target) && store.terminalAttachment(target) == attachment
+            && TerminalAttachment(target: target, unit: store.unit(target.host, target.target)) == attachment
+    }
+
+    func pasteIfReady(_ paths: [String], in store: AirshipStore) -> FileTransfer? {
+        let target = attachment.target
+        let surface = store.fileDrops.surface(target.id)
+        guard matches(store, surface: surface), store.showsTerminal(target), store.sessionSurfaceVisible, !store.termEnded else {
+            return .unpasted(paths, reason: "The terminal changed or closed.")
+        }
+        guard let surface else { return nil }
+        guard surface.attachment == attachment, !surface.ended else {
+            return .unpasted(paths, reason: "The terminal changed or closed.")
+        }
+        surfaceID = surface.id
+        guard surface.ready else { return nil }
+        guard surface.paste(DropPaths.typed(paths)) else { return .unpasted(paths, reason: "Terminal rejected the paste.") }
+        return FileTransfer(message: FileDropNotice.items(paths.count) + " added to Terminal")
+    }
 }
 
 @MainActor final class FileDropForwarder {
     private weak var store: AirshipStore?
-    init(store: AirshipStore) { self.store = store }
+    var surface: @MainActor (String) -> TerminalDropSurface?
+    var waitForMount: @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(250)) }
+
+    init(store: AirshipStore) {
+        self.store = store
+        surface = { [weak store] in store?.terminals.peek($0)?.dropSurface }
+    }
 
     func entered(_ pasteboard: NSPasteboard) -> NSDragOperation {
         if let draft = store?.pendingSession, draft.editable, pasteboard.availableType(from: [.fileURL, FileDropDecoder.selectionType]) != nil { return .copy }
@@ -83,16 +159,24 @@ struct FileTransfer: Equatable {
     }
 
     func perform(_ providers: [NSItemProvider]) {
-        let draft = store?.pendingSession, target = store?.terminal
-        Task {
-            var urls: [URL] = []
-            for provider in providers {
-                let url: URL? = await withCheckedContinuation { continuation in
-                    _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
-                }
-                if let url, url.isFileURL, !urls.contains(url) { urls.append(url) }
-            }
+        guard let store else { return }
+        let draft = store.pendingSession, target = store.terminal
+        if draft == nil, let target, !store.showsTerminal(target) {
+            store.dropFiles(DroppedFiles(), on: target, providers: providers)
+            return
+        }
+        guard providers.count <= AttachmentWorker.maxItems else {
+            store.setToast(Toast(message: AttachmentIssue.selectionLimit.message, hint: AttachmentIssue.selectionLimit.hint, error: true))
+            return
+        }
+        let origin = target.map { FileDropDestination($0, store: store) }
+        Task { [weak store] in
+            let urls = await FileDropDecoder.urls(providers)
             guard let store, !urls.isEmpty else { return }
+            if draft == nil, let origin, !origin.matches(store, surface: surface(origin.attachment.key)) {
+                store.reportMissedDrop(urls.count, on: target)
+                return
+            }
             store.deliver(urls, draft: draft, target: target)
         }
     }
@@ -127,83 +211,115 @@ extension AirshipStore {
         if fileDropHover != id { fileDropHover = id }
     }
 
+    fileprivate func reportMissedDrop(_ count: Int, on target: TermTarget?) {
+        setToast(Toast(message: FileDropNotice.missed(count, on: target?.title), hint: "Drop the files on the thread again.", error: true))
+    }
+
     func deliver(_ urls: [URL], draft: ThreadDraft?, target: TermTarget?) {
         if let draft, draft.editable, pendingSession === draft { draft.attach(urls); return }
         guard let destination = draft?.opened ?? target, acceptsFileDrop(destination) else {
-            setToast(Toast(message: FileDropNotice.missed(urls.count, on: (draft?.opened ?? target)?.title), hint: "Drop the files on the thread again.", error: true))
+            reportMissedDrop(urls.count, on: draft?.opened ?? target)
             return
         }
         dropFiles(DroppedFiles(urls: urls), on: destination)
     }
 
-    func dropFiles(_ files: DroppedFiles, on target: TermTarget, mounting: Bool = false) {
-        guard acceptsFileDrop(target), !files.isEmpty else { return }
+    func dropFiles(_ files: DroppedFiles, on target: TermTarget, providers: [NSItemProvider] = []) {
+        guard acceptsFileDrop(target), !files.isEmpty || !providers.isEmpty else { return }
         guard showsTerminal(target) else {
-            attachToDraft(files, target: target)
+            let local = inventory.first(where: { $0.id == target.host })?.isLocal == true
+            chat.prepareAttachments(files, target: target, store: self, localFolders: local, providers: providers)
+            NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
             return
         }
         guard !mock else { return }
-        var urls = files.urls
-        for image in files.images {
-            guard let url = chat.saveImage(image) else {
-                fileTransfers[target.id] = FileTransfer(message: "Could not save dropped image", hint: "Save the image as a file and drop it again.", failed: true)
+        let destination = FileDropDestination(target, store: self)
+        guard !files.images.isEmpty else {
+            dropTerminalFiles(files.urls, on: target, destination: destination)
+            return
+        }
+        let job = AttachmentJob.terminal(target.id)
+        let issue = files.limitIssue ?? (chat.attachmentJobs.start(job) ? nil : .busy)
+        if let issue {
+            fileTransfers[target.id] = FileTransfer(message: issue.message, hint: issue.hint, failed: true)
+            return
+        }
+        fileTransfers[target.id] = FileTransfer(message: "Preparing images…", busy: true)
+        let directory = chat.attachmentDirectory, session = chat
+        Task {
+            defer { session.attachmentJobs.end(job) }
+            guard let images = await session.attachmentWorker.perform({ AttachmentWorker.saveImages(files.images, in: directory) }) else {
+                fileTransfers[target.id] = FileTransfer(message: AttachmentIssue.image.message, hint: AttachmentIssue.image.hint, failed: true)
                 return
             }
-            urls.append(url)
+            let urls = files.urls + images
+            guard destination.matches(self, surface: fileDrops.surface(target.id)), showsTerminal(target) else {
+                fileTransfers[target.id] = FileTransfer(message: "Files ready for \(target.title)", hint: "The thread changed during preparation. Copy the paths to use them.", command: Shell.join(urls.map(\.path)), copyLabel: "Copy paths")
+                return
+            }
+            dropTerminalFiles(urls, on: target, destination: destination)
         }
+    }
+
+    private func dropTerminalFiles(_ urls: [URL], on target: TermTarget, destination: FileDropDestination) {
         guard urls.allSatisfy({ !$0.path.contains(where: \.isNewline) }) else {
             fileTransfers[target.id] = FileTransfer(message: "File names with line breaks cannot be typed into Terminal", hint: "Rename the file and drop it again.", failed: true)
             return
         }
+        pendingFileDrops[target.id, default: 0] += 1
         guard inventory.first(where: { $0.id == target.host })?.isLocal != true else {
-            typeIntoTerminal(urls.map(\.path), target: target, mounting: mounting)
+            typeIntoTerminal(urls.map(\.path), destination: destination)
             return
         }
-        let owner = unitForDisplay(target)?.unit_id
-        fileUploads[target.id, default: 0] += 1
-        fileTransfers[target.id] = FileTransfer(message: "Uploading \(urls.count) item\(urls.count == 1 ? "" : "s") to \(label(target.host))…", busy: true)
+        fileTransfers[target.id] = FileTransfer(message: "Uploading \(FileDropNotice.items(urls.count)) to \(label(target.host))…", busy: true)
         Task {
             let args = ["upload"] + urls.map(\.path)
             let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
             let reply = await cli.run(args, host: target.host, timeout: 660)
             scoped.forEach { $0.stopAccessingSecurityScopedResource() }
-            let remaining = max(0, (fileUploads[target.id] ?? 1) - 1)
-            fileUploads[target.id] = remaining == 0 ? nil : remaining
             let command = "airship " + Shell.join(CLIArgs.full(args, host: target.host))
             guard reply.succeeded else {
-                fileTransfers[target.id] = FileTransfer(message: reply.error?.message ?? "Upload failed", busy: remaining > 0, hint: reply.error?.hint ?? "Check the host connection and drop the files again.", command: command, failed: true)
+                finishDrop(FileTransfer(message: reply.error?.message ?? "Upload failed", hint: reply.error?.hint ?? "Check the host connection and drop the files again.", command: command, failed: true), on: target.id)
                 return
             }
             let paths = (reply.data?["paths"]?.array ?? []).compactMap(\.string)
             guard paths.count == urls.count, paths.allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isNewline) }) else {
-                fileTransfers[target.id] = FileTransfer(message: "Upload returned incomplete paths", busy: remaining > 0, hint: "Nothing was typed. Drop the files again.", command: command, failed: true)
+                finishDrop(FileTransfer(message: "Upload returned incomplete paths", hint: "Nothing was typed. Drop the files again.", command: command, failed: true), on: target.id)
                 return
             }
-            guard active, terminal?.id == target.id, showsTerminal(target), unitForDisplay(target)?.unit_id == owner else {
-                fileTransfers[target.id] = FileTransfer(message: "Files ready for \(target.title)", busy: remaining > 0, hint: "The thread changed during the upload. Copy the paths to use them.", command: Shell.join(paths), copyLabel: "Copy paths")
-                return
-            }
-            typeIntoTerminal(paths, target: target, busy: remaining > 0, mounting: mounting)
+            typeIntoTerminal(paths, destination: destination)
         }
     }
 
-    private func typeIntoTerminal(_ paths: [String], target: TermTarget, busy: Bool = false, mounting: Bool = false, attempt: Int = 0) {
-        if mounting, terminals.peek(target.id)?.settled != true {
-            guard attempt < FileDropNotice.mountAttempts, active, terminal?.id == target.id, showsTerminal(target) else {
-                fileTransfers[target.id] = FileTransfer(message: FileDropNotice.untyped(paths.count), busy: busy, hint: "Terminal was not ready. Copy the paths to use them.", command: Shell.join(paths), failed: true, copyLabel: "Copy paths")
-                return
-            }
-            if attempt == 0 { fileTransfers[target.id] = FileTransfer(message: "Waiting for Terminal…", busy: true) }
-            Task {
-                try? await Task.sleep(for: .milliseconds(250))
-                typeIntoTerminal(paths, target: target, busy: busy, mounting: true, attempt: attempt + 1)
-            }
+    private func typeIntoTerminal(_ paths: [String], destination: FileDropDestination) {
+        let id = destination.attachment.key
+        if let result = destination.pasteIfReady(paths, in: self) {
+            finishDrop(result, on: id)
             return
         }
-        NotificationCenter.default.post(name: .airshipPasteTerminal, object: DropPaths.typed(paths), userInfo: ["target": target.id])
-        fileTransfers[target.id] = FileTransfer(message: "\(paths.count) item\(paths.count == 1 ? "" : "s") added to Terminal", busy: busy)
-        NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
-        clearFileTransfer(target.id, after: 4)
+        if fileTransfers[id]?.busy != true || fileTransfers[id]?.failed != true {
+            fileTransfers[id] = FileTransfer(message: "Waiting for Terminal…", busy: true)
+        }
+        Task {
+            for _ in 0..<FileDropNotice.mountAttempts {
+                do { try await fileDrops.waitForMount() } catch { break }
+                if let result = destination.pasteIfReady(paths, in: self) {
+                    finishDrop(result, on: id)
+                    return
+                }
+            }
+            finishDrop(.unpasted(paths, reason: "Terminal was not ready."), on: id)
+        }
+    }
+
+    private func finishDrop(_ result: FileTransfer, on id: String) {
+        let remaining = max(0, (pendingFileDrops[id] ?? 1) - 1)
+        pendingFileDrops[id] = remaining == 0 ? nil : remaining
+        var transfer = result
+        if let previous = fileTransfers[id], previous.busy, previous.failed, !result.failed { transfer = previous }
+        transfer.busy = remaining > 0
+        fileTransfers[id] = transfer
+        if !transfer.failed && !transfer.busy { clearFileTransfer(id, after: 4) }
     }
 
     private func clearFileTransfer(_ id: String, after delay: TimeInterval) {
@@ -212,22 +328,6 @@ extension AirshipStore {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             if fileTransfers[id] == shown, !shown.busy { fileTransfers[id] = nil }
         }
-    }
-
-    private func attachToDraft(_ files: DroppedFiles, target: TermTarget) {
-        let local = inventory.first(where: { $0.id == target.host })?.isLocal == true
-        var attachments: [URL] = [], folders: [String] = []
-        for url in files.urls {
-            if local, (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { folders.append(url.path) }
-            else { attachments.append(url) }
-        }
-        if !folders.isEmpty, folders.allSatisfy({ !$0.contains(where: \.isNewline) }) {
-            let separator = chat.draft.isEmpty || chat.draft.last?.isWhitespace == true ? "" : " "
-            chat.draft += separator + DropPaths.typed(folders)
-        }
-        if !attachments.isEmpty { chat.attachFiles(attachments, target: target, store: self) }
-        for image in files.images { chat.attachImage(image, target: target, store: self) }
-        NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
     }
 }
 

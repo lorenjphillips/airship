@@ -38,10 +38,13 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         case .attempted: "Checking delivery…"
         case .delivered: isControlled ? "Conversation cleared" : placesDraft ? "Placed in Terminal · press Return there" : "Sent"
         case .unknown: "Delivery uncertain"
-        case .notAttempted: restoresDraft == false ? "Not sent" : "Not sent · draft preserved"
+        case .notAttempted: "Not sent"
         case .drafted: "Placed in Terminal · press Return there"
         case .cancelled: inputMayHaveBeenAttempted ? "Dismissed" : "Cancelled before input"
         }
+    }
+    var canRecoverDraft: Bool {
+        phase == .notAttempted && restoresDraft != false && (!text.isEmpty || !attachments.isEmpty)
     }
     var placesDraft: Bool { (draftPlacement ?? Self.capturedDraftMode(command)) || phase == .drafted }
     static func capturedDraftMode(_ command: [String]) -> Bool {
@@ -238,7 +241,10 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         seen = (defaults.dictionary(forKey: DraftWriter.seenKey) as? [String: Double] ?? [:]).filter { stored.contains($0.key) }
         for key in stored where seen[key] == nil { seen[key] = time; seenDirty = true }
         func age(_ key: String) -> Double { time - (seen[key] ?? time) }
-        func content(_ key: String) -> Bool { decode(key).map { !$0.text.isEmpty || !($0.attachments ?? []).isEmpty } ?? false }
+        func content(_ key: String) -> Bool {
+            guard let draft = decode(key) else { return false }
+            return !draft.text.isEmpty || !(draft.attachments ?? []).isEmpty || (draft.inputs ?? []).contains(where: \.canRecoverDraft)
+        }
         var expired = stored.filter { age($0) > Self.retention && (age($0) > Self.contentRetention || !content($0)) }
         let kept = stored.subtracting(expired)
         if kept.count > Self.cap {

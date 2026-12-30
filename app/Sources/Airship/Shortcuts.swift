@@ -7,7 +7,6 @@ extension Notification.Name {
     static let airshipFocusTerminal = Notification.Name("airshipFocusTerminal")
     static let airshipFocusList = Notification.Name("airshipFocusList")
     static let airshipFocusFilter = Notification.Name("airshipFocusFilter")
-    static let airshipPasteTerminal = Notification.Name("airshipPasteTerminal")
 }
 
 struct Mods: OptionSet, Hashable {

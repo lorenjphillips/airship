@@ -10,7 +10,7 @@ import Observation
     var contextSession: String?
     var contextAnchor: String?
     var loading = false
-    var paging = false
+    var paging: Bool { history.earlierRequest != nil }
     var selectedToolID: String?
     var failure: Envelope?
     var command: [String] = []
@@ -27,23 +27,34 @@ import Observation
     var draftAttachments: [DraftAttachment] = [] { didSet { persistDraft() } }
     var attachmentFailure: Envelope? { didSet { persistDraft() } }
     var attachmentCommand: [String] = []
-    private let drafts: ConversationDrafts
+    let drafts: ConversationDrafts
     private let durableDrafts: Bool
     let attachmentDirectory: URL
-    init(draftPreferences: UserDefaults = .standard, durableDrafts: Bool = true, attachmentDirectory: URL = AirshipPaths.support.appendingPathComponent("ComposerAttachments", isDirectory: true)) {
+    let attachmentWorker: AttachmentWorker
+    let attachmentJobs = AttachmentJobs()
+    init(draftPreferences: UserDefaults = .standard, durableDrafts: Bool = true,
+         attachmentDirectory: URL = AirshipPaths.support.appendingPathComponent("ComposerAttachments", isDirectory: true),
+         attachmentWorker: AttachmentWorker = AttachmentWorker()) {
         drafts = ConversationDrafts(defaults: draftPreferences); self.durableDrafts = durableDrafts
         self.attachmentDirectory = attachmentDirectory
+        self.attachmentWorker = attachmentWorker
     }
-    private var draftTarget: String?
+    private(set) var draftTarget: String?
     private(set) var draftKey: String?
     private var draftTitle: String?
-    private var draftBinding = ConversationBinding()
+    private(set) var draftBinding = ConversationBinding()
     private var storageKeys: [String: String] = [:]
     func key(_ target: TermTarget) -> String { storageKeys[target.id] ?? target.id }
     func requestTarget(_ target: TermTarget, store: AirshipStore) -> String { store.unitForDisplay(target)?.unit_id ?? target.target }
     private var draftSession: String?
     private var restoringDraft = false
-    var inputs: [ConversationInput] = [] { didSet { persistDraft() } }
+    var inputs: [ConversationInput] = [] {
+        didSet {
+            if inputs != oldValue { cachedQueueProjection = nil }
+            persistDraft()
+        }
+    }
+    @ObservationIgnored var cachedQueueProjection: (key: QueueProjection.Key, value: QueueProjection)?
     private var inFlight: Set<String> = []
     var inspecting = false
     var interrupting = false
@@ -55,30 +66,6 @@ import Observation
     var editingMessage: QueuedMessage?
     var queueEditText = ""
     var queueEditRevision: Int?; var queueEdits: [String: QueueEdit] = [:]
-    func attachmentScope(_ target: TermTarget, store: AirshipStore) -> String {
-        if store.terminal?.id == target.id { selectDraft(target, store: store) }
-        return key(target)
-    }
-    func attachments(for target: TermTarget, scope: String? = nil) -> [DraftAttachment] {
-        let scope = scope ?? key(target)
-        return draftTarget == target.id && draftKey == scope ? draftAttachments : drafts.get(scope).attachments ?? []
-    }
-    func keepAttachment(_ item: DraftAttachment, target: TermTarget, scope: String? = nil) {
-        let scope = scope ?? key(target)
-        if draftTarget == target.id && draftKey == scope { draftAttachments.append(item) }
-        else {
-            var saved = drafts.get(scope); saved.attachments = (saved.attachments ?? []) + [item]
-            drafts.put(saved, key: scope)
-        }
-    }
-    func attachmentFailed(_ failure: Envelope, command: [String], target: TermTarget, scope: String? = nil) {
-        let scope = scope ?? key(target)
-        if draftTarget == target.id && draftKey == scope { attachmentCommand = command; attachmentFailure = failure }
-        else {
-            var saved = drafts.get(scope); saved.attachmentCommand = command; saved.attachmentFailure = failure
-            drafts.put(saved, key: scope)
-        }
-    }
     func persistDraft() {
         guard !restoringDraft, let key = draftKey else { return }
         drafts.put(.init(text: draft, session: draftSession, slashSelection: composerCommands.selected,
@@ -91,7 +78,7 @@ import Observation
         let unit = store.unitForDisplay(target)
         let binding = unit?.conversationBinding ?? ConversationBinding()
         let proposedKey = unit?.unit_id.map { target.host + "|unit:" + $0 } ?? target.id
-        let nextKey = drafts.migrate(target.id, to: proposedKey, unitID: unit?.unit_id)
+        let nextKey = isPreparingAttachments(in: target.id) ? proposedKey : drafts.migrate(target.id, to: proposedKey, unitID: unit?.unit_id)
         guard draftTarget != target.id || draftKey != nextKey || draftBinding != binding else {
             draftSession = store.unitForDisplay(target)?.session_id ?? draftSession
             persistDraft(); return
@@ -134,7 +121,7 @@ import Observation
         guard entry?.canRecover(on: target.host) != false else { return false }
         return store.canCompose(target) && store.historyHit == nil && contextSession == nil && draftTarget == target.id
             && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
-            && draft.isEmpty && draftAttachments.isEmpty
+            && draft.isEmpty && draftAttachments.isEmpty && !preparingAttachments
     }
     func recoverDraft(_ entry: ConversationDrafts.Recovery, store: AirshipStore) -> Bool {
         guard canRecoverDraft(entry, store: store), let scope = draftKey else { return false }
@@ -167,7 +154,9 @@ import Observation
     private var stream: Transcript?
     let recovery = StreamRecovery()
     private var token = UUID()
-    private var dialogToken = UUID()
+    @ObservationIgnored var dialogRequest: ChatDialogRequest?
+    @ObservationIgnored var dialogTask: Task<Envelope, Never>?
+    var dialogEpoch = 0
     private var currentTarget: String?
     private var currentProjection: String?
     private var transcriptSession: String?
@@ -195,10 +184,11 @@ import Observation
             ?? (draftTarget == target.id ? draftSession : nil) ?? ""
     }
 
-    func close(waitForDrafts: Bool = true) { composerCommands.cancelHandoff(); interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(wait: waitForDrafts); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
+    func close(waitForDrafts: Bool = true) { clearDialog(); closeTranscript(waitForDrafts: waitForDrafts) }
+    private func closeTranscript(waitForDrafts: Bool = true) { composerCommands.cancelHandoff(); interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(wait: waitForDrafts); token = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; history.earlierRequest = nil }
     func invalidateProjection() {
         close(waitForDrafts: false); timeline.invalidate(retaining: contextSession == nil); transcriptSession = nil; currentProjection = nil
-        find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil
+        find.close(); contextSession = nil; contextAnchor = nil
         unavailable = nil; unavailableReason = nil; failure = nil
     }
     func open(_ target: TermTarget, store: AirshipStore, restarting: Bool = true) async {
@@ -212,8 +202,8 @@ import Observation
         let resetRecovery = restarting || currentProjection != projection
         if resetRecovery || changedSession { automaticResets = 0 }
         if !restarting, failure?.error?.details?["resync"]?.bool == true { return }
-        close(waitForDrafts: false)
-        if currentProjection != projection || changedSession { find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
+        closeTranscript(waitForDrafts: false)
+        if currentProjection != projection || changedSession { find.close(); contextSession = nil; contextAnchor = nil }
         currentTarget = target.id; currentProjection = projection
         guard store.sessionSurfaceVisible else { return }
         contextSession = nil; contextAnchor = nil
@@ -248,7 +238,7 @@ import Observation
         recovery.receivedPage()
         unavailable = page.unavailableMessage
         unavailableReason = page.reason
-        if page.reason == "runtime_unsupported" { close() }
+        if page.reason == "runtime_unsupported" { closeTranscript() }
         if page.reason == "transcript_missing", let session = page.session_id {
             let expected = sessionIdentity(target, store: store)
             if expected.isEmpty || expected == session { transcriptSession = session }
@@ -316,7 +306,7 @@ import Observation
                     return
                 }
                 automaticResets += 1; history.refetched = Date()
-                close()
+                closeTranscript()
                 transcriptSession = nil
                 let reset = token
                 Task { if reset == token { await open(target, store: store, restarting: false) } }
@@ -341,7 +331,7 @@ import Observation
         history.apply(events); observeInputs(target: target); refreshAnchor(target, store: store)
     }
     private func loseHistory(_ error: Envelope) {
-        close(); history.reset(); transcriptSession = nil; find.close()
+        closeTranscript(); history.reset(); transcriptSession = nil; find.close()
         unavailable = nil; unavailableReason = nil; ended = true; failure = error
     }
     private func rejectRead(_ result: Envelope) {
@@ -366,50 +356,22 @@ import Observation
         if contextSession != nil || history.needsLatest { store.historyHit = nil; history.resume(); await open(target, store: store); return }
         history.follow(); observeInputs(target: target)
     }
-    func earlier(_ target: TermTarget, store: AirshipStore) async {
-        guard !paging, history.canPage, store.sessionSurfaceVisible else { return }
-        paging = true; history.browse(); let active = token
-        let args = ["transcript", requestTarget(target, store: store), "--tail", "100"] + history.earlierArguments + ((contextSession ?? transcriptSession).map { ["--session", $0] } ?? [])
+    func readPage(_ options: [String], target: TermTarget, store: AirshipStore, allowEvent: Bool = false, current: () -> Bool) async -> TranscriptPage? {
+        let active = token, history = history, epoch = history.epoch
+        let args = ["transcript", requestTarget(target, store: store)] + options + ((contextSession ?? transcriptSession).map { ["--session", $0] } ?? [])
         let result = await read(args, host: target.host, store: store)
-        guard active == token else { return }
-        paging = false
-        if result.succeeded, let page = result.data(as: TranscriptPage.self) {
-            guard accepts(page, target: target, store: store) else { return }
-            history.prepend(page); failure = nil
-        } else { rejectRead(result); command = args }
-    }
-    func full(_ event: TranscriptEvent, target: TermTarget, store: AirshipStore) async {
-        let active = token, args = ["transcript", requestTarget(target, store: store), "--full", event.id] + ((contextSession ?? transcriptSession).map { ["--session", $0] } ?? [])
-        let result = await read(args, host: target.host, store: store)
-        guard active == token else { return }
-        if result.succeeded {
-            if result.data?["events"] == nil, let event = result.data(as: TranscriptEvent.self) {
-                guard accepts(TranscriptPage(session_id: event.session_id, unit_id: event.unit_id, launch_id: event.launch_id, conversation_revision: event.conversation_revision), target: target, store: store, requiresSession: false) else { return }
-                failure = nil; history.apply([event])
+        guard active == token, self.history === history, history.epoch == epoch, !Task.isCancelled, current() else { return nil }
+        guard result.succeeded else { failure = result; command = args; return nil }
+        let single = allowEvent && result.data?["events"] == nil
+        let page: TranscriptPage?
+        if single {
+            page = result.data(as: TranscriptEvent.self).map {
+                TranscriptPage(session_id: $0.session_id, events: [$0], unit_id: $0.unit_id, launch_id: $0.launch_id, conversation_revision: $0.conversation_revision)
             }
-            else if result.data?["events"] != nil, let page = result.data(as: TranscriptPage.self) {
-                guard accepts(page, target: target, store: store) else { return }
-                failure = nil; history.apply(page.events ?? [])
-            } else { rejectRead(result); command = args }
-        }
-        else { failure = result; command = args }
-    }
-    var showsDialog: Bool { dialog != nil || dialogOutput != nil || dialogFailure != nil }
-    func clearDialog() { dialogToken = UUID(); dialog = nil; dialogOutput = nil; dialogFailure = nil }
-    func readDialog(_ target: TermTarget, blocked: Blocked?, store: AirshipStore) async {
-        guard store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
-        guard let blocked, store.sessionSurfaceVisible else { clearDialog(); return }
-        guard store.unit(target.host, target.target)?.blocked?.fingerprint == blocked.fingerprint else { return }
-        dialogToken = UUID(); let reading = dialogToken
-        if dialog?.fingerprint != blocked.fingerprint { dialog = blocked; dialogOutput = nil }
-        dialogFailure = nil
-        guard blocked.kind != "input_held" else { return }
-        let result = await read(["dialog", requestTarget(target, store: store)], host: target.host, store: store)
-        guard reading == dialogToken, store.terminal?.id == target.id, store.sessionSurfaceVisible else { return }
-        if result.succeeded {
-            dialog = result.data?["blocked"]?.decode(Blocked.self)
-            dialogOutput = result.data?["screen_tail"]?.string
-        } else { dialogFailure = result }
+        } else { page = result.data(as: TranscriptPage.self) }
+        guard let page else { rejectRead(result); command = args; return nil }
+        guard accepts(page, target: target, store: store, requiresSession: !single), page.reason == nil else { return nil }
+        return page
     }
     func keepFirstDraft(_ text: String, target: TermTarget, store: AirshipStore, unit: Unit? = nil) {
         drafts.configure(durable: !store.mock && durableDrafts)
@@ -480,10 +442,12 @@ import Observation
     }
 
     func canSubmit(_ target: TermTarget, store: AirshipStore) -> Bool {
-        store.canCompose(target) && store.canSend(target) && !currentSendUncertain && store.historyHit == nil
-            && !queueUnread(target, store: store) && !(queue(store.unitForDisplay(target)).messages ?? []).contains(where: draftBinding.blocksInput)
-            && contextSession == nil && draftTarget == target.id && !sending
-            && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
+        let unit = store.unitForDisplay(target)
+        return store.canCompose(target) && store.canSend(target) && !currentSendUncertain && store.historyHit == nil
+            && !queueUnread(target, store: store) && !(queue(unit).messages ?? []).contains(where: draftBinding.blocksInput)
+            && contextSession == nil && draftTarget == target.id && !sending && !preparingAttachments
+            && !draftAttachments.contains { $0.isUnsupported(by: unit?.attachment_support) }
+            && draftBinding == (unit?.conversationBinding ?? ConversationBinding())
             && store.sessionSurfaceVisible && store.terminal?.id == target.id
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)
             && (!draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)))
@@ -519,14 +483,18 @@ import Observation
         if draftTarget == target.id { interruptFeedback = nil }
         inFlight.insert(target.id)
         saved.inputs = (saved.inputs ?? []) + [input]
-        if consumesDraft && saved.text == text && (saved.attachments ?? []) == attachments { saved.text = ""; saved.attachments = [] }
+        if consumesDraft && saved.text == text && (saved.attachments ?? []) == attachments {
+            saved.text = ""; saved.attachments = []; saved.attachmentFailure = nil; saved.attachmentCommand = []
+        }
         saved.failure = nil; saved.command = []
         drafts.put(saved, key: scope, consumingTextFrom: sourceScope, matchingText: text)
         drafts.flush()
         if draftTarget == target.id, draftKey == scope {
             restoringDraft = true
             inputs = saved.inputs ?? []
-            if consumesDraft && draft == text && draftAttachments == attachments { draft = ""; draftAttachments = [] }
+            if consumesDraft && draft == text && draftAttachments == attachments {
+                draft = ""; draftAttachments = []; attachmentFailure = nil; attachmentCommand = []
+            }
             sendFailure = nil; failedSendCommand = []; failedSendTargetID = nil
             restoringDraft = false; persistDraft()
         }
@@ -534,7 +502,7 @@ import Observation
     }
 
     @discardableResult private func submit(_ input: ConversationInput, target: TermTarget, store: AirshipStore) async -> ConversationInput {
-        let scoped = input.attachments.map { URL(fileURLWithPath: $0.path) }.filter { $0.startAccessingSecurityScopedResource() }
+        let scoped = input.attachments.map { URL(fileURLWithPath: $0.path, isDirectory: false) }.filter { $0.startAccessingSecurityScopedResource() }
         defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
         let (result, submittedCommand) = await submitAttachments(input, target: target, store: store)
         inFlight.remove(target.id)
@@ -566,22 +534,28 @@ import Observation
         let scope = input.draftKey ?? key(target)
         var saved = drafts.get(scope)
         var values = saved.inputs ?? []
-        if let index = values.firstIndex(where: { $0.id == input.id }) { values[index] = input }
+        let index = values.firstIndex(where: { $0.id == input.id })
+        let alreadyFailed = index.map { values[$0].phase == .notAttempted } ?? false
+        if let index { values[index] = input }
         else { values.append(input) }
         saved.inputs = values
         let latest = values.last
         saved.failure = latest?.failure
         saved.command = latest?.failure == nil ? [] : (latest?.id == input.id ? failureCommand : nil) ?? latest?.command ?? []
-        if input.restoresDraft != false && input.phase == .notAttempted && saved.text.isEmpty && (saved.attachments ?? []).isEmpty && latest?.id == input.id && input.binding.sameConversation(as: saved.binding ?? ConversationBinding()) {
+        if input.canRecoverDraft && !alreadyFailed && !isPreparingAttachments(in: scope)
+            && saved.text.isEmpty && (saved.attachments ?? []).isEmpty && latest?.id == input.id
+            && input.binding.sameConversation(as: saved.binding ?? ConversationBinding()) {
             saved.text = input.text; saved.attachments = input.attachments
         }
         drafts.put(saved, key: scope)
+        if input.canRecoverDraft { drafts.flush() }
         guard draftTarget == target.id, draftKey == scope else { return }
         restoringDraft = true
-        inputs = values; draft = saved.text; draftAttachments = saved.attachments ?? []
+        inputs = values
+        if draft != saved.text { draft = saved.text }
+        if draftAttachments != (saved.attachments ?? []) { draftAttachments = saved.attachments ?? [] }
         failedSendCommand = saved.command; failedSendTargetID = input.failure == nil ? nil : target.id
         sendFailure = saved.failure
-        if input.failure == nil { attachmentFailure = nil; attachmentCommand = [] }
         restoringDraft = false; persistDraft()
         observeInputs(target: target)
     }
@@ -636,6 +610,7 @@ import Observation
         if queueSnapshots[scope] == nil, queueSnapshots.count >= 128 {
             queueSnapshots = queueSnapshots.filter { $0.key == draftKey }; queueReads = queueReads.filter { $0.key == draftKey }
         }
+        if scope == cachedQueueProjection?.key.scope, snapshot != queueSnapshots[scope] { cachedQueueProjection = nil }
         queueSnapshots[scope] = snapshot; if complete { queueReads[scope] = snapshot.revision ?? 0 }
         var saved = drafts.get(scope)
         for index in (saved.inputs ?? []).indices {
@@ -663,19 +638,6 @@ import Observation
         }
         composerCommands.checkTerminalHandoff(target, inputs: inputs, draftBinding: draftBinding, draftKey: draftKey)
         if inputs.count > 100 { inputs = ConversationInput.retained(inputs) }
-    }
-    func inputLabel(_ input: ConversationInput) -> String {
-        input.binding.sameConversation(as: draftBinding) ? input.label : input.label + " · Previous conversation"
-    }
-    func isCurrentConversation(_ message: QueuedMessage) -> Bool {
-        message.conversation_revision == draftBinding.revision
-    }
-    func queue(_ unit: Unit?) -> MessageQueue {
-        guard let draftKey, let snapshot = queueSnapshots[draftKey] else { return MessageQueue() }
-        if let unit {
-            guard unit.unit_id == draftBinding.unitID, snapshot.belongs(to: unit.displayName) else { return MessageQueue() }
-        }
-        return snapshot
     }
     func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], originalOrder: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {
         guard store.terminal?.id == target.id, draftTarget == target.id,

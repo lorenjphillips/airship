@@ -53,7 +53,7 @@ import Foundation
             runner.transcriptReply = .success(.object(["events": .array([])]))
             let store = AirshipStore(env: [:], runner: runner)
             defer { store.shutdown() }
-            if live { store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "worker", activity: "working")]) }
+            if live { store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(title_edit_supported: true, name: "worker", activity: "working")]) }
             let hit = HistoryHit(host: "box-a", unit: "worker", session_id: "earlier-session", event_id: anchor, snippet: "retry")
             store.chat.find.query = "retry"
             store.openHistoryHit(hit)
@@ -61,6 +61,7 @@ import Foundation
             store.chat.draft = "  Keep the live draft.\n"
             for _ in 0..<3 { shell.activate(shell.shownKey(store), store, focusTerminal: false) }
             check(store.terminal == target && store.historyHit == hit, "Native History selection echoes retain the mounted anchor")
+            check(store.editableWindowTitle == nil, "A History match never edits the live thread title")
             check(store.chat.find.open && store.chat.find.query == "retry", "History selection echoes retain Find")
             await store.chat.showHit(hit, target: target, store: store)
             shell.activate(shell.shownKey(store), store, focusTerminal: false)
@@ -74,6 +75,18 @@ import Foundation
             shell.activate(RowID.page(.moves).key, store, focusTerminal: false)
             check(store.terminal == nil && store.historyHit == nil && !store.chat.find.open, "Selecting a different page closes historical context")
         }
+        let store = AirshipStore(env: [:], runner: ReliabilityRunner(), feedsEnabled: false)
+        defer { store.shutdown() }
+        let worker = Unit(title_edit_supported: true, name: "worker", activity: "working", unit_id: "worker-id")
+        store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [worker, Unit(name: "legacy", activity: "idle")])
+        store.openTerminal("box-a", "worker")
+        check(store.editableWindowTitle?.1 == worker, "The window title is editable for a supported live thread")
+        store.frames["box-a"]?.units?[0].activity = "stopped"
+        check(store.editableWindowTitle == nil, "A stopped thread has a static title")
+        store.openTerminal("box-a", "legacy")
+        check(store.editableWindowTitle == nil, "A thread without title-edit support has a static title")
+        shell.activate(RowID.page(.history).key, store, focusTerminal: false)
+        check(store.editableWindowTitle == nil, "History has a static title")
         print("Historical selection checks passed: \(checks)")
     }
 
@@ -163,7 +176,21 @@ import Foundation
         store.frames["box-a"] = HostStatus(id: "box-a", units: [
             Unit(name: "planner", role: "orchestrator"), Unit(name: "build-auth", role: "lane", parent: "planner"),
             Unit(name: "review", role: "lane", parent: "planner"), Unit(name: "docs", role: "agent")])
-        store.frames["box-b"] = HostStatus(id: "box-b", units: [Unit(name: "cache", role: "agent")])
+        store.frames["box-b"] = HostStatus(id: "box-b", units: [Unit(title: "Refresh dependencies", name: "cache", role: "agent")])
+        shell.filterText = "dependencies"
+        let cache = RowID.unit(host: "box-b", name: "cache")
+        check(SidebarTree.visibleHosts(store) == ["box-b"] && SidebarTree.order(store) == [cache.key],
+              "A title-only match shows the sole thread on its machine and includes it in navigation")
+        shell.filterText = ""
+        let parent = RowID.unit(host: "box-a", name: "planner"), child = RowID.unit(host: "box-a", name: "build-auth")
+        SidebarTree.setOpen(.parent("box-a:planner"), true, store)
+        let numbers = SidebarTree.shortcutNumbers(store)
+        check(numbers[parent] == 1 && numbers[child] == 2, "A visible parent and child both get shortcut hints")
+        for row in [parent, child] {
+            if let number = numbers[row] { ShellActions.perform(.unitN, store, n: number) }
+            check(shell.shownKey(store) == row.key, "Each hinted shortcut opens its row")
+        }
+        SidebarTree.setOpen(.parent("box-a:planner"), false, store)
         shell.activate(RowID.unit(host: "box-a", name: "build-auth").key, store, focusTerminal: false)
         check(ShellActions.visualUnits(store).allSatisfy { $0.1.displayName != "build-auth" }, "Displayed child begins under a collapsed parent")
         for _ in 0..<4 {
@@ -241,26 +268,26 @@ import Foundation
         let stale = MessageQueue(revision: 2, messages: [message])
         unit.queue = stale
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: nil))
-        precondition(store.chat.visibleQueueMessages(unit).count == 1 && store.unitForDisplay(target)?.hasPending == true)
+        precondition(store.chat.queueProjection(unit).messages.count == 1 && store.unitForDisplay(target)?.hasPending == true)
         message.status = "delivered"; message.native_event_id = "native"
         unit.queue = MessageQueue(revision: 4, messages: [message]); unit.activity = "working"
         unit.model = "fixture-model"; unit.effort = "high"; unit.pending = nil
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: nil))
-        precondition(store.chat.visibleQueueMessages(unit).isEmpty && store.unitForDisplay(target)?.activity == "working")
+        precondition(store.chat.queueProjection(unit).messages.isEmpty && store.unitForDisplay(target)?.activity == "working")
         store.chat.observeQueue(stale, target: target)
         store.chat.history.apply([TranscriptEvent(id: "native", kind: "user", text: message.text)])
         runner.suspendedSend?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("message"), "operation_id": .string("operation")])))
         runner.suspendedSend = nil
         for _ in 0..<1000 { if !store.chat.sending { break }; await Task.yield() }
-        precondition(store.chat.visibleQueueMessages(unit).isEmpty && store.chat.inputs.first?.phase == .delivered)
+        precondition(store.chat.queueProjection(unit).messages.isEmpty && store.chat.inputs.first?.phase == .delivered)
         precondition(store.chat.queue(nil).revision == 4 && store.unitForDisplay(target)?.hasPending == false)
-        precondition(store.chat.visibleInputs(unit).isEmpty)
+        precondition(store.chat.queueProjection(unit).inputs.isEmpty)
         var removed = ConversationInput(text: "Removed", command: ["send", "worker"])
         removed.complete(.success(.object(["result": .string("queued"), "message_id": .string("removed"), "revision": .number(5)])))
         store.chat.inputs.append(removed)
-        precondition(store.chat.visibleInputs(unit).contains { $0.id == removed.id })
+        precondition(store.chat.queueProjection(unit).inputs.contains { $0.id == removed.id })
         store.chat.observeQueue(MessageQueue(revision: 6, messages: []), target: target)
-        precondition(store.chat.visibleInputs(unit).isEmpty && !store.chat.inputs.contains { $0.id == removed.id })
+        precondition(store.chat.queueProjection(unit).inputs.isEmpty && !store.chat.inputs.contains { $0.id == removed.id })
         print("Pushed queue replaces optimistic acceptance and rejects late snapshots.")
     }
 
@@ -571,7 +598,7 @@ import Foundation
                     store.openTerminal(target.host, target.target)
                     await store.chat.open(target, store: store)
                 }
-                check(store.chat.visibleQueueMessages(unit).isEmpty && store.chat.visibleInputs(unit).isEmpty, "Control receipt settles without a native user event")
+                check(store.chat.queueProjection(unit).messages.isEmpty && store.chat.queueProjection(unit).inputs.isEmpty, "Control receipt settles without a native user event")
                 check(store.chat.inputs[0].id == original.id && store.chat.inputs[0].session == "original" && store.chat.inputs[0].conversationRevision == 0, "Control preserves original accepted ownership")
                 check(store.chat.inputs[0].transcriptEvent == nil && store.chat.history.items.isEmpty, "Control never fabricates user history")
                 check(store.chat.awaitingFirstTranscript && store.chat.canSubmit(target, store: store), "Control does not consume ordinary first-input eligibility")
@@ -580,7 +607,7 @@ import Foundation
                 store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: nil))
                 await store.chat.open(target, store: store)
                 check(store.chat.awaitingFirstTranscript && store.chat.canSubmit(target, store: store) && store.chat.history.items.isEmpty, "Authenticated clear generation remains ready for first ordinary input")
-                check(store.chat.visibleQueueMessages(unit).isEmpty && runner.calls.filter { $0.first == "send" }.count == 1, "Clear receipt converges without replay")
+                check(store.chat.queueProjection(unit).messages.isEmpty && runner.calls.filter { $0.first == "send" }.count == 1, "Clear receipt converges without replay")
             }
         }
         print("Control receipt compose: \(checks) checks passed")

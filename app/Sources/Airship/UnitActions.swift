@@ -61,14 +61,6 @@ struct LaneStopSheet: View {
     }
 }
 
-extension AirshipStore {
-    func announceFinishedOrchestrators(now: Date) {
-        let rows = hosts.flatMap { host in SidebarTree.tree(host, self).orchestrators.map { (host: host, label: label(host), unit: $0.0.unit, running: $0.1) } }
-        notifier.orchestrators(rows, now: now)
-        notifier.advance(now: now)
-    }
-}
-
 @MainActor enum UnitActions {
     static func stop(_ host: String, _ unit: Unit, _ s: AirshipStore) {
         Task { await run(host, unit, s, closing: false) }

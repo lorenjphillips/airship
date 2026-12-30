@@ -75,7 +75,7 @@ extension AirshipStore {
         }
         guard owns(store), !store.viewer.popoverOpen else { return false }
         for id: ShortcutID in [.focusComposer, .focusTerminal, .focusList, .chatMode] where Shortcuts.find(id).chord?.match(event) != nil {
-            store.viewer.showSession(); ShellActions.perform(id, store); return true
+            ShellActions.perform(id, store); return true
         }
         let mapping: [(ShortcutID, ShortcutID)] = [(.close, .viewerClose), (.filter, .viewerFind), (.findNext, .viewerNextMatch), (.findPrevious, .viewerPreviousMatch), (.sessionNext, .viewerNext), (.sessionPrevious, .viewerPrevious), (.chatSend, .viewerAddPath)]
         for (chord, action) in mapping where Shortcuts.find(chord).chord?.match(event) != nil { perform(action, store); return true }

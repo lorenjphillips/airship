@@ -63,7 +63,7 @@ struct TerminalPane: View {
         .background(P.canvas)
         .overlay(alignment: .bottom) {
             if store.chat.failedSendTargetID == term.id, let failure = store.chat.sendFailure {
-                ErrorBlock(message: failure.error?.message ?? "Command was not sent", hint: failure.error?.hint ?? "Return to Chat to edit or retry the preserved draft.", command: "airship " + Shell.join(CLIArgs.full(store.chat.failedSendCommand, host: term.host)))
+                ErrorBlock(message: failure.error?.message ?? "Command was not sent", hint: failure.error?.hint ?? "Return to Chat to review the failed input.", command: "airship " + Shell.join(CLIArgs.full(store.chat.failedSendCommand, host: term.host)))
                     .padding(16).background(P.surface)
             }
         }
@@ -258,14 +258,6 @@ private struct TerminalHost: NSViewRepresentable {
             if receivesAppNotifications {
                 observers.append(NotificationCenter.default.addObserver(forName: .airshipFocusTerminal, object: nil, queue: .main) { [weak mount] _ in
                     MainActor.assumeIsolated { _ = mount?.terminal?.view.acquireProgrammaticFocus() }
-                })
-                observers.append(NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { [weak mount] note in
-                    guard let text = note.object as? String else { return }
-                    let key = note.userInfo?["target"] as? String
-                    MainActor.assumeIsolated {
-                        guard let terminal = mount?.terminal, key == nil || key == terminal.attachment.key else { return }
-                        terminal.paste(text)
-                    }
                 })
             }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak mount] event in

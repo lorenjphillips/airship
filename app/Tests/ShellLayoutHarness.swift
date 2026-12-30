@@ -43,18 +43,144 @@ import SwiftUI
         }
     }
 
-    final class Marker: NSView {}
+    @MainActor static func sidebarFocus(_ window: NSWindow, in host: NSView, store: AirshipStore) async {
+        let shell = ShellState.shared
+        let columns = shell.columns, preview = PreviewWindow.window
+        defer {
+            shell.columns = columns
+            PreviewWindow.window = preview
+            store.explorerOpen = false
+            shell.refreshFocus()
+        }
+        PreviewWindow.window = window
+        store.frames["box-a"]?.units?.append(Unit(name: "following-thread", parent: "thread-0"))
+        show(.chat, store: store)
+        store.explorerOpen = true
+        shell.columns = .detailOnly
+        await settle(window, 0.4)
+        guard let explorer = views(ExplorerNativeTable.self, in: host).first,
+              let right = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function],
+                                          timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{F703}",
+                                          charactersIgnoringModifiers: "\u{F703}", isARepeat: false, keyCode: 124)
+        else { preconditionFailure("The Explorer and arrow event are required for the sidebar focus check") }
+        precondition(window.makeFirstResponder(explorer) && window.firstResponder === explorer)
+        shell.refreshFocus()
+        let parent = SidebarGroup.parent("box-a:thread-0"), shown = shell.shownKey(store)
+        precondition(!shell.sidebarFocused && !SidebarTree.handleDisclosure(right, store) && !SidebarTree.isOpen(parent, store))
+        ShellActions.perform(.focusList, store)
+        let deadline = Date().addingTimeInterval(2)
+        while !shell.sidebarFocused && Date() < deadline { await settle(window) }
+        precondition(shell.sidebarFocused && !shell.explorerFocused && window.firstResponder !== explorer, "One Focus List action transfers focus from Explorer to the revealed sidebar")
+        precondition(SidebarTree.handleDisclosure(right, store) && SidebarTree.isOpen(parent, store), "Right expands the selected parent from the sidebar")
+        guard let currentExplorer = views(ExplorerNativeTable.self, in: host).first else { preconditionFailure("Explorer stayed open") }
+        precondition(window.makeFirstResponder(currentExplorer))
+        shell.refreshFocus()
+        precondition(!shell.sidebarFocused && shell.explorerFocused && shell.shownKey(store) == shown, "Moving focus to Explorer clears sidebar focus and preserves selection")
+        SidebarTree.setOpen(parent, false, store)
+        print("Sidebar focus, disclosure and selection checks passed")
+    }
+
+    final class Marker: NSView {
+        var visibleBounds: NSRect { bounds.intersection(visibleRect) }
+    }
 
     struct Probe: NSViewRepresentable {
         let label: String
 
-        func makeNSView(context: Context) -> Marker {
-            let view = Marker()
+        func makeNSView(context: Context) -> Marker { Marker() }
+
+        func updateNSView(_ view: Marker, context: Context) {
             view.identifier = NSUserInterfaceItemIdentifier(label)
-            return view
+        }
+    }
+
+    @MainActor static func accessibilityButton(in element: Any, named title: String) -> NSAccessibilityProtocol? {
+        guard let node = element as? NSAccessibilityProtocol else { return nil }
+        if node.accessibilityRole() == .button,
+           node.accessibilityTitle()?.hasPrefix(title) == true || node.accessibilityLabel()?.hasPrefix(title) == true {
+            return node
+        }
+        for child in node.accessibilityChildren() ?? [] {
+            if let button = accessibilityButton(in: child, named: title) { return button }
+        }
+        return nil
+    }
+
+    @MainActor static func clickPaletteRow(_ row: Marker, in window: NSWindow, host: NSView) -> String? {
+        let name = row.identifier?.rawValue ?? "palette row"
+        guard !window.isVisible, !NSApp.isActive, NSApp.activationPolicy() == .prohibited, row.window === window,
+              let parent = host.superview, let list = row.enclosingScrollView else {
+            return "Cannot press \(name) outside the hidden harness window's results list"
+        }
+        let frame = row.convert(row.visibleBounds, to: nil)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        guard let hit = host.hitTest(parent.convert(point, from: nil)), hit.isDescendant(of: list) else {
+            return "Hit test for \(name) at \(frame) missed the results list"
+        }
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else {
+            return "Could not create palette mouse events at \(point)"
+        }
+        print("Hidden host has no accessibility children. Pressing \(name) at \(point) through \(type(of: hit))")
+        hit.mouseDown(with: down)
+        hit.mouseUp(with: up)
+        return nil
+    }
+
+    @MainActor static func checkPalette(_ window: NSWindow, host: NSView, store: AirshipStore) async -> String? {
+        store.closeTerminal()
+        let target = Unit(title: "Palette activation", name: "activation-target", runtime: "codex", activity: "idle", session_id: "synthetic-activation")
+        store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [target])
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        await settle(window)
+        guard let unit = store.unit("box-a", target.displayName) else { return "Palette target missing from host inventory" }
+        store.paletteQuery = unit.visibleTitle
+        ShellActions.perform(.palette, store)
+        guard let command = Palette.results(store).first(where: { $0.title == unit.visibleTitle }) else {
+            return "Palette search did not return \(unit.visibleTitle)"
         }
 
-        func updateNSView(_ view: Marker, context: Context) {}
+        let buttonDeadline = Date().addingTimeInterval(3)
+        var button: NSAccessibilityProtocol?
+        var row: Marker?
+        repeat {
+            await settle(window)
+            if host.accessibilityChildren()?.isEmpty == false {
+                button = accessibilityButton(in: host, named: command.title)
+            } else {
+                row = views(Marker.self, in: host).first {
+                    $0.identifier?.rawValue == "palette \(command.id)" && !$0.isHiddenOrHasHiddenAncestor && !$0.visibleBounds.isEmpty
+                }
+            }
+        } while button == nil && row == nil && Date() < buttonDeadline
+        guard store.paletteOpen, store.terminal == nil else { return "Unexpected thread or palette state before pressing \(command.id)" }
+        if let button {
+            guard button.accessibilityPerformPress() else { return "Palette button \(command.id) rejected the accessibility press" }
+        } else if let row {
+            if let failure = clickPaletteRow(row, in: window, host: host) { return failure }
+        } else {
+            let markers = views(Marker.self, in: host).compactMap { $0.identifier?.rawValue }
+            return "Missing palette button \(command.id) for \(command.title), host AX children \(host.accessibilityChildren()?.count ?? 0), rendered markers \(markers)"
+        }
+
+        let presentationDeadline = Date().addingTimeInterval(3)
+        var failure: String
+        repeat {
+            await settle(window)
+            if store.paletteOpen {
+                failure = "Pressing \(command.id) left the palette open"
+            } else if store.terminal?.host != "box-a" || store.terminal?.target != unit.displayName {
+                failure = "Expected box-a|\(unit.displayName) after pressing \(command.id), got \(store.terminal?.id ?? "no thread")"
+            } else if store.pendingSession != nil || views(PromptTextView.self, in: host).isEmpty {
+                failure = "Pressing \(command.id) selected the thread but its chat composer did not appear"
+            } else {
+                return nil
+            }
+        } while Date() < presentationDeadline
+        return failure
     }
 
     @MainActor static func main() async throws {
@@ -165,6 +291,8 @@ import SwiftUI
         }
         connect(false, store: store)
         ZoomState.shared.set(0)
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        await sidebarFocus(window, in: host, store: store)
         let busyUnits = store.frames["box-a"]?.units
         for size in [NSSize(width: 1180, height: 760), window.contentMinSize] {
             window.setContentSize(size)
@@ -193,6 +321,8 @@ import SwiftUI
             }
             draft.busy = false; draft.text = ""
         }
+        if let failure = await checkPalette(window, host: host, store: store) { failures.append(failure) }
+
         for failure in failures { print("FAIL: " + failure) }
         fflush(stdout)
         precondition(failures.isEmpty, "\(failures.count) shell layout failures across \(samples) window sizes")
