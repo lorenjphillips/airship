@@ -545,6 +545,32 @@ pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
     if execution.members.is_empty() {
         execution.exit = exit(&step).ok().flatten();
     }
+    confirm_execution(launcher, unit, &mut step, &mut execution, true)?;
+    execution.stopped = true;
+    save(launcher, &step, execution.clone())?;
+    close_window(launcher, unit, &execution)
+}
+
+pub(super) fn tree_absent(launcher: &Launcher, unit: &Unit) -> storage::Result<bool> {
+    let Some(mut step) = current(launcher, &unit.id)? else {
+        return Ok(true);
+    };
+    let Some(mut execution) = step.execution.clone() else {
+        return Ok(true);
+    };
+    if execution.stopped || !execution.dispatching {
+        return Ok(true);
+    }
+    confirm_execution(launcher, unit, &mut step, &mut execution, false)
+}
+
+fn confirm_execution(
+    launcher: &Launcher,
+    unit: &Unit,
+    step: &mut Step,
+    execution: &mut Execution,
+    stop: bool,
+) -> storage::Result<bool> {
     let process = execution
         .root
         .as_ref()
@@ -583,16 +609,17 @@ pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
                 session: member.session,
             })
             .collect();
-        step = save(launcher, &step, execution.clone()).map_err(io::Error::other)?;
+        *step = save(launcher, step, execution.clone()).map_err(io::Error::other)?;
         Ok(())
     };
+    if !stop {
+        return Ok(tmux::tree_absent(&process, &known, record)?);
+    }
     launcher
         .server
         .confirm_stopped_tree_recorded(&process, &known, &mut record)
         .map_err(failure)?;
-    execution.stopped = true;
-    save(launcher, &step, execution.clone())?;
-    close_window(launcher, unit, &execution)
+    Ok(true)
 }
 fn close_window(launcher: &Launcher, unit: &Unit, execution: &Execution) -> storage::Result<()> {
     if let Some(pane) = &execution.pane {

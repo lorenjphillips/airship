@@ -5,7 +5,7 @@ use airship_engine::{
     units::{Unit, steps},
 };
 use airship_framework_default::native;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
 pub(super) async fn launch(
     service: &Service,
@@ -717,14 +717,7 @@ fn only_other_messages_and_owned_lanes_count_as_a_change_between_nudges() -> Tes
 fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;
-        let mut service = service(&fixture.0).await?;
-        let context = service.units.as_mut().ok_or("missing context")?;
-        context.launcher.server = Client::new(
-            "/usr/bin/true".into(),
-            Socket::Path(fixture.0.join("empty.sock")),
-            Default::default(),
-        )?
-        .managed(Hosting::Unregistered);
+        let mut service = quiet(&fixture.0).await?;
         let owner = launch(&service, "planner", None, 71).await?;
         let mut caller = identity::verify_local(
             PeerCredentials {
@@ -736,19 +729,94 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
             &scope(&service.host, service.uid, &[]),
         )?;
         let selected = owner.id.as_str();
-        for (name, pid) in [(selected, 72), ("worker-two", 73)] {
-            let lane = launch(&service, name, Some(&owner.id), pid).await?;
-            finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
+        let other = launch(&service, "worker-two", Some(&owner.id), 73).await?;
+        let lane = launch(&service, selected, Some(&owner.id), 72).await?;
+        for worker in [&other, &lane] {
+            finish(&service, worker, json!({"status":"done","summary":"done"})).await?;
+        }
+        transition(&service, &other, "stopped").await?;
+        units::request(
+            &service.writer,
+            Request::Released {
+                launch: lane.launch_id.clone(),
+            },
+        )
+        .await?;
+        units::request(
+            &service.writer,
+            Request::Complete {
+                unit: lane.id.clone(),
+                operation: lane.operation_id.clone(),
+                command: "start".into(),
+                result: json!({}),
+            },
+        )
+        .await?;
+        transition(&service, &lane, "launch_unknown").await?;
+        let terminal = fixture.0.join("terminal");
+        let receipt = fixture.0.join("receipt");
+        std::fs::write(
+            &terminal,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n*list-panes*) echo '%72|72|fixture|1|0|{selected}|worker|{selected}|{}||80|24';;\n*show-environment*) /bin/cat '{}';;\nesac\n",
+                lane.launch_id,
+                receipt.display()
+            ),
+        )?;
+        std::fs::set_permissions(&terminal, std::fs::Permissions::from_mode(0o700))?;
+        let launcher = &mut service.units.as_mut().ok_or("missing context")?.launcher;
+        launcher.server = Client::new(
+            terminal,
+            Socket::Path(fixture.0.join("private.sock")),
+            Default::default(),
+        )?
+        .managed(Hosting::Unregistered);
+        let launcher = launcher.clone();
+        let mut child = snapshot(&service)
+            .await
+            .map_err(failure)?
+            .launches
+            .iter()
+            .find(|launch| launch.id == lane.launch_id)
+            .and_then(|launch| launch.root.clone())
+            .ok_or("missing root")?;
+        child.pid = 74;
+        let boot = child.boot_id.clone();
+        for (stamp, child_boot, expected_phase, held) in [
+            ("different", boot.as_str(), "launch_unknown", 1),
+            (lane.launch_id.as_str(), "other-boot", "launch_unknown", 1),
+            (lane.launch_id.as_str(), boot.as_str(), "stopped", 0),
+        ] {
+            child.boot_id = child_boot.into();
             units::request(
                 &service.writer,
-                Request::Transition {
-                    unit: lane.id,
-                    operation: lane.operation_id,
-                    phase: "stopped".into(),
-                    diagnostic: None,
+                Request::StopEvidence {
+                    launch: lane.launch_id.clone(),
+                    evidence: json!([{"root":child, "parent":72, "group":72, "session":72}]),
                 },
             )
             .await?;
+            std::fs::write(&receipt, format!("AIRSHIP_LAUNCH={stamp}\n"))?;
+            let check = launcher.clone();
+            let result = tokio::task::spawn_blocking(move || check.reconcile()).await?;
+            if child_boot == boot {
+                result?;
+            } else {
+                assert!(result.is_err());
+            }
+            let saved = snapshot(&service).await.map_err(failure)?;
+            let worker = saved
+                .units
+                .iter()
+                .find(|unit| unit.id == lane.id)
+                .ok_or("lane missing")?;
+            assert_eq!(worker.phase, expected_phase);
+            let Reply::Capacity { reserved, .. } =
+                units::request(&service.writer, Request::Capacity).await?
+            else {
+                return Err("capacity missing".into());
+            };
+            assert_eq!(reserved, held);
         }
         let spec = airship_protocol::catalog::find("lane reap").ok_or("missing command")?;
         for (args, expected) in [

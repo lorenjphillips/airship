@@ -367,6 +367,12 @@ that controller remains in the inventory. A configured alias that fails is still
   fallback cannot repair them. Errors retain the cause's code and details, with the failed step prefixed
   to the cause's message. Raw I/O diagnostics remain visible, and unconfirmed process-tree stops retain
   the reservation-held guidance.
+- A dead or missing terminal alone cannot release a managed launch's reservation. On the same boot,
+  two consecutive complete process scans must find no live root, saved descendant, session member
+  or member of a tracked process group. A lookup returning `ESRCH` requires a fresh check of that PID.
+  Unreadable identity, conflicting PID reuse or a failed scan keeps the reservation. After terminal
+  loss, reconciliation checks for survivors without signalling them. Once the launch and any runner
+  step are confirmed gone, the unit becomes `stopped` and a named `lane reap` can close it.
 - A stop accepted without `--with-lanes` never stops a lane on any host. A lane found later, for example on a host
   that was silent when the stop was checked, keeps running. `left_lanes` lists it as `{unit, reason}`, as it does a
   lane on another host whose stop failed.

@@ -114,6 +114,17 @@ pub trait ProcessInspector {
 
 pub struct NativeProcessInspector;
 
+#[derive(Debug)]
+pub(super) struct ProcessExited;
+
+impl std::fmt::Display for ProcessExited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("process is not live")
+    }
+}
+
+impl std::error::Error for ProcessExited {}
+
 fn validate_pid(pid: u32) -> io::Result<()> {
     if pid == 0 || pid > i32::MAX as u32 {
         return Err(io::Error::new(
@@ -292,13 +303,20 @@ fn validate_macos_start(seconds: u64, microseconds: u64) -> io::Result<()> {
 fn inspect_metadata_native(pid: u32) -> io::Result<ProcessMetadata> {
     use libproc::libproc::{bsd_info::BSDInfo, proc_pid::pidinfo};
     let boot_id = native_boot_id()?;
-    let info = pidinfo::<BSDInfo>(pid as i32, 0)
-        .map_err(|error| io::Error::other(format!("read process metadata: {error}")))?;
-    if info.pbi_pid != pid || info.pbi_status == 5 || info.pbi_start_tvusec >= 1_000_000 {
+    let info = pidinfo::<BSDInfo>(pid as i32, 0).map_err(|error| {
+        match nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(pid as i32))) {
+            Err(cause) => io::Error::from(cause),
+            Ok(_) => io::Error::other(format!("read process metadata: {error}")),
+        }
+    })?;
+    if info.pbi_pid != pid || !matches!(info.pbi_status, 2..=5) {
         return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "process is not live",
+            io::ErrorKind::InvalidData,
+            "invalid process record",
         ));
+    }
+    if info.pbi_status == 5 {
+        return Err(io::Error::new(io::ErrorKind::NotFound, ProcessExited));
     }
     validate_macos_start(info.pbi_start_tvsec, info.pbi_start_tvusec)?;
     Ok(ProcessMetadata {
@@ -428,10 +446,7 @@ fn parse_linux(pid: u32, stat: &str, status: &str, boot: &str) -> io::Result<Lin
     }
     let fields: Vec<_> = tail.split_whitespace().collect();
     if matches!(fields.first().copied(), Some("Z" | "X" | "x")) {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "process is not live",
-        ));
+        return Err(io::Error::new(io::ErrorKind::NotFound, ProcessExited));
     }
     let number = |index: usize| -> io::Result<u64> {
         fields

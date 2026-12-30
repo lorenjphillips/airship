@@ -116,17 +116,15 @@ impl Launcher {
         root: &LaunchRoot,
         panes: &[tmux::Pane],
     ) -> storage::Result<bool> {
-        if !self.terminal_absent(unit, panes)?
-            || !super::reconcile::departed(&root.managed()?.process)?
+        if !self.terminal_absent(unit, panes)? || !super::super::step_exec::tree_absent(self, unit)?
         {
             return Ok(false);
         }
-        for member in self.stop_evidence(unit)? {
-            if !super::reconcile::departed(&member.process)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(tmux::tree_absent(
+            &root.managed()?.process,
+            &self.stop_evidence(unit)?,
+            |members| self.record_stop(unit, members),
+        )?)
     }
     pub(super) fn finish_ended(
         &self,

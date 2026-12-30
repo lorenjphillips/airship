@@ -2,26 +2,6 @@ use super::*;
 
 type Terminals = (Vec<tmux::Pane>, std::collections::BTreeMap<String, String>);
 
-pub(super) fn departed(identity: &crate::host::process::ProcessIdentity) -> storage::Result<bool> {
-    match NativeProcessInspector.inspect(identity.pid) {
-        Ok(current) => Ok(current.identity != *identity),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(_) => {
-            #[cfg(target_os = "macos")]
-            {
-                Ok(
-                    !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
-                        .contains(&identity.pid),
-                )
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                Ok(false)
-            }
-        }
-    }
-}
-
 impl Launcher {
     pub(super) fn prove_not_attempted(
         &self,
@@ -74,8 +54,7 @@ impl Launcher {
         if !absent()? {
             return Ok(false);
         }
-        let dead = departed(&identity)?;
-        if !dead || !absent()? {
+        if !tmux::process_absent(&identity)? || !absent()? {
             return Ok(false);
         }
         self.request(Request::NotAttempted {
@@ -129,6 +108,7 @@ impl Launcher {
             return Err(storage::Error::Closed);
         };
         let mut terminals = None;
+        let mut stop_error = None;
         for unit in snapshot.units.iter().filter(|unit| unit.closed.is_none()) {
             if super::super::move_hooks::reconciliation_held(&self.writer, &unit.id)? {
                 continue;
@@ -238,7 +218,9 @@ impl Launcher {
                 }
                 let pane = pane.ok_or(storage::Error::RevisionChanged)?;
                 if pane.dead {
-                    self.stop(unit)?;
+                    if let Err(error) = self.stop(unit) {
+                        stop_error.get_or_insert(error);
+                    }
                     continue;
                 }
                 match verify(&self.server, pane, &root.managed()?.process) {
@@ -317,6 +299,6 @@ impl Launcher {
             }
         }
         self.verification_roots()?;
-        Ok(())
+        stop_error.map_or(Ok(()), Err)
     }
 }
