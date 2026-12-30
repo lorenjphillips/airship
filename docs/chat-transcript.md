@@ -10,6 +10,14 @@ On a same-session reconnect while browsing (issue 150), the incoming tail must s
 
 While following live or returning to latest (issue 154), a successful tail with an explicit empty event list replaces the retained history even when the session ID stays the same. Discard deferred rows and the old paging cursor before accepting new turns. Unavailable pages, missing event lists and empty poll updates leave the history intact.
 
+## Paging, full messages and disclosures (UI38–UI40)
+
+Jump to latest and scrolling back to the live tail retire the outstanding earlier-page request. Its response can no longer change the visible rows, cursor, failure or loading state, even if the user starts another page read. Only a successful prepend restores the prior visible anchor. The existing bounded scroll recovery handles that jump.
+
+Load full message accepts either a single event or a page. Only the requested ID can update the original row. A stream edit, eviction or history replacement while the read is pending invalidates it. Other rows and the pending count stay intact.
+
+A disclosure pauses follow for 350 ms in its own history. Toggling again restarts that interval. Restoring another history, leaving the pane or jumping to latest cancels the pause. Only the current history can enter browse mode when the interval ends.
+
 ## Late tool results (issues 158 and 159)
 
 A completion updates the displayed or deferred call in place. When the call predates the loaded tail, keep its update within the existing deferred count and byte limits. Exclude these updates from the new message count and reconnect overlap checks. Paging supplies the call position, even when an older follower already appended the same ID. A page captured while the tool was running must preserve a completion received in the meantime.

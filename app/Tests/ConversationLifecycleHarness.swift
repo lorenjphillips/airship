@@ -480,7 +480,7 @@ import Foundation
             readingStore.chat.inputs = [retained]
             await readingStore.chat.open(target, store: readingStore)
             try await until("Original reader owns its native history", { readingStore.chat.history.items.contains { $0.id == "first-reply" } })
-            let heldPage = Task { await readingStore.chat.full(TranscriptEvent(id: "held-read"), target: target, store: readingStore) }
+            let heldPage = Task { await readingStore.chat.full(readingStore.chat.history.items.first { $0.id == "first-reply" }!, target: target, store: readingStore) }
             try await until("Old page is suspended before explicit replacement selection", { runner.transcriptPending != nil })
             readingStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [replacement]), ts: nil))
             readingStore.openTerminal(target.host, target.target)
@@ -535,7 +535,7 @@ import Foundation
             if runtime == "codex" {
                 check(generationRunner.callsOnDisk().count == 1, "First native session binding keeps the original transcript reader")
             }
-            let heldGenerationPage = Task { await generationStore.chat.full(TranscriptEvent(id: "held-read"), target: target, store: generationStore) }
+            let heldGenerationPage = Task { await generationStore.chat.full(generationStore.chat.history.items.first { $0.id == "generation-reply" }!, target: target, store: generationStore) }
             try await until("Generation page is held across authenticated clear", { generationRunner.transcriptPending != nil })
             generationStore.chat.send(target, store: generationStore)
             try await until("Original generation send response remains suspended", { generationRunner.pending != nil })
@@ -614,7 +614,7 @@ import Foundation
             try await until("Current-revision acceptance settles independently", { !generationStore.chat.sending })
             check(Array(generationStore.chat.inputs.prefix(2).map(\.operationID)) == earlierOperations && generationStore.chat.inputs[1].phase == .unknown && generationStore.chat.inputs.last?.phase == .queued, "Explicit new input never resolves or replays original uncertainty")
             generationStore.chat.draft = "Keep the next draft\n\t  "; generationStore.chat.draftAttachments = [nextFile]
-            let heldFull = Task { await generationStore.chat.full(TranscriptEvent(id: "current-reply"), target: target, store: generationStore) }
+            let heldFull = Task { await generationStore.chat.full(generationStore.chat.history.items.first { $0.id == "current-reply" }!, target: target, store: generationStore) }
             try await until("Expanded event read captures current ownership", { generationRunner.transcriptPending != nil })
             generationRunner.transcriptPending?.resume(returning: .success(.object(["id": .string("future-detail"), "kind": .string("assistant"), "text": .string("Wrong generation"), "unit_id": .string(generationRunner.unitID), "launch_id": .string(generationRunner.launchID), "conversation_revision": .number(2), "session_id": .string("later-clear-" + runtime)]))); generationRunner.transcriptPending = nil
             await heldFull.value
@@ -1161,7 +1161,7 @@ import Foundation
             lossStore.chat.draftAttachments = [nextFile]
             lossStore.chat.inputs = [ConversationInput(text: "Original unknown input", command: ["send", lossRunner.unitID], operationID: "loss-original", unitID: lossRunner.unitID, launchID: lossRunner.launchID, conversationRevision: 0, phase: .unknown)]
             let lossInput = lossStore.chat.inputs[0]
-            let heldLossPage = Task { await lossStore.chat.full(TranscriptEvent(id: "held-read"), target: lossTarget, store: lossStore) }
+            let heldLossPage = Task { await lossStore.chat.full(lossStore.chat.history.items.first { $0.id == "before-loss" }!, target: lossTarget, store: lossStore) }
             try await until("Optional tail read is held before stream loss", { lossRunner.transcriptPending != nil })
             let damaged = #"{"schema":"airship/v1","event":{"type":"transcript","data":{"text":"Missing required identity"}}}"# + "\n" + #"{"schema":"airship/v1","event":{"type":"transcript","data":{"id":"after-loss","kind":"assistant","text":"Later reply"}}}"# + "\n"
             try Data(damaged.utf8).write(to: lossRunner.directory.appendingPathComponent("stream-loss"))
