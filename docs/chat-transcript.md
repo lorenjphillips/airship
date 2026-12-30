@@ -129,6 +129,14 @@ For streamed Markdown, reparse from the last top-level block that started before
 
 Tool input and output stay inline through 24 lines. The 25th line, including an empty trailing line, or a wrapping estimate of at least 25 lines at 60 UTF-8 bytes per line activates the 360-point scaled scroller.
 
+## Find in Mac Chat (UI43, UI44, UI46)
+
+Find counts up to 1,000 occurrences per event. Tool matches follow the displayed title, arguments, diff and output in that order. The title falls back to the tool name. Empty argument objects stay hidden unless supplied as preview text. Each field has its own UTF-16 ranges and occurrence numbers, so a change to an earlier field leaves the selected result identifiable. A match opens the tool for the duration of the selection without changing the user's saved disclosure choice.
+
+A Find command uses the same bounded scroll attempt as a row jump. Once the lazy stack places the target, the selected text view supplies the line fragments for the highlighted glyphs. Chat reveals those lines inside a scrolling detail first and then in the transcript. A code language match uses the fence header line. The attempt shares the row jump's correction limit and cancellation on interaction. Layout callbacks never start a new attempt.
+
+Each mounted message view reuses its assembled Markdown while the prepared document identity, tone, theme revision and zoom level are unchanged. Stepping through matches changes temporary marks and preserves text storage, measurement and code views. The assembled message lives with the view and adds no entries to the retained history.
+
 ## Fenced code in chat (issue 17)
 
 Each fence keeps a header newline, its text and a terminator in the message's storage, with an opaque code view drawn over them. The outer view keeps the pasteboard text. The code view mirrors the outer selection.

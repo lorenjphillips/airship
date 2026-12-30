@@ -53,6 +53,60 @@ import SwiftUI
         find.query = "absent"; find.update(items); XCTAssertTrue(find.matches.isEmpty)
         find.step(1); XCTAssertNil(find.current)
     }
+
+    func testFindStepsThroughDisplayedToolFieldsAndKeepsTheSelectedResult() throws {
+        let input = try JSONDecoder().decode(TranscriptTool.Input.self, from: Data(#"{"cmd":"😀 retry RETRY"}"#.utf8))
+        let diff = "-retry\n+retry", output = "Retry now"
+        let tool = TranscriptTool(name: "retry", input: input, result: .init(text: output, diff: diff))
+        let item = ChatItem(TranscriptEvent(id: "tool", kind: "tool", text: "hidden retry", tool: tool))
+        let find = ConversationFind()
+        find.query = "retry"
+        find.show([item])
+        XCTAssertEqual(find.matches.count, 6)
+        let fields: [(FeedMatch.Field, String, Int)] = [
+            (.title, "retry", 0), (.input, input.text, 0), (.input, input.text, 1),
+            (.diff, diff, 0), (.diff, diff, 1), (.output, output, 0)
+        ]
+        for (field, value, ordinal) in fields {
+            let hit = try XCTUnwrap(find.current)
+            XCTAssertEqual(hit.field, field)
+            XCTAssertEqual(hit.ordinal, ordinal)
+            XCTAssertEqual((value as NSString).substring(with: hit.range).lowercased(), "retry")
+            find.step(1)
+        }
+        find.step(-1)
+        let outputHit = find.current
+        var revised = item.event
+        revised.tool?.title = "run"
+        revised.tool?.input = try JSONDecoder().decode(TranscriptTool.Input.self, from: Data("{}".utf8))
+        item.update(revised)
+        find.update([item])
+        XCTAssertEqual(find.matches.count, 3)
+        XCTAssertEqual(find.current, outputHit)
+        find.query = "{}"
+        find.update([item])
+        XCTAssertTrue(find.matches.isEmpty)
+        revised.tool?.input = try JSONDecoder().decode(TranscriptTool.Input.self, from: Data(#"{"preview":"{}"}"#.utf8))
+        item.update(revised)
+        find.update([item])
+        XCTAssertEqual(find.current?.field, .input)
+    }
+
+    func testToolFieldsShareTheEventMatchBudget() {
+        let many = String(repeating: "x", count: 900)
+        let tool = TranscriptTool(title: "run", result: .init(text: many, diff: many))
+        let find = ConversationFind()
+        find.query = "x"
+        find.show([ChatItem(TranscriptEvent(id: "call", kind: "tool", tool: tool)),
+                   ChatItem(TranscriptEvent(id: "next", kind: "assistant", text: "x"))])
+        XCTAssertEqual(find.matches.count, 1001)
+        find.step(-1)
+        XCTAssertEqual(find.current?.event, "next")
+        find.step(-1)
+        XCTAssertEqual(find.current?.field, .output)
+        XCTAssertEqual(find.current?.ordinal, 99)
+    }
+
     func testFindUsesNativeUTF16RangesWithoutBreakingEmoji() {
         let text = "☀️ Retry 👩🏽‍💻 RETRY"
         let ranges = FindText.ranges(text, "retry")

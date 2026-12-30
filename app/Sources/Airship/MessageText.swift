@@ -1,6 +1,17 @@
 import SwiftUI
 import AppKit
 
+struct MarkdownStyle: Hashable {
+    var tone = "text"
+    let theme = ThemeState.shared.revision
+    let zoom = ZoomState.shared.level
+}
+
+enum MessageContent {
+    case attributed(NSAttributedString)
+    case markdown(PreparedMarkdown, MarkdownStyle)
+}
+
 @MainActor enum MessageRender {
     private static let cache: NSCache<NSString, NSAttributedString> = {
         let cache = NSCache<NSString, NSAttributedString>()
@@ -18,21 +29,20 @@ import AppKit
 
     private struct BlockKey: Hashable {
         let block: MarkdownBlock
-        let style: String
+        let style: MarkdownStyle
     }
     private static var blocks: [BlockKey: NSAttributedString] = [:]
     private static var blockOrder: [BlockKey] = []
     private static var blockCost = 0
 
-    static func markdown(_ document: MarkdownDocument, source: String, tone: String = "text") -> NSAttributedString {
+    static func markdown(_ document: MarkdownDocument, style: MarkdownStyle = MarkdownStyle()) -> NSAttributedString {
         let output = NSMutableAttributedString()
-        let style = "\(tone)|\(ThemeState.shared.revision)|\(ZoomState.shared.level)"
         for block in document.blocks {
             let key = BlockKey(block: block, style: style)
             let rendered: NSAttributedString
             if let cached = blocks[key] { rendered = cached }
             else {
-                let renderer = MarkdownRenderer(color: P.nsColor(tone))
+                let renderer = MarkdownRenderer(color: P.nsColor(style.tone))
                 renderer.render([block], indent: 0, containers: [], tight: false)
                 rendered = renderer.finish()
                 blocks[key] = rendered; blockOrder.append(key); blockCost += rendered.length
@@ -277,16 +287,19 @@ import AppKit
 }
 
 struct MessageText: NSViewRepresentable {
-    let text: NSAttributedString
+    @Environment(ConversationFind.self) private var find: ConversationFind?
+    let content: MessageContent
     var query = ""
-    var active: Int?
+    var active: FeedMatch?
     var hugs = false
 
     func makeNSView(context: Context) -> MessageTextView { MessageTextView.make() }
 
     func updateNSView(_ view: MessageTextView, context: Context) {
-        view.show(text)
-        view.highlight(query, active: active)
+        view.show(content)
+        view.highlight(query, active: active?.ordinal)
+        view.match = active
+        if active != nil { find?.activeText = view }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
@@ -297,7 +310,10 @@ struct MessageText: NSViewRepresentable {
 }
 
 final class MessageTextView: NSTextView, NSTextViewDelegate {
+    private var rendered: (markdown: PreparedMarkdown, style: MarkdownStyle)?
     private var shown: NSAttributedString?
+    fileprivate var match: FeedMatch?
+    private var activeRange: NSRange?
     private var measured: (width: CGFloat, height: CGFloat)?
     private(set) var naturalWidth: CGFloat = 0
     private var marked: (query: String, active: Int?)?
@@ -326,8 +342,21 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
         return view
     }
 
+    func show(_ content: MessageContent) {
+        switch content {
+        case .attributed(let text):
+            show(text)
+        case .markdown(let markdown, let style):
+            guard rendered?.markdown !== markdown || rendered?.style != style else { return }
+            show(MessageRender.markdown(markdown.document, style: style))
+            rendered = (markdown, style)
+        }
+    }
+
     func show(_ text: NSAttributedString) {
         guard shown !== text else { return }
+        rendered = nil
+        activeRange = nil
         shown = text
         measured = nil
         marked = nil
@@ -351,15 +380,12 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
     }
 
     private func placeCode() {
-        guard !codeViews.isEmpty, bounds.width > 0, let layoutManager, let textContainer, let textStorage else { return }
-        let origin = textContainerOrigin
+        guard !codeViews.isEmpty, bounds.width > 0, let textStorage else { return }
         for (view, range) in zip(codeViews, codeRanges) where NSMaxRange(range) <= textStorage.length {
-            let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            guard glyphs.length > 0, layoutManager.textContainer(forGlyphAt: glyphs.location, effectiveRange: nil) === textContainer else { continue }
-            let first = layoutManager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-            let last = layoutManager.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+            guard var frame = lineRect(for: range) else { continue }
             let indent = view.info?.indent ?? 0
-            let frame = NSRect(x: first.minX + indent + origin.x, y: first.minY + origin.y, width: max(0, first.width - indent), height: last.maxY - first.minY)
+            frame.origin.x += indent
+            frame.size.width = max(0, frame.width - indent)
             if view.frame != frame { view.frame = frame }
         }
     }
@@ -405,6 +431,7 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
     func highlight(_ query: String, active: Int?) {
         guard marked?.query != query || marked?.active != active, let layoutManager, let textStorage else { return }
         marked = (query, active)
+        activeRange = nil
         let whole = NSRange(location: 0, length: textStorage.length)
         layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: whole)
         layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: whole)
@@ -413,6 +440,7 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
             var marks: [FindMark] = []
             while let range = hits.first, range.location < end {
                 let mark = FindMark(range: range, active: ordinal == active)
+                if mark.active { activeRange = range }
                 layoutManager.addTemporaryAttributes(mark.attributes, forCharacterRange: range)
                 marks.append(mark)
                 hits.removeFirst()
@@ -424,12 +452,29 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
             _ = take(before: block.location)
             let language = FindText.ranges(view.info?.language ?? "", query).map { range in
                 defer { ordinal += 1 }
+                if ordinal == active { activeRange = NSRange(location: block.location, length: 1) }
                 return FindMark(range: range, active: ordinal == active)
             }
             let code = take(before: NSMaxRange(block)).map { FindMark(range: NSRange(location: $0.range.location - block.location - 1, length: $0.range.length), active: $0.active) }
             view.highlight(code, language: language)
         }
         _ = take(before: whole.length)
+    }
+
+    func lineRect(for match: FeedMatch, query: String) -> NSRect? {
+        guard self.match == match, marked?.query == query, let activeRange,
+              bounds.width > 0, bounds.height > 0 else { return nil }
+        return lineRect(for: activeRange)
+    }
+
+    private func lineRect(for range: NSRange) -> NSRect? {
+        guard let layoutManager, let textContainer else { return nil }
+        let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard glyphs.length > 0, layoutManager.textContainer(forGlyphAt: glyphs.location, effectiveRange: nil) === textContainer else { return nil }
+        let first = layoutManager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        let last = layoutManager.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+        return NSRect(x: first.minX + textContainerOrigin.x, y: first.minY + textContainerOrigin.y,
+                      width: first.width, height: last.maxY - first.minY)
     }
 
     override func resignFirstResponder() -> Bool {

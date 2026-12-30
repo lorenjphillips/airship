@@ -57,7 +57,24 @@ struct HistorySearchPage: Decodable {
     }
 }
 
-struct FeedMatch: Equatable { var event: String; var range: NSRange }
+struct FeedMatch: Equatable {
+    enum Field { case message, title, input, diff, output }
+    let event: String
+    let field: Field
+    let range: NSRange
+    let ordinal: Int
+
+    func inField(_ field: Field) -> Self? { self.field == field ? self : nil }
+}
+
+extension TranscriptEvent {
+    var toolTitle: String { tool?.title ?? tool?.name ?? "Tool call" }
+    var displayedInput: TranscriptTool.Input? {
+        guard let input = tool?.input, input.preview || input.text != "{}" else { return nil }
+        return input
+    }
+}
+
 @MainActor @Observable final class ConversationFind {
     var open = false
     var query = ""
@@ -68,15 +85,14 @@ struct FeedMatch: Equatable { var event: String; var range: NSRange }
     var selected = 0
     var revision = 0
     var earlier = false
+    @ObservationIgnored weak var activeText: MessageTextView?
     private var indexedQuery = ""
     let history = HistorySearch()
     var current: FeedMatch? { matches.indices.contains(selected) ? matches[selected] : nil }
     func update(_ items: @autoclosure () -> [ChatItem], scroll: Bool = false) {
         guard open else { return }
         let prior = query == indexedQuery ? current : nil
-        matches = query.isEmpty ? [] : items().flatMap { item in
-            FindText.ranges(FindText.content(item.event), query).map { FeedMatch(event: item.id, range: $0) }
-        }
+        matches = query.isEmpty ? [] : items().flatMap { FindText.matches($0.event, query) }
         if let prior, let index = matches.firstIndex(of: prior) { selected = index }
         else { selected = min(selected, max(0, matches.count - 1)) }
         indexedQuery = query
@@ -93,14 +109,31 @@ struct FeedMatch: Equatable { var event: String; var range: NSRange }
 }
 
 enum FindText {
-    static func content(_ event: TranscriptEvent) -> String {
-        [event.text, event.tool?.title, event.tool?.result?.text, event.tool?.result?.diff].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    private static let matchLimit = 1000
+    static func matches(_ event: TranscriptEvent, _ query: String) -> [FeedMatch] {
+        var result: [FeedMatch] = []
+        func append(_ field: FeedMatch.Field, _ value: String?) {
+            guard let value, !value.isEmpty, result.count < matchLimit else { return }
+            let hits = ranges(value, query, limit: matchLimit - result.count)
+            for (ordinal, range) in hits.enumerated() {
+                result.append(FeedMatch(event: event.id, field: field, range: range, ordinal: ordinal))
+            }
+        }
+        if event.kind == "tool" {
+            append(.title, event.toolTitle)
+            append(.input, event.displayedInput?.text)
+            append(.diff, event.tool?.result?.diff)
+            append(.output, event.tool?.result?.text)
+        } else {
+            append(.message, event.text)
+        }
+        return result
     }
-    static func ranges(_ text: String, _ query: String) -> [NSRange] {
+    static func ranges(_ text: String, _ query: String, limit: Int = matchLimit) -> [NSRange] {
         guard !query.isEmpty else { return [] }
         let source = text as NSString
         var result: [NSRange] = [], start = 0
-        while start < source.length, result.count < 1000 {
+        while start < source.length, result.count < limit {
             let hit = source.range(of: query, options: [.caseInsensitive, .literal], range: NSRange(location: start, length: source.length - start))
             guard hit.location != NSNotFound, hit.length > 0 else { break }
             result.append(hit); start = NSMaxRange(hit)
