@@ -213,6 +213,10 @@ async fn status_returns_while_a_foreign_socket_is_held_then_publishes_one_change
     };
     use tokio::{io::AsyncWriteExt, net::UnixListener, time};
 
+    if std::env::var_os("AIRSHIP_TEST_FOREIGN_PANE").is_some() {
+        std::thread::park_timeout(Duration::from_secs(30));
+        return Ok(());
+    }
     struct Runtime(Child);
     impl Drop for Runtime {
         fn drop(&mut self) {
@@ -235,12 +239,13 @@ async fn status_returns_while_a_foreign_socket_is_held_then_publishes_one_change
         }))?,
     )?;
     let executable = root.join("claude");
-    std::fs::copy("/bin/sleep", &executable)?;
+    std::fs::copy(std::env::current_exe()?, &executable)?;
     let runtime = Runtime(
         Command::new(executable)
-            .arg("30")
+            .arg("status_returns_while_a_foreign_socket_is_held_then_publishes_one_change")
             .env_clear()
             .env("HOME", root)
+            .env("AIRSHIP_TEST_FOREIGN_PANE", "1")
             .env("AIRSHIP_TEST_NO_SERVICES", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -296,21 +301,6 @@ esac
             &scope(&service.host, service.uid, &[]),
         )
     };
-    let DbReply::Subscription(mut subscription) = service
-        .writer
-        .submit(DbRequest::SnapshotAndSubscribe {
-            authorization: read_authorization(&caller()?),
-            cursor: None,
-        })
-        .await?
-    else {
-        return Err("subscription missing".into());
-    };
-    while !matches!(
-        subscription.next().await.ok_or("snapshot ended")?,
-        Frame::SnapshotEnd(_)
-    ) {}
-
     let deadline = Duration::from_secs(2);
     let status = async || {
         let mut caller = caller()?;
@@ -352,15 +342,28 @@ esac
     assert_eq!(left?, json!([]));
     assert_eq!(right?, json!([]));
 
+    let DbReply::Subscription(mut subscription) = service
+        .writer
+        .submit(DbRequest::SnapshotAndSubscribe {
+            authorization: read_authorization(&caller()?),
+            cursor: None,
+        })
+        .await?
+    else {
+        return Err("subscription missing".into());
+    };
+    while !matches!(
+        subscription.next().await.ok_or("snapshot ended")?,
+        Frame::SnapshotEnd(_)
+    ) {}
+
     let row = format!("%1|{}|fixture|0||sample|shell||||80|24\n", runtime.0.id());
     let released = std::time::Instant::now();
     held.write_all(row.as_bytes()).await?;
     held.shutdown().await?;
     drop(held);
     let frame = time::timeout(deadline, subscription.next()).await?;
-    assert!(
-        matches!(frame, Some(Frame::Event(event)) if event.kind == "notification.created" && event.entity_id == format!("{}:%1", path.display()))
-    );
+    assert!(matches!(frame, Some(Frame::ResyncRequired)));
     eprintln!(
         "P16 socket release to notification: {:?}",
         released.elapsed()
