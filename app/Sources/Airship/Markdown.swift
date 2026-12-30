@@ -6,6 +6,7 @@ enum MarkdownAlignment: Hashable, Sendable {
 
 indirect enum MarkdownBlock: Hashable, Sendable {
     case paragraph(String)
+    case source(String)
     case heading(level: Int, text: String)
     case code(language: String, text: String)
     case list(ordered: Bool, start: Int, items: [[MarkdownBlock]])
@@ -17,13 +18,15 @@ indirect enum MarkdownBlock: Hashable, Sendable {
 struct MarkdownDocument: Equatable, Sendable {
     var blocks: [MarkdownBlock]
     var stableUTF8 = 0
+    var stableBlocks = 0
 
     func updating(from previous: String, to text: String) -> MarkdownDocument {
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let old = previous.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        guard stableUTF8 > 0, normalized.hasPrefix(old) else { return Self.parse(text) }
+        guard stableUTF8 > 0, normalized.utf8.starts(with: old.utf8) else { return Self.parse(text) }
         let tail = Self.parse(String(decoding: normalized.utf8.dropFirst(stableUTF8), as: UTF8.self))
-        return MarkdownDocument(blocks: Array(blocks.dropLast()) + tail.blocks, stableUTF8: stableUTF8 + tail.stableUTF8)
+        return MarkdownDocument(blocks: blocks.prefix(stableBlocks) + tail.blocks,
+                                stableUTF8: stableUTF8 + tail.stableUTF8, stableBlocks: stableBlocks + tail.stableBlocks)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.blocks == rhs.blocks }
@@ -34,8 +37,8 @@ struct MarkdownDocument: Equatable, Sendable {
         var parser = MarkdownParser(lines: normalized.split(separator: "\n", omittingEmptySubsequences: false)
             .map { MarkdownLine(Array($0.utf8)) })
         let blocks = parser.parseBlocks(prefixes: [], depth: 0)
-        let stable = parser.lines.prefix(parser.finalBlockLine).reduce(0) { $0 + $1.bytes.count + 1 }
-        return MarkdownDocument(blocks: blocks, stableUTF8: stable)
+        let stable = parser.lines.prefix(parser.restartLine).reduce(0) { $0 + $1.bytes.count + 1 }
+        return MarkdownDocument(blocks: blocks, stableUTF8: stable, stableBlocks: parser.stableBlocks)
     }
 }
 
@@ -131,7 +134,7 @@ private enum MarkdownStart {
     case fence(MarkdownFence)
     case list(MarkdownListMarker)
     case quote
-    case table(header: [String], alignments: [MarkdownAlignment])
+    case table(columns: Int, header: [String], alignments: [MarkdownAlignment])
     case rule
 
     var interruptsParagraph: Bool {
@@ -145,7 +148,9 @@ private enum MarkdownStart {
 private struct MarkdownParser {
     let lines: [MarkdownLine]
     var index = 0
-    var finalBlockLine = 0
+    var restartLine = 0
+    var stableBlocks = 0
+    static let tableCellLimit = 512
 
     func resolve(_ position: Int, prefixes: [MarkdownPrefix]) -> MarkdownResolvedLine? {
         guard position < lines.count else { return nil }
@@ -185,7 +190,10 @@ private struct MarkdownParser {
                 index += 1
                 continue
             }
-            if prefixes.isEmpty { finalBlockLine = index }
+            if prefixes.isEmpty && index < lines.count - 2 {
+                restartLine = index
+                stableBlocks = blocks.count
+            }
             guard depth < 16, let start = blockStart(line, position: index, prefixes: prefixes) else {
                 blocks.append(parseParagraph(prefixes: prefixes, depth: depth))
                 continue
@@ -200,21 +208,39 @@ private struct MarkdownParser {
                 blocks.append(parseList(marker, prefixes: prefixes, depth: depth))
             case .quote:
                 blocks.append(.quote(parseBlocks(prefixes: prefixes + [.quote], depth: depth + 1)))
-            case .table(let header, let alignments):
-                index += 2
-                var rows: [[String]] = []
-                while let row = fullLine(index, prefixes: prefixes), !row.isBlank, row.bytes.contains(124) {
-                    let cells = tableCells(row)
-                    rows.append(Array(cells.prefix(header.count)) + Array(repeating: "", count: max(0, header.count - cells.count)))
-                    index += 1
-                }
-                blocks.append(.table(header: header, alignments: alignments, rows: rows))
+            case .table(let columns, let header, let alignments):
+                blocks.append(parseTable(columns: columns, header: header, alignments: alignments, prefixes: prefixes))
             case .rule:
                 blocks.append(.rule)
                 index += 1
             }
         }
         return blocks
+    }
+
+    mutating func parseTable(columns: Int, header: [String], alignments: [MarkdownAlignment],
+                             prefixes: [MarkdownPrefix]) -> MarkdownBlock {
+        let start = index
+        index += 2
+        while let row = fullLine(index, prefixes: prefixes), !row.isBlank, row.bytes.contains(124) {
+            index += 1
+        }
+        let rowCount = index - start - 1
+        guard rowCount <= Self.tableCellLimit / columns else {
+            let source = (start..<index).compactMap { position in
+                fullLine(position, prefixes: prefixes).map { String(decoding: $0.bytes, as: UTF8.self) }
+            }.joined(separator: "\n")
+            return .source(source)
+        }
+        var rows: [[String]] = []
+        for position in (start + 2)..<index {
+            guard let row = fullLine(position, prefixes: prefixes) else { continue }
+            var cells: [String] = []
+            tableCells(row) { if cells.count < columns { cells.append($0) } }
+            cells.append(contentsOf: repeatElement("", count: columns - cells.count))
+            rows.append(cells)
+        }
+        return .table(header: header, alignments: alignments, rows: rows)
     }
 
     mutating func parseParagraph(prefixes: [MarkdownPrefix], depth: Int) -> MarkdownBlock {
@@ -270,13 +296,23 @@ private struct MarkdownParser {
         if let marker = listMarker(line) { return .list(marker) }
         if quoteOffset(line) != nil { return .quote }
         if line.bytes.contains(124), let delimiter = fullLine(position + 1, prefixes: prefixes) {
-            let cells = tableCells(delimiter)
-            let alignments = cells.compactMap(alignment)
-            if !cells.isEmpty && alignments.count == cells.count {
-                let header = tableCells(line)
-                if header.count == cells.count {
-                    return .table(header: header, alignments: alignments)
-                }
+            var alignments: [MarkdownAlignment] = []
+            var columns = 0
+            var valid = true
+            tableCells(delimiter) { cell in
+                guard let value = alignment(cell) else { valid = false; return }
+                columns += 1
+                if columns <= Self.tableCellLimit { alignments.append(value) }
+            }
+            guard valid, columns > 0 else { return nil }
+            var header: [String] = []
+            var width = 0
+            tableCells(line) { cell in
+                width += 1
+                if width <= Self.tableCellLimit { header.append(cell) }
+            }
+            if width == columns {
+                return .table(columns: columns, header: header, alignments: alignments)
             }
         }
         return nil
@@ -378,7 +414,7 @@ private struct MarkdownParser {
         return bytes.last == 58 ? .trailing : .leading
     }
 
-    func tableCells(_ line: MarkdownLine) -> [String] {
+    func tableCells(_ line: MarkdownLine, emit: (String) -> Void) {
         let bytes = line.bytes
         var runs: [(offset: Int, length: Int)] = []
         var offset = 0
@@ -400,7 +436,8 @@ private struct MarkdownParser {
             }
             latest[run.length] = run.offset + run.length
         }
-        var cells: [String] = []
+        var emitted = false
+        var first = true
         var cell: [UInt8] = []
         offset = 0
         while offset < bytes.count {
@@ -425,7 +462,12 @@ private struct MarkdownParser {
                     offset += 1
                 } while offset < bytes.count && bytes[offset] == 96
             } else if bytes[offset] == 124 {
-                cells.append(String(decoding: cell, as: UTF8.self).trimmingCharacters(in: .whitespaces))
+                let value = String(decoding: cell, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+                if !first || !value.isEmpty {
+                    emit(value)
+                    emitted = true
+                }
+                first = false
                 cell.removeAll(keepingCapacity: true)
                 offset += 1
             } else {
@@ -433,9 +475,7 @@ private struct MarkdownParser {
                 offset += 1
             }
         }
-        cells.append(String(decoding: cell, as: UTF8.self).trimmingCharacters(in: .whitespaces))
-        if cells.count > 1 && cells.first == "" { cells.removeFirst() }
-        if cells.count > 1 && cells.last == "" { cells.removeLast() }
-        return cells
+        let value = String(decoding: cell, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+        if !emitted || !value.isEmpty { emit(value) }
     }
 }
