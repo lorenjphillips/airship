@@ -36,6 +36,7 @@ inherits = "release"
 opt-level = "s"
 lto = "thin"
 codegen-units = 1
+strip = "none"
 
 [profile.fast]
 inherits = "release"

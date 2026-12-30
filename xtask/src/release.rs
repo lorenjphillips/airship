@@ -195,6 +195,14 @@ fn build(platform: &str, out: &Path) -> io::Result<()> {
         }
         checked(command.arg("-output").arg(&binary))?;
     }
+    if macos {
+        checked(Command::new("/usr/bin/strip").arg("-S").arg(&binary))?;
+        checked(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&binary),
+        )?;
+    }
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
     fs::copy(root().join("packaging/install.sh"), out.join("install.sh"))?;
     checksums(out)
