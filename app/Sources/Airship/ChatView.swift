@@ -15,12 +15,11 @@ struct SessionWorkspace: View {
         .modifier(FileDropTarget(target: term))
         .task(id: "\(store.chat.projectionIdentity(term, store: store))|\(terminalMode)|\(store.sessionSurfaceVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")|\(unit?.isCommand == true)|\(store.chat.sessionIdentity(term, store: store))") {
             guard !Task.isCancelled, store.terminal?.id == term.id else { return }
-            guard store.sessionSurfaceVisible, !terminalMode else { store.chat.close(); return }
-            if let hit = store.historyHit, hit.host == term.host, hit.unit == term.target, !terminalMode {
+            guard store.sessionSurfaceVisible, !terminalMode else { store.chat.close(waitForDrafts: false); return }
+            if let hit = store.historyHit, hit.host == term.host, hit.unit == term.target {
                 await store.chat.showHit(hit, target: term, store: store)
                 return
             }
-            guard !Task.isCancelled, store.terminal?.id == term.id, !terminalMode, store.sessionSurfaceVisible else { return }
             guard unit?.isCommand != true else { store.chat.close(); return }
             await store.chat.open(term, store: store, restarting: false)
         }

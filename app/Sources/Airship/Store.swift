@@ -127,7 +127,7 @@ enum ConnectionPhase: String {
             if let target = terminal, oldValue[target.id] != terminalModes[target.id] {
                 laneDetails.invalidate()
                 fileDropGeneration += 1
-                if showsTerminal(target) { chat.close() }
+                if showsTerminal(target) { chat.close(waitForDrafts: false) }
             }
             persistTerminalModes()
         }

@@ -1022,6 +1022,8 @@ final class HeldCacheRead: Sendable {
         check(store.chat.draft.isEmpty, "The next thread starts with its own draft")
         for count in 1...12 { store.chat.draft = String(repeating: "b", count: count) }
         check(saved("box-a|beta") == nil, "Typing in the next thread stays in memory")
+        store.terminalModes["box-a|beta"] = true
+        check(saved("box-a|beta") == nil && store.chat.draft.count == 12, "Switching to Terminal keeps the draft while the writer is held")
         store.openTerminal("box-a", "alpha")
         check(store.chat.draft.count == 40, "Returning restores the draft while the writer is held")
         defaults.gate.signal()
