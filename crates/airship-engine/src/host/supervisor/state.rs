@@ -6,6 +6,7 @@ pub(super) struct State {
     replay: VecDeque<u8>,
     offset: u64,
     pub revision: u64,
+    resized: bool,
     history: u64,
     escape_pending: bool,
     pub dead: bool,
@@ -20,6 +21,7 @@ impl State {
             replay: VecDeque::new(),
             offset: 0,
             revision: 0,
+            resized: false,
             history: 0,
             escape_pending: false,
             dead: false,
@@ -28,7 +30,14 @@ impl State {
         }
     }
 
+    pub fn resize(&mut self, rows: u16, cols: u16) {
+        self.parser.screen_mut().set_size(rows, cols);
+        self.revision = self.revision.wrapping_add(1);
+        self.resized = true;
+    }
+
     pub fn output(&mut self, bytes: &[u8]) {
+        self.resized = false;
         let mut start = 0;
         for (index, &byte) in bytes.iter().enumerate() {
             match byte {
@@ -119,17 +128,36 @@ impl State {
     }
 
     pub fn screen(&mut self, revision: Option<u64>, history: Option<u64>) -> Reply {
+        self.render_screen(revision, history).0
+    }
+
+    pub fn snapshot(&mut self, revision: Option<u64>, history: Option<u64>) -> Snapshot {
+        let (reply, viewport_start) = self.render_screen(revision, history);
+        let screen = self.parser.screen();
+        Snapshot {
+            force_reset: self.resized || history.is_some_and(|since| since != reply.history),
+            unwrapped: reply.reset && unwrapped(screen),
+            size: screen.size(),
+            alternate: screen.alternate_screen(),
+            viewport_start,
+            reply,
+        }
+    }
+
+    fn render_screen(&mut self, revision: Option<u64>, history: Option<u64>) -> (Reply, usize) {
         let reset = revision != Some(self.revision);
         let mut bytes = Vec::new();
-        if reset {
-            if let Some(since) = history {
-                self.append_history(since, &mut bytes);
-            }
-            bytes.extend(self.parser.screen().state_formatted());
+        if reset && let Some(since) = history {
+            self.append_history(since, &mut bytes);
         }
-        Reply {
+        let viewport_start = bytes.len();
+        let screen = self.parser.screen();
+        if reset {
+            bytes.extend(screen.state_formatted());
+        }
+        let reply = Reply {
             bytes,
-            history: if self.parser.screen().alternate_screen() {
+            history: if screen.alternate_screen() {
                 history.unwrap_or_default()
             } else {
                 self.history
@@ -139,7 +167,8 @@ impl State {
             dead: self.dead && self.drained,
             exit_status: self.exit_status,
             ..Reply::default()
-        }
+        };
+        (reply, viewport_start)
     }
 
     pub fn capture_screen(&self, escapes: bool) -> Reply {
@@ -203,9 +232,287 @@ impl State {
     }
 }
 
+pub(super) struct Snapshot {
+    reply: Reply,
+    viewport_start: usize,
+    size: (u16, u16),
+    alternate: bool,
+    force_reset: bool,
+    unwrapped: bool,
+}
+
+struct Baseline {
+    parser: vt100::Parser,
+    revision: u64,
+    alternate: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Renderer {
+    previous: Option<Baseline>,
+}
+
+impl Renderer {
+    pub fn render(&mut self, snapshot: Snapshot) -> Reply {
+        let mut reply = snapshot.reply;
+        reply.following = true;
+        if !reply.reset {
+            return reply;
+        }
+        let previous = self.previous.take();
+        if !snapshot.unwrapped {
+            return reply;
+        }
+        let (rows, cols) = snapshot.size;
+        let mut next = vt100::Parser::new(rows, cols, 0);
+        next.process(&reply.bytes[snapshot.viewport_start..]);
+        let target = next.screen();
+        if !unwrapped(target) {
+            return reply;
+        }
+        if !snapshot.force_reset
+            && snapshot.viewport_start == 0
+            && let Some(previous) = previous
+            && previous.revision.checked_add(1) == Some(reply.offset)
+            && previous.alternate == snapshot.alternate
+            && let Some(delta) = previous.delta(target, reply.bytes.len())
+        {
+            reply.bytes = delta;
+            reply.reset = false;
+        }
+        self.previous = Some(Baseline {
+            parser: next,
+            revision: reply.offset,
+            alternate: snapshot.alternate,
+        });
+        reply
+    }
+}
+
+impl Baseline {
+    fn delta(mut self, target: &vt100::Screen, full_len: usize) -> Option<Vec<u8>> {
+        let previous = self.parser.screen();
+        if previous.size() != target.size() || !same_modes(previous, target) {
+            return None;
+        }
+        let delta = target.state_diff(previous);
+        if delta.len() >= full_len {
+            return None;
+        }
+        self.parser.process(&delta);
+        same_viewport(self.parser.screen(), target).then_some(delta)
+    }
+}
+
+fn unwrapped(screen: &vt100::Screen) -> bool {
+    let (rows, cols) = screen.size();
+    cols > 1
+        && screen.cursor_position().1 < cols
+        && (0..rows).all(|row| {
+            !screen.row_wrapped(row)
+                && !screen.cell(row, cols - 1).is_some_and(vt100::Cell::is_wide)
+        })
+}
+
+fn same_modes(left: &vt100::Screen, right: &vt100::Screen) -> bool {
+    left.hide_cursor() == right.hide_cursor() && left.input_mode_diff(right).is_empty()
+}
+
+fn same_viewport(left: &vt100::Screen, right: &vt100::Screen) -> bool {
+    let (rows, cols) = right.size();
+    left.size() == right.size()
+        && left.cursor_position() == right.cursor_position()
+        && left.attributes_formatted() == right.attributes_formatted()
+        && same_modes(left, right)
+        && (0..rows).all(|row| {
+            left.row_wrapped(row) == right.row_wrapped(row)
+                && (0..cols).all(|col| left.cell(row, col) == right.cell(row, col))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Viewer {
+        renderer: Renderer,
+        revision: Option<u64>,
+        history: Option<u64>,
+        reference: vt100::Parser,
+        client: vt100::Parser,
+    }
+
+    impl Viewer {
+        fn new(history: Option<u64>) -> Self {
+            Self {
+                renderer: Renderer::default(),
+                revision: None,
+                history,
+                reference: vt100::Parser::new(24, 80, 32),
+                client: vt100::Parser::new(24, 80, 32),
+            }
+        }
+
+        fn receive(&mut self, state: &mut State) -> (Reply, Reply) {
+            let mut full = state.screen(self.revision, self.history);
+            full.following = true;
+            let frame = self
+                .renderer
+                .render(state.snapshot(self.revision, self.history));
+            assert!(frame.following);
+            assert_eq!(frame.offset, full.offset);
+            assert_eq!(frame.history, full.history);
+            assert_eq!(frame.dead, full.dead);
+            assert_eq!(frame.exit_status, full.exit_status);
+            if frame.reset || !full.reset {
+                assert_eq!(frame.reset, full.reset);
+                assert_eq!(frame.bytes, full.bytes);
+            }
+            self.revision = Some(frame.offset);
+            self.history = self.history.map(|_| frame.history);
+            let (rows, cols) = state.parser.screen().size();
+            for (parser, reply) in [(&mut self.reference, &full), (&mut self.client, &frame)] {
+                if parser.screen().size() != (rows, cols) {
+                    parser.screen_mut().set_size(rows, cols);
+                }
+                if reply.reset {
+                    parser.process(b"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[2J\x1b[H");
+                }
+                parser.process(&reply.bytes);
+                parser.screen_mut().set_scrollback(usize::MAX);
+            }
+            let history = self.reference.screen().scrollback();
+            assert_eq!(self.client.screen().scrollback(), history);
+            for offset in (0..=history).rev() {
+                self.reference.screen_mut().set_scrollback(offset);
+                self.client.screen_mut().set_scrollback(offset);
+                let expected = self.reference.screen();
+                let actual = self.client.screen();
+                assert_eq!(actual.cursor_position(), expected.cursor_position());
+                assert_eq!(actual.hide_cursor(), expected.hide_cursor());
+                assert_eq!(
+                    actual.input_mode_formatted(),
+                    expected.input_mode_formatted()
+                );
+                assert_eq!(
+                    actual.attributes_formatted(),
+                    expected.attributes_formatted()
+                );
+                assert_eq!(actual.alternate_screen(), expected.alternate_screen());
+                for row in 0..rows {
+                    assert_eq!(actual.row_wrapped(row), expected.row_wrapped(row));
+                    for col in 0..cols {
+                        assert_eq!(actual.cell(row, col), expected.cell(row, col));
+                    }
+                }
+            }
+            (frame, full)
+        }
+    }
+
+    #[test]
+    fn followed_keys_reduce_payload_and_framed_response_bytes() -> io::Result<()> {
+        let mut state = State::new();
+        let mut viewer = Viewer::new(None);
+        assert!(viewer.receive(&mut state).0.reset);
+        let mut payload = [0; 2];
+        let mut wire = [0; 2];
+        let keys = b"XZ".repeat(32);
+        for key in &keys {
+            state.output(std::slice::from_ref(key));
+            let (frame, full) = viewer.receive(&mut state);
+            assert!(!frame.reset);
+            assert_eq!(frame.bytes, [*key]);
+            for (i, reply) in [&full, &frame].into_iter().enumerate() {
+                let mut bytes = Vec::new();
+                send(&mut bytes, reply)?;
+                payload[i] += reply.bytes.len();
+                wire[i] += bytes.len();
+            }
+        }
+        assert!(wire[1] < wire[0]);
+        for (i, path) in ["full", "follow"].into_iter().enumerate() {
+            eprintln!(
+                "{path} X/Z bytes/key: {:.2} payload, {:.2} framed",
+                payload[i] as f64 / keys.len() as f64,
+                wire[i] as f64 / keys.len() as f64,
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn followed_edits_match_snapshots_across_modes_history_and_exit() {
+        let mut state = State::new();
+        state.resize(3, 24);
+        let mut app = Viewer::new(Some(0));
+        let mut terminal = Viewer::new(None);
+        state.output(b"one\r\ntwo\r\n> ");
+        for viewer in [&mut app, &mut terminal] {
+            assert!(viewer.receive(&mut state).0.reset);
+            assert!(viewer.receive(&mut state).0.bytes.is_empty());
+        }
+        for (output, reset) in [
+            ("\x1b[1;31mX", false),
+            ("\x1b[0;2;44mZ", false),
+            ("\x1b[0m\x1b[3;3H界e\u{301}", false),
+            ("\x1b[3;3H\x1b[K", false),
+            ("\x1b[?25l", true),
+            ("\x1b[?1h", true),
+            ("\x1b=", true),
+            ("\x1b[?2004h", true),
+            ("\x1b[?1002h", true),
+            ("\x1b[?1006h", true),
+            ("\x1b[?1049hpanel", true),
+            ("X", false),
+            ("\x1b[?1049l", true),
+            ("\x1b[?1002l\x1b[?1006l\x1b[?25h", true),
+        ] {
+            state.output(output.as_bytes());
+            for viewer in [&mut app, &mut terminal] {
+                assert_eq!(viewer.receive(&mut state).0.reset, reset, "{output:?}");
+            }
+        }
+        state.output(b"\r\nline");
+        assert!(app.receive(&mut state).0.reset);
+        terminal.receive(&mut state);
+        state.output(b"\x1b]0;private\x07X");
+        assert_eq!(app.receive(&mut state).0.bytes, b"X");
+        state.output(b"Z");
+        assert!(!app.receive(&mut state).0.reset);
+        assert!(terminal.receive(&mut state).0.reset);
+        state.dead = true;
+        state.exit_status = Some(7);
+        assert!(!app.receive(&mut state).0.dead);
+        state.output(b"\r\nlast");
+        state.drained = true;
+        let last = app.receive(&mut state).0;
+        assert!(last.dead && last.reset);
+        assert_eq!(last.exit_status, Some(7));
+        assert_eq!(app.client.screen().contents(), "> \nlineXZ\nlast");
+    }
+
+    #[test]
+    fn follows_reset_on_resize_and_wrap_and_resume_after_a_clean_snapshot() {
+        let mut state = State::new();
+        let mut viewer = Viewer::new(Some(0));
+        state.revision = u64::MAX;
+        viewer.receive(&mut state);
+        state.output(b"\x1b[H");
+        assert!(viewer.receive(&mut state).0.reset);
+        for cols in [8, 8, 6] {
+            state.resize(3, cols);
+            assert!(viewer.receive(&mut state).0.reset);
+        }
+        state.output(b"abcde");
+        assert!(!viewer.receive(&mut state).0.reset);
+        for bytes in [b"f".as_slice(), b"g", b"h", b"\x1b[2J\x1b[H"] {
+            state.output(bytes);
+            assert!(viewer.receive(&mut state).0.reset);
+        }
+        state.output(b"Z");
+        assert_eq!(viewer.receive(&mut state).0.bytes, b"Z");
+    }
 
     #[test]
     fn history_is_independent_of_read_boundaries() {
@@ -325,9 +632,12 @@ mod tests {
         state.output(&b"old\r\n".repeat(SCROLLBACK_LINES + 1));
         let first = state.screen(None, None);
         assert_eq!(first.history, SCROLLBACK_LINES as u64);
+        let mut app = Viewer::new(Some(first.history));
+        app.receive(&mut state);
         state.output(&b"old\r\n".repeat(SCROLLBACK_LINES + 10));
         let burst = state.screen(None, None);
         assert_eq!(burst.history, first.history + SCROLLBACK_LINES as u64 + 10);
+        assert!(app.receive(&mut state).0.reset);
         state.output(b"new\r\n");
         let next = state.screen(Some(burst.offset), Some(burst.history));
         assert_eq!(next.history, burst.history + 1);
@@ -335,6 +645,9 @@ mod tests {
             String::from_utf8_lossy(&next.bytes).matches("old").count(),
             1
         );
+        assert_eq!(app.receive(&mut state).0.bytes, next.bytes);
+        state.output(b"X");
+        assert_eq!(app.receive(&mut state).0.bytes, b"X");
     }
 
     #[test]

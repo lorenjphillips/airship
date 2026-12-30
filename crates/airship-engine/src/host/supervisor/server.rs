@@ -49,8 +49,7 @@ impl Terminal {
                 pixel_height: 0,
             })
             .map_err(invalid)?;
-        pane.state.parser.screen_mut().set_size(rows, cols);
-        pane.state.revision = pane.state.revision.wrapping_add(1);
+        pane.state.resize(rows, cols);
         self.changed.notify_all();
         Ok(())
     }
@@ -71,8 +70,9 @@ impl Terminal {
 
     fn follow(&self, stream: &mut UnixStream, mut history: Option<u64>) -> io::Result<()> {
         let mut revision = None;
+        let mut renderer = state::Renderer::default();
         loop {
-            let mut reply = {
+            let snapshot = {
                 let pane = self.pane.lock().map_err(invalid)?;
                 let (mut pane, _) = self
                     .changed
@@ -81,9 +81,9 @@ impl Terminal {
                             && !(pane.state.dead && pane.state.drained)
                     })
                     .map_err(invalid)?;
-                pane.state.screen(revision, history)
+                pane.state.snapshot(revision, history)
             };
-            reply.following = true;
+            let reply = renderer.render(snapshot);
             send(stream, &reply)?;
             if reply.dead {
                 return Ok(());
@@ -472,6 +472,17 @@ mod tests {
             let resized = client.read()?;
             assert!(resized.reset && !resized.dead);
         }
+        terminal.output(b"X")?;
+        for client in &mut viewers {
+            let key = client.read()?;
+            assert!(key.following && !key.reset);
+            assert_eq!(key.bytes, b"X");
+        }
+        let polled = connect("fixture", screen(Some(resized.offset)))?.read()?;
+        assert!(!polled.following && polled.reset);
+        let mut client = vt100::Parser::new(3, 8, 0);
+        client.process(&polled.bytes);
+        assert_eq!(client.screen().contents(), "X");
         terminal.exited(Some(7))?;
         terminal.output(b"final")?;
         for client in &mut viewers {
