@@ -1,5 +1,88 @@
 use super::*;
 
+fn synthetic_pty(
+    cols: u16,
+    rows: u16,
+) -> Result<(portable_pty::PtyPair, std::fs::File), Box<dyn std::error::Error>> {
+    let pair = portable_pty::native_pty_system().openpty(portable_pty::PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    })?;
+    let path = pair
+        .master
+        .tty_name()
+        .ok_or_else(|| io::Error::other("missing synthetic PTY path"))?;
+    let slave = rustix::fs::open(
+        path,
+        OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    Ok((pair, slave.into()))
+}
+
+#[test]
+fn raw_terminal_restores_synthetic_pty_on_drop() -> Result<(), Box<dyn std::error::Error>> {
+    use rustix::termios::{LocalModes, SpecialCodeIndex};
+
+    let (_pair, slave) = synthetic_pty(80, 24)?;
+    let mut cooked = tcgetattr(&slave)?;
+    let cooked_modes = LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG;
+    cooked.local_modes.insert(cooked_modes);
+    cooked.special_codes[SpecialCodeIndex::VMIN] = 3;
+    cooked.special_codes[SpecialCodeIndex::VTIME] = 2;
+    tcsetattr(&slave, OptionalActions::Now, &cooked)?;
+    let prior = tcgetattr(&slave)?;
+
+    {
+        let _raw = RawTerminal::enable(slave.as_fd())?;
+        let active = tcgetattr(&slave)?;
+        assert!(!active.local_modes.intersects(cooked_modes));
+        assert_eq!(active.special_codes[SpecialCodeIndex::VMIN], 1);
+        assert_eq!(active.special_codes[SpecialCodeIndex::VTIME], 0);
+    }
+
+    let restored = tcgetattr(&slave)?;
+    assert_eq!(
+        restored.local_modes.difference(LocalModes::PENDIN),
+        prior.local_modes.difference(LocalModes::PENDIN)
+    );
+    assert_eq!(restored.input_modes, prior.input_modes);
+    assert_eq!(restored.output_modes, prior.output_modes);
+    assert_eq!(restored.control_modes, prior.control_modes);
+    for index in [SpecialCodeIndex::VMIN, SpecialCodeIndex::VTIME] {
+        assert_eq!(restored.special_codes[index], prior.special_codes[index]);
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_size_uses_tty_stdout_then_tput() -> Result<(), Box<dyn std::error::Error>> {
+    let (tty, _slave) = synthetic_pty(0, 201)?;
+    let (_stdout, stdout_slave) = synthetic_pty(501, 24)?;
+    let tty_path = tty
+        .master
+        .tty_name()
+        .ok_or_else(|| io::Error::other("missing synthetic PTY path"))?;
+    let missing = tty_path.join("missing");
+    let nonterminal = Path::new("/dev/null");
+    let nonterminal_fd = std::fs::File::open(nonterminal)?;
+
+    assert_eq!(terminal_size(&tty_path, &stdout_slave, || None)?, (1, 200));
+    assert_eq!(terminal_size(&missing, &stdout_slave, || None)?, (500, 24));
+    assert_eq!(
+        terminal_size(nonterminal, &stdout_slave, || Some((81, 25)))?,
+        (81, 25)
+    );
+    assert_eq!(
+        terminal_size(&missing, &nonterminal_fd, || Some((81, 25)))?,
+        (81, 25)
+    );
+    assert!(terminal_size(&missing, &nonterminal_fd, || None).is_err());
+    Ok(())
+}
+
 #[test]
 fn attach_plans_switch_attach_nest_and_shell_without_execution() -> Result<(), ErrorRecord> {
     let metadata = json!({"socket":{"path":"/fixture/tmux.sock"},"target":"%4"});

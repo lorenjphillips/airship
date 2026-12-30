@@ -48,7 +48,6 @@ ring's BoringSSL-derived code. Regenerate this inventory when the lockfile chang
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 |
 | crc32fast | 1.5.3 | MIT OR Apache-2.0 |
 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 |
-| crossterm | 0.29.0 | MIT |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 |
 | darwin-libproc | 0.2.0 | Apache-2.0 OR MIT |
 | darwin-libproc-sys | 0.2.0 | Apache-2.0 OR MIT |
@@ -57,7 +56,6 @@ ring's BoringSSL-derived code. Regenerate this inventory when the lockfile chang
 | deranged | 0.5.9 | MIT OR Apache-2.0 |
 | digest | 0.11.3 | MIT OR Apache-2.0 |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 |
-| document-features | 0.2.12 | MIT OR Apache-2.0 |
 | downcast-rs | 1.2.1 | MIT/Apache-2.0 |
 | either | 1.19.0 | MIT OR Apache-2.0 |
 | enum-as-inner | 0.6.1 | MIT/Apache-2.0 |
@@ -91,8 +89,6 @@ ring's BoringSSL-derived code. Regenerate this inventory when the lockfile chang
 | libproc | 0.14.11 | MIT |
 | libsqlite3-sys | 0.39.1 | MIT |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| litrs | 1.0.1 | MIT OR Apache-2.0 |
-| lock_api | 0.4.14 | MIT OR Apache-2.0 |
 | log | 0.4.34 | MIT OR Apache-2.0 |
 | mach2 | 0.4.3 | BSD-2-Clause OR MIT OR Apache-2.0 |
 | memchr | 2.3.4 | Unlicense/MIT |
@@ -114,8 +110,6 @@ ring's BoringSSL-derived code. Regenerate this inventory when the lockfile chang
 | objc2-core-services | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | oid-registry | 0.8.1 | MIT OR Apache-2.0 |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
-| parking_lot | 0.12.5 | MIT OR Apache-2.0 |
-| parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
 | pin-project-lite | 0.2.17 | Apache-2.0 OR MIT |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 |
 | plist | 1.7.0 | MIT |
@@ -127,7 +121,6 @@ ring's BoringSSL-derived code. Regenerate this inventory when the lockfile chang
 | quote | 1.0.47 | MIT OR Apache-2.0 |
 | r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | rcgen | 0.14.10 | MIT OR Apache-2.0 |
-| redox_syscall | 0.5.18 | MIT |
 | regex | 1.8.4 | MIT OR Apache-2.0 |
 | regex-syntax | 0.7.5 | MIT OR Apache-2.0 |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
@@ -140,7 +133,6 @@ ring's BoringSSL-derived code. Regenerate this inventory when the lockfile chang
 | rustls-pki-types | 1.15.1 | MIT OR Apache-2.0 |
 | rustls-webpki | 0.103.16 | ISC |
 | same-file | 1.0.6 | Unlicense/MIT |
-| scopeguard | 1.2.0 | MIT OR Apache-2.0 |
 | serde | 1.0.229 | MIT OR Apache-2.0 |
 | serde_core | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |

@@ -1,5 +1,9 @@
 use crate::{client, service::error};
 use airship_protocol::{ipc::Invocation, public::ErrorRecord};
+use rustix::{
+    fs::{Mode, OFlags},
+    termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr},
+};
 use serde_json::{Value, json};
 mod sharing;
 use sharing::{
@@ -8,6 +12,7 @@ use sharing::{
 };
 use std::{
     io::{self, IsTerminal, Write},
+    os::fd::{AsFd, BorrowedFd},
     os::unix::process::CommandExt,
     path::Path,
     process::Command,
@@ -42,26 +47,83 @@ pub fn supervisor_mode(args: &[String]) -> Option<std::process::ExitCode> {
     })
 }
 
-struct RawTerminal;
-impl Drop for RawTerminal {
+struct RawTerminal<'a> {
+    fd: BorrowedFd<'a>,
+    saved: Termios,
+}
+
+impl<'a> RawTerminal<'a> {
+    fn enable(fd: BorrowedFd<'a>) -> io::Result<Self> {
+        let saved = tcgetattr(fd)?;
+        let mut raw = saved.clone();
+        raw.make_raw();
+        tcsetattr(fd, OptionalActions::Now, &raw)?;
+        Ok(Self { fd, saved })
+    }
+}
+
+impl Drop for RawTerminal<'_> {
     fn drop(&mut self) {
-        let _ = crossterm::terminal::disable_raw_mode();
+        let _ = tcsetattr(self.fd, OptionalActions::Now, &self.saved);
+    }
+}
+
+struct ResetTerminal;
+impl Drop for ResetTerminal {
+    fn drop(&mut self) {
         let _ = io::stdout()
             .lock()
             .write_all(b"\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b>\x1b[?1049l\x1b[?25h\x1b[0m");
     }
 }
 
+fn terminal_size(
+    tty: &Path,
+    stdout: impl AsFd,
+    tput: impl FnOnce() -> Option<(u16, u16)>,
+) -> io::Result<(u16, u16)> {
+    let size = match rustix::fs::open(
+        tty,
+        OFlags::RDONLY | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(tty) => tcgetwinsize(tty),
+        Err(_) => tcgetwinsize(stdout),
+    };
+    let (cols, rows) = match size {
+        Ok(size) => (size.ws_col, size.ws_row),
+        Err(error) => tput().ok_or(error)?,
+    };
+    Ok((cols.clamp(1, 500), rows.clamp(1, 200)))
+}
+
+fn tput_size() -> Option<(u16, u16)> {
+    fn dimension(capability: &str) -> Option<u16> {
+        let output = Command::new("tput").arg(capability).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let value = std::str::from_utf8(&output.stdout)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        (value > 0).then_some(value)
+    }
+
+    Some((dimension("cols")?, dimension("lines")?))
+}
+
 fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::Result<()> {
     use airship_engine::host::supervisor::{Registry, Request};
     use std::io::Read;
-    if !io::stdin().is_terminal() {
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
         return Err(io::Error::other("attach needs a terminal"));
     }
     let registry = Registry::new(paths);
     registry.receipt(launch)?;
-    crossterm::terminal::enable_raw_mode()?;
-    let _terminal = RawTerminal;
+    let _terminal = (RawTerminal::enable(stdin.as_fd())?, ResetTerminal);
     let mut history = (std::env::var("AIRSHIP_CLIENT").as_deref() == Ok("app")).then_some(0);
     if history.is_none() {
         io::stdout().lock().write_all(b"\x1b[?1049h")?;
@@ -98,8 +160,7 @@ fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::R
     let mut offset = None;
     let mut size = (0, 0);
     loop {
-        let current = crossterm::terminal::size()?;
-        let current = (current.0.clamp(1, 500), current.1.clamp(1, 200));
+        let current = terminal_size(Path::new("/dev/tty"), io::stdout(), tput_size)?;
         if current != size {
             registry.request(
                 launch,
