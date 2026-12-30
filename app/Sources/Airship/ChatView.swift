@@ -433,7 +433,6 @@ struct ChatPane: View {
         return false
     }
 }
-
 struct ChatEventRow: View, Equatable {
     @Environment(AirshipStore.self) private var store
     @FocusState private var toolFocused: Bool
