@@ -556,7 +556,7 @@ async fn dispatch_inner(
             .map_err(|failure| error("internal", failure.to_string()))??
         }
         CommandId::Status => {
-            boxed(|| session_cmds::watched_notifications(service)).await?;
+            drop(session_cmds::schedule_watched_notifications(service).await);
             if invocation.options.get("client").and_then(Value::as_str) == Some("app")
                 && status_memo::app_seen_due(&service.home)
             {

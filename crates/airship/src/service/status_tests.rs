@@ -200,6 +200,191 @@ async fn status_subscription_shared_units(
     }
 }
 
+#[tokio::test]
+async fn status_returns_while_a_foreign_socket_is_held_then_publishes_one_change()
+-> units::start_tests::TestResult {
+    use airship_engine::{
+        host::tmux::{Client, Hosting, Socket},
+        runtimes::ReadAdapter,
+    };
+    use std::{
+        os::unix::fs::PermissionsExt,
+        process::{Child, Command, Stdio},
+    };
+    use tokio::{io::AsyncWriteExt, net::UnixListener, time};
+
+    if std::env::var_os("AIRSHIP_TEST_FOREIGN_PANE").is_some() {
+        std::thread::park_timeout(Duration::from_secs(30));
+        return Ok(());
+    }
+    struct Runtime(Child);
+    impl Drop for Runtime {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let fixture = units::start_tests::Fixture::new()?;
+    let root = &fixture.0;
+    let path = root.join("s");
+    let listener = UnixListener::bind(&path)?;
+    let mut service = units::start_tests::service_on(root, "fixture-host").await?;
+    std::fs::write(
+        service.home.join("config.json"),
+        serde_json::to_vec(&json!({
+            "framework":"none",
+            "tmux":{"watch":[path]},
+            "hosts":{"fixture-host":{"slots":20,"min_free_pct":0,"min_disk_gb":0}}
+        }))?,
+    )?;
+    let executable = root.join("claude");
+    std::fs::copy(std::env::current_exe()?, &executable)?;
+    let runtime = Runtime(
+        Command::new(executable)
+            .arg("status_returns_while_a_foreign_socket_is_held_then_publishes_one_change")
+            .env_clear()
+            .env("HOME", root)
+            .env("AIRSHIP_TEST_FOREIGN_PANE", "1")
+            .env("AIRSHIP_TEST_NO_SERVICES", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let tmux = root.join("tmux");
+    std::fs::write(
+        &tmux,
+        r#"#!/bin/sh
+[ "$1" = -S ] && [ "$2" = "$HOME/s" ] || exit 0
+case "$3" in
+    list-panes) exec nc -d -U "$2" ;;
+    capture-pane) cat <<'SCREEN'
+Shell command
+  printf hello
+Do you want to proceed?
+❯ 1. Yes, proceed
+  2. No, cancel
+Enter to confirm · Esc to cancel
+SCREEN
+    ;;
+esac
+"#,
+    )?;
+    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700))?;
+    let context = service.units.as_mut().ok_or("unit context missing")?;
+    context.launcher.server = Client::new(
+        tmux,
+        Socket::Path(root.join("m")),
+        [
+            ("HOME".into(), root.as_os_str().into()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("AIRSHIP_TEST_NO_SERVICES".into(), "1".into()),
+        ]
+        .into(),
+    )?
+    .managed(Hosting::Unregistered);
+    context
+        .read_adapters
+        .insert("claude".into(), ReadAdapter::Claude);
+
+    let own = NativeProcessInspector.inspect(std::process::id())?;
+    let peer = PeerCredentials {
+        uid: own.identity.uid,
+        gid: own.gid,
+        pid: Some(own.identity.pid),
+    };
+    let caller = || {
+        identity::verify_local(
+            peer,
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &[]),
+        )
+    };
+    let deadline = Duration::from_secs(2);
+    let status = async || {
+        let mut caller = caller()?;
+        let invocation = Invocation {
+            command: CommandId::Status,
+            arguments: json!({"brief":true})
+                .as_object()
+                .cloned()
+                .ok_or("invalid status fixture")?,
+            options: Default::default(),
+        };
+        let reply = dispatch(&service, &mut caller, &invocation, None, None)
+            .await
+            .map_err(units::start_tests::failure)?;
+        if let Some(failure) = reply.failure {
+            return Err(units::start_tests::failure(failure).into());
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(reply.data["hosts"][0]["events"].clone())
+    };
+    let started = std::time::Instant::now();
+    let (first, accepted) = time::timeout(deadline, async {
+        tokio::join!(
+            async {
+                let events = status().await;
+                eprintln!("P16 first status: {:?}", started.elapsed());
+                events
+            },
+            listener.accept()
+        )
+    })
+    .await?;
+    let (mut held, _) = accepted?;
+    assert_eq!(first?, json!([]));
+
+    time::pause();
+    time::advance(Duration::from_secs(11)).await;
+    time::resume();
+    let (left, right) = time::timeout(deadline, async { tokio::join!(status(), status()) }).await?;
+    assert_eq!(left?, json!([]));
+    assert_eq!(right?, json!([]));
+
+    let DbReply::Subscription(mut subscription) = service
+        .writer
+        .submit(DbRequest::SnapshotAndSubscribe {
+            authorization: read_authorization(&caller()?),
+            cursor: None,
+        })
+        .await?
+    else {
+        return Err("subscription missing".into());
+    };
+    while !matches!(
+        subscription.next().await.ok_or("snapshot ended")?,
+        Frame::SnapshotEnd(_)
+    ) {}
+
+    let row = format!("%1|{}|fixture|0||sample|shell||||80|24\n", runtime.0.id());
+    let released = std::time::Instant::now();
+    held.write_all(row.as_bytes()).await?;
+    held.shutdown().await?;
+    drop(held);
+    let frame = time::timeout(deadline, subscription.next()).await?;
+    assert!(matches!(frame, Some(Frame::ResyncRequired)));
+    eprintln!(
+        "P16 socket release to notification: {:?}",
+        released.elapsed()
+    );
+    time::timeout(deadline, service.jobs.drain()).await?;
+
+    let events = time::timeout(deadline, status()).await??;
+    assert_eq!(events.as_array().map(Vec::len), Some(1));
+    assert_eq!(events[0]["unit"], format!("{}:%1", path.display()));
+    assert_eq!(events[0]["type"], "blocked");
+    assert_eq!(
+        listener
+            .into_std()?
+            .accept()
+            .err()
+            .map(|error| error.kind()),
+        Some(io::ErrorKind::WouldBlock)
+    );
+    Ok(())
+}
+
 #[test]
 fn unchanged_status_is_reused_until_the_store_changes() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(engine_units::new_launch_id()?);

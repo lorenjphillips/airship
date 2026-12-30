@@ -53,24 +53,12 @@ pub struct Observers {
     policy_presence: tokio::sync::Mutex<Option<(u64, bool)>>,
     terminal: Arc<std::sync::Mutex<TerminalEvidence>>,
     pub(super) retrying: Arc<std::sync::Mutex<BTreeSet<String>>>,
-    foreign_scan: std::sync::Mutex<Option<std::time::Instant>>,
+    pub(super) foreign_scan: Arc<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 
 const TRANSCRIPT_FLOOR: Duration = Duration::from_millis(500);
-const FOREIGN_SCAN: Duration = Duration::from_secs(10);
 
 impl Observers {
-    pub(super) fn foreign_scan_due(&self) -> bool {
-        let Ok(mut last) = self.foreign_scan.lock() else {
-            return true;
-        };
-        if last.is_some_and(|at| at.elapsed() < FOREIGN_SCAN) {
-            return false;
-        }
-        *last = Some(std::time::Instant::now());
-        true
-    }
-
     pub(super) fn audited_panes(
         &self,
         socket: airship_engine::host::tmux::Socket,

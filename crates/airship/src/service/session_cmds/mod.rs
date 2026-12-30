@@ -61,7 +61,8 @@ use maintenance::framework_snapshot;
 use maintenance::framework_status;
 use maintenance::retire_aliases;
 use maintenance::upload_retention;
-pub(super) use maintenance::watched_notifications;
+mod foreign_notifications;
+pub(super) use foreign_notifications::schedule_watched_notifications;
 mod reparent;
 use reparent::reparent_existing;
 
