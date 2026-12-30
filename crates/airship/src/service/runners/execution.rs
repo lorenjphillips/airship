@@ -58,6 +58,36 @@ impl Denied {
     }
 }
 
+#[derive(Default)]
+pub(super) struct TurnOutput {
+    last: String,
+    failed: bool,
+    denied: Denied,
+}
+
+impl TurnOutput {
+    pub(super) fn record(&mut self, kind: &str, text: String) {
+        match kind {
+            "denied" => return self.denied.push(&text),
+            "error" => self.failed = true,
+            "done" => self.failed = false,
+            "message" => (),
+            _ => return,
+        }
+        if !text.is_empty() {
+            self.last = text;
+        }
+    }
+
+    pub(super) fn exit(&self, status: i32) -> i32 {
+        if status == 0 && self.failed {
+            1
+        } else {
+            status
+        }
+    }
+}
+
 pub(super) fn active_framework(service: &Service, unit: &Unit) -> Result<Framework, ErrorRecord> {
     let context = service
         .units
@@ -569,8 +599,7 @@ pub(super) async fn exec(
     }
     let mut shutdown = service.stop.subscribe();
     let mut tail = step_exec::Tail::default();
-    let mut last = String::new();
-    let mut denied = Denied::default();
+    let mut output = TurnOutput::default();
     let mut current = String::new();
     let mut quiet = Quiet::new(tokio::time::Instant::now());
     let mut bound = unit.session_id.is_some();
@@ -600,8 +629,7 @@ pub(super) async fn exec(
         }
         if execution.id != current {
             current.clone_from(&execution.id);
-            last.clear();
-            denied = Denied::default();
+            output = TurnOutput::default();
             quiet = Quiet::new(tokio::time::Instant::now());
         }
         let exit = step_exec::exit(&step).map_err(step_error)?;
@@ -623,14 +651,7 @@ pub(super) async fn exec(
                         bound = true;
                     }
                 }
-                if event.kind == "denied" {
-                    denied.push(&event.text);
-                }
-                if matches!(event.kind.as_str(), "message" | "done" | "error")
-                    && !event.text.is_empty()
-                {
-                    last = event.text;
-                }
+                output.record(&event.kind, event.text);
             }
             if !more {
                 break;
@@ -640,9 +661,10 @@ pub(super) async fn exec(
         let silent =
             exit.is_none() && quiet.expired(step_exec::written(&step), tokio::time::Instant::now());
         if silent {
-            last = format!(
-                "The runtime wrote nothing for {} minutes, so the turn was stopped. {last}",
-                QUIET_CEILING.as_secs() / 60
+            output.last = format!(
+                "The runtime wrote nothing for {} minutes, so the turn was stopped. {}",
+                QUIET_CEILING.as_secs() / 60,
+                output.last
             );
         }
         if let Some(exit) = exit.or(silent.then_some(124)) {
@@ -652,7 +674,7 @@ pub(super) async fn exec(
                     "runtime ended before native session evidence; the pending key remains fenced",
                 ));
             }
-            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":exit,"last_message":last.trim_end(),"denied":denied.events(),"timed_out":silent,"resumed":resumed});
+            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":output.exit(exit),"last_message":output.last.trim_end(),"denied":output.denied.events(),"timed_out":silent,"resumed":resumed});
             let result = finish_execution(service, caller, unit, &step, result).await?;
             project(
                 service,
