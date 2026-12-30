@@ -46,13 +46,14 @@ struct PendingMessage: View {
     let unit: Unit?
     let chat: ChatSession
     let input: ConversationInput
+    let queue: QueueProjection
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            let inline = chat.inlineMessage(unit).flatMap { input.matches($0) ? $0 : nil }
+            let inline = queue.inline.flatMap { input.matches($0) ? $0 : nil }
             let pending = inline?.status == "pending" && !input.fenced ? inline : nil
             let label = queueLabel(inline)
-            let revision = chat.queue(unit).revision
+            let revision = queue.revision
             PendingInputRow(text: input.queuedText ?? input.text, attachments: input.attachments.map(\.name), label: label,
                             edit: pending.map { message in {
                                 chat.beginQueueEdit(message, revision: revision)

@@ -50,7 +50,7 @@ import GhosttyTerminal
     private(set) var ended = false
     var onEnded: ((TimeInterval) -> Void)?
     private let started = Date()
-    var settled: Bool { Date().timeIntervalSince(started) >= 1 }
+    private var dropSurfaceID = UUID()
     private let exitMarker = FileManager.default.temporaryDirectory.appendingPathComponent("airship-term-\(UUID().uuidString)")
     private var exitWatch: DispatchSourceFileSystemObject?
     private var session: InMemoryTerminalSession?
@@ -125,9 +125,15 @@ import GhosttyTerminal
         }
     }
 
-    func paste(_ text: String) {
-        if text.contains("\n") || text.contains("\r") { view.onSubmit?() }
-        _ = view.paste(text: text)
+    var dropSurface: TerminalDropSurface {
+        let mounted = (view.superview as? TerminalMount)?.terminal === self
+            && view.window != nil && !view.isHiddenOrHasHiddenAncestor
+        return TerminalDropSurface(attachment: attachment, id: dropSurfaceID, ended: ended || session != nil,
+                                   ready: mounted && surface != nil && Date().timeIntervalSince(started) >= 1) { [weak self] text in
+            guard let self, self.view.paste(text: text) else { return false }
+            view.acquireProgrammaticFocus()
+            return true
+        }
     }
 
     func close() {
@@ -141,7 +147,7 @@ import GhosttyTerminal
     }
 
     func terminalDidAttachSurface(_ surface: TerminalSurface) { self.surface = surface }
-    func terminalDidDetachSurface() { surface = nil }
+    func terminalDidDetachSurface() { surface = nil; dropSurfaceID = UUID() }
 
     func screenText() -> String {
         guard let surface, view.performBindingAction("select_all") else { return "" }
@@ -203,30 +209,43 @@ extension AirshipStore {
             endedTerminals.insert(key)
             return
         }
+        guard let ended = terminals.peek(key), ended.ended else { return }
+        let retry = terminalRetry(ended.attachment, backoff: delay)
+        policy.retry = retry
         terminalReconnects[key] = policy
-        Task {
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard active, terminal?.id == key, terminals.peek(key)?.ended == true else { return }
+        if unit != nil { refresh() }
+        Task { [weak ended] in
+            do { try await Task.sleep(until: retry.deadline, clock: .continuous) } catch { return }
+            guard active, terminal?.id == key, let ended, terminals.peek(key) === ended,
+                  terminalReconnects[key]?.retry == retry, terminalAttachment(target).process == retry.process else { return }
             reattachTerminal(key)
         }
     }
 
-    func reattachTerminal(_ key: String) {
+    private func terminalRetry(_ attachment: TerminalAttachment, backoff: TimeInterval) -> TerminalRetry {
+        let target = attachment.target
+        let fresh = canMutate(target.host) && isAnswering(target.host)
+        let current = fresh ? unit(target.host, target.target) : nil
+        return TerminalRetry(attachment: attachment, current: current, backoff: backoff)
+    }
+
+    private func reattachTerminal(_ key: String) {
         terminals.release(key)
         endedTerminals.remove(key)
         termGeneration += 1
     }
 
     func reconnectTerminal() {
-        guard let key = terminal?.id else { return }
-        terminalReconnects[key] = nil
-        reattachTerminal(key)
+        guard let target = terminal else { return }
+        var policy = TerminalReconnect()
+        policy.retry = terminalRetry(terminalAttachment(target), backoff: 0)
+        terminalReconnects[target.id] = policy
+        reattachTerminal(target.id)
     }
 
     func resumeEndedTerminal(host: String? = nil) {
         guard active, let target = terminal, host == nil || target.host == host, endedTerminals.contains(target.id) else { return }
-        terminalReconnects[target.id] = nil
-        reattachTerminal(target.id)
+        reconnectTerminal()
     }
 
     func releaseClosedTerminals(host: String, status: HostStatus) {

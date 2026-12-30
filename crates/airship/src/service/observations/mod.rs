@@ -294,6 +294,7 @@ impl FileWatches {
                 .filter_map(|path| watch_root(path).map(Path::to_path_buf))
                 .collect();
         }
+        let mut registered = BTreeSet::new();
         if (registration_changed || self.roots.len() != self.wanted.len())
             && let Some(watcher) = self.watcher.as_mut()
         {
@@ -312,16 +313,18 @@ impl FileWatches {
                     .watch(&root, notify::RecursiveMode::NonRecursive)
                     .is_ok()
                 {
+                    registered.insert(root.clone());
                     self.roots.insert(root);
                 }
             }
         }
         let transcripts = &self.transcripts;
         for (launch, path) in transcripts {
-            if changes
-                .paths
-                .iter()
-                .any(|changed| path.starts_with(changed))
+            if watch_root(path).is_some_and(|root| registered.contains(root))
+                || changes
+                    .paths
+                    .iter()
+                    .any(|changed| path.starts_with(changed))
             {
                 let unchanged = self
                     .stamps
@@ -712,6 +715,14 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
 }
 
 pub(super) async fn unit_with_queue(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
+    unit_with_queue_at(service, unit, now()).await
+}
+
+pub(super) async fn unit_with_queue_at(
+    service: &Service,
+    unit: &Unit,
+    at: u64,
+) -> Result<Value, ErrorRecord> {
     let projection = projection(service, unit).await?;
     let progress = observations::progress(&service.writer, unit)
         .await
@@ -742,6 +753,7 @@ pub(super) async fn unit_with_queue(service: &Service, unit: &Unit) -> Result<Va
     super::moves::decorate(service, unit, &mut value).await?;
     super::session_cmds::decorate(service, unit, &mut value).await?;
     units::decorate_capabilities(service, unit, &mut value);
+    airship_engine::delivery::mark_waiting(&mut value, at);
     if unit.spec.role == "lane" {
         let askers = units::settle::askers(service).await?;
         units::settle::decorate(service, &mut value, &askers)?;

@@ -319,7 +319,7 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         pending = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.delay * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            self?.write()
+            self?.flush(wait: false)
         }
     }
 
@@ -332,17 +332,10 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         return DraftBatch(drafts: drafts, index: indexDirty ? stored.sorted() : nil, seen: seenDirty ? seen : nil)
     }
 
-    private func write() {
-        pending = nil
-        guard durable, !dirty.isEmpty || indexDirty || seenDirty else { return }
-        writer.save(batch())
-    }
-
-    func flush() {
+    func flush(wait: Bool = true) {
         guard durable else { return }
-        let work = dirty.isEmpty && !indexDirty && !seenDirty ? nil : batch()
-        writer.drain()
-        if let work { writer.saveNow(work) }
+        if !dirty.isEmpty || indexDirty || seenDirty { writer.save(batch()) }
+        if wait { writer.drain() }
     }
 }
 
@@ -362,7 +355,7 @@ final class DraftWriter: @unchecked Sendable {
     init(defaults: UserDefaults) { self.defaults = defaults }
     func save(_ batch: DraftBatch) { queue.async { self.saveNow(batch) } }
     func drain() { queue.sync {} }
-    func saveNow(_ batch: DraftBatch) {
+    private func saveNow(_ batch: DraftBatch) {
         let encoder = JSONEncoder()
         for (key, draft) in batch.drafts {
             if let data = try? encoder.encode(draft) { defaults.set(data, forKey: Self.storageKey(key)) }

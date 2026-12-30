@@ -235,10 +235,12 @@ import CryptoKit
         store.frames[target.host] = HostStatus(id: target.host, units: [original])
         store.openTerminal(target.host, target.target)
         var pastes: [String] = []
-        let observer = NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { note in
-            if let value = note.object as? String { pastes.append(value) }
+        var accepted = true
+        var surface = TerminalDropSurface(attachment: store.terminalAttachment(target)) { text in
+            pastes.append(text)
+            return accepted
         }
-        defer { NotificationCenter.default.removeObserver(observer) }
+        store.fileDrops.surface = { $0 == target.id ? surface : nil }
         store.terminalModes[target.id] = false
         store.dropFiles(DroppedFiles(urls: [url]), on: target)
         try await until { !store.chat.preparingAttachments }
@@ -252,30 +254,54 @@ import CryptoKit
             if change == "session" { changed.session_id = "late-native" }
             store.apply(.host(id: target.host, status: HostStatus(id: target.host, units: [changed]), ts: nil))
             runner.uploads.removeFirst().resume(returning: .success(.object(["paths": .array([.string("/uploads/" + change)])])))
-            try await until { store.fileUploads[target.id] == nil }
+            try await until { store.fileTransfers[target.id]?.busy == false }
         }
         precondition(pastes == ["revision", "session", "none"].map { DropPaths.typed(["/uploads/" + $0]) }, "An upload pastes into the same unit after its conversation binding changes")
-        for change in ["selection", "mode", "replacement"] {
+        for change in ["selection", "mode", "launch", "surface", "replacement"] {
             store.fileTransfers[target.id] = nil
             store.dropFiles(DroppedFiles(urls: [url]), on: target)
             try await until { runner.uploads.count == 1 }
             switch change {
             case "selection": store.openTerminal("box-b", "other")
             case "mode": store.terminalModes[target.id] = false
+            case "launch": store.frames[target.host]?.units?[0].launch_id = "new-launch"
+            case "surface": surface.id = UUID()
             default:
                 store.frames[target.host] = HostStatus(id: target.host, units: [replacement])
                 store.openTerminal(target.host, target.target)
             }
             runner.uploads.removeFirst().resume(returning: .success(.object(["paths": .array([.string("/uploads/late")])])))
-            try await until { store.fileUploads[target.id] == nil }
+            try await until { store.fileTransfers[target.id]?.busy == false }
             precondition(pastes.count == 3 && store.fileTransfers[target.id]?.command == "/uploads/late" && store.fileTransfers[target.id]?.copyLabel == "Copy paths", "An upload that outlives its thread, mode or unit keeps copyable paths and pastes nowhere: " + change)
             store.frames[target.host] = HostStatus(id: target.host, units: [original])
             store.openTerminal(target.host, target.target)
             store.terminalModes[target.id] = true
         }
-        precondition(runner.calls.allSatisfy { $0.first == "upload" }, "File routing never sends user input")
+        accepted = false
+        store.dropFiles(DroppedFiles(urls: [url]), on: target)
+        try await until { runner.uploads.count == 1 }
+        let remote = "/uploads/late notes.md"
+        runner.uploads.removeFirst().resume(returning: .success(.object(["paths": .array([.string(remote)])])))
+        try await until { store.fileTransfers[target.id]?.busy == false }
+        precondition(pastes.count == 4 && pastes.last == DropPaths.typed([remote]) && store.fileTransfers[target.id]?.failed == true
+                     && store.fileTransfers[target.id]?.command == Shell.join([remote]), "A rejected paste leaves the uploaded path for manual recovery")
+
+        store.inventory = [InventoryHost(id: target.host, local: true)]
+        accepted = true
+        surface.ready = false
+        var ticks = 0
+        store.fileDrops.waitForMount = {
+            ticks += 1
+            if ticks == 3 { surface.ready = true }
+        }
+        store.dropFiles(DroppedFiles(urls: [url]), on: target)
+        precondition(pastes.count == 4 && store.fileTransfers[target.id]?.busy == true, "An unmounted terminal cannot accept a drop")
+        try await until { store.fileTransfers[target.id]?.busy == false }
+        precondition(pastes.count == 5 && pastes.last == DropPaths.typed([url.path]) && store.fileTransfers[target.id]?.failed == false,
+                     "A slow mount accepts the escaped paths once")
+        precondition(pastes.allSatisfy { !$0.contains(where: \.isNewline) } && runner.calls.allSatisfy { $0.first == "upload" }, "File routing never submits user input")
         store.shutdown()
-        print("9 production drop routing checks passed")
+        print("Production drop routing checks passed")
     }
     @MainActor static func until(_ predicate: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)

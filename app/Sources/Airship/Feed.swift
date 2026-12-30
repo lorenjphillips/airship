@@ -219,6 +219,21 @@ final class FeedDelivery: @unchecked Sendable {
         }
     }
 
+    private func advanceLaunch() {
+        epoch.launch += 1
+        pending = pending.compactMapValues { order, update in
+            update.afterReconnect.map { (order, $0) }
+        }
+    }
+
+    func restart() -> Int {
+        lock.withLock {
+            session += 1
+            advanceLaunch()
+            return session
+        }
+    }
+
     func capture() -> Int { lock.withLock { session } }
     func current(_ update: FeedUpdate, from batch: Epoch) -> FeedUpdate? {
         lock.withLock {
@@ -233,10 +248,7 @@ final class FeedDelivery: @unchecked Sendable {
             let key: Key
             switch update {
             case .launch:
-                epoch.launch += 1
-                pending = pending.compactMapValues { order, update in
-                    update.afterReconnect.map { (order, $0) }
-                }
+                advanceLaunch()
                 key = .launch
             case .down: key = .down
             case .line(.resync):
@@ -270,6 +282,28 @@ final class FeedDelivery: @unchecked Sendable {
         }
         return (captured, batch.values.sorted { $0.0 < $1.0 }.map { $0.1 })
     }
+
+    @MainActor func drain(onLine: Feed.Handler, onState: Feed.StateHandler, onInterval: @MainActor (Int) -> Void, onBatchEnd: @MainActor () -> Void) {
+        let (epoch, updates) = take()
+        var delivered = false
+        for queued in updates {
+            guard let update = current(queued, from: epoch) else { continue }
+            switch update {
+            case .launch(let value): onInterval(value)
+            case .down: onState(false)
+            case .line(let line):
+                switch line {
+                case .host, .hostError, .beat:
+                    onState(true)
+                    guard current(update, from: epoch) != nil else { continue }
+                default: break
+                }
+                onLine(line)
+                delivered = true
+            }
+        }
+        if delivered { onBatchEnd() }
+    }
 }
 
 final class Feed: @unchecked Sendable {
@@ -280,6 +314,7 @@ final class Feed: @unchecked Sendable {
     private let fixtures: URL?
     private let onLine: Handler
     private let onState: StateHandler
+    private let onBatchEnd: @MainActor () -> Void
     private let onInterval: @MainActor (Int) -> Void
     private let queue = DispatchQueue(label: "airship.feed")
     private let delivery = FeedDelivery()
@@ -297,12 +332,13 @@ final class Feed: @unchecked Sendable {
     private var mockHosts: [String] = []
     private var mockTimer: DispatchSourceTimer?
 
-    init(path: String?, fixtures: URL?, onLine: @escaping Handler, onState: @escaping StateHandler, onInterval: @escaping @MainActor (Int) -> Void = { _ in }) {
+    init(path: String?, fixtures: URL?, onLine: @escaping Handler, onState: @escaping StateHandler, onInterval: @escaping @MainActor (Int) -> Void = { _ in }, onBatchEnd: @escaping @MainActor () -> Void = {}) {
         self.path = path
         self.fixtures = fixtures
         self.onLine = onLine
         self.onState = onState
         self.onInterval = onInterval
+        self.onBatchEnd = onBatchEnd
     }
 
     func start(interval: Int) {
@@ -328,8 +364,10 @@ final class Feed: @unchecked Sendable {
     }
 
     func restart() {
+        let token = delivery.restart()
         queue.async {
             guard !self.stopped else { return }
+            self.session = token
             self.attempt = 0
             self.relaunch()
         }
@@ -483,26 +521,8 @@ final class Feed: @unchecked Sendable {
     private func deliver(_ update: FeedUpdate) {
         guard delivery.enqueue(update, session: session) else { return }
         DispatchQueue.main.async { [weak self] in
-            self?.drain()
-        }
-    }
-
-    @MainActor private func drain() {
-        let (epoch, updates) = delivery.take()
-        for queued in updates {
-            guard let update = delivery.current(queued, from: epoch) else { continue }
-            switch update {
-            case .launch(let value): onInterval(value)
-            case .down: onState(false)
-            case .line(let line):
-                switch line {
-                case .host, .hostError, .beat:
-                    onState(true)
-                    guard delivery.current(update, from: epoch) != nil else { continue }
-                default: break
-                }
-                onLine(line)
-            }
+            guard let self else { return }
+            delivery.drain(onLine: onLine, onState: onState, onInterval: onInterval, onBatchEnd: onBatchEnd)
         }
     }
 

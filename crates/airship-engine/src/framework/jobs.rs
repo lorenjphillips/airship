@@ -58,6 +58,10 @@ pub enum Request {
         failure: Option<String>,
         logs: Vec<String>,
     },
+    CachedStatus {
+        framework: String,
+        checks: Vec<String>,
+    },
     Cached {
         framework: String,
         hook: String,
@@ -69,6 +73,12 @@ pub enum Reply {
     Due(bool),
     Policy(u64),
     Roots(Arc<Vec<HelperRoot>>),
+    CachedStatus {
+        result: Value,
+        updated_at: u64,
+        failure: Option<String>,
+        check_failures: Vec<(String, String)>,
+    },
     Cached {
         state: Value,
         result: Value,
@@ -117,6 +127,7 @@ impl Request {
                 | Self::Admission { .. }
                 | Self::Roots
                 | Self::Cached { .. }
+                | Self::CachedStatus { .. }
         )
     }
     pub(crate) fn bytes(&self) -> Result<usize> {
@@ -157,6 +168,13 @@ impl Request {
                 hook_id,
                 ..
             } => framework.len() + hook.len() + hook_id.len() + 128,
+            Self::CachedStatus { framework, checks } => {
+                framework.len()
+                    + checks
+                        .iter()
+                        .map(|id| std::mem::size_of::<String>() + id.len())
+                        .sum::<usize>()
+            }
             Self::Cached {
                 framework,
                 hook,
@@ -316,6 +334,39 @@ fn saved(connection: &Connection, framework: &str, hook: &str, hook_id: &str) ->
     })
 }
 
+fn cached_status(connection: &Connection, framework: &str, checks: &[String]) -> Result<Reply> {
+    let Reply::Cached {
+        result,
+        updated_at,
+        failure,
+        ..
+    } = saved(connection, framework, "status.collect", "status")?
+    else {
+        return Err(Error::Closed);
+    };
+    let mut check_failures = Vec::new();
+    if !checks.is_empty() {
+        let mut statement = connection.prepare_cached(
+            "SELECT s.hook_id,s.failure FROM json_each(?2) c
+             CROSS JOIN framework_state s ON s.framework=?1 AND s.hook='tick.check' AND s.hook_id=c.value
+             WHERE s.failure IS NOT NULL ORDER BY c.key",
+        )?;
+        let rows = statement
+            .query_map(params![framework, serde_json::to_string(checks)?], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        for row in rows {
+            check_failures.push(row?);
+        }
+    }
+    Ok(Reply::CachedStatus {
+        result,
+        updated_at,
+        failure,
+        check_failures,
+    })
+}
+
 pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
         Request::Due {
@@ -354,6 +405,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             |row| unsigned(row, 0),
         )?)),
         Request::Roots => roots(connection, now).map(|(roots, _)| Reply::Roots(Arc::new(roots))),
+        Request::CachedStatus { framework, checks } => {
+            cached_status(connection, &framework, &checks)
+        }
         Request::Cached {
             framework,
             hook,

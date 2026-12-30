@@ -43,7 +43,8 @@ final class FileDropTests: XCTestCase {
     }
     @MainActor private func settle(_ s: AirshipStore, _ target: TermTarget) async {
         let deadline = ContinuousClock.now + .seconds(5)
-        repeat { try? await Task.sleep(for: .milliseconds(5)) } while ((s.fileUploads[target.id] ?? 0) > 0 || s.chat.preparingAttachments) && ContinuousClock.now < deadline
+        repeat { try? await Task.sleep(for: .milliseconds(5)) } while (s.fileTransfers[target.id]?.busy == true || s.chat.preparingAttachments) && ContinuousClock.now < deadline
+        XCTAssertFalse(s.fileTransfers[target.id]?.busy == true)
     }
     private func board(_ fill: (NSPasteboard) -> Void) -> NSPasteboard {
         let board = NSPasteboard.withUniqueName()
@@ -61,10 +62,12 @@ final class FileDropTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return (root, files, folder)
     }
-    @MainActor private func observePaste(_ receive: @escaping (String?) -> Void) -> NSObjectProtocol {
-        let observer = NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: nil) { receive($0.object as? String) }
-        addTeardownBlock { NotificationCenter.default.removeObserver(observer) }
-        return observer
+    @MainActor private func mount(_ store: AirshipStore, _ target: TermTarget, receive: @escaping @MainActor (String) -> Void) {
+        let surface = TerminalDropSurface(attachment: store.terminalAttachment(target)) { text in
+            receive(text)
+            return true
+        }
+        store.fileDrops.surface = { $0 == target.id ? surface : nil }
     }
     @MainActor func testChatFilesStageAttachmentsWithoutCLIOrPathMentions() async throws {
         let fixture = try files()
@@ -73,8 +76,7 @@ final class FileDropTests: XCTestCase {
             defer { s.shutdown() }
             s.chat.draft = "Review"
             var pasted: String?
-            let observer = observePaste { pasted = $0 }
-            defer { NotificationCenter.default.removeObserver(observer) }
+            mount(s, target) { pasted = $0 }
             await drop(fixture.files, on: target, s, chat: true)
             XCTAssertEqual(s.chat.draft, "Review")
             XCTAssertEqual(s.chat.draftAttachments.map(\.path), fixture.files.map(\.path))
@@ -157,7 +159,7 @@ final class FileDropTests: XCTestCase {
         s.terminalModes[target.id] = true
         s.chat.draft = "Review"
         var pasted: String?
-        _ = observePaste { pasted = $0 }
+        mount(s, target) { pasted = $0 }
         runner.reply = .success(.object(["paths": .array([.string("/uploads/notes with spaces"), .string("/uploads/source")])]))
         runner.duringRun = {
             XCTAssertEqual(s.chat.draft, "Review")
@@ -255,7 +257,7 @@ final class FileDropTests: XCTestCase {
         defer { s.shutdown() }
         s.inventory = []; s.terminalModes[target.id] = true
         var pasted: String?
-        _ = observePaste { pasted = $0 }
+        mount(s, target) { pasted = $0 }
         runner.reply = .success(.object(["paths": .array([.string("/uploads/item")])]))
         await drop([urls[0]], on: target, s, chat: false)
         XCTAssertEqual(runner.calls, [CLIArgs.full(["upload", paths[0]], host: target.host)])
@@ -267,7 +269,7 @@ final class FileDropTests: XCTestCase {
         defer { s.shutdown() }
         s.terminalModes[target.id] = true
         var pasted: String?
-        _ = observePaste { pasted = $0 }
+        mount(s, target) { pasted = $0 }
         runner.reply = .local("unreachable", "Host unavailable", hint: "Reconnect the host.")
         s.chat.draft = "Preserve this"
         await drop(urls, on: target, s, chat: false)
@@ -279,14 +281,13 @@ final class FileDropTests: XCTestCase {
         XCTAssertEqual(s.fileTransfers[target.id]?.command, "airship " + Shell.join(CLIArgs.full(["upload"] + paths, host: target.host)))
     }
     @MainActor func testIncompleteOrEmptyRemotePathsNeverInsertLocalPaths() async {
-        for returned in [[String](), ["/uploads/one"], ["/uploads/one", ""]] {
+        for returned in [[String](), ["/uploads/one"], ["/uploads/one", ""], ["/uploads/one", "/uploads/two\rnext"]] {
             let (s, runner, target) = store(local: false)
             defer { s.shutdown() }
             s.terminalModes[target.id] = true
             s.chat.draft = "Preserve this"
             var pasted: String?
-            let observer = observePaste { pasted = $0 }
-            defer { NotificationCenter.default.removeObserver(observer) }
+            mount(s, target) { pasted = $0 }
             runner.reply = .success(.object(["paths": .array(returned.map(JSONValue.string))]))
             await drop(urls, on: target, s, chat: false)
             XCTAssertEqual(runner.calls.count, 1)
@@ -303,7 +304,7 @@ final class FileDropTests: XCTestCase {
         s.terminalModes[target.id] = true
         s.chat.draft = "Original draft"
         var pasted: String?
-        _ = observePaste { pasted = $0 }
+        mount(s, target) { pasted = $0 }
         runner.reply = .success(.object(["paths": .array([.string("/uploads/item")])]))
         runner.duringRun = {
             s.openTerminal("studio", "other"); s.terminalModes[s.terminal!.id] = true
@@ -322,13 +323,13 @@ final class FileDropTests: XCTestCase {
         defer { s.shutdown() }
         s.terminalModes[target.id] = true
         var pasted: String?
-        _ = observePaste { pasted = $0 }
+        mount(s, target) { pasted = $0 }
         runner.reply = .success(.object(["paths": .array([.string("/uploads/item")])]))
         runner.duringRun = { s.terminalModes[target.id] = false }
         await drop([urls[0]], on: target, s, chat: false)
         XCTAssertNil(pasted)
         XCTAssertTrue(s.chat.draft.isEmpty)
-        XCTAssertEqual(s.fileTransfers[target.id]?.message, "Files ready for worker")
+        XCTAssertTrue(s.fileTransfers[target.id]?.failed == true)
         XCTAssertEqual(s.fileTransfers[target.id]?.command, "/uploads/item")
         XCTAssertEqual(s.fileTransfers[target.id]?.copyLabel, "Copy paths")
     }
@@ -362,29 +363,89 @@ final class FileDropTests: XCTestCase {
         defer { s.shutdown() }
         s.terminalModes[target.id] = true
         var pasted: String?
-        _ = observePaste { pasted = $0 }
+        mount(s, target) { pasted = $0 }
         await drop(urls, on: target, s, chat: false)
         XCTAssertTrue(runner.calls.isEmpty)
         XCTAssertEqual(pasted, DropPaths.typed(paths))
+    }
+    @MainActor func testMissingMountTimesOutWithCopyableLocalPaths() async {
+        let (s, runner, target) = store(local: true)
+        defer { s.shutdown() }
+        s.terminalModes[target.id] = true
+        s.fileDrops.waitForMount = { await Task.yield() }
+        s.dropFiles(DroppedFiles(urls: urls), on: target)
+        XCTAssertTrue(s.fileTransfers[target.id]?.busy == true)
+        await settle(s, target)
+        XCTAssertTrue(s.fileTransfers[target.id]?.failed == true)
+        XCTAssertEqual(s.fileTransfers[target.id]?.command, Shell.join(paths))
+        XCTAssertEqual(s.fileTransfers[target.id]?.copyLabel, "Copy paths")
+        XCTAssertTrue(runner.calls.isEmpty)
+    }
+    @MainActor func testMountWaitCannotFollowSelectionOrProcessChanges() async {
+        for change in ["switch back", "mode back", "unit", "launch", "reconnect", "surface", "ended", "hidden"] {
+            let (s, runner, target) = store(local: true)
+            defer { s.shutdown() }
+            s.terminalModes[target.id] = true
+            var surface = TerminalDropSurface(attachment: s.terminalAttachment(target), ready: false) { _ in
+                XCTFail("Pasted after change: " + change)
+                return true
+            }
+            s.fileDrops.surface = { _ in surface }
+            s.fileDrops.waitForMount = { [unowned s] in
+                switch change {
+                case "switch back":
+                    s.openTerminal("studio", "other")
+                    s.openTerminal(target.host, target.target)
+                case "mode back":
+                    s.terminalModes[target.id] = false
+                    s.terminalModes[target.id] = true
+                case "unit": s.frames[target.host]?.units?[0].unit_id = "other-unit"
+                case "launch": s.frames[target.host]?.units?[0].launch_id = "new-launch"
+                case "reconnect": s.reconnectTerminal()
+                case "surface": surface.id = UUID()
+                case "ended": surface.ended = true
+                default: s.chatVisible = false
+                }
+                surface.ready = true
+            }
+            await drop(urls, on: target, s)
+            XCTAssertTrue(s.fileTransfers[target.id]?.failed == true, change)
+            XCTAssertEqual(s.fileTransfers[target.id]?.command, Shell.join(paths), change)
+            XCTAssertTrue(runner.calls.isEmpty)
+        }
+    }
+    @MainActor func testWrongMountedAttachmentNeverReceivesPaths() async {
+        let (s, runner, target) = store(local: false)
+        defer { s.shutdown() }
+        var stale = unit(revision: 1)
+        stale.launch_id = "earlier-launch"
+        let surface = TerminalDropSurface(attachment: TerminalAttachment(target: target, unit: stale)) { _ in
+            XCTFail("Pasted into the cached terminal for an earlier launch")
+            return true
+        }
+        s.fileDrops.surface = { _ in surface }
+        runner.reply = .success(.object(["paths": .array([.string("/uploads/item")])]))
+        await drop([urls[0]], on: target, s, chat: false)
+        XCTAssertTrue(s.fileTransfers[target.id]?.failed == true)
+        XCTAssertEqual(s.fileTransfers[target.id]?.command, "/uploads/item")
     }
     @MainActor func testOverlappingUploadsEachPasteAndStayBusyUntilTheLastFinishes() async {
         let (s, runner, target) = store(local: false)
         defer { s.shutdown() }
         s.terminalModes[target.id] = true
         var pastes: [String] = []
-        _ = observePaste { if let text = $0 { pastes.append(text) } }
+        mount(s, target) { pastes.append($0) }
         runner.reply = .success(.object(["paths": .array([.string("/uploads/item")])]))
         runner.duringRun = {
             runner.duringRun = nil
             s.dropFiles(DroppedFiles(urls: [self.urls[1]]), on: target)
-            XCTAssertEqual(s.fileUploads[target.id], 2)
+            XCTAssertTrue(s.fileTransfers[target.id]?.busy == true)
             XCTAssertTrue(pastes.isEmpty)
         }
         await drop([urls[0]], on: target, s)
         XCTAssertEqual(Set(runner.calls), Set(paths.map { CLIArgs.full(["upload", $0], host: target.host) }))
         XCTAssertEqual(pastes, [DropPaths.typed(["/uploads/item"]), DropPaths.typed(["/uploads/item"])])
         XCTAssertTrue(s.chat.draft.isEmpty)
-        XCTAssertNil(s.fileUploads[target.id])
         XCTAssertFalse(s.fileTransfers[target.id]?.busy == true)
     }
     @MainActor func testMockDropsNeverReadFilesUploadOrPaste() async {
@@ -392,7 +453,7 @@ final class FileDropTests: XCTestCase {
         defer { s.shutdown() }
         s.terminalModes[target.id] = true
         var pasted: String?
-        _ = observePaste { pasted = $0 }
+        mount(s, target) { pasted = $0 }
         await drop(urls, on: target, s, chat: true)
         await drop(urls, on: target, s, chat: false)
         XCTAssertTrue(s.chat.draftAttachments.isEmpty)
@@ -407,8 +468,7 @@ final class FileDropTests: XCTestCase {
             defer { s.shutdown() }
             s.terminalModes[target.id] = true
             var pastes: [String] = []
-            let observer = observePaste { if let text = $0 { pastes.append(text) } }
-            defer { NotificationCenter.default.removeObserver(observer) }
+            mount(s, target) { pastes.append($0) }
             runner.reply = .success(.object(["paths": .array([.string("/uploads/item")])]))
             let expected = DropPaths.typed([local ? paths[0] : "/uploads/item"])
             let pasteboard = board { $0.writeObjects([self.urls[0]] as [NSURL]) }
@@ -435,7 +495,7 @@ final class FileDropTests: XCTestCase {
         defer { s.shutdown() }
         s.terminalModes[target.id] = true
         var pasted: String?
-        _ = observePaste { pasted = $0 }
+        mount(s, target) { pasted = $0 }
         runner.reply = .success(.object(["paths": .array([.string("/uploads/item")])]))
         runner.duringRun = {
             s.frames["studio"]?.units?[0] = self.unit(revision: 9)
@@ -449,7 +509,7 @@ final class FileDropTests: XCTestCase {
         let (s, runner, target) = store(local: true)
         defer { s.shutdown() }
         var pastes: [String] = []
-        _ = observePaste { if let text = $0 { pastes.append(text) } }
+        mount(s, target) { pastes.append($0) }
         XCTAssertFalse(s.showsTerminal(target), "Threads open chat-first")
         s.terminalModes[target.id] = true
         let pasteboard = board { $0.writeObjects([fixture.files[0]] as [NSURL]) }
