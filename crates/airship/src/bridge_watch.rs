@@ -161,7 +161,7 @@ pub(super) async fn watch_with<F>(
     mut caller: VerifiedCaller,
     id: String,
     invocation: Invocation,
-    connect: impl Fn(Arc<Service>, String) -> F + Clone + Send + 'static,
+    connect: impl Fn(Arc<Service>, String) -> F + Clone + Send + Sync + 'static,
 ) -> io::Result<()>
 where
     F: Future<Output = Result<transport::MultiplexedChannel, ErrorRecord>> + Send + 'static,
