@@ -31,10 +31,11 @@ struct HistorySearchPage: Decodable {
     var failure: Envelope?
     var warnings: [String] = []
     var command: [String] = []
+    var canSearch: Bool { !loading && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var generation = UUID()
     func reset() { generation = UUID(); results = []; before = nil; failure = nil; warnings = []; loading = false; indexing = false; searched = false }
     func run(store: AirshipStore, target: TermTarget? = nil, more: Bool = false) async {
-        guard !loading, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard canSearch else { return }
         if !more { reset() }
         let active = generation
         command = ["search", "--limit", "30"]
@@ -253,7 +254,7 @@ struct HistorySearchSheet: View {
             }.frame(height: Space.scaled(300))
         } footer: {
             Spacer()
-            AButton("Search", kind: .primary, action: run).disabled(search.loading || search.query.isEmpty)
+            AButton("Search", kind: .primary, action: run).disabled(!search.canSearch)
         }.onChange(of: search.query) { _, _ in search.reset() }
     }
     private func run() { Task { await search.run(store: store) } }
