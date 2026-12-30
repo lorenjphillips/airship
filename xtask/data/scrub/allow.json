@@ -28,11 +28,6 @@
    "reason": "link to the repository's home on GitHub"
   },
   {
-   "path": "dist/install.sh",
-   "line": "release=${AIRSHIP_RELEASE_URL:-https://github.com/lorenjphillips/airship/releases/latest/download}",
-   "reason": "link to the repository's home on GitHub"
-  },
-  {
    "path": "docs/i18n/README.de.md",
    "line": "Erfordert **macOS 15+**. Lade `Airship-<version>.dmg` von [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), ziehe Airship nach Applications, öffne die installierte App und wähle **Install and set up**. Die passende CLI ist enthalten; die App prüft Airship CLI und tmux und erklärt fehlende Abhängigkeiten. Wähle System, Light oder Dark unter Settings → Appearance.",
    "reason": "link to the repository's home on GitHub"
