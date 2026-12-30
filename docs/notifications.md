@@ -20,6 +20,12 @@ Settings → Notifications sets each class to Off, Banner, or Banner and sound f
 - Notices are grouped by orchestrator. Titles use the unit name and the machine label, never conversation titles. A generated name such as `lane-0a1b2c3d` becomes "A lane of planner".
 - Opening a notice goes to its thread, its question, the closed thread in History, or Settings → Hosts.
 
+## Watched tmux panes
+
+A status request can schedule a background scan of the sockets in `tmux.watch`. Status can return the notifications currently in the store while a scan is in progress. Status and health share one scan per service, with a ten-second cooldown after each scan. Each pass checks up to 16 sockets and inspects up to 40 live unmanaged panes per socket.
+
+The notification writer publishes newly detected prompts to subscribers and advances the revision used by the status memo. The next status read then includes the new notification.
+
 ## Decisions
 
 - "Until tomorrow" ends at 8 in the morning, so banners do not return at midnight.

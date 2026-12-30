@@ -180,7 +180,10 @@ pub(in crate::service) async fn health(
         .map_err(storage_error)?;
     }
     if !dry_run {
-        boxed(|| watched_notifications(service)).await?;
+        if let Some(scan) = schedule_watched_notifications(service).await {
+            scan.await
+                .map_err(|_| error("internal", "foreign notification scan stopped"))??;
+        }
         boxed(|| notification_channels(service)).await?;
     }
     Ok(json!({"host":service.host,"fast":fast,"actions":actions}))
