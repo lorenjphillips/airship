@@ -20,7 +20,7 @@ extension LiveCheck {
         let expected = hosts.count + (config.dead == nil ? 0 : 1) + 3
         _ = await wait(25, every: 0.005) {
             if seen["window"] == nil, ShellState.shared.mainWindow?.isVisible == true { seen["window"] = sinceLaunch }
-            if seen["rows"] == nil, let window = ShellState.shared.mainWindow, (RootView.sidebarTable(in: window.contentView)?.numberOfRows ?? 0) > 0 { seen["rows"] = sinceLaunch }
+            if seen["rows"] == nil, (ShellState.shared.sidebarTable?.numberOfRows ?? 0) > 0 { seen["rows"] = sinceLaunch }
             for host in hosts where seen["live." + host] == nil && live(host) { seen["live." + host] = sinceLaunch }
             if let dead = config.dead, seen["dead"] == nil, store.frames[dead]?.reachable == false { seen["dead"] = sinceLaunch }
             if seen["catalog"] == nil, catalogReady() { seen["catalog"] = sinceLaunch }

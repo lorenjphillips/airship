@@ -211,8 +211,8 @@ final class ViewerPersistence {
     }
 
     func showFiles() { guard active != nil else { return }; filesVisible = true; refresh() }
-    func showSession() {
-        let restore = filesVisible
+    func showSession(restoreFocus: Bool = true) {
+        let restore = filesVisible && restoreFocus
         filesVisible = false; focused = false; ownsExplorer = false; findOpen = false; consumedFocus = focusRequest; suspend()
         if restore { restoreSessionFocus?() }
     }

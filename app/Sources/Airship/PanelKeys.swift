@@ -81,11 +81,6 @@ extension AirshipStore {
         guard filterActive else { return true }
         return name.localizedCaseInsensitiveContains(ShellState.shared.filterText.trimmingCharacters(in: .whitespaces))
     }
-    func hostMatchesFilter(_ host: String) -> Bool {
-        SidebarTree.tree(host, self).units.contains { matchesFilter($0.unit.displayName) }
-            || (frames[host]?.other ?? []).contains { matchesFilter($0.title) }
-    }
-
     func matchesFilter(any texts: [String?]) -> Bool {
         guard filterActive else { return true }
         return texts.contains { $0.map(matchesFilter) ?? false }

@@ -47,6 +47,14 @@ extension ChatSession {
 }
 
 extension AirshipStore {
+    var editableWindowTitle: (TermTarget, Unit)? {
+        guard !mock, pendingSession == nil, historyHit == nil, let target = terminal, !target.isPane,
+              canMutate(target.host), let current = unit(target.host, target.target), current.isAlive, !current.isMoving,
+              current.title_edit_supported == true, let shown = unitForDisplay(target),
+              current.conversationBinding == shown.conversationBinding, current.session_id == shown.session_id else { return nil }
+        return (target, current)
+    }
+
     func displayTitle(_ target: TermTarget) -> String {
         if let hit = historyHit, hit.host == target.host, hit.unit == target.target { return hit.title ?? hit.unit }
         return unitForDisplay(target)?.visibleTitle ?? target.title

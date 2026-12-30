@@ -159,19 +159,15 @@ extension PaletteCommand {
         for (host, unit) in s.units where unit.blocked != nil {
             c.append(PaletteCommand(s, id: "dialog-\(host):\(unit.displayName)", group: "Needs you", title: "\(unit.blocked?.kindLabel ?? "Dialog") · \(unit.visibleTitle)", subtitle: s.label(host), keywords: "dialog permission question", mark: .dialog) { s in s.openTerminal(host, unit.displayName) })
         }
-        let digits = Dictionary(ShellActions.visualUnits(s).enumerated().map { i, row in
-            (RowID.unit(host: row.0, name: row.1.displayName).key, i + 1)
-        }, uniquingKeysWith: { first, _ in first })
+        let digits = SidebarTree.shortcutNumbers(s)
         let hosts = s.hosts
-        let shownHosts = Set(hosts.filter { !s.filterActive || s.hostMatchesFilter($0) })
         let units = hosts.flatMap { host in
             let tree = SidebarTree.tree(host, s)
             return tree.rows(expanded: Set(tree.units.map(\.key) + [tree.lanesKey]))
         }
         for row in units {
             let host = row.host, unit = row.unit
-            let home = s.laneRoll.homes[row.key] ?? host
-            let number = shownHosts.contains(home) ? digits[RowID.unit(host: host, name: unit.displayName).key] : nil
+            let number = digits[.unit(host: host, name: unit.displayName)]
             let digit = number.flatMap { Shortcuts.digitKey(.unitN, $0) }
             let name = unit.displayName, label = s.label(host) + " · " + unit.displayName
             let mark = PaletteMark.status(ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: s.isStale(host) ? "Host not reporting" : nil))

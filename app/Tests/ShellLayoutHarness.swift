@@ -43,6 +43,43 @@ import SwiftUI
         }
     }
 
+    @MainActor static func sidebarFocus(_ window: NSWindow, in host: NSView, store: AirshipStore) async {
+        let shell = ShellState.shared
+        let columns = shell.columns, preview = PreviewWindow.window
+        defer {
+            shell.columns = columns
+            PreviewWindow.window = preview
+            store.explorerOpen = false
+            shell.refreshFocus()
+        }
+        PreviewWindow.window = window
+        store.frames["box-a"]?.units?.append(Unit(name: "following-thread", parent: "thread-0"))
+        show(.chat, store: store)
+        store.explorerOpen = true
+        shell.columns = .detailOnly
+        await settle(window, 0.4)
+        guard let explorer = views(ExplorerNativeTable.self, in: host).first,
+              let right = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function],
+                                          timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{F703}",
+                                          charactersIgnoringModifiers: "\u{F703}", isARepeat: false, keyCode: 124)
+        else { preconditionFailure("The Explorer and arrow event are required for the sidebar focus check") }
+        precondition(window.makeFirstResponder(explorer) && window.firstResponder === explorer)
+        shell.refreshFocus()
+        let parent = SidebarGroup.parent("box-a:thread-0"), shown = shell.shownKey(store)
+        precondition(!shell.sidebarFocused && !SidebarTree.handleDisclosure(right, store) && !SidebarTree.isOpen(parent, store))
+        ShellActions.perform(.focusList, store)
+        let deadline = Date().addingTimeInterval(2)
+        while !shell.sidebarFocused && Date() < deadline { await settle(window) }
+        precondition(shell.sidebarFocused && !shell.explorerFocused && window.firstResponder !== explorer, "One Focus List action transfers focus from Explorer to the revealed sidebar")
+        precondition(SidebarTree.handleDisclosure(right, store) && SidebarTree.isOpen(parent, store), "Right expands the selected parent from the sidebar")
+        guard let currentExplorer = views(ExplorerNativeTable.self, in: host).first else { preconditionFailure("Explorer stayed open") }
+        precondition(window.makeFirstResponder(currentExplorer))
+        shell.refreshFocus()
+        precondition(!shell.sidebarFocused && shell.explorerFocused && shell.shownKey(store) == shown, "Moving focus to Explorer clears sidebar focus and preserves selection")
+        SidebarTree.setOpen(parent, false, store)
+        print("Sidebar focus, disclosure and selection checks passed")
+    }
+
     final class Marker: NSView {
         var visibleBounds: NSRect { bounds.intersection(visibleRect) }
     }
@@ -254,6 +291,8 @@ import SwiftUI
         }
         connect(false, store: store)
         ZoomState.shared.set(0)
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        await sidebarFocus(window, in: host, store: store)
         let busyUnits = store.frames["box-a"]?.units
         for size in [NSSize(width: 1180, height: 760), window.contentMinSize] {
             window.setContentSize(size)
