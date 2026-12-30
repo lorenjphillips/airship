@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::super::{
     Blocked, Observation,
     dialog_identity::{layout_lines, stable},
+    screen::{self, option, pointer},
 };
 use super::{session, string};
 use reserved::reserved;
@@ -48,25 +49,6 @@ pub fn visible(frame: &str, drop_dim: bool) -> String {
     output
 }
 
-pub(in crate::runtimes) fn pointer(line: &str) -> Option<&str> {
-    line.strip_prefix(['❯', '›', '>']).map(str::trim)
-}
-
-pub(in crate::runtimes) fn option(line: &str) -> Option<(usize, &str)> {
-    let s = pointer(line).unwrap_or(line);
-    let digit_end = s.find(|c: char| !c.is_ascii_digit())?;
-    if digit_end == 0 {
-        return None;
-    }
-    let number = s[..digit_end].parse().ok()?;
-    let rest = &s[digit_end..];
-    let label = rest.strip_prefix(['.', ')'])?;
-    if !label.starts_with(char::is_whitespace) {
-        return None;
-    }
-    Some((number, label.trim()))
-}
-
 fn lines(frame: &str) -> Vec<String> {
     layout_lines(&visible(frame, false))
 }
@@ -83,27 +65,6 @@ fn composer(lines: &[String]) -> bool {
         .enumerate()
         .skip(lines.len().saturating_sub(5))
         .any(|(i, s)| selected.is_none_or(|j| i > j) && pointer(s).is_some() && option(s).is_none())
-}
-
-pub(super) fn composer_prefix(line: &str) -> Option<(&str, &str)> {
-    let line = line.strip_prefix("│ ").unwrap_or(line);
-    let marker = line
-        .chars()
-        .next()
-        .filter(|marker| matches!(marker, '❯' | '›' | '>'))?;
-    if line.len() == marker.len_utf8() {
-        return Some((line, ""));
-    }
-    let separator = composer_separator(line, marker)?;
-    let end = marker.len_utf8() + separator.len_utf8();
-    Some((&line[..end], &line[end..]))
-}
-
-pub(crate) fn composer_separator(line: &str, marker: char) -> Option<char> {
-    line.strip_prefix(marker)?
-        .chars()
-        .next()
-        .filter(|separator| matches!(separator, ' ' | '\u{a0}'))
 }
 
 pub(crate) fn pasted_summary(displayed: &str, text: &str) -> bool {
@@ -195,33 +156,7 @@ fn menu(lines: &[String]) -> &[String] {
     if composer(lines) {
         return &[];
     }
-    let Some(selected) = lines
-        .iter()
-        .rposition(|s| pointer(s).is_some() && option(s).is_some())
-    else {
-        return &[];
-    };
-    let Some(start) = (0..=selected)
-        .rev()
-        .find(|i| option(&lines[*i]).is_some_and(|(n, _)| n == 1))
-    else {
-        return &[];
-    };
-    let end = (selected + 1..lines.len())
-        .find(|i| footer(&lines[*i]) && option(&lines[*i]).is_none())
-        .unwrap_or(lines.len());
-    let ordinals: Vec<_> = lines[start..end]
-        .iter()
-        .filter_map(|s| option(s).map(|(n, _)| n))
-        .collect();
-    if ordinals.len() < 2
-        || ordinals.iter().copied().ne(1..=ordinals.len())
-        || lines.len() - end > 3
-        || lines[end..].iter().any(|s| !footer(s))
-    {
-        return &[];
-    }
-    &lines[start.saturating_sub(4)..]
+    screen::numbered_menu(lines, footer)
 }
 
 fn options(region: &[String]) -> Vec<String> {
@@ -300,18 +235,7 @@ pub fn last_line(frame: &str) -> String {
 }
 
 pub fn busy(frame: &str) -> bool {
-    visible(frame, false)
-        .lines()
-        .rev()
-        .filter(|s| !s.trim().is_empty())
-        .take(12)
-        .any(|s| {
-            let line = s.to_lowercase();
-            line.contains("esc to interrupt")
-                || line
-                    .trim_start_matches(|c: char| !c.is_alphanumeric())
-                    .starts_with("compacting conversation")
-        })
+    screen::busy(&visible(frame, false))
 }
 
 fn login_error(line: &str) -> bool {

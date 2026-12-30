@@ -1,7 +1,7 @@
 use super::{
     AdapterError, ReadAdapter,
-    claude::screen::{option, pointer},
     dialog_identity::layout_lines,
+    screen::{option, pointer},
 };
 use crate::moves::{session::error, sign_in::SCREEN};
 
@@ -60,9 +60,7 @@ impl ReadAdapter {
     pub fn sign_in_screen(self, frame: &str) -> bool {
         match self {
             Self::Antigravity => false,
-            Self::Claude => {
-                CLAUDE.fills(&layout_lines(&super::claude::screen::visible(frame, false)))
-            }
+            Self::Claude => CLAUDE.fills(&layout_lines(&super::screen::visible(frame, false))),
             Self::Codex => CODEX.fills(&layout_lines(&super::codex::screen::visible(frame, false))),
         }
     }

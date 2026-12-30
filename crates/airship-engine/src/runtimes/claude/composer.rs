@@ -1,5 +1,6 @@
 use super::super::composer::{Composer, Scrolled};
-use super::screen::{composer_footer, composer_prefix, visible};
+use super::screen::{composer_footer, visible};
+use crate::runtimes::screen::composer_prefix;
 
 pub(super) fn without_suggestion_cursor(frame: &str, drop_dim: bool) -> String {
     let mut parts = frame.split("\x1b[7m");
