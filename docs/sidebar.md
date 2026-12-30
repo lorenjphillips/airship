@@ -81,3 +81,16 @@ Validation results: `make check-app` and the contained headless build
 `AIRSHIP_TEST_NO_SERVICES=1 RUST_TEST_THREADS=1 make check` passed, including lint,
 formatting, clippy, workspace tests, boundaries, generated docs and scrubbing.
 No blocking decisions remain.
+
+## Host freshness (P06)
+
+Cached rows remain visible during startup and reconnect. Their saved times describe
+the last report. Each machine stays stale and read-only until it supplies a healthy
+status snapshot with a unit list in the current watch. An empty list is valid.
+Heartbeats can renew an existing report. Inventory reads, heartbeats alone and
+reports from other machines cannot confirm a machine.
+
+A disconnect, resync or replacement watch clears confirmations and timestamp
+ordering for all machines, even when the watch interval stays the same. A host
+error revokes only that machine's confirmation. Diagnostics remain available.
+Queued answers wait for a confirmed destination before delivery.

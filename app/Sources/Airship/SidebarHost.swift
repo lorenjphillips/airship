@@ -184,8 +184,8 @@ struct HostModeIndicator: View {
          AMenuItem("Permissions…", key: Shortcuts.key(.permissions)) { store.sheet = .permissions(host) },
          AMenuItem("Defaults…", key: Shortcuts.key(.hostModels)) { store.settingsModelHost = host; store.settingsTab = "Defaults"; store.settingsOpen = true },
          AMenuItem("Doctor", key: Shortcuts.key(.doctor)) { Task { let e = await store.action(["doctor"], host: host); store.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) } },
-         AMenuItem("Reap Finished Lanes", key: Shortcuts.key(.reap)) { store.perform(["reap"], host: host) },
-         AMenuItem("Evacuate…", key: Shortcuts.key(.evacuate), separatorBefore: true) { store.sheet = .evacuate(host) },
+         AMenuItem("Reap Finished Lanes", key: Shortcuts.key(.reap), disabledReason: store.mutationBlock(host)) { store.perform(["reap"], host: host) },
+         AMenuItem("Evacuate…", key: Shortcuts.key(.evacuate), disabledReason: store.mutationBlock(host), separatorBefore: true) { store.sheet = .evacuate(host) },
          AMenuItem("Remove Host…", destructive: true, disabledReason: store.inventory.first(where: { $0.id == host })?.isLocal == true ? "This Mac cannot be removed" : nil) { store.sheet = .removeHost(host) }]
     }
 }
