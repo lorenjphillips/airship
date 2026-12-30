@@ -121,6 +121,7 @@ fn launch_input(
     unit: &Unit,
     framework: &Framework,
     invocation: &Invocation,
+    adapter: airship_engine::runtimes::ReadAdapter,
     resumed: bool,
 ) -> Result<airship_engine::runtimes::LaunchSpec, ErrorRecord> {
     let runner = unit
@@ -136,7 +137,10 @@ fn launch_input(
         return Err(error("role_refused", "exec access exceeds the runner role"));
     }
     let mut input = unit.spec.launch.clone();
-    input.mode = "exec".into();
+    input.mode = adapter
+        .runner_mode(&runner.specification["settings"], flag(invocation, "again"))
+        .map_err(launch_error)?
+        .into();
     input.session_id = None;
     input.resume_id = None;
     input.unit = unit.name.clone();
@@ -474,7 +478,14 @@ pub(super) async fn exec(
                     .as_ref()
                     .is_some_and(|execution| execution.dispatching))
     });
-    let mut input = launch_input(service, unit, &framework, invocation, resumed)?;
+    let mut input = launch_input(
+        service,
+        unit,
+        &framework,
+        invocation,
+        runtime.read_adapter(),
+        resumed,
+    )?;
     input.provider = if let Some(id) = &provider {
         let config = airship_engine::config::document::Document::load(&service.home)?.resolved(
             Some(&service.host),
