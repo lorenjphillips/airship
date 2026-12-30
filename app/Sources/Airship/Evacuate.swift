@@ -14,6 +14,7 @@ struct EvacuateSheet: View {
     @State private var loadedKey: String?
     @State private var error: Envelope?
     private var requestKey: String { "\(include):\(when)" }
+    private var ready: Bool { store.canMutate(host) && plan.items.compactMap(\.to).allSatisfy { store.canMutate($0) } }
     private var moving: Int { plan.items.filter { $0.to != nil }.count }
 
     var body: some View {
@@ -44,9 +45,9 @@ struct EvacuateSheet: View {
             Text("Takes a few minutes · needs this Mac awake").textStyle(.caption).foregroundStyle(P.text2)
             if let error { ErrorBlock(message: error.error?.message ?? "Could not plan the evacuation", hint: error.error?.hint, command: "airship " + Shell.join(CLIArgs.full(argv(dry: true), host: nil)), retry: { Task { await load() } }, retryLabel: "Check again") }
         } footer: {
-            ASheetActions(primary: "Evacuate \(moving) \(moving == 1 ? "unit" : "units")", disabled: busy || loading || moving == 0, loading: loading,
-                          disabledReason: moving == 0 ? "Nothing can move" : nil,
-                          onCancel: { dismiss() }, onPrimary: { if store.detach(argv(dry: false), host: nil).succeeded { dismiss() } })
+            ASheetActions(primary: "Evacuate \(moving) \(moving == 1 ? "unit" : "units")", disabled: busy || loading || moving == 0 || !ready, loading: loading,
+                          disabledReason: moving == 0 ? "Nothing can move" : !ready ? "Wait for the machines to report" : nil,
+                          onCancel: { dismiss() }, onPrimary: { if ready, store.detach(argv(dry: false), host: nil).succeeded { dismiss() } })
         }
         .background { ShortcutKey("1") { when = "idle" }; ShortcutKey("2") { when = "now" } }
         .task(id: requestKey) { await load() }

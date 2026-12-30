@@ -169,26 +169,29 @@ fn an_interrupt_never_sends_a_held_message_twice() -> TestResult {
 }
 
 #[test]
-#[ignore = "waits out the one minute stall limit"]
-fn an_idle_session_that_takes_no_message_is_reported_until_it_does() -> TestResult {
+fn an_incomplete_transcript_holds_delivery_until_it_is_readable() -> TestResult {
     let (fixture, _) = conversation_with_prompt("stall", "claude", "", "Review notes")?;
     let partial = fixture.root.join("home/units/probe/prepaste-source");
     std::fs::write(&partial, "")?;
-    until(&fixture, |_| stub(&fixture)["prepaste_source"] == true)?;
-    send(&fixture, "First")?;
-    std::thread::sleep(Duration::from_secs(62));
-    let row = until(&fixture, |row| {
-        row["queue"]["messages"][1]["error"]["code"] == "delivery_stalled"
+    until(&fixture, |row| {
+        stub(&fixture)["prepaste_source"] == true && row["observation_complete"] == false
     })?;
-    assert_eq!(row["queue"]["waiting"]["fault"], true, "{row}");
+    send(&fixture, "First")?;
+    let row = waits(&fixture, "ready")?;
+    assert!(reached(&row, "First", "pending"), "{row}");
+    assert_eq!(row["queue"]["waiting"]["fault"], false, "{row}");
+    assert_eq!(received(&fixture), ["Review notes"]);
     std::fs::remove_file(partial)?;
     let row = until(&fixture, |row| reached(row, "First", "delivered"))?;
     assert!(row["queue"]["messages"][1]["error"].is_null(), "{row}");
+    assert!(row["queue"]["waiting"].is_null(), "{row}");
+    assert_eq!(received(&fixture), ["Review notes", "First"]);
     Ok(())
 }
 
 #[test]
-fn a_message_held_by_an_open_dialog_is_not_retried_every_tick() -> TestResult {
+#[ignore = "slow service test, run by make check-full"]
+fn a_message_held_by_an_open_dialog_reaches_the_real_pane_after_an_answer() -> TestResult {
     let mut counted = Ok(());
     let (fixture, _) =
         conversation_with_environment("dialog-floor", "claude", "", "Review notes", |root| {
@@ -198,22 +201,29 @@ fn a_message_held_by_an_open_dialog_is_not_retried_every_tick() -> TestResult {
     counted?;
     send(&fixture, "@dialog question")?;
     until(&fixture, |row| row["blocked"]["source"] == "screen")?;
-    let commands = || -> TestResult<usize> {
+    let pastes = || -> TestResult<usize> {
         Ok(std::fs::read_to_string(fixture.root.join("commands"))?
             .lines()
+            .filter(|line| line.split_whitespace().any(|word| word == "paste-buffer"))
             .count())
     };
-    let spent = || -> TestResult<usize> {
-        std::thread::sleep(Duration::from_millis(500));
-        let before = commands()?;
-        std::thread::sleep(Duration::from_secs(3));
-        Ok(commands()? - before)
-    };
-    let quiet = spent()?;
+    let before = pastes()?;
     send(&fixture, "After the dialog")?;
-    let waiting = spent()?;
-    assert!(reached(&unit(&fixture), "After the dialog", "pending"));
-    println!("{quiet} tmux commands without a held message, {waiting} with one");
-    assert!(waiting <= quiet + 6, "{quiet} grew to {waiting}");
+    let row = waits(&fixture, "dialog_open")?;
+    assert!(reached(&row, "After the dialog", "pending"), "{row}");
+    assert_eq!(received(&fixture), ["Review notes", "@dialog question"]);
+    assert_eq!(pastes()?, before);
+    let answer = fixture.tmux(&["send-keys", "Enter"]).ok_or("answer")?;
+    assert!(answer.status.success(), "{answer:?}");
+    let row = until(&fixture, |row| {
+        reached(row, "After the dialog", "delivered")
+    })?;
+    assert!(row["blocked"].is_null(), "{row}");
+    assert!(row["queue"]["waiting"].is_null(), "{row}");
+    assert_eq!(pastes()?, before + 1);
+    assert_eq!(
+        received(&fixture),
+        ["Review notes", "@dialog question", "After the dialog"]
+    );
     Ok(())
 }

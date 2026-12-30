@@ -31,7 +31,7 @@ struct ChatExtent: Equatable {
     var height: CGFloat
     var short: Bool
 
-    init(_ geometry: ScrollGeometry) {
+    init(measuring geometry: ScrollGeometry) {
         height = geometry.contentSize.height
         short = height - geometry.visibleRect.maxY > 12
     }
@@ -43,7 +43,7 @@ final class ChatScroll {
     private var paged = false
     private var pendingTop = false
     private var aiming: Task<Void, Never>?
-    private static let corrections = 30, detours = [2, 8, 32, 128, 1], detourWait = 2
+    private static let corrections = 30, detours = [8, 2, 1, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
     var extent: ChatExtent?
     var visibleRows: Int?
 
@@ -52,28 +52,22 @@ final class ChatScroll {
         aiming?.cancel()
         var height = extent?.height
         aiming = Task { @MainActor [weak self] in
-            var detours = 0, waited = 0, away = false, returned = false
-            var revealed = false
+            var detours = 0, away = false, returned = false
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                 guard let self else { return }
                 let blank = self.visibleRows == 0, short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
-                if away, blank, waited < Self.detourWait {
-                    waited += 1
-                } else if !away, blank, detours < Self.detours.count {
+                if blank, detours < Self.detours.count {
                     detours += 1
-                    waited = 0
                     away = true
                     detour(Self.detours[detours - 1])
-                } else if !away, !returned, !blank, !revealed || self.extent?.height != height, reveal?() == true {
-                    revealed = true
+                } else if !away, !returned, !blank, reveal?() == true {
                     height = self.extent?.height
                 } else if away || returned || short || self.extent?.height != height {
                     let toRow = detours > 0 && (away || returned || blank || !short)
                     returned = away
                     away = false
                     height = self.extent?.height
-                    revealed = false
                     scroll(toRow)
                 }
             }
@@ -87,6 +81,7 @@ final class ChatScroll {
         aim(toBottom: false, detour: { Self.detour($0, from: id, in: history, proxy) }, reveal: {
             guard let find, let match, let query, match.event == id, find.open, find.current == match, find.query == query,
                   let text = find.activeText, text.window != nil, let rect = text.lineRect(for: match, query: query) else { return false }
+            if text.visibleRect.contains(rect) { return true }
             return Self.reveal(rect, in: text)
         }) { _ in proxy.scrollTo(id, anchor: .top) }
     }

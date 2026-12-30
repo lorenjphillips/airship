@@ -27,6 +27,7 @@ struct TerminalReconnect: Equatable {
     static let delays: [TimeInterval] = [0.3, 2, 6]
     static let settled: TimeInterval = 10
     private(set) var attempts = 0
+    var retry: TerminalRetry?
 
     mutating func next(lifetime: TimeInterval) -> TimeInterval? {
         if lifetime >= Self.settled { attempts = 0 }
@@ -35,5 +36,23 @@ struct TerminalReconnect: Equatable {
         return Self.delays[attempts - 1]
     }
 
-    mutating func reset() { attempts = 0 }
+    mutating func reset() { self = TerminalReconnect() }
+}
+
+struct TerminalRetry: Equatable {
+    let process: String
+    let deadline: ContinuousClock.Instant
+
+    init(attachment: TerminalAttachment, current: Unit?, backoff: TimeInterval, now: ContinuousClock.Instant = .now) {
+        process = attachment.process
+        let confirmed = current?.isAlive == true && TerminalGate.settled(current?.activity)
+            && TerminalAttachment.processIdentity(current) == attachment.process
+        let unmanaged = attachment.target.isPane || attachment.process == TerminalAttachment.processIdentity(nil)
+        let recheck: TimeInterval = confirmed || unmanaged ? 0 : 2
+        deadline = now + .seconds(max(backoff, recheck))
+    }
+
+    func pending(for process: String, at now: ContinuousClock.Instant = .now) -> Bool {
+        self.process == process && now < deadline
+    }
 }

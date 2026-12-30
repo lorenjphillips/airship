@@ -56,6 +56,10 @@ enum ComposerMatch {
         let name = String(text.dropFirst().prefix { !$0.isWhitespace })
         return rows.first { $0.name == name }
     }
+    static func completion(_ matches: [ComposerCommand], selected: Int) -> ComposerCommand? {
+        guard matches.indices.contains(selected), matches[selected].behavior != "unsupported" else { return nil }
+        return matches[selected]
+    }
     static func nativeText(_ text: String, command: ComposerCommand?) -> String {
         guard let command else { return text }
         return command.invocation + text.dropFirst(command.name.count + 1)

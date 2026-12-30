@@ -5,7 +5,6 @@ struct SessionWorkspace: View {
     let term: TermTarget
     private var terminalMode: Bool { store.showsTerminal(term) }
     private var unit: Unit? { store.unitForDisplay(term) }
-    private var dialogBlocked: Blocked? { unit?.blocked.flatMap { $0.kind == "limit" ? nil : $0 } }
     var body: some View {
         Group {
             if terminalMode { TerminalPane(term: term) }
@@ -24,11 +23,9 @@ struct SessionWorkspace: View {
             guard !Task.isCancelled, store.terminal?.id == term.id, !terminalMode, store.sessionSurfaceVisible else { return }
             guard unit?.isCommand != true else { store.chat.close(); return }
             await store.chat.open(term, store: store, restarting: false)
-            await store.chat.readDialog(term, blocked: dialogBlocked, store: store)
         }
-        .task(id: dialogBlocked?.fingerprint) {
-            guard !terminalMode, store.historyHit == nil else { return }
-            await store.chat.readDialog(term, blocked: dialogBlocked, store: store)
+        .task(id: ChatDialogRequest(term, store: store)) {
+            await store.chat.readDialog(term, store: store)
         }
         .onDisappear { if store.terminal?.id == term.id { store.chat.close() } }
     }
@@ -39,8 +36,9 @@ struct ChatPane: View {
     let term: TermTarget
     @Bindable var chat: ChatSession
     @State private var viewportHeight: CGFloat = 600
+    @State private var promptHeight = Space.scaled(60)
     @State private var scroll = ChatScroll()
-    @State private var pinTop = false
+    @State private var disclosure = ChatDisclosure()
     private static let transcriptID = "transcript"
     @State private var composerFocused = false
     private var commands: ComposerCommands { chat.composerCommands }
@@ -61,7 +59,8 @@ struct ChatPane: View {
     var body: some View {
         ScrollViewReader { proxy in
             let transcriptFloor = min(Space.scaled(120), viewportHeight * 0.25)
-            let prompt = promptHeight(viewportHeight)
+            let promptCap = min(Space.scaled(144), max(Space.scaled(60), viewportHeight * 0.3))
+            let queue = chat.queueProjection(unit)
             VStack(spacing: 0) {
                 if chat.find.open { ConversationFindBar(term: term, find: chat.find) }
                 if chat.contextSession != nil {
@@ -69,7 +68,7 @@ struct ChatPane: View {
                         Text("Earlier conversation · read only").textStyle(.caption).foregroundStyle(P.text3)
                         Spacer()
                         AButton(liveUnit ? "Return to latest" : "Close history", kind: .quiet, size: .sm) {
-                            if liveUnit { Task { await chat.latest(term, store: store) } } else { store.closeTerminal() }
+                            if liveUnit { latest(proxy) } else { store.closeTerminal() }
                         }
                     }.padding(.horizontal, Space.x24).padding(.vertical, Space.x4)
                     if let failure = chat.failure {
@@ -103,7 +102,7 @@ struct ChatPane: View {
                         let currentMatch = chat.find.open ? chat.find.current : nil
                         ForEach(chat.history.items) { item in
                             ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch : nil, onToggle: { toggle(item.id) }) {
-                                Task { await chat.full(item.event, target: term, store: store) }
+                                Task { await chat.full(item, target: term, store: store) }
                             }.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18)))
                         }
                         if let notice = chat.interruptNotice {
@@ -112,8 +111,8 @@ struct ChatPane: View {
                         if let starting {
                             PendingInputRow(text: starting.text, attachments: [], label: launchGrace ? "Starting…" : "Awaiting confirmation").padding(.bottom, Space.x16)
                         }
-                        ForEach(chat.visibleInputs(unit)) { input in
-                            PendingMessage(term: term, unit: unit, chat: chat, input: input).padding(.bottom, Space.x16)
+                        ForEach(queue.inputs) { input in
+                            PendingMessage(term: term, unit: unit, chat: chat, input: input, queue: queue).padding(.bottom, Space.x16)
                         }
                     }
                     .environment(chat.find)
@@ -131,6 +130,7 @@ struct ChatPane: View {
                 }
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.000_001) { ids in scroll.visibleRows = ids.count }
                 .onAppear { restorePosition(proxy) }
+                .onDisappear { disclosure.cancel() }
                 .onChange(of: ObjectIdentifier(chat.history)) { _, _ in restorePosition(proxy) }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .onScrollPhaseChange { _, phase, context in
@@ -139,9 +139,9 @@ struct ChatPane: View {
                 .onScrollGeometryChange(for: ChatScrollRegion.self) { ChatScrollRegion($0) } action: { _, region in
                     scroll.moved(to: region, history: chat.history, page: { page(proxy) })
                 }
-                .onScrollGeometryChange(for: ChatExtent.self) { ChatExtent($0) } action: { _, extent in scroll.extent = extent }
+                .onScrollGeometryChange(for: ChatExtent.self) { ChatExtent(measuring: $0) } action: { _, extent in scroll.extent = extent }
                 .onScrollGeometryChange(for: CGSize.self) { $0.containerSize } action: { _, _ in follow(proxy) }
-                .onChange(of: chat.visibleInputs(unit)) { _, _ in follow(proxy) }
+                .onChange(of: queue.inputs) { _, _ in follow(proxy) }
                 .onChange(of: chat.interruptNotice) { _, _ in follow(proxy) }
                 .background {
                     ChatRevisionObserver(history: chat.history) {
@@ -176,7 +176,7 @@ struct ChatPane: View {
                 }
                 Group {
                     if chat.contextSession == nil && !store.canCompose(term) { readOnlyFooter.background(P.canvas) }
-                    if chat.contextSession == nil && store.canCompose(term) { dock(prompt: prompt, noticeLimit: max(100, viewportHeight - prompt - 110 - transcriptFloor - (working ? 36 : 0)), popupLimit: max(80, min(300, viewportHeight - prompt - 120)))
+                    if chat.contextSession == nil && store.canCompose(term) { dock(promptCap: promptCap, noticeLimit: max(100, viewportHeight - promptHeight - 110 - transcriptFloor - (working ? 36 : 0)), popupLimit: max(80, min(300, viewportHeight - promptHeight - 120)))
                         .background(P.canvas) }
                 }
             }
@@ -212,10 +212,10 @@ struct ChatPane: View {
     }
     private var inlineFailure: Bool {
         guard let last = chat.inputs.last, last.failure != nil else { return false }
-        return chat.visibleInputs(unit).contains { $0.id == last.id }
+        return chat.queueProjection(unit).inputs.contains { $0.id == last.id }
     }
-
     private func restorePosition(_ proxy: ScrollViewProxy) {
+        disclosure.cancel()
         scroll.reset()
         if chat.history.browsing, let anchor = chat.history.scrollAnchor {
             show(anchor, proxy)
@@ -225,11 +225,12 @@ struct ChatPane: View {
         scroll.show(id, in: chat.history, proxy)
     }
     private func follow(_ proxy: ScrollViewProxy) {
-        scroll.follow(Self.transcriptID, in: chat.history, proxy, while: { !pinTop && !chat.history.browsing }) {
-            chat.visibleInputs(unit).last?.id ?? (chat.interruptNotice == nil ? chat.history.items.last?.id : "interrupt-notice")
+        scroll.follow(Self.transcriptID, in: chat.history, proxy, while: { disclosure.follows(chat.history) }) {
+            chat.queueProjection(unit).inputs.last?.id ?? (chat.interruptNotice == nil ? chat.history.items.last?.id : "interrupt-notice")
         }
     }
     private func latest(_ proxy: ScrollViewProxy) {
+        disclosure.cancel()
         Task {
             await chat.latest(term, store: store)
             follow(proxy)
@@ -240,20 +241,14 @@ struct ChatPane: View {
         let history = chat.history
         let anchor = history.scrollAnchor ?? history.items.first?.id
         Task {
-            await chat.earlier(term, store: store)
-            guard chat.history === history else { return }
+            guard chat.history === history, await chat.earlier(term, store: store),
+                  chat.history === history, history.browsing else { return }
             let retained = history.items.contains { $0.id == anchor }
             if let target = retained ? anchor : history.items.first?.id { show(target, proxy) }
         }
     }
     private func toggle(_ id: String) {
-        pinTop = true
-        chat.history.toggle(id)
-        Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            pinTop = false
-            if scroll.region.awayFromBottom, chat.contextSession == nil { chat.history.browse() }
-        }
+        disclosure.toggle(id, chat: chat, scroll: scroll)
     }
     @ViewBuilder private func notices(limit noticeLimit: CGFloat) -> some View {
         if slashRequested && !slashOpen, let failure = commands.failure {
@@ -341,12 +336,9 @@ struct ChatPane: View {
         }.padding(.horizontal, Space.x24).padding(.vertical, Space.x12)
     }
 
-    private func promptHeight(_ available: CGFloat) -> CGFloat {
-        min(Space.scaled(min(144, max(60, CGFloat(chat.draft.components(separatedBy: "\n").count) * 20 + 24))), max(Space.scaled(60), available * 0.3))
-    }
     private var working: Bool { ["working", "starting", "refreshing"].contains(activity ?? "") }
     @State private var noticeHeight: CGFloat = 260
-    private func dock(prompt: CGFloat, noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
+    private func dock(promptCap: CGFloat, noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             ComposerNotice(term: term)
             FileTransferFeedback(target: term)
@@ -373,8 +365,8 @@ struct ChatPane: View {
                         .textStyle(.caption).foregroundStyle(P.text2).padding(.top, Space.x8)
                 }
                 ComposerAttachments(chat: chat, support: unit?.attachment_support)
-                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: true, onSend: { chat.send(term, store: store) }, drops: store.fileDrops, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey)
-                    .frame(height: prompt)
+                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: true, onSend: { chat.send(term, store: store) }, drops: store.fileDrops, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey, maximumHeight: promptCap)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { promptHeight = $0 }
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
                     AIconButton("paperclip", size: .md, help: Shortcuts.find(.attachFiles).noKeyReason ?? "Attach files or images") {
@@ -412,7 +404,7 @@ struct ChatPane: View {
         .frame(maxWidth: .infinity).background(P.canvas)
     }
     private func completeCommand(_ row: ComposerCommand) {
-        guard !commands.loading, commands.failure == nil, row.behavior != "unsupported" else { return }
+        guard commands.isReady(for: commandIdentity), row.behavior != "unsupported" else { return }
         chat.draft = "/" + row.name + " "
         commands.dismissed = chat.draft
         NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
@@ -429,7 +421,9 @@ struct ChatPane: View {
             return true
         }
         if Shortcuts.find(.slashComplete).chord?.match(event) != nil || [36, 76].contains(event.keyCode) {
-            if slashMatches.indices.contains(commands.selected) { completeCommand(slashMatches[commands.selected]) }
+            guard commands.isReady(for: commandIdentity),
+                  let row = ComposerMatch.completion(slashMatches, selected: commands.selected) else { return false }
+            completeCommand(row)
             return true
         }
         return false

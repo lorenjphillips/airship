@@ -1,4 +1,6 @@
+import Observation
 import SwiftUI
+import Synchronization
 
 enum PaletteMark {
     case none, plus, info, status(ActivityInfo), permission(String?), decision, dialog
@@ -14,7 +16,7 @@ struct PaletteCommand: Identifiable {
     var key: String? = nil
     var mark: PaletteMark = .none
     var destructive = false
-    let run: () -> Void
+    let run: @MainActor () -> Void
 }
 
 enum PaletteScoring {
@@ -62,106 +64,185 @@ enum PaletteLayout {
     }
 }
 
+extension PaletteCommand {
+    @MainActor init(_ store: AirshipStore, id: String, group: String, title: String, subtitle: String? = nil,
+                    keywords: String = "", searchOnly: Bool = false, key: String? = nil, mark: PaletteMark = .none,
+                    destructive: Bool = false, run: @escaping @MainActor (AirshipStore) -> Void) {
+        self.init(id: id, group: group, title: title, subtitle: subtitle, keywords: keywords, searchOnly: searchOnly,
+                  key: key, mark: mark, destructive: destructive, run: { [weak store] in
+            if let store { run(store) }
+        })
+    }
+}
+
+@MainActor final class PaletteSnapshot {
+    final class Validity: Sendable {
+        let valid = Mutex(true)
+    }
+
+    let rows: [PaletteCommand]
+    fileprivate let validity: Validity
+
+    fileprivate init(rows: [PaletteCommand], validity: Validity) {
+        self.rows = rows
+        self.validity = validity
+    }
+}
+
+@MainActor @Observable final class PaletteResults {
+    private var revision = 0
+    private var recentIDs: [String]?
+    @ObservationIgnored private var cached: PaletteSnapshot?
+
+    func snapshot(_ store: AirshipStore) -> PaletteSnapshot {
+        _ = revision
+        if let cached, cached.validity.valid.withLock({ $0 }) { return cached }
+
+        let validity = PaletteSnapshot.Validity()
+        let rows = withObservationTracking {
+            _ = store.paletteOpen
+            let query = store.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let all = Palette.commands(store)
+            if query.isEmpty {
+                return PaletteLayout.withRecents(all.filter { !$0.searchOnly }, all: all, recents: recents(store))
+            }
+            return Palette.rank(all, query: query)
+        } onChange: { [weak self, weak validity] in
+            guard let validity else { return }
+            validity.valid.withLock { $0 = false }
+            Task { @MainActor [weak self] in self?.revision += 1 }
+        }
+        let snapshot = PaletteSnapshot(rows: rows, validity: validity)
+        cached = snapshot
+        return snapshot
+    }
+
+    private func recents(_ store: AirshipStore) -> [String] {
+        recentIDs ?? (store.mock ? [] : PaletteLayout.loadRecents(store.sessionPreferences))
+    }
+
+    func record(_ id: String, _ store: AirshipStore) {
+        let current = recents(store)
+        let updated = PaletteLayout.recording(id, in: current)
+        guard updated != current else { return }
+        recentIDs = updated
+        if !store.mock { PaletteLayout.saveRecents(updated, store.sessionPreferences) }
+    }
+}
+
 @MainActor enum Palette {
     static let groups = ["Conversation", "Create", "Needs you", "Units", "Hosts", "Other Terminals", "History", "Airship"]
 
     static func commands(_ s: AirshipStore) -> [PaletteCommand] {
         var c: [PaletteCommand] = []
-        c.append(PaletteCommand(id: "saved-drafts", group: "Conversation", title: "Saved Drafts…", keywords: "recover unsent text attachments moved closed") { ShellActions.perform(.savedDrafts, s) })
+        c.append(PaletteCommand(s, id: "saved-drafts", group: "Conversation", title: "Saved Drafts…", keywords: "recover unsent text attachments moved closed") { s in ShellActions.perform(.savedDrafts, s) })
         let q = s.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         for role in s.framework.laneRoles where role.accepts(ref: q) {
             guard let name = role.name else { continue }
-            c.append(PaletteCommand(id: "role-\(name)", group: "Create", title: "\(name.capitalized) \(q)", subtitle: "lane", keywords: q, mark: .plus) {
+            c.append(PaletteCommand(s, id: "role-\(name)", group: "Create", title: "\(name.capitalized) \(q)", subtitle: "lane", keywords: q, mark: .plus) { s in
                 s.beginNew(lane: true); s.pendingSession?.lane = LaneChoice(role: name, ref: q)
             })
         }
-        c.append(PaletteCommand(id: "new-thread", group: "Create", title: "New thread", keywords: "create start session agent orchestrator", key: Shortcuts.key(.new), mark: .plus) { s.beginNew() })
-        c.append(PaletteCommand(id: "new-lane", group: "Create", title: "Start as lane…", keywords: "create start framework role", mark: .plus) { s.beginNew(lane: true) })
+        c.append(PaletteCommand(s, id: "new-thread", group: "Create", title: "New thread", keywords: "create start session orchestrator agent", key: Shortcuts.key(.new), mark: .plus) { s in s.beginNew() })
+        c.append(PaletteCommand(s, id: "new-lane", group: "Create", title: "Start as lane…", keywords: "create start framework role", mark: .plus) { s in s.beginNew(lane: true) })
         let index = s.projectIndex
         for entry in q.isEmpty ? index.recents(limit: 3) : index.search(q, limit: 5) {
             guard let host = entry.host, let path = entry.path, s.launchCatalog.snapshot.host(host)?.isReachable != false else { continue }
-            c.append(PaletteCommand(id: "new-in-\(host):\(path)", group: "Create", title: "New thread in " + (entry.name ?? ProjectPath.name(path)),
-                                    subtitle: s.label(host) + " · " + ProjectPath.abbreviated(path), keywords: q + " project folder", mark: .plus) { s.beginNew(host: host, folder: path) })
+            c.append(PaletteCommand(s, id: "new-in-\(host):\(path)", group: "Create", title: "New thread in " + (entry.name ?? ProjectPath.name(path)),
+                                    subtitle: s.label(host) + " · " + ProjectPath.abbreviated(path), keywords: q + " project folder", mark: .plus) { s in s.beginNew(host: host, folder: path) })
         }
-        c.append(PaletteCommand(id: "add-host", group: "Create", title: "Add machine…", keywords: "host ssh remote", key: Shortcuts.key(.addHost), mark: .plus) { s.sheet = .addHost })
+        c.append(PaletteCommand(s, id: "add-host", group: "Create", title: "Add machine…", keywords: "host ssh remote", key: Shortcuts.key(.addHost), mark: .plus) { s in s.sheet = .addHost })
         for (host, decision) in s.decisions {
             guard let id = decision.id else { continue }
-            c.append(PaletteCommand(id: "decision-\(id)", group: "Needs you", title: decision.question ?? id, subtitle: "\(decision.asker?.unit ?? "operator") · \(s.label(host))", keywords: "answer decision inbox", mark: .decision) { s.revealDecision(id) })
+            c.append(PaletteCommand(s, id: "decision-\(id)", group: "Needs you", title: decision.question ?? id, subtitle: "\(decision.asker?.unit ?? "operator") · \(s.label(host))", keywords: "answer decision inbox", mark: .decision) { s in s.revealDecision(id) })
         }
         for (host, unit) in s.units where unit.blocked != nil {
-            c.append(PaletteCommand(id: "dialog-\(host):\(unit.displayName)", group: "Needs you", title: "\(unit.blocked?.kindLabel ?? "Dialog") · \(unit.visibleTitle)", subtitle: s.label(host), keywords: "dialog permission question", mark: .dialog) { s.openTerminal(host, unit.displayName) })
+            c.append(PaletteCommand(s, id: "dialog-\(host):\(unit.displayName)", group: "Needs you", title: "\(unit.blocked?.kindLabel ?? "Dialog") · \(unit.visibleTitle)", subtitle: s.label(host), keywords: "dialog permission question", mark: .dialog) { s in s.openTerminal(host, unit.displayName) })
         }
-        for (i, (host, unit)) in ShellActions.visualUnits(s).enumerated() {
+        let digits = Dictionary(ShellActions.visualUnits(s).enumerated().map { i, row in
+            (RowID.unit(host: row.0, name: row.1.displayName).key, i + 1)
+        }, uniquingKeysWith: { first, _ in first })
+        let hosts = s.hosts
+        let shownHosts = Set(hosts.filter { !s.filterActive || s.hostMatchesFilter($0) })
+        let units = hosts.flatMap { host in
+            let tree = SidebarTree.tree(host, s)
+            return tree.rows(expanded: Set(tree.units.map(\.key) + [tree.lanesKey]))
+        }
+        for row in units {
+            let host = row.host, unit = row.unit
+            let home = s.laneRoll.homes[row.key] ?? host
+            let number = shownHosts.contains(home) ? digits[RowID.unit(host: host, name: unit.displayName).key] : nil
+            let digit = number.flatMap { Shortcuts.digitKey(.unitN, $0) }
             let name = unit.displayName, label = s.label(host) + " · " + unit.displayName
             let mark = PaletteMark.status(ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: s.isStale(host) ? "Host not reporting" : nil))
-            c.append(PaletteCommand(id: "attach-\(host):\(name)", group: "Units", title: unit.visibleTitle, subtitle: label, keywords: "\(unit.roleName) open terminal attach \(unit.activity ?? "")", key: Shortcuts.digitKey(.unitN, i + 1), mark: mark) { s.openTerminal(host, name) })
-            c.append(PaletteCommand(id: "shell-\(host):\(name)", group: "Units", title: "Open Shell — \(unit.visibleTitle)", subtitle: label, keywords: "login shell working directory", searchOnly: true) { s.openShell(host, unit.commandTarget, title: name) })
-            c.append(PaletteCommand(id: "details-\(host):\(name)", group: "Units", title: "Details — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.details)) {
+            c.append(PaletteCommand(s, id: "attach-\(host):\(name)", group: "Units", title: unit.visibleTitle, subtitle: label, keywords: "\(unit.roleName) open terminal attach \(unit.activity ?? "")", key: digit, mark: mark) { s in s.openTerminal(host, name) })
+            c.append(PaletteCommand(s, id: "shell-\(host):\(name)", group: "Units", title: "Open Shell — \(unit.visibleTitle)", subtitle: label, keywords: "login shell working directory", searchOnly: true) { s in s.openShell(host, unit.commandTarget, title: name) })
+            c.append(PaletteCommand(s, id: "details-\(host):\(name)", group: "Units", title: "Details — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.details)) { s in
                 ShellState.shared.selection = .unit(host: host, name: name)
                 ShellState.shared.detailsRequest = .unit(host: host, name: name)
             })
-            c.append(PaletteCommand(id: "send-\(host):\(name)", group: "Units", title: "Send message — \(unit.visibleTitle)", subtitle: label, keywords: "message prompt", searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.sheet = .send(host, unit) })
-            c.append(PaletteCommand(id: "restart-\(host):\(name)", group: "Units", title: "Restart — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.restart)) { s.perform(["restart", unit.commandTarget], host: host) })
-            c.append(PaletteCommand(id: "rename-\(host):\(name)", group: "Units", title: "Rename — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.rename)) { s.sheet = .rename(host, unit) })
-            c.append(PaletteCommand(id: "models-\(host):\(name)", group: "Units", title: "Model — \(unit.visibleTitle)", subtitle: label, keywords: "effort model account", searchOnly: true, key: Shortcuts.key(.modelContext)) { s.showModelPicker(host, unit) })
+            c.append(PaletteCommand(s, id: "send-\(host):\(name)", group: "Units", title: "Send message — \(unit.visibleTitle)", subtitle: label, keywords: "message prompt", searchOnly: true, key: Shortcuts.key(.sendMessage)) { s in s.sheet = .send(host, unit) })
+            c.append(PaletteCommand(s, id: "restart-\(host):\(name)", group: "Units", title: "Restart — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.restart)) { s in s.perform(["restart", unit.commandTarget], host: host) })
+            c.append(PaletteCommand(s, id: "rename-\(host):\(name)", group: "Units", title: "Rename — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.rename)) { s in s.sheet = .rename(host, unit) })
+            c.append(PaletteCommand(s, id: "models-\(host):\(name)", group: "Units", title: "Model — \(unit.visibleTitle)", subtitle: label, keywords: "effort model account", searchOnly: true, key: Shortcuts.key(.modelContext)) { s in s.showModelPicker(host, unit) })
             if unit.caps?.refresh == true {
-                c.append(PaletteCommand(id: "refresh-\(host):\(name)", group: "Units", title: "Refresh context — \(unit.visibleTitle)", subtitle: label, keywords: "handoff clear", searchOnly: true, key: Shortcuts.key(.refreshContext)) { s.perform(["refresh", unit.commandTarget], host: host) })
+                c.append(PaletteCommand(s, id: "refresh-\(host):\(name)", group: "Units", title: "Refresh context — \(unit.visibleTitle)", subtitle: label, keywords: "handoff clear", searchOnly: true, key: Shortcuts.key(.refreshContext)) { s in s.perform(["refresh", unit.commandTarget], host: host) })
             }
             if unit.caps?.canToggleAuto == true {
-                c.append(PaletteCommand(id: "auto-\(host):\(name)", group: "Units", title: "Auto nudges \(unit.auto == true ? "off" : "on") — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.autoNudges)) { s.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
+                c.append(PaletteCommand(s, id: "auto-\(host):\(name)", group: "Units", title: "Auto nudges \(unit.auto == true ? "off" : "on") — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.autoNudges)) { s in s.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
             }
             if s.movesEnabled, unit.isDraggable, let to = s.hosts.first(where: { $0 != host }) {
-                c.append(PaletteCommand(id: "move-\(host):\(name)", group: "Units", title: "Move — \(name)", subtitle: "\(label) → \(s.label(to))", searchOnly: true, key: Shortcuts.key(.move)) { s.sheet = .move(PendingMove(source: MoveSource(host: host, name: name, unitID: unit.unit_id), to: to)) })
+                c.append(PaletteCommand(s, id: "move-\(host):\(name)", group: "Units", title: "Move — \(name)", subtitle: "\(label) → \(s.label(to))", searchOnly: true, key: Shortcuts.key(.move)) { s in s.sheet = .move(PendingMove(source: MoveSource(host: host, name: name, unitID: unit.unit_id), to: to)) })
             }
-            c.append(PaletteCommand(id: "stop-\(host):\(name)", group: "Units", title: "Stop — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.stop), destructive: true) { UnitActions.stop(host, unit, s) })
-            c.append(PaletteCommand(id: "close-\(host):\(name)", group: "Units", title: "Close to history — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.closeToHistory), destructive: true) { UnitActions.close(host, unit, s) })
+            c.append(PaletteCommand(s, id: "stop-\(host):\(name)", group: "Units", title: "Stop — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.stop), destructive: true) { s in UnitActions.stop(host, unit, s) })
+            c.append(PaletteCommand(s, id: "close-\(host):\(name)", group: "Units", title: "Close to history — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.closeToHistory), destructive: true) { s in UnitActions.close(host, unit, s) })
         }
         for host in s.hosts {
             let label = s.label(host)
             if s.threadBlock(host) == nil {
-                c.append(PaletteCommand(id: "new-on-\(host)", group: "Create", title: "New thread on " + label, keywords: "create start machine host \(host)", searchOnly: true, mark: .plus) { s.beginNew(host: host) })
+                c.append(PaletteCommand(s, id: "new-on-\(host)", group: "Create", title: "New thread on " + label, keywords: "create start machine host \(host)", searchOnly: true, mark: .plus) { s in s.beginNew(host: host) })
             }
-            c.append(PaletteCommand(id: "permissions-\(host)", group: "Hosts", title: "Permissions — \(label)", subtitle: PermissionMark.label(s.permissions(host)?.mode), keywords: "full access unattended auto ask", key: Shortcuts.key(.permissions), mark: .permission(s.permissions(host)?.mode)) { s.sheet = .permissions(host) })
-            c.append(PaletteCommand(id: "rename-host-\(host)", group: "Hosts", title: "Rename machine — \(label)", keywords: "label display name host \(host)", searchOnly: true) { s.sheet = .renameHost(host) })
-            c.append(PaletteCommand(id: "doctor-\(host)", group: "Hosts", title: "Doctor — \(label)", keywords: "checks health", searchOnly: true, key: Shortcuts.key(.doctor)) {
+            c.append(PaletteCommand(s, id: "permissions-\(host)", group: "Hosts", title: "Permissions — \(label)", subtitle: PermissionMark.label(s.permissions(host)?.mode), keywords: "full access unattended auto ask", key: Shortcuts.key(.permissions), mark: .permission(s.permissions(host)?.mode)) { s in s.sheet = .permissions(host) })
+            c.append(PaletteCommand(s, id: "rename-host-\(host)", group: "Hosts", title: "Rename machine — \(label)", keywords: "label display name host \(host)", searchOnly: true) { s in s.sheet = .renameHost(host) })
+            c.append(PaletteCommand(s, id: "doctor-\(host)", group: "Hosts", title: "Doctor — \(label)", keywords: "checks health", searchOnly: true, key: Shortcuts.key(.doctor)) { s in
                 Task { let e = await s.action(["doctor"], host: host); s.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) }
             })
-            c.append(PaletteCommand(id: "hostmodels-\(host)", group: "Hosts", title: "Defaults — \(label)", keywords: "defaults roster", searchOnly: true, key: Shortcuts.key(.hostModels)) { s.settingsModelHost = host; s.settingsTab = "Defaults"; s.settingsOpen = true })
-            c.append(PaletteCommand(id: "reap-\(host)", group: "Hosts", title: "Reap finished lanes — \(label)", keywords: "clean", searchOnly: true, key: Shortcuts.key(.reap)) { s.perform(["reap"], host: host) })
-            c.append(PaletteCommand(id: "evacuate-\(host)", group: "Hosts", title: "Evacuate — \(label)", keywords: "move all", searchOnly: true, key: Shortcuts.key(.evacuate)) { s.sheet = .evacuate(host) })
+            c.append(PaletteCommand(s, id: "hostmodels-\(host)", group: "Hosts", title: "Defaults — \(label)", keywords: "defaults roster", searchOnly: true, key: Shortcuts.key(.hostModels)) { s in s.settingsModelHost = host; s.settingsTab = "Defaults"; s.settingsOpen = true })
+            c.append(PaletteCommand(s, id: "reap-\(host)", group: "Hosts", title: "Reap finished lanes — \(label)", keywords: "clean", searchOnly: true, key: Shortcuts.key(.reap)) { s in s.perform(["reap"], host: host) })
+            c.append(PaletteCommand(s, id: "evacuate-\(host)", group: "Hosts", title: "Evacuate — \(label)", keywords: "move all", searchOnly: true, key: Shortcuts.key(.evacuate)) { s in s.sheet = .evacuate(host) })
             if s.inventory.first(where: { $0.id == host })?.isLocal != true {
-                c.append(PaletteCommand(id: "remove-\(host)", group: "Hosts", title: "Remove host — \(label)", keywords: "forget machine", searchOnly: true, destructive: true) { s.sheet = .removeHost(host) })
+                c.append(PaletteCommand(s, id: "remove-\(host)", group: "Hosts", title: "Remove host — \(label)", keywords: "forget machine", searchOnly: true, destructive: true) { s in s.sheet = .removeHost(host) })
             }
             for pane in s.frames[host]?.other ?? [] {
                 if pane.adoptable?.in_place == true {
-                    c.append(PaletteCommand(id: "adopt-\(host):\(pane.paneRef)", group: "Other Terminals", title: "Adopt — \(pane.title)", subtitle: label, searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.perform(["adopt", pane.paneRef, "--in-place"], host: host) })
+                    c.append(PaletteCommand(s, id: "adopt-\(host):\(pane.paneRef)", group: "Other Terminals", title: "Adopt — \(pane.title)", subtitle: label, searchOnly: true, key: Shortcuts.key(.sendMessage)) { s in s.perform(["adopt", pane.paneRef, "--in-place"], host: host) })
                 }
-                c.append(PaletteCommand(id: "attach-pane-\(host):\(pane.paneRef)", group: "Other Terminals", title: "Attach — \(pane.title)", subtitle: label, keywords: pane.last_line ?? "", searchOnly: true, key: Shortcuts.key(.rowPrimary)) { ShellState.shared.activate(RowID.pane(host: host, ref: pane.paneRef).key, s, focusTerminal: true) })
+                c.append(PaletteCommand(s, id: "attach-pane-\(host):\(pane.paneRef)", group: "Other Terminals", title: "Attach — \(pane.title)", subtitle: label, keywords: pane.last_line ?? "", searchOnly: true, key: Shortcuts.key(.rowPrimary)) { s in ShellState.shared.activate(RowID.pane(host: host, ref: pane.paneRef).key, s, focusTerminal: true) })
             }
             for e in s.frames[host]?.history ?? [] where e.isResumable {
                 guard let id = e.id else { continue }
-                c.append(PaletteCommand(id: "history-\(host):\(id)", group: "History", title: "Resume \(e.name ?? id)", subtitle: label, searchOnly: true, key: Shortcuts.key(.rowPrimary)) {
+                c.append(PaletteCommand(s, id: "history-\(host):\(id)", group: "History", title: "Resume \(e.name ?? id)", subtitle: label, searchOnly: true, key: Shortcuts.key(.rowPrimary)) { s in
                     Task { let result = await s.action(["history", "resume", id], host: host); if result.succeeded { s.openTerminal(host, e.name ?? id) } }
                 })
             }
         }
         for id in Shortcuts.scope(.viewer).map(\.id) + Shortcuts.chatCommands + [.chatMode, .focusComposer, .nextUnit, .previousUnit, .focusList, .focusTerminal, .toggleExplorer] where ShellActions.enabled(id, s) {
             let sc = Shortcuts.find(id)
-            c.append(PaletteCommand(id: "action-" + id.rawValue, group: sc.scope == .chat ? "Conversation" : "Airship", title: sc.title,
-                                    keywords: "chat conversation composer tool reply session chip navigation", searchOnly: true, key: sc.key) { ShellActions.perform(id, s) })
+            c.append(PaletteCommand(s, id: "action-" + id.rawValue, group: sc.scope == .chat ? "Conversation" : "Airship", title: sc.title,
+                                    keywords: "chat conversation composer tool reply session chip navigation", searchOnly: true, key: sc.key) { s in ShellActions.perform(id, s) })
         }
         if s.terminal != nil {
-            c.append(PaletteCommand(id: "reconnect", group: "Airship", title: "Reconnect terminal", key: Shortcuts.key(.reconnect), mark: .info) { s.reconnectTerminal() })
-            c.append(PaletteCommand(id: "close-terminal", group: "Airship", title: "Close terminal", subtitle: "the session keeps running", key: Shortcuts.key(.close), mark: .info) { s.closeTerminal() })
+            c.append(PaletteCommand(s, id: "reconnect", group: "Airship", title: "Reconnect terminal", key: Shortcuts.key(.reconnect), mark: .info) { s in s.reconnectTerminal() })
+            c.append(PaletteCommand(s, id: "close-terminal", group: "Airship", title: "Close terminal", subtitle: "the session keeps running", key: Shortcuts.key(.close), mark: .info) { s in s.closeTerminal() })
         } else if !s.units.isEmpty {
-            c.append(PaletteCommand(id: "show-terminal", group: "Airship", title: "Show terminal", keywords: "pane attach", searchOnly: true, key: Shortcuts.key(.toggleTerminal), mark: .info) { ShellActions.perform(.toggleTerminal, s) })
+            c.append(PaletteCommand(s, id: "show-terminal", group: "Airship", title: "Show terminal", keywords: "pane attach", searchOnly: true, key: Shortcuts.key(.toggleTerminal), mark: .info) { s in ShellActions.perform(.toggleTerminal, s) })
         }
-        c.append(PaletteCommand(id: "refresh-status", group: "Airship", title: "Refresh status", keywords: "feed reload", searchOnly: true, key: Shortcuts.key(.reconnect), mark: .info) { s.refresh() })
-        c.append(PaletteCommand(id: "settings", group: "Airship", title: "Settings", keywords: "preferences", key: Shortcuts.key(.settings), mark: .info) { ShellActions.perform(.settings, s) })
+        c.append(PaletteCommand(s, id: "refresh-status", group: "Airship", title: "Refresh status", keywords: "feed reload", searchOnly: true, key: Shortcuts.key(.reconnect), mark: .info) { s in s.refresh() })
+        c.append(PaletteCommand(s, id: "settings", group: "Airship", title: "Settings", keywords: "preferences", key: Shortcuts.key(.settings), mark: .info) { s in ShellActions.perform(.settings, s) })
         for tab in SettingsView.panes {
-            c.append(PaletteCommand(id: "settings-\(tab)", group: "Airship", title: "Settings: \(tab)", keywords: "preferences", searchOnly: true, mark: .info) { s.settingsTab = tab; s.settingsOpen = true })
+            c.append(PaletteCommand(s, id: "settings-\(tab)", group: "Airship", title: "Settings: \(tab)", keywords: "preferences", searchOnly: true, mark: .info) { s in s.settingsTab = tab; s.settingsOpen = true })
         }
-        c.append(PaletteCommand(id: "shortcuts", group: "Airship", title: "Keyboard shortcuts", keywords: "keys help reference", key: Shortcuts.key(.shortcuts), mark: .info) { s.sheet = .shortcuts })
+        c.append(PaletteCommand(s, id: "shortcuts", group: "Airship", title: "Keyboard shortcuts", keywords: "keys help reference", key: Shortcuts.key(.shortcuts), mark: .info) { s in s.sheet = .shortcuts })
         for (i, a) in Appearance.allCases.enumerated() {
             let key = Shortcuts.find(.appearance).chord.map { "\($0.mods.display)\(i + 1)" }
             c.append(PaletteCommand(id: "appearance-\(a.rawValue)", group: "Airship", title: "Appearance: \(a.label)", keywords: "theme light dark system", searchOnly: true, key: key, mark: .info) { Appearance.current = a })
@@ -174,22 +255,21 @@ enum PaletteLayout {
         for icon in AppIconManager.all {
             c.append(PaletteCommand(id: "icon-\(icon.id)", group: "Airship", title: "App icon: \(icon.name)", keywords: "dock icon", searchOnly: true, mark: .info) { AppIconManager.select(icon.id) })
         }
-        c.append(PaletteCommand(id: "filter", group: "Airship", title: "Filter list", keywords: "search find narrow", searchOnly: true, key: Shortcuts.key(.filter), mark: .info) { ShellActions.perform(.filter, s) })
+        c.append(PaletteCommand(s, id: "filter", group: "Airship", title: "Filter list", keywords: "search find narrow", searchOnly: true, key: Shortcuts.key(.filter), mark: .info) { s in ShellActions.perform(.filter, s) })
         if let t = s.toast, t.undo != nil {
-            c.append(PaletteCommand(id: "undo-action", group: "Airship", title: t.undoLabel, keywords: "undo permissions stop close", key: Shortcuts.key(.undoAction), mark: .info) { ShellActions.perform(.undoAction, s) })
+            c.append(PaletteCommand(s, id: "undo-action", group: "Airship", title: t.undoLabel, keywords: "undo permissions stop close", key: Shortcuts.key(.undoAction), mark: .info) { s in ShellActions.perform(.undoAction, s) })
         }
-        c.append(PaletteCommand(id: "tour", group: "Airship", title: "Take the Tour", keywords: "demo walkthrough help", key: Shortcuts.key(.tour)) { GuidedTour.shared.start(s) })
+        c.append(PaletteCommand(s, id: "tour", group: "Airship", title: "Take the Tour", keywords: "demo walkthrough help", key: Shortcuts.key(.tour)) { s in GuidedTour.shared.start(s) })
         if s.evacuateOffer != nil {
-            c.append(PaletteCommand(id: "snooze-evacuate", group: "Airship", title: "Snooze evacuate offer", subtitle: "30 minutes", keywords: "evacuate banner dismiss later", key: Shortcuts.key(.snoozeEvacuate), mark: .info) { ShellActions.perform(.snoozeEvacuate, s) })
+            c.append(PaletteCommand(s, id: "snooze-evacuate", group: "Airship", title: "Snooze evacuate offer", subtitle: "30 minutes", keywords: "evacuate banner dismiss later", key: Shortcuts.key(.snoozeEvacuate), mark: .info) { s in ShellActions.perform(.snoozeEvacuate, s) })
         }
         return c
     }
 
-    static func results(_ s: AirshipStore) -> [PaletteCommand] {
-        let q = s.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let all = commands(s)
-        guard !q.isEmpty else { return PaletteLayout.withRecents(all.filter { !$0.searchOnly }, all: all, recents: PaletteLayout.loadRecents()) }
-        let tokens = q.split(separator: " ").map(String.init)
+    static func results(_ s: AirshipStore) -> [PaletteCommand] { s.paletteResults.snapshot(s).rows }
+
+    fileprivate static func rank(_ all: [PaletteCommand], query: String) -> [PaletteCommand] {
+        let tokens = query.split(separator: " ").map(String.init)
         let ranked = all.enumerated().compactMap { i, c -> (Int, Int, PaletteCommand)? in
             let scores = tokens.map { PaletteScoring.score($0, title: c.title, rest: (c.subtitle ?? "") + " " + c.keywords + " " + c.group) }
             guard !scores.contains(0) else { return nil }
@@ -197,14 +277,24 @@ enum PaletteLayout {
         }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }.map(\.2)
         return PaletteLayout.grouped(ranked)
     }
-    static func move(_ s: AirshipStore, _ delta: Int) { let n = results(s).count; guard n > 0 else { return }; s.paletteIndex = (s.paletteIndex + delta + n) % n }
-    static func jump(_ s: AirshipStore, toEnd: Bool) { let n = results(s).count; guard n > 0 else { return }; s.paletteIndex = toEnd ? n - 1 : 0 }
+    static func move(_ s: AirshipStore, _ delta: Int) {
+        let count = results(s).count
+        guard count > 0 else { return }
+        let index = min(s.paletteIndex, count - 1)
+        s.paletteIndex = (index + delta + count) % count
+    }
+    static func jump(_ s: AirshipStore, toEnd: Bool) {
+        s.paletteIndex = toEnd ? max(0, results(s).count - 1) : 0
+    }
     static func run(_ s: AirshipStore, keepOpen: Bool = false) {
         let rows = results(s); guard !rows.isEmpty else { return }
-        let c = rows[min(s.paletteIndex, rows.count - 1)]
-        if !keepOpen { s.paletteOpen = false }
-        c.run()
-        PaletteLayout.saveRecents(PaletteLayout.recording(c.id, in: PaletteLayout.loadRecents()))
+        activate(rows[min(s.paletteIndex, rows.count - 1)], in: s, keepOpen: keepOpen)
+    }
+
+    static func activate(_ command: PaletteCommand, in store: AirshipStore, keepOpen: Bool = false) {
+        if !keepOpen { store.paletteOpen = false }
+        command.run()
+        store.paletteResults.record(command.id, store)
     }
 }
 
@@ -229,12 +319,12 @@ struct CommandPaletteView: View {
         let rows = Palette.results(store)
         let listH = PaletteLayout.listHeight(content: PaletteLayout.contentHeight(rows), available: GuidedTour.shared.step == 2 ? PaletteLayout.headerH + PaletteLayout.rowH * 2 + PaletteLayout.listPad : availableHeight - 96 - 44 - 28 - 2)
         let compact = width < 420
+        let selectedIndex = min(store.paletteIndex, rows.count - 1)
         return VStack(spacing: 0) {
             HStack(spacing: Space.x8) {
                 GlyphView(glyph: .search, size: .md, color: P.text3)
                 TextField("", text: $store.paletteQuery, prompt: Text("Search or type a command…").foregroundStyle(P.text3))
                     .textFieldStyle(.plain).textStyle(.search).foregroundStyle(P.text).focused($focused)
-                    .onSubmit { Palette.run(store) }
                 KeyCap("⎋", dim: true)
             }
             .padding(.horizontal, Space.x8).frame(height: 28)
@@ -251,7 +341,7 @@ struct CommandPaletteView: View {
                                 if i == 0 || rows[i - 1].group != cmd.group {
                                     ASectionHeader(title: cmd.group).padding(.horizontal, Space.x12 + Space.x4).frame(height: Space.groupH, alignment: .bottomLeading).padding(.bottom, Space.x2)
                                 }
-                                PaletteRow(cmd: cmd, selected: i == store.paletteIndex, compact: compact) { store.paletteIndex = i; Palette.run(store) }
+                                PaletteRow(cmd: cmd, selected: i == selectedIndex, compact: compact) { Palette.activate(cmd, in: store) }
                                     .id(cmd.id)
                             }
                         }
@@ -278,10 +368,6 @@ struct CommandPaletteView: View {
         .transition(Motion.enter)
         .onAppear { focused = true }
         .onExitCommand { store.paletteOpen = false }
-        .onChord("⌘⏎") { Palette.run(store, keepOpen: true) }
-        .onChord("⌘↑") { Palette.jump(store, toEnd: false) }
-        .onChord("⌘↓") { Palette.jump(store, toEnd: true) }
-        .onChange(of: store.paletteQuery) { store.paletteIndex = 0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Command palette")
     }
@@ -291,29 +377,29 @@ struct PaletteRow: View {
     let cmd: PaletteCommand
     let selected: Bool
     var compact = false
-    let run: () -> Void
+    let run: @MainActor () -> Void
     @State private var hover = false
 
     var body: some View {
-        HStack(spacing: Space.x8) {
-            mark.frame(width: 16, height: 16)
-            Text(cmd.title).textStyle(.body).foregroundStyle(cmd.destructive ? P.badFg : P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-            if !compact, let sub = cmd.subtitle, !sub.isEmpty { Text("· \(sub)").textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail) }
-            Spacer(minLength: Space.x8)
-            if let key = cmd.key { KeyCap(key) }
+        Button(action: run) {
+            HStack(spacing: Space.x8) {
+                mark.frame(width: 16, height: 16)
+                Text(cmd.title).textStyle(.body).foregroundStyle(cmd.destructive ? P.badFg : P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+                if !compact, let sub = cmd.subtitle, !sub.isEmpty { Text("· \(sub)").textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail) }
+                Spacer(minLength: Space.x8)
+                if let key = cmd.key { KeyCap(key) }
+            }
+            .padding(.horizontal, Space.x12)
+            .frame(height: 32)
+            .background(selected ? P.active : hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .padding(.horizontal, Space.x4)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, Space.x12)
-        .frame(height: 32)
-        .background(selected ? P.active : hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-
-        .padding(.horizontal, Space.x4)
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .onTapGesture(perform: run)
         .help(KeyCap.help(cmd.title, cmd.key))
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(cmd.title + (cmd.subtitle.map { ", \($0)" } ?? ""))
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder private var mark: some View {

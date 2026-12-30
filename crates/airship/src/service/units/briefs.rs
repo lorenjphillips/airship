@@ -147,15 +147,7 @@ mod tests {
         assert_eq!(context["repo"]["name"], "widget");
         assert_eq!(context["repo"]["default_branch"], "trunk");
         assert_eq!(context["unit"]["dir"], json!(destination));
-        let mut loader = airship_engine::framework::Loader::new(&root);
-        loader.bundled = airship_framework_default::RESOURCES
-            .iter()
-            .map(|resource| (resource.path, resource.bytes))
-            .collect();
-        loader.native_modes = airship_framework_default::NATIVE_MODES
-            .iter()
-            .copied()
-            .collect();
+        let loader = crate::framework_builtin::loader(&root, &Value::Null, false);
         let framework = loader.active("default", &Value::Null);
         assert!(framework.failure.is_none(), "{:?}", framework.failure);
         let config = airship_engine::config::document::defaults("fixture")
@@ -181,15 +173,7 @@ mod tests {
             "airship-bundled-brief-{}",
             airship_engine::units::new_launch_id()?
         ));
-        let mut loader = airship_engine::framework::Loader::new(&root);
-        loader.native_modes = airship_framework_default::NATIVE_MODES
-            .iter()
-            .copied()
-            .collect();
-        loader.bundled = airship_framework_default::RESOURCES
-            .iter()
-            .map(|resource| (resource.path, resource.bytes))
-            .collect();
+        let loader = crate::framework_builtin::loader(&root, &Value::Null, false);
         let framework = loader.active("default", &Value::Null);
         assert!(framework.failure.is_none(), "{:?}", framework.failure);
         let mut config = airship_engine::config::document::defaults("fixture")

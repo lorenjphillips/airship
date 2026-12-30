@@ -63,7 +63,7 @@ struct TerminalPane: View {
         .background(P.canvas)
         .overlay(alignment: .bottom) {
             if store.chat.failedSendTargetID == term.id, let failure = store.chat.sendFailure {
-                ErrorBlock(message: failure.error?.message ?? "Command was not sent", hint: failure.error?.hint ?? "Return to Chat to edit or retry the preserved draft.", command: "airship " + Shell.join(CLIArgs.full(store.chat.failedSendCommand, host: term.host)))
+                ErrorBlock(message: failure.error?.message ?? "Command was not sent", hint: failure.error?.hint ?? "Return to Chat to review the failed input.", command: "airship " + Shell.join(CLIArgs.full(store.chat.failedSendCommand, host: term.host)))
                     .padding(16).background(P.surface)
             }
         }
@@ -105,6 +105,7 @@ enum AirshipTerminal {
 
 final class AirshipGhosttyView: AppTerminalView {
     private var wheel = TerminalWheel()
+    private var terminalWindow = TerminalWindow()
     var drops: FileDropForwarder?
     var onSubmit: (() -> Void)?
 
@@ -120,7 +121,31 @@ final class AirshipGhosttyView: AppTerminalView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        updateVisibility()
         registerForDraggedTypes(FileDropDecoder.types)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+            center.removeObserver(self, name: name, object: nil)
+            if let window {
+                center.addObserver(self, selector: #selector(occlusionChanged(_:)), name: name, object: window)
+            }
+        }
+        updateVisibility()
+    }
+
+    @objc private func occlusionChanged(_ notification: Notification) { updateVisibility() }
+
+    override func viewDidHide() { super.viewDidHide(); updateVisibility() }
+    override func viewDidUnhide() { super.viewDidUnhide(); updateVisibility() }
+
+    private func updateVisibility() {
+        terminalWindow.update(occlusionVisible: window?.occlusionState.contains(.visible),
+                              minimized: window?.isMiniaturized == true, hidden: isHiddenOrHasHiddenAncestor,
+                              apply: setSurfaceVisible)
     }
 
     @available(*, unavailable)
@@ -234,18 +259,12 @@ private struct TerminalHost: NSViewRepresentable {
                 observers.append(NotificationCenter.default.addObserver(forName: .airshipFocusTerminal, object: nil, queue: .main) { [weak mount] _ in
                     MainActor.assumeIsolated { _ = mount?.terminal?.view.acquireProgrammaticFocus() }
                 })
-                observers.append(NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { [weak mount] note in
-                    guard let text = note.object as? String else { return }
-                    let key = note.userInfo?["target"] as? String
-                    MainActor.assumeIsolated {
-                        guard let terminal = mount?.terminal, key == nil || key == terminal.attachment.key else { return }
-                        terminal.paste(text)
-                    }
-                })
             }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak mount] event in
-                guard let view = mount?.terminal?.view, view.window?.firstResponder === view,
-                      event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .numericPad]) == .command
+                guard event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .numericPad]) == .command,
+                      let mount, let view = mount.terminal?.view, view.superview === mount, let window = view.window,
+                      TerminalWindow.acceptsClipboard(eventWindow: event.window, window: window, isKey: window.isKeyWindow,
+                                                      responder: window.firstResponder, terminal: view, composing: view.hasMarkedText())
                 else { return event }
                 switch event.charactersIgnoringModifiers {
                 case "c": view.copySelectedTextToPasteboard()

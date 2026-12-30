@@ -12,12 +12,15 @@ struct LaneRequest: Equatable {
 }
 
 @MainActor @Observable final class ThreadDraft {
+    @ObservationIgnored private(set) var owner = UUID()
+    @ObservationIgnored private(set) var submittedOwner: UUID?
+    @ObservationIgnored var onEdit: ((ThreadDraft) -> Void)?
     var target: LaunchTarget
-    var text = ""
+    var text = "" { didSet { edited() } }
     var requestID = UUID().uuidString
     var attempt: LaunchAttempt?
     var requested: (terminal: Bool, prompt: String?) = (false, nil)
-    var attachments: [URL] = []
+    var attachments: [URL] = [] { didSet { edited() } }
     var busy = false
     var pendingText = ""
     var message = ""
@@ -40,22 +43,24 @@ struct LaneRequest: Equatable {
         return unconfirmed ? "Start unconfirmed" : "Not sent"
     }
 
+    private func edited() {
+        if busy { owner = UUID() }
+        onEdit?(self)
+    }
+
+    func starting() {
+        submittedOwner = owner
+        busy = true
+        failure = nil
+    }
+
     func attach(_ urls: [URL]) {
         for url in urls where url.isFileURL && !attachments.contains(url) { attachments.append(url) }
     }
 }
 
-struct SavedThreadDraft: Codable, Equatable {
-    var target: LaunchTarget
-    var text: String
-    var files: [String]?
-    var requestID: String?
-    var attempt: LaunchAttempt?
-    var awaitsFolder: Bool?
-}
-
 @MainActor extension AirshipStore {
-    static let draftKey = "newDraft.v2"
+    nonisolated static let draftKey = "newDraft.v2"
 
     var projectIndex: ProjectIndex {
         launchCatalog.index(labels: Dictionary(hosts.map { ($0, label($0)) }, uniquingKeysWith: { first, _ in first }))
@@ -64,7 +69,8 @@ struct SavedThreadDraft: Codable, Equatable {
     func refreshLaunchCatalog(force: Bool = false) {
         guard active else { return }
         let before = launchCatalog.snapshot
-        launchCatalog.refresh(runner: cli, inventory: hosts, force: force)
+        let pickerHosts = inventoryLive ? inventory.compactMap(\.id) : hosts
+        launchCatalog.refresh(runner: cli, inventory: pickerHosts, inventoryIsCurrent: inventoryLive, force: force)
         Task {
             await launchCatalog.settle()
             guard active, launchCatalog.snapshot != before, let draft = pendingSession, draft.opened == nil, !draft.busy, !draft.keepsSentTarget else { return }
@@ -163,18 +169,21 @@ struct SavedThreadDraft: Codable, Equatable {
         saveNewDraft(draft)
     }
 
-    func savedDraft() -> SavedThreadDraft? {
-        guard !mock, let data = sessionPreferences.data(forKey: Self.draftKey) else { return nil }
-        return try? JSONDecoder().decode(SavedThreadDraft.self, from: data)
+    func switchNewDraft(to next: ThreadDraft?) {
+        guard pendingSession !== next else { return }
+        saveNewDraft(pendingSession)
+        pendingSession?.onEdit = nil
+        next?.onEdit = { [weak self] draft in self?.saveNewDraft(draft, debounce: true) }
     }
 
-    func saveNewDraft(_ draft: ThreadDraft?) {
-        guard !mock, let draft, draft.opened == nil else { return }
+    func savedDraft() -> SavedThreadDraft? { mock ? nil : newDrafts.load() }
+
+    func saveNewDraft(_ draft: ThreadDraft?, debounce: Bool = false) {
+        guard !mock, let draft, pendingSession === draft, draft.opened == nil else { return }
         let awaitsFolder = draft.target.cwd == "~" && launchCatalog.snapshot.host(draft.target.host) == nil && draft.inherited.map { $0.host == draft.target.host && $0.cwd.isEmpty } == true
-        if let data = try? JSONEncoder().encode(SavedThreadDraft(target: draft.target, text: draft.text, files: draft.attachments.isEmpty ? nil : draft.attachments.map(\.path),
-                                                                  requestID: draft.attempt == nil ? nil : draft.requestID, attempt: draft.attempt, awaitsFolder: awaitsFolder ? true : nil)) {
-            sessionPreferences.set(data, forKey: Self.draftKey)
-        }
+        let saved = SavedThreadDraft(owner: draft.owner, target: draft.target, text: draft.text, files: draft.attachments.isEmpty ? nil : draft.attachments.map(\.path),
+                                     requestID: draft.attempt == nil ? nil : draft.requestID, attempt: draft.attempt, awaitsFolder: awaitsFolder ? true : nil)
+        if debounce { newDrafts.schedule(saved) } else { newDrafts.flush(saved) }
     }
 
     var launchBusy: Bool { pendingSession?.busy == true }
@@ -227,7 +236,7 @@ struct SavedThreadDraft: Codable, Equatable {
         let prompt = override ?? (terminal || !staged.isEmpty || text.hasPrefix("/") ? "" : text)
         let multiple = sent?.multipleAccounts ?? LaunchResolver.multipleAccounts(launchCatalog.snapshot, host: draft.target.host, runtime: draft.target.runtime)
         let role = sent?.role ?? launchRole(draft.target.host)
-        draft.busy = true; draft.failure = nil; draft.pendingText = prompt
+        draft.starting(); draft.pendingText = prompt
         draft.message = "Starting " + RuntimeName.label(draft.target.runtime) + " on " + label(draft.target.host) + "…"
         if draft.attempt != nil, sent == nil { draft.requestID = UUID().uuidString }
         draft.attempt = sent ?? LaunchAttempt(target: draft.target, text: text, files: files, terminal: terminal, prompt: override, role: role, multipleAccounts: multiple)
@@ -252,7 +261,7 @@ struct SavedThreadDraft: Codable, Equatable {
             if pendingSession === draft { saveNewDraft(draft) } else { show(result, args: args) }
             return
         }
-        acceptStart(result, draft: draft, text: prompt.isEmpty ? text : "", staged: staged, terminal: terminal)
+        await acceptStart(result, draft: draft, text: prompt.isEmpty ? text : "", staged: staged, terminal: terminal)
     }
 
     static func rejects(_ result: Envelope, option: String) -> Bool {
@@ -260,7 +269,7 @@ struct SavedThreadDraft: Codable, Equatable {
         return (result.error?.message ?? "").contains(option) || (result.error?.hint ?? "").contains(option)
     }
 
-    private func acceptStart(_ result: Envelope, draft: ThreadDraft, text: String, staged: [URL], terminal: Bool) {
+    private func acceptStart(_ result: Envelope, draft: ThreadDraft, text: String, staged: [URL], terminal: Bool) async {
         guard let unit = result.data(as: StartSessionResult.self)?.unit,
               let name = unit.name ?? unit.id?.split(separator: ":").last.map(String.init) else {
             draft.failure = .local("start_response", "Started, but the session address was missing", hint: draft.requestedLane == nil ? "Retry is safe: it returns the session that already started." : "Look for the lane in the sidebar. Retry starts another one.")
@@ -270,12 +279,16 @@ struct SavedThreadDraft: Codable, Equatable {
         let host = unit.host ?? (parts.count == 2 ? String(parts[0]) : draft.target.host)
         let target = TermTarget(host: host, target: name, title: name)
         let prompt = draft.pendingText
-        draft.opened = target; draft.pendingText = ""
-        if let open = pendingSession, open !== draft, !open.busy, open.requestID == draft.requestID {
-            open.requestID = UUID().uuidString; open.attempt = nil
+        if let open = pendingSession, open.owner != draft.submittedOwner {
+            if !open.busy, open.requestID == draft.requestID {
+                open.requestID = UUID().uuidString; open.attempt = nil
+            }
+            saveNewDraft(open)
+        } else if !mock, let owner = draft.submittedOwner {
+            newDrafts.finish(owner: owner, requestID: draft.requestID)
         }
+        draft.opened = target; draft.pendingText = ""
         launchCatalog.remember(draft.target, persist: !mock)
-        if !mock { sessionPreferences.removeObject(forKey: Self.draftKey) }
         if frames[host] == nil { frames[host] = HostStatus(id: host) }
         if frames[host]?.units?.contains(where: { $0.displayName == name }) != true {
             if frames[host]?.units == nil { frames[host]?.units = [] }
@@ -294,16 +307,19 @@ struct SavedThreadDraft: Codable, Equatable {
             }
             NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         }
-        if !staged.isEmpty { deliverStaged(staged, to: target, unit: unit, showing: showing, terminal: terminal) }
         launchCatalog.invalidate()
+        if !staged.isEmpty { await deliverStaged(staged, to: target, unit: unit, showing: showing, terminal: terminal) }
     }
 
-    private func deliverStaged(_ staged: [URL], to target: TermTarget, unit: Unit, showing: Bool, terminal: Bool) {
-        if showing, acceptsFileDrop(target) { dropFiles(DroppedFiles(urls: staged), on: target, mounting: true); return }
+    private func deliverStaged(_ staged: [URL], to target: TermTarget, unit: Unit, showing: Bool, terminal: Bool) async {
+        if showing, acceptsFileDrop(target) { dropFiles(DroppedFiles(urls: staged), on: target); return }
         guard !mock else { return }
         if !terminal { terminalModes[target.id] = false }
-        chat.attachFiles(staged, target: target, store: self, scope: unit.unit_id.map { target.host + "|unit:" + $0 })
-        setToast(Toast(message: StagedFiles.kept(staged.count, on: target.title), hint: StagedFiles.hint(terminal: terminal), error: false))
+        let scope = unit.unit_id.map { target.host + "|unit:" + $0 }
+        guard let task = chat.attachFiles(staged, target: target, store: self, scope: scope) else { return }
+        let count = await task.value
+        guard count > 0 else { return }
+        setToast(Toast(message: StagedFiles.kept(count, on: target.title), hint: StagedFiles.hint(terminal: terminal), error: false))
     }
 
     func showModelPicker(_ host: String, _ unit: Unit) {
@@ -314,8 +330,14 @@ struct SavedThreadDraft: Codable, Equatable {
         }
     }
 
+    func canStartLane(_ draft: ThreadDraft) -> Bool {
+        guard draft.editable, canMutate(draft.target.host), !machineRemoved(draft.target.host),
+              let lane = draft.lane, !lane.role.isEmpty, let role = framework.laneRoles.first(where: { $0.name == lane.role }) else { return false }
+        return role.ref?.type == "none" || role.accepts(ref: lane.ref)
+    }
+
     func startLane(_ draft: ThreadDraft) async {
-        guard let lane = draft.lane, !lane.role.isEmpty, draft.opened == nil, !draft.busy, canMutate(draft.target.host) else { return }
+        guard canStartLane(draft), let lane = draft.lane else { return }
         var args = ["lane", lane.role]
         let ref = lane.ref.trimmingCharacters(in: .whitespacesAndNewlines)
         if !ref.isEmpty { args.append(ref) }
@@ -329,7 +351,8 @@ struct SavedThreadDraft: Codable, Equatable {
     private func beginLane(_ draft: ThreadDraft, _ request: LaneRequest) -> Task<Void, Never>? {
         guard draft.opened == nil, !draft.busy, canMutate(request.host) else { return nil }
         draft.requestedLane = request
-        draft.busy = true; draft.failure = nil; draft.message = "Starting lane…"
+        draft.starting(); draft.message = "Starting lane…"
+        saveNewDraft(draft)
         return Task { await finishLane(draft, request) }
     }
 
@@ -340,7 +363,7 @@ struct SavedThreadDraft: Codable, Equatable {
         draft.busy = false; draft.message = ""
         guard result.succeeded else { draft.failure = result; return }
         draft.lane = nil
-        acceptStart(result, draft: draft, text: draft.text, staged: [], terminal: false)
+        await acceptStart(result, draft: draft, text: draft.text, staged: [], terminal: false)
     }
 }
 

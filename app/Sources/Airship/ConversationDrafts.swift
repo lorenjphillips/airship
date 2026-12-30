@@ -38,10 +38,13 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         case .attempted: "Checking delivery…"
         case .delivered: isControlled ? "Conversation cleared" : placesDraft ? "Placed in Terminal · press Return there" : "Sent"
         case .unknown: "Delivery uncertain"
-        case .notAttempted: restoresDraft == false ? "Not sent" : "Not sent · draft preserved"
+        case .notAttempted: "Not sent"
         case .drafted: "Placed in Terminal · press Return there"
         case .cancelled: inputMayHaveBeenAttempted ? "Dismissed" : "Cancelled before input"
         }
+    }
+    var canRecoverDraft: Bool {
+        phase == .notAttempted && restoresDraft != false && (!text.isEmpty || !attachments.isEmpty)
     }
     var placesDraft: Bool { (draftPlacement ?? Self.capturedDraftMode(command)) || phase == .drafted }
     static func capturedDraftMode(_ command: [String]) -> Bool {
@@ -238,7 +241,10 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         seen = (defaults.dictionary(forKey: DraftWriter.seenKey) as? [String: Double] ?? [:]).filter { stored.contains($0.key) }
         for key in stored where seen[key] == nil { seen[key] = time; seenDirty = true }
         func age(_ key: String) -> Double { time - (seen[key] ?? time) }
-        func content(_ key: String) -> Bool { decode(key).map { !$0.text.isEmpty || !($0.attachments ?? []).isEmpty } ?? false }
+        func content(_ key: String) -> Bool {
+            guard let draft = decode(key) else { return false }
+            return !draft.text.isEmpty || !(draft.attachments ?? []).isEmpty || (draft.inputs ?? []).contains(where: \.canRecoverDraft)
+        }
         var expired = stored.filter { age($0) > Self.retention && (age($0) > Self.contentRetention || !content($0)) }
         let kept = stored.subtracting(expired)
         if kept.count > Self.cap {
@@ -313,7 +319,7 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         pending = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.delay * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            self?.write()
+            self?.flush(wait: false)
         }
     }
 
@@ -326,17 +332,10 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         return DraftBatch(drafts: drafts, index: indexDirty ? stored.sorted() : nil, seen: seenDirty ? seen : nil)
     }
 
-    private func write() {
-        pending = nil
-        guard durable, !dirty.isEmpty || indexDirty || seenDirty else { return }
-        writer.save(batch())
-    }
-
-    func flush() {
+    func flush(wait: Bool = true) {
         guard durable else { return }
-        let work = dirty.isEmpty && !indexDirty && !seenDirty ? nil : batch()
-        writer.drain()
-        if let work { writer.saveNow(work) }
+        if !dirty.isEmpty || indexDirty || seenDirty { writer.save(batch()) }
+        if wait { writer.drain() }
     }
 }
 
@@ -356,7 +355,7 @@ final class DraftWriter: @unchecked Sendable {
     init(defaults: UserDefaults) { self.defaults = defaults }
     func save(_ batch: DraftBatch) { queue.async { self.saveNow(batch) } }
     func drain() { queue.sync {} }
-    func saveNow(_ batch: DraftBatch) {
+    private func saveNow(_ batch: DraftBatch) {
         let encoder = JSONEncoder()
         for (key, draft) in batch.drafts {
             if let data = try? encoder.encode(draft) { defaults.set(data, forKey: Self.storageKey(key)) }
