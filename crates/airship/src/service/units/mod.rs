@@ -383,10 +383,12 @@ pub(super) async fn view(service: &Service) -> Result<units::view::Snapshot, Err
 
 pub(super) async fn public_view(
     service: &Service,
+    host_framework: &Value,
     view: units::view::Snapshot,
 ) -> Result<(Vec<Value>, Vec<Value>), ErrorRecord> {
     public_rows(
         service,
+        host_framework,
         view.units
             .into_iter()
             .map(|row| (std::borrow::Cow::Owned(row.unit), row.value)),
@@ -397,10 +399,12 @@ pub(super) async fn public_view(
 
 pub(super) async fn public_shared_view(
     service: &Service,
+    host_framework: &Value,
     view: Arc<units::view::Snapshot>,
 ) -> Result<(Vec<Value>, Vec<Value>), ErrorRecord> {
     public_rows(
         service,
+        host_framework,
         view.units
             .iter()
             .map(|row| (std::borrow::Cow::Borrowed(&row.unit), row.value.clone())),
@@ -411,6 +415,7 @@ pub(super) async fn public_shared_view(
 
 async fn public_rows<'a>(
     service: &Service,
+    host_framework: &Value,
     rows: impl Iterator<Item = (std::borrow::Cow<'a, units::Unit>, Value)> + Send,
     history: Vec<Value>,
 ) -> Result<(Vec<Value>, Vec<Value>), ErrorRecord> {
@@ -425,24 +430,22 @@ async fn public_rows<'a>(
         _ => return Err(error("internal", "unexpected move view")),
     };
     let askers = settle::askers(service).await?;
-    let mut frameworks = BTreeMap::new();
+    let mut frameworks = session_cmds::FrameworkRows::default();
     let mut values = Vec::new();
     for (unit, mut value) in rows {
         super::lane_run::decorate(service, &unit, &mut value)?;
         super::moves::decorate_records(&unit, &mut value, &records);
-        if !frameworks.contains_key(&unit.spec.framework) {
-            frameworks.insert(
-                unit.spec.framework.clone(),
-                super::session_cmds::framework_status(service, &unit).await?,
-            );
-        }
-        if let Some(extras) = frameworks.get(&unit.spec.framework) {
-            value["framework"] = extras["units"][&unit.name].clone();
-        }
+        frameworks.add(service, host_framework, &unit, values.len());
+        value["framework"] = Value::Null;
         decorate_capabilities(service, &unit, &mut value);
         airship_engine::delivery::mark_waiting(&mut value, now());
-        settle::decorate(service, &mut value, &askers)?;
         values.push(value);
+    }
+    frameworks
+        .apply(service, host_framework, &mut values)
+        .await?;
+    for value in &mut values {
+        settle::decorate(service, value, &askers)?;
     }
     Ok((values, history))
 }

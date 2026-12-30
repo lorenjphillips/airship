@@ -533,6 +533,20 @@ Other schemas: `manifest` (a move bundle manifest), `config` (the `config.json` 
 `framework` (the `framework.json` file, API 1), `hook-events` (normalized runtime hook events),
 `audit` (one `audit.jsonl` record).
 
+### How a host builds status
+
+Within one full status build, decisions keep their original order and use one observation time.
+The host looks up each asker in the saved units, including retained units. The first matching ID
+supplies the name. It reads pending attempts once per distinct unit asker and uses the first match
+for each decision. An external asker's `via_unit` supplies a display name only.
+
+The host and its units share one collection result per resolved framework identity. Collection
+failure leaves the last successful chips and data visible. The host lists its collection error
+first, followed by failing checks in configuration order. A missing host framework yields a null
+identity and an error. A unit whose framework cannot load gets null framework data. Other
+frameworks still supply their own units. Each build releases the lookup tables and processes
+one asker's attempts and one additional framework result at a time.
+
 ### How a project's history travels
 
 `dest.repo` in `move check` says how much of the project's Git history the destination lacks, and
