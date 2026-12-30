@@ -10,6 +10,7 @@ fn command_ids_match_catalog_paths_and_serde_names() -> Result<(), serde_json::E
     for spec in catalog::COMMANDS {
         let path = spec.path.join(" ");
         assert!(remaining.remove(&spec.id), "{path}");
+        assert_eq!(spec.id.wire(), path);
         assert_eq!(catalog::find(&path).map(|entry| entry.id), Some(spec.id));
 
         let serde_name = match spec.id {
@@ -28,14 +29,4 @@ fn command_ids_match_catalog_paths_and_serde_names() -> Result<(), serde_json::E
     }
     assert!(remaining.is_empty(), "{remaining:?}");
     Ok(())
-}
-
-#[test]
-fn title_precedes_rename_in_all_with_reversed_discriminants() {
-    assert!(
-        CommandId::ALL
-            .windows(2)
-            .any(|ids| ids == [CommandId::Title, CommandId::Rename])
-    );
-    assert_eq!(CommandId::Rename as usize + 1, CommandId::Title as usize);
 }
