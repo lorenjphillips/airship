@@ -175,9 +175,9 @@ enum ConnectionPhase: String {
     var settingsAccountHost: String?; var settingsModelHost: String?
     var settingsOverridesOpen = false
     var focusedDecision: String?
-    var paletteOpen = false
-    var paletteQuery = ""
-    var paletteIndex = 0
+    var paletteOpen = false; var paletteIndex = 0
+    var paletteQuery = "" { didSet { if oldValue != paletteQuery { paletteIndex = 0 } } }
+    let paletteResults = PaletteResults()
     var toast: Toast?
     var movesEnabled: Bool
     var evacuateOffer: String? { didSet { if evacuateOffer == nil { notifier.withdraw("evacuate") } } }
