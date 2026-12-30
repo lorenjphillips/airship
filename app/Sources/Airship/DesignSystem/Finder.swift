@@ -89,7 +89,7 @@ struct AFinder<Footer: View>: View {
             state.settle(FinderState.flatten(sections(state)))
         }
         .onChange(of: state.tab) { _, _ in onState?(state); state.settle(FinderState.flatten(sections(state))) }
-        .onChange(of: items.map(\.id)) { _, _ in state.settle(items) }
+        .onChange(of: items) { _, _ in state.settle(items) }
         .onExitCommand(perform: onClose)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(placeholder)
@@ -117,9 +117,8 @@ struct AFinder<Footer: View>: View {
             if let item = state.current(items) { choose(item, keys) }
             return true
         case .tab(let delta):
-            if let completed = onComplete?(state, state.current(items)) { state.query = completed; return true }
-            state.cycleTab(delta, count: tabs.count)
-            return true
+            let completed = onComplete?(state, state.current(items))
+            return state.handleTab(delta, count: tabs.count, completion: completed)
         case .step(let delta):
             guard state.query.isEmpty, let onStep, let item = state.current(items) else { return false }
             return onStep(item, delta)
@@ -208,6 +207,8 @@ struct FinderField: NSViewRepresentable {
     let placeholder: String
     let command: (FinderCommand) -> Bool
 
+    static func endCaret(_ text: String) -> NSRange { NSRange(location: text.utf16.count, length: 0) }
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSTextField {
@@ -226,7 +227,7 @@ struct FinderField: NSViewRepresentable {
         context.coordinator.parent = self
         if field.stringValue != text {
             field.stringValue = text
-            field.currentEditor()?.selectedRange = NSRange(location: text.count, length: 0)
+            field.currentEditor()?.selectedRange = Self.endCaret(text)
         }
     }
 
@@ -237,7 +238,7 @@ struct FinderField: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self, let window = self.window else { return }
                 window.makeFirstResponder(self)
-                self.currentEditor()?.selectedRange = NSRange(location: self.stringValue.count, length: 0)
+                self.currentEditor()?.selectedRange = FinderField.endCaret(self.stringValue)
             }
         }
     }
