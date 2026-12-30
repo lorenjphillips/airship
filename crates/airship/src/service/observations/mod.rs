@@ -715,6 +715,14 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
 }
 
 pub(super) async fn unit_with_queue(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
+    unit_with_queue_at(service, unit, now()).await
+}
+
+pub(super) async fn unit_with_queue_at(
+    service: &Service,
+    unit: &Unit,
+    at: u64,
+) -> Result<Value, ErrorRecord> {
     let projection = projection(service, unit).await?;
     let progress = observations::progress(&service.writer, unit)
         .await
@@ -745,6 +753,7 @@ pub(super) async fn unit_with_queue(service: &Service, unit: &Unit) -> Result<Va
     super::moves::decorate(service, unit, &mut value).await?;
     super::session_cmds::decorate(service, unit, &mut value).await?;
     units::decorate_capabilities(service, unit, &mut value);
+    airship_engine::delivery::mark_waiting(&mut value, at);
     if unit.spec.role == "lane" {
         let askers = units::settle::askers(service).await?;
         units::settle::decorate(service, &mut value, &askers)?;
