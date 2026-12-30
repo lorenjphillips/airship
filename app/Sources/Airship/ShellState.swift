@@ -60,6 +60,7 @@ enum RowID: Hashable {
     var filterFocused = false
     var fieldFocused = false
     var explorerFocused = false
+    private(set) var sidebarFocused = false
     var chatToolFocused = false
     var terminalFocused = false
     var mainWindowIsKey = true
@@ -73,10 +74,15 @@ enum RowID: Hashable {
     var expandedParents: Set<String> = []
     var openPanes: Set<String> = []
     weak var mainWindow: NSWindow?
+    private(set) weak var sidebarTable: NSTableView?
+    @ObservationIgnored private weak var sidebarFocusRequest: NSWindow?
 
     private static let isPreview = ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1"
     var columns: NavigationSplitViewVisibility {
-        didSet { if !Self.isPreview { UserDefaults.standard.set(columns == .detailOnly, forKey: "sidebarHidden") } }
+        didSet {
+            if sidebarHidden { sidebarFocusRequest = nil; sidebarFocused = false }
+            if !Self.isPreview { UserDefaults.standard.set(sidebarHidden, forKey: "sidebarHidden") }
+        }
     }
     var sidebarHidden: Bool { columns == .detailOnly }
     init() {
@@ -114,8 +120,9 @@ enum RowID: Hashable {
             }
         case .page(let p)?:
             page = p
-            if let target = s.terminal,
-               p != .history || s.historyHit?.host != target.host || s.historyHit?.unit != target.target { s.closeTerminal() }
+            if s.pendingSession != nil || s.terminal.map({ target in
+                p != .history || s.historyHit?.host != target.host || s.historyHit?.unit != target.target
+            }) == true { s.closeTerminal() }
         case .decision?:
             page = .needsYou
             if s.terminal != nil { s.closeTerminal() }
@@ -123,19 +130,54 @@ enum RowID: Hashable {
         }
     }
 
+    private var focusWindow: NSWindow? {
+        (NSApp as NSApplication?)?.keyWindow ?? (Self.isPreview ? PreviewWindow.window : nil)
+    }
+
+    func requestSidebarFocus(in window: NSWindow) {
+        guard window === focusWindow else { return }
+        sidebarFocusRequest = window
+        if sidebarHidden { columns = .all }
+        else { focusSidebarIfReady() }
+    }
+
+    func mountSidebarTable(_ table: NSTableView) {
+        if sidebarTable !== table { sidebarTable = table }
+        focusSidebarIfReady()
+        refreshSidebarFocus()
+    }
+
+    func unmountSidebarTable(_ table: NSTableView) {
+        guard sidebarTable === table else { return }
+        sidebarTable = nil
+        refreshSidebarFocus()
+    }
+
+    private func focusSidebarIfReady() {
+        guard !sidebarHidden, let window = sidebarFocusRequest, window === focusWindow,
+              let table = sidebarTable, table.window === window,
+              !table.isHiddenOrHasHiddenAncestor, !table.visibleRect.isEmpty,
+              window.makeFirstResponder(table), window.firstResponder === table else { return }
+        sidebarFocusRequest = nil
+        AFocus.keyboard = true
+        refreshFocus()
+    }
+
+    func refreshSidebarFocus() {
+        let focused = !sidebarHidden && sidebarTable.map { focusWindow?.firstResponder === $0 } == true
+        if sidebarFocused != focused { sidebarFocused = focused }
+    }
+
     func refreshFocus() {
         let preview = Self.isPreview ? PreviewWindow.window : nil
-        let window = (NSApp as NSApplication?)?.keyWindow ?? preview
+        let window = focusWindow
         let r = window?.firstResponder
         let key = window != nil && (mainWindow == nil || window === mainWindow || window === preview)
         let field = r is NSTextView || r is NSTextField, terminal = r is AirshipGhosttyView
         if mainWindowIsKey != key { mainWindowIsKey = key }
         if fieldFocused != field { fieldFocused = field }
         if terminalFocused != terminal { terminalFocused = terminal }
-    }
-
-    var sidebarFocused: Bool {
-        let preview = Self.isPreview ? PreviewWindow.window : nil
-        return ((NSApp as NSApplication?)?.keyWindow ?? preview)?.firstResponder is NSTableView
+        if let request = sidebarFocusRequest, request !== window { sidebarFocusRequest = nil }
+        refreshSidebarFocus()
     }
 }

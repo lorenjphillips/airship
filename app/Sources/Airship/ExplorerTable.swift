@@ -64,7 +64,7 @@ struct ExplorerTable: NSViewRepresentable {
         context.coordinator.pending = self
         context.coordinator.pendingHeight = Space.rowH1
         context.coordinator.theme = ThemeState.shared.revision
-        context.coordinator.focus = AFocus.shared.viaKeyboard && ShellState.shared.mainWindowIsKey && !ShellState.shared.terminalFocused && !ShellState.shared.fieldFocused
+        context.coordinator.focus = AFocus.shared.viaKeyboard && ShellState.shared.mainWindowIsKey && ShellState.shared.explorerFocused
         context.coordinator.applyPending()
     }
 

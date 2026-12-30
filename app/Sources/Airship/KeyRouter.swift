@@ -22,6 +22,9 @@ import AppKit
                 DispatchQueue.main.async { MainActor.assumeIsolated { ShellState.shared.refreshFocus() } }
             })
         }
+        observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didUpdateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ShellState.shared.refreshSidebarFocus() }
+        })
     }
     func stop() {
         for m in eventMonitors { NSEvent.removeMonitor(m) }
@@ -93,8 +96,7 @@ import AppKit
         }
         if st.explorerFocused || ViewerCommands.owns(s) { return e }
         let modsOnly = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask))
-        if !st.fieldFocused && !st.terminalFocused && modsOnly.isEmpty && [123, 124].contains(e.keyCode),
-           SidebarTree.disclose(e.keyCode == 124, s) { return nil }
+        if SidebarTree.handleDisclosure(e, s) { return nil }
         if !st.terminalFocused && !st.sidebarFocused && ShellActions.chatLive(s) {
             for id in Shortcuts.chatCommands + [.stop, .closeToHistory] where Shortcuts.find(id).chord?.match(e) != nil {
                 if id == .chatSend, let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.hasMarkedText() { return e }

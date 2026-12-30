@@ -311,7 +311,7 @@ struct RootView: View {
                 } detail: {
                     DetailView()
                         .frame(minWidth: 0, maxWidth: .infinity)
-                        .navigationTitle(titleBinding)
+                        .background { windowTitle }
                         .toolbar { ShellToolbar() }
                         .safeAreaInset(edge: .top, spacing: 0) {
                             ConnectionStatus(host: store.feedUp ? store.terminal?.host : nil)
@@ -349,8 +349,7 @@ struct RootView: View {
             searchFocused = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .airshipFocusList)) { _ in
-            if shell.sidebarHidden { shell.columns = .all }
-            if let w = shell.mainWindow ?? PreviewWindow.window, let outline = Self.sidebarTable(in: w.contentView) { w.makeFirstResponder(outline) }
+            if let window = shell.mainWindow ?? PreviewWindow.window { shell.requestSidebarFocus(in: window) }
         }
     }
 
@@ -359,22 +358,18 @@ struct RootView: View {
         if let t = store.terminal { return store.displayTitle(t) }
         return shell.page.title
     }
-    private var titleBinding: Binding<String> {
-        Binding(get: { title }, set: { renameShownUnit($0) })
-    }
-    private func renameShownUnit(_ proposed: String) {
-        let name = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !store.mock, store.pendingSession == nil, store.historyHit == nil, let target = store.terminal, let unit = store.unitForDisplay(target),
-              store.canMutate(target.host), !name.isEmpty, name != unit.visibleTitle else { return }
-        let host = target.host
-        Task { await store.rename(unit, host: host, to: name) }
-    }
-
-    static func sidebarTable(in view: NSView?) -> NSTableView? {
-        guard let view else { return nil }
-        if let table = view as? NSTableView { return table }
-        for sub in view.subviews { if let t = sidebarTable(in: sub) { return t } }
-        return nil
+    @ViewBuilder private var windowTitle: some View {
+        if let (target, unit) = store.editableWindowTitle {
+            Color.clear.navigationTitle(Binding(get: { store.displayTitle(target) }, set: { proposed in
+                let name = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let (shown, current) = store.editableWindowTitle, shown == target,
+                      current.conversationBinding == unit.conversationBinding, current.session_id == unit.session_id,
+                      !name.isEmpty, name != current.visibleTitle else { return }
+                Task { await store.rename(current, host: target.host, to: name, silent: false) }
+            }))
+        } else {
+            Color.clear.navigationTitle(title)
+        }
     }
 
     private var paletteStage: some View {

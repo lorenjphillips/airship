@@ -33,7 +33,7 @@ struct ASidebarRow: ViewModifier {
                         in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
             .stroked(selected && increasedContrast ? P.borderStrong : .clear)
             .contentShape(RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
-            .focusRing(selected && ShellState.shared.mainWindowIsKey && !ShellState.shared.terminalFocused && !ShellState.shared.fieldFocused)
+            .focusRing(selected && ShellState.shared.sidebarFocused)
             .onHover { hover = $0 }.animation(Motion.hover, value: hover)
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)).listRowBackground(Color.clear)
     }
@@ -53,23 +53,47 @@ struct ACount: View {
 struct AListChrome: NSViewRepresentable {
     var sidebar = true
     var tableWidth: CGFloat? = nil
+    var sidebarVisible = true
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView {
-        let anchor = NSView(); context.coordinator.anchor = anchor; context.coordinator.sidebar = sidebar
+        let anchor = Anchor(); context.coordinator.anchor = anchor; context.coordinator.sidebar = sidebar
+        if sidebar { anchor.coordinator = context.coordinator }
         context.coordinator.start(); return anchor
     }
     func updateNSView(_ view: NSView, context: Context) {
         context.coordinator.rowHeight = sidebar ? Space.sidebarRowHeight : Space.scaled(36)
         context.coordinator.headerFontSize = Space.scaled(11)
         context.coordinator.tableWidth = tableWidth
+        context.coordinator.sidebarVisible = sidebarVisible
         context.coordinator.colors = [P.nsColor("sidebar"), P.nsColor("canvas"), P.nsColor("inset"), P.nsColor("text"), P.nsColor("accent"), P.nsColor("text3")]
         let coordinator = context.coordinator
         DispatchQueue.main.async { [weak coordinator] in coordinator?.polish() }
     }
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.timer?.invalidate() }
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.timer?.invalidate()
+        coordinator.anchor = nil
+        coordinator.setSidebarTable(nil)
+    }
+
+    final class Anchor: NSView {
+        weak var coordinator: Coordinator?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            DispatchQueue.main.async { [weak self] in self?.coordinator?.polish() }
+        }
+        override func setFrameSize(_ newSize: NSSize) {
+            let changed = newSize != frame.size
+            super.setFrameSize(newSize)
+            if changed, coordinator != nil { DispatchQueue.main.async { [weak self] in self?.coordinator?.polish() } }
+        }
+    }
+
+    @MainActor
     final class Coordinator {
         weak var anchor: NSView?
         var sidebar = true
+        var sidebarVisible = true
+        private weak var sidebarTable: NSTableView?
         var rowHeight = Space.sidebarRowHeight
         var headerFontSize: CGFloat = 11
         var tableWidth: CGFloat?
@@ -82,9 +106,11 @@ struct AListChrome: NSViewRepresentable {
         deinit { for o in observers { NotificationCenter.default.removeObserver(o) } }
         func start() {
             timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
-                guard let self else { timer.invalidate(); return }
-                self.polish(); self.passes += 1
-                if self.passes >= 8 { timer.invalidate() }
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    self.polish(); self.passes += 1
+                    if self.passes >= 8 { timer.invalidate() }
+                }
             }
             for name in [NSText.didBeginEditingNotification, NSText.didEndEditingNotification, NSTableView.selectionDidChangeNotification, NSWindow.didResizeNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -93,10 +119,13 @@ struct AListChrome: NSViewRepresentable {
             }
         }
         func polish() {
+            if sidebar {
+                setSidebarTable(sidebarVisible ? anchor.flatMap(tableInSidebarColumn) : nil)
+            }
             guard let anchor, let window = anchor.window, colors.count == 6 else { return }
             let area = anchor.convert(anchor.bounds, to: nil)
             func style(_ table: NSTableView, _ frame: NSRect) {
-                tables.add(table)
+                if !sidebar { tables.add(table) }
                 let background = sidebar && AWindowChrome.usesNativeSurfaces ? NSColor.clear : colors[sidebar ? 0 : 1]
                 if table.backgroundColor != background { table.backgroundColor = background }
                 if table.usesAlternatingRowBackgroundColors { table.usesAlternatingRowBackgroundColors = false }
@@ -128,6 +157,10 @@ struct AListChrome: NSViewRepresentable {
                     }
                 }
             }
+            if sidebar {
+                if let sidebarTable { style(sidebarTable, area) }
+                return
+            }
             let known = tables.allObjects.filter { $0.window === window }
             if passes >= 8, !known.isEmpty {
                 for table in known { style(table, table.convert(table.bounds, to: nil)) }
@@ -139,6 +172,34 @@ struct AListChrome: NSViewRepresentable {
                 for child in view.subviews { walk(child) }
             }
             if let root = window.contentView { walk(root) }
+        }
+
+        func setSidebarTable(_ table: NSTableView?) {
+            if let previous = sidebarTable, previous !== table { ShellState.shared.unmountSidebarTable(previous) }
+            sidebarTable = table
+            if let table { ShellState.shared.mountSidebarTable(table) }
+        }
+
+        private func tableInSidebarColumn(_ anchor: NSView) -> NSTableView? {
+            guard anchor.window != nil, !anchor.isHiddenOrHasHiddenAncestor, !anchor.visibleRect.isEmpty else { return nil }
+            func find(_ view: NSView) -> NSTableView? {
+                guard !view.isHidden else { return nil }
+                if let table = view as? NSTableView, !table.visibleRect.isEmpty { return table }
+                for child in view.subviews {
+                    if let table = find(child) { return table }
+                }
+                return nil
+            }
+            var column = anchor
+            while let parent = column.superview {
+                if parent is NSSplitView {
+                    if let sidebarTable, sidebarTable.isDescendant(of: column),
+                       !sidebarTable.isHiddenOrHasHiddenAncestor, !sidebarTable.visibleRect.isEmpty { return sidebarTable }
+                    return find(column)
+                }
+                column = parent
+            }
+            return nil
         }
     }
 }

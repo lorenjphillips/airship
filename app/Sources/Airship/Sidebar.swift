@@ -15,7 +15,8 @@ struct SidebarView: View {
 
     private var sourceList: some View {
         let order = SidebarTree.order(store)
-        let hosts = store.hosts.filter { !store.filterActive || store.hostMatchesFilter($0) }
+        let hosts = SidebarTree.visibleHosts(store)
+        let numbers = store.showNumbers ? SidebarTree.shortcutNumbers(store) : [:]
         return ScrollViewReader { proxy in
             List(selection: Binding<String?>(get: { shell.shownKey(store) }, set: { shell.activate($0, store) })) {
                 Group {
@@ -27,7 +28,7 @@ struct SidebarView: View {
                     Text(store.connection == .connected ? "No machines yet" : store.connection.title).font(.appSystem(size: 11)).foregroundStyle(P.text2)
                         .listRowInsets(EdgeInsets(top: Space.x8, leading: 0, bottom: 0, trailing: 0))
                 }
-                ForEach(hosts, id: \.self) { SidebarHostSection(host: $0) }
+                ForEach(hosts, id: \.self) { SidebarHostSection(host: $0, numbers: numbers) }
                 if store.filterActive, hosts.isEmpty, !store.hosts.isEmpty {
                     Text("No matches for “\(shell.filterText)”").foregroundStyle(P.text2)
                 }
@@ -38,7 +39,7 @@ struct SidebarView: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             .modifier(ASidebarBackground())
-            .background(AListChrome())
+            .background(AListChrome(sidebarVisible: !shell.sidebarHidden))
             .onAppear {
                 shell.panel.scrollers[listID] = { key in DispatchQueue.main.async { withAnimation(Motion.reduced ? nil : Motion.panel) { proxy.scrollTo(key, anchor: .center) } } }
                 shell.panel.order = order
@@ -109,6 +110,17 @@ enum SidebarGroup { case host(String), parent(String), panes(String) }
         tree(host, s).rows(expanded: ShellState.shared.expandedParents,
                           matching: s.filterActive ? { s.matchesFilter(any: [$0.displayName, $0.visibleTitle]) } : nil)
     }
+    static func panes(_ host: String, _ s: AirshipStore) -> [OtherPane] {
+        (s.frames[host]?.other ?? []).filter { s.matchesFilter($0.title) }
+    }
+    static func visibleHosts(_ s: AirshipStore) -> [String] {
+        s.hosts.filter { !s.filterActive || !rows($0, s).isEmpty || !panes($0, s).isEmpty }
+    }
+    static func handleDisclosure(_ event: NSEvent, _ s: AirshipStore) -> Bool {
+        guard ShellState.shared.sidebarFocused, Mods(event.modifierFlags).isEmpty,
+              event.keyCode == 123 || event.keyCode == 124 else { return false }
+        return disclose(event.keyCode == 124, s)
+    }
     static func disclose(_ expanded: Bool, _ s: AirshipStore) -> Bool {
         let shell = ShellState.shared
         switch shell.selection {
@@ -150,12 +162,17 @@ enum SidebarGroup { case host(String), parent(String), panes(String) }
             isOpen(.host(host), s) ? rows(host, s).map { ($0.host, $0.unit) } : []
         }
     }
+    static func shortcutNumbers(_ s: AirshipStore) -> [RowID: Int] {
+        Dictionary(visibleUnits(s).prefix(9).enumerated().map { index, pair in
+            (.unit(host: pair.0, name: pair.1.displayName), index + 1)
+        }, uniquingKeysWith: { first, _ in first })
+    }
     static func order(_ s: AirshipStore) -> [String] {
         s.hosts.flatMap { host -> [String] in
             guard isOpen(.host(host), s) else { return [] }
             var keys = rows(host, s).map { RowID.unit(host: $0.host, name: $0.unit.displayName).key }
             if isOpen(.panes(host), s) {
-                keys += (s.frames[host]?.other ?? []).filter { s.matchesFilter($0.title) }.map { RowID.pane(host: host, ref: $0.paneRef).key }
+                keys += panes(host, s).map { RowID.pane(host: host, ref: $0.paneRef).key }
             }
             return keys
         }
@@ -165,6 +182,7 @@ enum SidebarGroup { case host(String), parent(String), panes(String) }
 struct SidebarHostSection: View {
     @Environment(AirshipStore.self) private var store
     let host: String
+    let numbers: [RowID: Int]
 
     var body: some View {
         let shell = ShellState.shared
@@ -228,12 +246,13 @@ struct SidebarHostSection: View {
 
     private func unitRow(_ row: SessionTree.Row, selected: String) -> some View {
         let unit = row.unit
-        let key = RowID.unit(host: row.host, name: unit.displayName).key
+        let id = RowID.unit(host: row.host, name: unit.displayName)
         let decisions = (store.frames[row.host]?.decisions ?? []).filter { ($0.status == nil || $0.status == "open") && $0.asker?.unit == unit.displayName }
         return UnitSidebarRow(host: row.host, unit: unit, childCount: row.childCount, hold: row.hold, heldBelow: row.heldBelow, away: row.host != host,
-                              attention: max(decisions.count + (unit.blocked != nil ? 1 : 0), row.hold == nil ? 0 : 1), stale: store.isStale(row.host)).equatable()
+                              attention: max(decisions.count + (unit.blocked != nil ? 1 : 0), row.hold == nil ? 0 : 1), stale: store.isStale(row.host),
+                              shortcutNumber: numbers[id]).equatable()
             .padding(.leading, CGFloat(row.depth) * 16)
-            .modifier(ASidebarRow(selected: selected == key)).tag(key).id(key)
+            .modifier(ASidebarRow(selected: selected == id.key)).tag(id.key).id(id.key)
     }
 
     private func arriving(_ status: HostStatus?) -> [MoveRecord] {
@@ -251,7 +270,7 @@ struct SidebarHostSection: View {
 
     @ViewBuilder private func panes(_ status: HostStatus?) -> some View {
         let shell = ShellState.shared
-        let panes = (status?.other ?? []).filter { store.matchesFilter($0.title) }
+        let panes = SidebarTree.panes(host, store)
         let selected = shell.shownKey(store)
         if !panes.isEmpty {
             let truncated = status?.truncated == true || status?.tmux?.truncated == true
@@ -295,10 +314,11 @@ struct UnitSidebarRow: View, Equatable {
     var away = false
     var attention = 0
     var stale = false
+    var shortcutNumber: Int?
     @State private var details = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.host == rhs.host && lhs.unit == rhs.unit && lhs.childCount == rhs.childCount && lhs.hold == rhs.hold && lhs.heldBelow == rhs.heldBelow && lhs.away == rhs.away && lhs.attention == rhs.attention && lhs.stale == rhs.stale
+        lhs.host == rhs.host && lhs.unit == rhs.unit && lhs.childCount == rhs.childCount && lhs.hold == rhs.hold && lhs.heldBelow == rhs.heldBelow && lhs.away == rhs.away && lhs.attention == rhs.attention && lhs.stale == rhs.stale && lhs.shortcutNumber == rhs.shortcutNumber
     }
 
     private var displayedActivity: ActivityPresentation? { store.activityForDisplay(host, unit.displayName) }
@@ -308,7 +328,6 @@ struct UnitSidebarRow: View, Equatable {
     private var source: MoveSource { MoveSource(host: host, name: unit.displayName, unitID: unit.unit_id) }
 
     var body: some View {
-        let index = store.showNumbers ? SidebarTree.visibleUnits(store).firstIndex { $0.0 == host && $0.1.displayName == unit.displayName } : nil
         HStack(spacing: 8) {
             StatusGlyph(info: ActivityInfo(activity, reason: unit.reason, since: activitySince, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil), role: unit.roleName)
             HStack(spacing: 6) {
@@ -323,17 +342,18 @@ struct UnitSidebarRow: View, Equatable {
                 }
                 if away { Text(store.label(host)).font(.appSystem(size: 10)).foregroundStyle(P.text3).lineLimit(1).help("Runs on " + store.label(host)) }
                 if let hold { Text(hold.label).font(.appSystem(size: 10)).foregroundStyle(P.warnFg).lineLimit(1).help(hold.detail) }
+                if let shortcutNumber {
+                    Text("⌘\(shortcutNumber)").font(.appSystem(size: 11)).foregroundStyle(P.text2)
+                }
                 if childCount > 0 {
                     if heldBelow + (hold == nil ? 0 : 1) > 0 { AttentionBadge(count: heldBelow + (hold == nil ? 0 : 1)) }
                     Text(String(childCount)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3)
                     SidebarDisclosure(open: SidebarTree.isOpen(.parent(host + ":" + unit.displayName), store), label: unit.visibleTitle, locked: store.filterActive) {
                         SidebarTree.toggle(.parent(host + ":" + unit.displayName), store)
                     }
-                } else if let index, index < 9 {
-                    Text("⌘\(index + 1)").font(.appSystem(size: 11)).foregroundStyle(P.text2)
-                } else if attention > 0 {
+                } else if shortcutNumber == nil, attention > 0 {
                     AttentionBadge(count: attention)
-                } else if let age {
+                } else if shortcutNumber == nil, let age {
                     Text(age).font(.appSystem(size: 11, design: .monospaced)).foregroundStyle(P.text3).frame(width: Space.scaled(28), alignment: .trailing)
                 }
             }

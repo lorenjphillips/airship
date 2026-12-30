@@ -438,9 +438,15 @@ import Foundation
         store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew()
         let parked = store.pendingSession!
         parked.text = "Keep these files"; parked.attach([notes])
-        store.closeTerminal(); store.beginNew()
+        for page in SidebarPage.allCases {
+            let prior = store.pendingSession
+            ShellState.shared.activate(RowID.page(page).key, store, focusTerminal: false)
+            check(store.pendingSession == nil && ShellState.shared.shownKey(store) == RowID.page(page).key, "Activating a page dismisses the new-thread draft")
+            store.beginNew()
+            check(store.pendingSession !== prior && store.pendingSession?.text == "Keep these files" &&
+                  store.pendingSession?.attachments.map(\.path) == [notes.path], "New restores text and staged files after visiting a page")
+        }
         let staged = store.pendingSession!
-        check(staged !== parked && staged.text == "Keep these files" && staged.attachments.map(\.path) == [notes.path], "Leaving a draft keeps its staged files with its text")
         runner.holdStart = true
         let flight = Task { await store.launchDraft(staged) }
         for _ in 0..<200 where runner.heldStart == nil { await Task.yield() }
