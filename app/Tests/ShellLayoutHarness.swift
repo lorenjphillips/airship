@@ -43,18 +43,18 @@ import SwiftUI
         }
     }
 
-    final class Marker: NSView {}
+    final class Marker: NSView {
+        var visibleBounds: NSRect { bounds.intersection(visibleRect) }
+    }
 
     struct Probe: NSViewRepresentable {
         let label: String
 
-        func makeNSView(context: Context) -> Marker {
-            let view = Marker()
-            view.identifier = NSUserInterfaceItemIdentifier(label)
-            return view
-        }
+        func makeNSView(context: Context) -> Marker { Marker() }
 
-        func updateNSView(_ view: Marker, context: Context) {}
+        func updateNSView(_ view: Marker, context: Context) {
+            view.identifier = NSUserInterfaceItemIdentifier(label)
+        }
     }
 
     @MainActor static func accessibilityButton(in element: Any, named title: String) -> NSAccessibilityProtocol? {
@@ -69,6 +69,30 @@ import SwiftUI
         return nil
     }
 
+    @MainActor static func clickPaletteRow(_ row: Marker, in window: NSWindow, host: NSView) -> String? {
+        let name = row.identifier?.rawValue ?? "palette row"
+        guard !window.isVisible, !NSApp.isActive, NSApp.activationPolicy() == .prohibited, row.window === window,
+              let parent = host.superview, let list = row.enclosingScrollView else {
+            return "Cannot press \(name) outside the hidden harness window's results list"
+        }
+        let frame = row.convert(row.visibleBounds, to: nil)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        guard let hit = host.hitTest(parent.convert(point, from: nil)), hit.isDescendant(of: list) else {
+            return "Hit test for \(name) at \(frame) missed the results list"
+        }
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else {
+            return "Could not create palette mouse events at \(point)"
+        }
+        print("Hidden host has no accessibility children. Pressing \(name) at \(point) through \(type(of: hit))")
+        hit.mouseDown(with: down)
+        hit.mouseUp(with: up)
+        return nil
+    }
+
     @MainActor static func checkPalette(_ window: NSWindow, host: NSView, store: AirshipStore) async -> String? {
         store.closeTerminal()
         let target = Unit(title: "Palette activation", name: "activation-target", runtime: "codex", activity: "idle", session_id: "synthetic-activation")
@@ -78,30 +102,43 @@ import SwiftUI
         guard let unit = store.unit("box-a", target.displayName) else { return "Palette target missing from host inventory" }
         store.paletteQuery = unit.visibleTitle
         ShellActions.perform(.palette, store)
-        guard Palette.results(store).contains(where: { $0.title == unit.visibleTitle }) else {
+        guard let command = Palette.results(store).first(where: { $0.title == unit.visibleTitle }) else {
             return "Palette search did not return \(unit.visibleTitle)"
         }
 
         let buttonDeadline = Date().addingTimeInterval(3)
         var button: NSAccessibilityProtocol?
+        var row: Marker?
         repeat {
             await settle(window)
-            button = accessibilityButton(in: host, named: unit.visibleTitle)
-        } while button == nil && Date() < buttonDeadline
-        guard let button else { return "Palette did not expose a native button for \(unit.visibleTitle)" }
-        guard store.paletteOpen, store.terminal == nil else { return "Unexpected thread or palette state before accessibility press" }
-        guard button.accessibilityPerformPress() else { return "Palette button rejected the accessibility press" }
+            if host.accessibilityChildren()?.isEmpty == false {
+                button = accessibilityButton(in: host, named: command.title)
+            } else {
+                row = views(Marker.self, in: host).first {
+                    $0.identifier?.rawValue == "palette \(command.id)" && !$0.isHiddenOrHasHiddenAncestor && !$0.visibleBounds.isEmpty
+                }
+            }
+        } while button == nil && row == nil && Date() < buttonDeadline
+        guard store.paletteOpen, store.terminal == nil else { return "Unexpected thread or palette state before pressing \(command.id)" }
+        if let button {
+            guard button.accessibilityPerformPress() else { return "Palette button \(command.id) rejected the accessibility press" }
+        } else if let row {
+            if let failure = clickPaletteRow(row, in: window, host: host) { return failure }
+        } else {
+            let markers = views(Marker.self, in: host).compactMap { $0.identifier?.rawValue }
+            return "Missing palette button \(command.id) for \(command.title), host AX children \(host.accessibilityChildren()?.count ?? 0), rendered markers \(markers)"
+        }
 
         let presentationDeadline = Date().addingTimeInterval(3)
         var failure: String
         repeat {
             await settle(window)
             if store.paletteOpen {
-                failure = "Accessibility press left the palette open"
+                failure = "Pressing \(command.id) left the palette open"
             } else if store.terminal?.host != "box-a" || store.terminal?.target != unit.displayName {
-                failure = "Expected box-a|\(unit.displayName) after accessibility press, got \(store.terminal?.id ?? "no thread")"
+                failure = "Expected box-a|\(unit.displayName) after pressing \(command.id), got \(store.terminal?.id ?? "no thread")"
             } else if store.pendingSession != nil || views(PromptTextView.self, in: host).isEmpty {
-                failure = "Accessibility press selected the thread but its chat composer did not appear"
+                failure = "Pressing \(command.id) selected the thread but its chat composer did not appear"
             } else {
                 return nil
             }
