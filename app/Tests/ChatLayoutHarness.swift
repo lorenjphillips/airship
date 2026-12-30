@@ -238,8 +238,34 @@ private struct SplitMix: RandomNumberGenerator {
             await jump(name + " resize") { resize(Int.random(in: 380...1200, using: &random)) }
             await jump(name + " event") { chat.history.apply([reply("jump-live-\(shape)", lines: 40)]) }
         }
+        func selectedLine(_ stage: String, prefix: String, ordinal: Int = 0) async {
+            let query = chat.find.query
+            var detail = ""
+            await expect(stage, {
+                var active = 0, visible = false
+                for text in views(MessageTextView.self, in: host) {
+                    guard let layout = text.layoutManager, let container = text.textContainer else { continue }
+                    for (index, hit) in FindText.ranges(text.string, query).enumerated() {
+                        let mark = layout.temporaryAttribute(.underlineStyle, atCharacterIndex: hit.location, effectiveRange: nil)
+                        guard mark as? Int == NSUnderlineStyle.double.rawValue else { continue }
+                        active += 1
+                        guard text.string.hasPrefix(prefix), index == ordinal else { continue }
+                        let glyphs = layout.glyphRange(forCharacterRange: hit, actualCharacterRange: nil)
+                        let rect = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
+                        let viewport = text.visibleRect
+                        visible = rect.height > 0 && rect.minY >= viewport.minY - 1 && rect.maxY <= viewport.maxY + 1
+                        detail = "glyphs \(rect.minY)...\(rect.maxY), visible \(viewport.minY)...\(viewport.maxY)"
+                    }
+                }
+                if active != 1 { detail = "\(active) active marks" }
+                return active == 1 && visible
+            }) { "expected hit \(ordinal) in \(prefix), \(detail)" }
+        }
         let tall = "tall-reply"
-        chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [reply("above", lines: 3), reply(tall, lines: 4000), reply("below", lines: 3)]))
+        var longReply = reply(tall, lines: 4000)
+        longReply.text = longReply.text?.replacingOccurrences(of: "Line 2 of", with: "Needle 2 of")
+            .replacingOccurrences(of: "Line 3998 of", with: "Needle 3998 of")
+        chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [reply("above", lines: 3), longReply, reply("below", lines: 3)]))
         chat.find.query = tall + ":"; chat.find.update(chat.history.items, scroll: true)
         await shown("tall reply", tall)
         chat.history.scrollAnchor = tall
@@ -248,6 +274,33 @@ private struct SplitMix: RandomNumberGenerator {
             await turn("tall reply")
             if !(places()[tall].map { abs($0) <= 1.5 } ?? false) { failures.append("tall reply: a reply that fills the screen was treated as blank") }
         }
+        await jump("find first line") { chat.find.query = "needle"; chat.find.update(chat.history.items, scroll: true) }
+        await selectedLine("near start", prefix: tall)
+        await jump("next in tall reply") { chat.find.step(1) }
+        await selectedLine("near end", prefix: tall, ordinal: 1)
+        await jump("previous in tall reply") { chat.find.step(-1) }
+        await selectedLine("back near start", prefix: tall)
+
+        let input = try JSONDecoder().decode(TranscriptTool.Input.self, from: Data(#"{"preview":"argument-only needle needle"}"#.utf8))
+        let diff = "+change\n" + String(repeating: "+line\n", count: 120) + "+needle"
+        let output = "result\n" + String(repeating: "line\n", count: 120) + "needle"
+        let call = TranscriptTool(title: "Run", input: input, result: .init(text: output, diff: diff))
+        resize(600)
+        chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [
+            reply("before", lines: 20), TranscriptEvent(id: "call", kind: "tool", tool: call), reply("after", lines: 20)
+        ]))
+        await jump("open tool by argument") { chat.find.query = "argument-only"; chat.find.update(chat.history.items, scroll: true) }
+        await selectedLine("input only", prefix: "argument-only")
+        chat.find.query = "needle"; chat.find.update(chat.history.items, scroll: true)
+        await selectedLine("first argument", prefix: "argument-only")
+        chat.find.step(1)
+        await selectedLine("second argument", prefix: "argument-only", ordinal: 1)
+        chat.find.step(1)
+        await selectedLine("diff after arguments", prefix: "+change")
+        chat.find.step(1)
+        await selectedLine("output after diff", prefix: "result")
+        chat.find.step(-1)
+        await selectedLine("previous detail", prefix: "+change")
         chat.find.close()
 
         for failure in failures { print("FAIL: " + failure) }

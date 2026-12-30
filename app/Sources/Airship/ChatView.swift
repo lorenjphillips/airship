@@ -102,7 +102,7 @@ struct ChatPane: View {
                         let findQuery = chat.find.open ? chat.find.query : ""
                         let currentMatch = chat.find.open ? chat.find.current : nil
                         ForEach(chat.history.items) { item in
-                            ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch?.range : nil, onToggle: { toggle(item.id) }) {
+                            ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch : nil, onToggle: { toggle(item.id) }) {
                                 Task { await chat.full(item.event, target: term, store: store) }
                             }.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18)))
                         }
@@ -116,6 +116,7 @@ struct ChatPane: View {
                             PendingMessage(term: term, unit: unit, chat: chat, input: input).padding(.bottom, Space.x16)
                         }
                     }
+                    .environment(chat.find)
                     .scrollTargetLayout()
                     .frame(maxWidth: 720, alignment: .leading)
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
@@ -148,7 +149,7 @@ struct ChatPane: View {
                         chat.find.update(chat.history.items)
                         if let anchor = chat.contextAnchor {
                             chat.contextAnchor = nil
-                            show(anchor, proxy)
+                            scroll.show(anchor, in: chat.history, proxy, find: chat.find)
                         } else if store.mock, let anchor = store.chatPreviewAnchor {
                             chat.history.browse()
                             show(anchor, proxy)
@@ -158,7 +159,7 @@ struct ChatPane: View {
                 .onChange(of: chat.find.revision) { _, _ in
                     if let match = chat.find.current {
                         chat.history.browse()
-                        show(match.event, proxy)
+                        scroll.show(match.event, in: chat.history, proxy, find: chat.find)
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
@@ -440,10 +441,10 @@ struct ChatEventRow: View, Equatable {
     let item: ChatItem
     var expanded = false
     var findQuery = ""
-    var currentMatch: NSRange?
+    var currentMatch: FeedMatch?
     var onToggle: () -> Void = {}
     var onFull: () -> Void = {}
-    init(item: ChatItem, expanded: Bool = false, findQuery: String = "", currentMatch: NSRange? = nil, onToggle: @escaping () -> Void = {}, onFull: @escaping () -> Void = {}) {
+    init(item: ChatItem, expanded: Bool = false, findQuery: String = "", currentMatch: FeedMatch? = nil, onToggle: @escaping () -> Void = {}, onFull: @escaping () -> Void = {}) {
         self.item = item; self.expanded = expanded
         self.findQuery = findQuery; self.currentMatch = currentMatch
         self.onToggle = onToggle; self.onFull = onFull
@@ -452,13 +453,13 @@ struct ChatEventRow: View, Equatable {
     private var open: Bool { expanded || currentMatch != nil }
     private var text: String { item.event.text ?? "" }
     private func markdown(_ tone: String = "text") -> some View {
-        MessageText(text: MessageRender.markdown(item.document, source: text, tone: tone), query: findQuery, active: activeOccurrence)
+        MessageText(content: .markdown(item.markdown, MarkdownStyle(tone: tone)), query: findQuery, active: currentMatch)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             switch item.event.kind {
             case "user":
-                UserBubble(text: text, query: findQuery, active: activeOccurrence) {
+                UserBubble(text: text, query: findQuery, active: currentMatch) {
                     if let attachments = item.event.attachments, !attachments.isEmpty { SentAttachments(items: attachments) }
                 }
             case "thinking":
@@ -472,7 +473,7 @@ struct ChatEventRow: View, Equatable {
             case "notice":
                 HStack(spacing: 12) {
                     Rectangle().fill(P.border).frame(height: 1)
-                    Text(FindText.highlighted(item.event.text ?? "Session updated", query: findQuery, current: currentMatch)).textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
+                    Text(FindText.highlighted(item.event.text ?? "Session updated", query: findQuery, current: currentMatch?.range)).textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
                     Rectangle().fill(P.border).frame(height: 1)
                 }.padding(.vertical, 4)
             default:
@@ -503,29 +504,21 @@ struct ChatEventRow: View, Equatable {
             }
         }.padding(.vertical, 4)
     }
-    private var activeOccurrence: Int? { currentMatch.flatMap { FindText.ranges(FindText.content(item.event), findQuery).firstIndex(of: $0) } }
-    private func fieldHighlight(_ value: String, offset: Int) -> AttributedString {
-        let local = currentMatch.flatMap { match -> NSRange? in
-            let start = match.location - offset
-            return start >= 0 && start + match.length <= (value as NSString).length ? NSRange(location: start, length: match.length) : nil
-        }
-        return FindText.highlighted(value, query: findQuery, current: local)
-    }
-    private var toolTitle: String { item.event.tool?.title ?? item.event.tool?.name ?? "Tool call" }
+    private var toolTitle: String { item.event.toolTitle }
     private var tool: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { store.chat.selectedToolID = item.id; onToggle() } label: {
                 HStack(spacing: 10) {
                     Image(systemName: toolGlyph).font(.appSystem(size: 12)).foregroundStyle(P.text3).frame(width: 16)
-                    Text(fieldHighlight(toolTitle, offset: 0)).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
+                    Text(FindText.highlighted(toolTitle, query: findQuery, current: currentMatch?.inField(.title)?.range)).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
                     if item.event.tool?.status == "running" { ASpinner(size: 10, color: P.text3) }
                     if item.event.tool?.status != "ok" {
                         Text(toolStatus).textStyle(.caption).foregroundStyle(item.event.tool?.status == "error" ? P.badFg : P.text3)
                     }
-                    GlyphView(glyph: expanded ? .chevronDown : .chevronRight, size: .sm, color: P.text3)
+                    GlyphView(glyph: open ? .chevronDown : .chevronRight, size: .sm, color: P.text3)
                 }.padding(.horizontal, 12).frame(height: Space.scaled(32)).contentShape(Rectangle())
-            }.buttonStyle(AChatToolStyle()).accessibilityLabel("\(item.event.tool?.title ?? "Tool") · \(toolStatus)").accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            }.buttonStyle(AChatToolStyle()).accessibilityLabel("\(item.event.tool?.title ?? "Tool") · \(toolStatus)").accessibilityValue(open ? "Expanded" : "Collapsed")
             .focused($toolFocused).focusEffectDisabled().focusRing(toolFocused)
             .help(Shortcuts.help(toolTitle + "; Space when focused", .toolToggle))
             .onChange(of: toolFocused) { _, focused in
@@ -535,17 +528,17 @@ struct ChatEventRow: View, Equatable {
             .onDisappear { if toolFocused { ShellState.shared.chatToolFocused = false } }
             if open {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let input = item.event.tool?.input, input.preview || input.text != "{}" {
+                    if let input = item.event.displayedInput {
                         Text(input.label).textStyle(.caption).foregroundStyle(P.text3)
                             .padding(.horizontal, 12).padding(.top, 8)
-                        detail(MessageRender.plain(input.text, size: 11, mono: true, tone: "text2"),
+                        detail(.input, MessageRender.plain(input.text, size: 11, mono: true, tone: "text2"),
                                scroll: ToolDetail.needsScroll(input.text))
                     }
                     if !item.diff.isEmpty {
-                        detail(MessageRender.diff(item.diff, source: item.event.tool?.result?.diff ?? ""), scroll: item.diff.count > ToolDetail.lineLimit)
+                        detail(.diff, MessageRender.diff(item.diff, source: item.event.tool?.result?.diff ?? ""), scroll: item.diff.count > ToolDetail.lineLimit)
                     }
                     if let output = item.event.tool?.result?.text, !output.isEmpty {
-                        detail(MessageRender.plain(output, size: 11, mono: true, tone: "text2"), scroll: ToolDetail.needsScroll(output))
+                        detail(.output, MessageRender.plain(output, size: 11, mono: true, tone: "text2"), scroll: ToolDetail.needsScroll(output))
                     }
                     HStack {
                         Text(item.event.tool?.name ?? "Tool").textStyle(.caption).foregroundStyle(P.text3)
@@ -557,8 +550,8 @@ struct ChatEventRow: View, Equatable {
         }.background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous)).stroked(P.border, radius: Radius.r3)
             .clipShape(RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
     }
-    @ViewBuilder private func detail(_ content: NSAttributedString, scroll: Bool) -> some View {
-        let body = MessageText(text: content, query: findQuery).padding(12)
+    @ViewBuilder private func detail(_ field: FeedMatch.Field, _ content: NSAttributedString, scroll: Bool) -> some View {
+        let body = MessageText(content: .attributed(content), query: findQuery, active: currentMatch?.inField(field)).padding(12)
         if scroll { ScrollView(.vertical) { body }.frame(height: Space.scaled(360)) } else { body }
     }
     private var toolStatus: String { item.event.tool?.statusLabel ?? "Tool" }

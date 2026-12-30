@@ -8,7 +8,7 @@ import AppKit
     private func view() -> MessageTextView {
         let view = MessageTextView.make()
         view.frame = NSRect(x: 0, y: 0, width: 420, height: 400)
-        view.show(MessageRender.markdown(MarkdownDocument.parse(source), source: source))
+        view.show(MessageRender.markdown(MarkdownDocument.parse(source)))
         return view
     }
 
@@ -68,12 +68,12 @@ import AppKit
             XCTAssertNil(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: text.range(of: needle).location, effectiveRange: nil), needle)
         }
         let plain = "Plain reply"
-        view.show(MessageRender.markdown(MarkdownDocument.parse(plain), source: plain))
+        view.show(MessageRender.markdown(MarkdownDocument.parse(plain)))
         XCTAssertNil(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil))
     }
 
     private func rendered(_ source: String) -> NSAttributedString {
-        MessageRender.markdown(MarkdownDocument.parse(source), source: source)
+        MessageRender.markdown(MarkdownDocument.parse(source))
     }
 
     private func shown(_ source: String, width: CGFloat = 420) -> MessageTextView {
@@ -120,6 +120,44 @@ import AppKit
         let code = (text.string as NSString).range(of: "make")
         XCTAssertNotNil(text.attribute(.airshipChip, at: NSMaxRange(code) - 1, effectiveRange: nil))
         XCTAssertNil(text.attribute(.airshipChip, at: NSMaxRange(code), effectiveRange: nil))
+    }
+
+    private final class StorageEdits: NSObject {
+        var count = 0
+        @objc func record(_ note: Notification) { count += 1 }
+    }
+
+    func testSteppingFindLeavesMarkdownStorageIntactUntilDocumentOrStyleChanges() throws {
+        let item = ChatItem(TranscriptEvent(id: "reply", kind: "assistant", text: source))
+        let view = MessageTextView.make()
+        let style = MarkdownStyle()
+        view.show(.markdown(item.markdown, style))
+        let storage = try XCTUnwrap(view.textStorage), layout = try XCTUnwrap(view.layoutManager)
+        let height = view.height(for: 420)
+        let edits = StorageEdits()
+        NotificationCenter.default.addObserver(edits, selector: #selector(StorageEdits.record(_:)), name: NSTextStorage.didProcessEditingNotification, object: storage)
+        defer { NotificationCenter.default.removeObserver(edits) }
+        let lines = FindText.ranges(view.string, "line")
+        XCTAssertEqual(lines.count, 2)
+        for ordinal in [0, 1, 0] {
+            view.show(.markdown(item.markdown, style))
+            view.highlight("line", active: ordinal)
+            for (index, line) in lines.enumerated() {
+                let underline = layout.temporaryAttribute(.underlineStyle, atCharacterIndex: line.location, effectiveRange: nil) as? Int
+                XCTAssertEqual(underline, (index == ordinal ? NSUnderlineStyle.double : .single).rawValue)
+                XCTAssertNil(storage.attribute(.underlineStyle, at: line.location, effectiveRange: nil))
+            }
+            XCTAssertEqual(view.height(for: 420), height)
+        }
+        XCTAssertEqual(edits.count, 0)
+        view.show(.markdown(item.markdown, MarkdownStyle(tone: "text2")))
+        XCTAssertGreaterThan(edits.count, 0)
+        let prior = edits.count
+        item.update(TranscriptEvent(id: item.id, kind: "assistant", text: "Updated **reply**"))
+        view.show(.markdown(item.markdown, MarkdownStyle(tone: "text2")))
+        XCTAssertGreaterThan(edits.count, prior)
+        XCTAssertEqual(view.string, "Updated reply")
+        XCTAssertTrue(view.codeViews.isEmpty)
     }
 
     func testFindCountsFenceLanguageLikeTheSource() throws {

@@ -3,14 +3,14 @@ import SwiftUI
 struct UserBubble<Attachments: View>: View {
     let text: String
     var query = ""
-    var active: Int?
+    var active: FeedMatch?
     @ViewBuilder let attachments: () -> Attachments
 
     var body: some View {
         HStack {
             Spacer(minLength: 64)
             VStack(alignment: .leading, spacing: 6) {
-                if !text.isEmpty { MessageText(text: MessageRender.plain(text), query: query, active: active, hugs: true) }
+                if !text.isEmpty { MessageText(content: .attributed(MessageRender.plain(text)), query: query, active: active, hugs: true) }
                 attachments()
             }.padding(.horizontal, 14).padding(.vertical, 10)
                 .background(P.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

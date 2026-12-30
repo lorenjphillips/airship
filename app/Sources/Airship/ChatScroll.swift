@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SwiftUI
 
 enum ChatLayout {
@@ -47,11 +47,13 @@ final class ChatScroll {
     var extent: ChatExtent?
     var visibleRows: Int?
 
-    @MainActor private func aim(toBottom: Bool, detour: @escaping @MainActor (Int) -> Void, _ scroll: @escaping @MainActor (Bool) -> Void) {
+    @MainActor private func aim(toBottom: Bool, detour: @escaping @MainActor (Int) -> Void,
+                                reveal: (@MainActor () -> Bool)? = nil, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
         var height = extent?.height
         aiming = Task { @MainActor [weak self] in
             var detours = 0, waited = 0, away = false, returned = false
+            var revealed = false
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                 guard let self else { return }
@@ -63,11 +65,15 @@ final class ChatScroll {
                     waited = 0
                     away = true
                     detour(Self.detours[detours - 1])
+                } else if !away, !returned, !blank, !revealed || self.extent?.height != height, reveal?() == true {
+                    revealed = true
+                    height = self.extent?.height
                 } else if away || returned || short || self.extent?.height != height {
                     let toRow = detours > 0 && (away || returned || blank || !short)
                     returned = away
                     away = false
                     height = self.extent?.height
+                    revealed = false
                     scroll(toRow)
                 }
             }
@@ -76,8 +82,35 @@ final class ChatScroll {
         scroll(false)
     }
 
-    @MainActor func show(_ id: String, in history: ChatHistory, _ proxy: ScrollViewProxy) {
-        aim(toBottom: false, detour: { Self.detour($0, from: id, in: history, proxy) }) { _ in proxy.scrollTo(id, anchor: .top) }
+    @MainActor func show(_ id: String, in history: ChatHistory, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
+        let match = find?.current, query = find?.query
+        aim(toBottom: false, detour: { Self.detour($0, from: id, in: history, proxy) }, reveal: {
+            guard let find, let match, let query, match.event == id, find.open, find.current == match, find.query == query,
+                  let text = find.activeText, text.window != nil, let rect = text.lineRect(for: match, query: query) else { return false }
+            return Self.reveal(rect, in: text)
+        }) { _ in proxy.scrollTo(id, anchor: .top) }
+    }
+
+    @MainActor private static func reveal(_ rect: NSRect, in text: MessageTextView) -> Bool {
+        var parent = text.superview
+        var placed = false
+        while let view = parent {
+            parent = view.superview
+            guard let scroll = view as? NSScrollView else { continue }
+            let clip = scroll.contentView, line = text.convert(rect, to: clip)
+            let visible = clip.bounds
+            guard visible.height > 0, line.minY.isFinite, line.maxY.isFinite else { return false }
+            placed = true
+            let margin = min(Space.scaled(48), max(0, (visible.height - line.height) / 2))
+            guard line.minY < visible.minY - 0.5 || line.maxY > visible.maxY - margin + 0.5 else { continue }
+            var target = visible
+            target.origin.y = line.minY - max(0, (visible.height - line.height) / 2)
+            let origin = clip.constrainBoundsRect(target).origin
+            guard abs(origin.y - visible.minY) > 0.5 else { continue }
+            clip.scroll(to: origin)
+            scroll.reflectScrolledClipView(clip)
+        }
+        return placed
     }
 
     @MainActor func follow(_ transcript: String, in history: ChatHistory, _ proxy: ScrollViewProxy, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
