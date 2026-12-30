@@ -31,7 +31,7 @@ struct ChatExtent: Equatable {
     var height: CGFloat
     var short: Bool
 
-    init(_ geometry: ScrollGeometry) {
+    init(measuring geometry: ScrollGeometry) {
         height = geometry.contentSize.height
         short = height - geometry.visibleRect.maxY > 12
     }
@@ -43,7 +43,7 @@ final class ChatScroll {
     private var paged = false
     private var pendingTop = false
     private var aiming: Task<Void, Never>?
-    private static let corrections = 30, detours = [2, 8, 32, 128, 1], detourWait = 2
+    private static let corrections = 30, detours = [8, 2, 32, 1, 128, 8, 2, 0], detourWait = 1
     var extent: ChatExtent?
     var visibleRows: Int?
 

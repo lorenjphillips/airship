@@ -103,7 +103,7 @@ async fn deployment_publication(
 ) -> Result<Value, ErrorRecord> {
     use airship_engine::{
         config::write::{Action, Request},
-        framework::{Loader, publish},
+        framework::publish,
     };
     revalidate_mutation(service, caller).await?;
     let reply = service
@@ -156,16 +156,7 @@ async fn deployment_publication(
         .as_str()
         .unwrap_or("default")
         .to_owned();
-    let mut loader = Loader::new(&service.home);
-    loader.bundled = airship_framework_default::RESOURCES
-        .iter()
-        .map(|resource| (resource.path, resource.bytes))
-        .collect();
-    loader.native_modes = airship_framework_default::NATIVE_MODES
-        .iter()
-        .copied()
-        .collect();
-    loader.setting_overrides = settings["framework_settings"].clone();
+    let loader = crate::framework_builtin::loader(&service.home, settings, false);
     let loaded = loader
         .load(&active, &settings["framework_overrides"])
         .map_err(|failure| error(&failure.code, failure.message))?;

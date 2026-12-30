@@ -139,6 +139,14 @@ Each fence keeps a header newline, its text and a terminator in the message's st
 - A trackpad gesture belongs to the block or the transcript from its first movement through momentum. Zero-delta events at the start wait for that decision. Wheel events without a phase are routed individually.
 - Copy buttons are listed as accessibility children of the message. Increase Contrast adds a one-point border around each block.
 
+## New Thread on Mac
+
+New Thread has one local scratch draft. Text and staged files are saved after 300 ms without an edit. A serial background writer encodes and writes the snapshot. Switching away, starting a thread or lane, and quitting flush the latest changes before continuing.
+
+Reopening the draft gives it a new owner even when it inherits an unconfirmed request for retry. A launch records the owner it submitted. Edits during launch also get a new owner. Success clears the saved snapshot only if the submitted owner still holds it. If a newer draft still shares the completed request, keep its text, files and launch choices and release the retry information immediately, even if the user has left the composer. A different unconfirmed request keeps its own retry information.
+
+Start lane checks the selected role, reference and machine connection both when enabling the button and when submitting. A disconnect keeps the reference for reconnection.
+
 ## Typing in Mac Chat (issue 234)
 
 A session is typeable unless it is a lane, a command or finished. `caps.oneshot` decides whether a unit is a lane; without it, the `lane` role does. A parent, `caps.inbox` and current activity do not affect typing, and the service reports any refusal. There is no local override to press, so a new session ID or an app relaunch changes nothing. `ComposerState` holds the rule, the copy and the actions; `ComposerNotice` renders them in the composer, the footer and the command detail.

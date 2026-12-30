@@ -203,30 +203,43 @@ extension AirshipStore {
             endedTerminals.insert(key)
             return
         }
+        guard let ended = terminals.peek(key), ended.ended else { return }
+        let retry = terminalRetry(ended.attachment, backoff: delay)
+        policy.retry = retry
         terminalReconnects[key] = policy
-        Task {
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard active, terminal?.id == key, terminals.peek(key)?.ended == true else { return }
+        if unit != nil { refresh() }
+        Task { [weak ended] in
+            do { try await Task.sleep(until: retry.deadline, clock: .continuous) } catch { return }
+            guard active, terminal?.id == key, let ended, terminals.peek(key) === ended,
+                  terminalReconnects[key]?.retry == retry, terminalAttachment(target).process == retry.process else { return }
             reattachTerminal(key)
         }
     }
 
-    func reattachTerminal(_ key: String) {
+    private func terminalRetry(_ attachment: TerminalAttachment, backoff: TimeInterval) -> TerminalRetry {
+        let target = attachment.target
+        let fresh = canMutate(target.host) && isAnswering(target.host)
+        let current = fresh ? unit(target.host, target.target) : nil
+        return TerminalRetry(attachment: attachment, current: current, backoff: backoff)
+    }
+
+    private func reattachTerminal(_ key: String) {
         terminals.release(key)
         endedTerminals.remove(key)
         termGeneration += 1
     }
 
     func reconnectTerminal() {
-        guard let key = terminal?.id else { return }
-        terminalReconnects[key] = nil
-        reattachTerminal(key)
+        guard let target = terminal else { return }
+        var policy = TerminalReconnect()
+        policy.retry = terminalRetry(terminalAttachment(target), backoff: 0)
+        terminalReconnects[target.id] = policy
+        reattachTerminal(target.id)
     }
 
     func resumeEndedTerminal(host: String? = nil) {
         guard active, let target = terminal, host == nil || target.host == host, endedTerminals.contains(target.id) else { return }
-        terminalReconnects[target.id] = nil
-        reattachTerminal(target.id)
+        reconnectTerminal()
     }
 
     func releaseClosedTerminals(host: String, status: HostStatus) {

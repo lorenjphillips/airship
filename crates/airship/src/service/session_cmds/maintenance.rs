@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 const FOLLOWED: usize = 64;
 const FOLLOW: u64 = 3600;
@@ -216,22 +216,34 @@ pub(super) async fn framework_snapshot(
     service: &Service,
     framework: &airship_engine::framework::Framework,
 ) -> Result<Value, ErrorRecord> {
+    let checks = framework.ticks.iter().map(|tick| tick.id.clone()).collect();
+    read_snapshot(service, &framework.identity, checks, &framework.warnings).await
+}
+
+async fn read_snapshot(
+    service: &Service,
+    identity: &str,
+    checks: Vec<String>,
+    warnings: &[airship_protocol::public::Warning],
+) -> Result<Value, ErrorRecord> {
     use airship_engine::framework::jobs::{self, Reply, Request};
+    #[cfg(test)]
+    let _ =
+        crate::service::status_tests::FRAMEWORK_READS.try_with(|count| count.set(count.get() + 1));
     let cached = jobs::request(
         &service.writer,
-        Request::Cached {
-            framework: framework.identity.clone(),
-            hook: "status.collect".into(),
-            hook_id: "status".into(),
+        Request::CachedStatus {
+            framework: identity.into(),
+            checks,
         },
     )
     .await
     .map_err(storage_error)?;
-    let Reply::Cached {
+    let Reply::CachedStatus {
         result,
         updated_at,
         failure,
-        ..
+        check_failures,
     } = cached
     else {
         return Err(error("internal", "framework status cache unavailable"));
@@ -240,34 +252,85 @@ pub(super) async fn framework_snapshot(
     if let Some(failure) = failure {
         errors.push(json!({"hook":"status.collect","error":failure}));
     }
-    for check in framework.document["ticks"]["checks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let Some(id) = check["id"].as_str() else {
-            continue;
-        };
-        if let Reply::Cached {
-            failure: Some(failure),
-            ..
-        } = jobs::request(
-            &service.writer,
-            Request::Cached {
-                framework: framework.identity.clone(),
-                hook: "tick.check".into(),
-                hook_id: id.into(),
-            },
-        )
-        .await
-        .map_err(storage_error)?
-        {
-            errors.push(json!({"hook":"tick.check","check":id,"error":failure}));
-        }
+    for (id, failure) in check_failures {
+        errors.push(json!({"hook":"tick.check","check":id,"error":failure}));
     }
     Ok(
-        json!({"identity":framework.identity,"errors":errors,"warnings":framework.warnings,"updated_at":updated_at,"host":result["host"],"units":result["units"]}),
+        json!({"identity":identity,"errors":errors,"warnings":warnings,"updated_at":updated_at,"host":result["host"],"units":result["units"]}),
     )
+}
+
+struct UnitGroup {
+    identity: String,
+    checks: Vec<String>,
+    rows: Vec<(usize, String)>,
+}
+
+#[derive(Default)]
+pub(in crate::service) struct FrameworkRows {
+    names: HashMap<String, Option<usize>>,
+    identities: HashMap<String, usize>,
+    groups: Vec<UnitGroup>,
+}
+
+impl FrameworkRows {
+    pub(in crate::service) fn add(
+        &mut self,
+        service: &Service,
+        host: &Value,
+        unit: &engine_units::Unit,
+        index: usize,
+    ) {
+        let name = unit.spec.framework.split('@').next().unwrap_or_default();
+        let group = self.names.entry(name.into()).or_insert_with(|| {
+            let (identity, checks) = if let Some(identity) = host["identity"].as_str()
+                && service
+                    .units
+                    .as_ref()
+                    .is_some_and(|context| name == context.framework)
+            {
+                (identity.to_owned(), Vec::new())
+            } else {
+                let framework = framework_for(service, unit).ok()?;
+                (
+                    framework.identity,
+                    framework.ticks.into_iter().map(|tick| tick.id).collect(),
+                )
+            };
+            Some(*self.identities.entry(identity.clone()).or_insert_with(|| {
+                self.groups.push(UnitGroup {
+                    identity,
+                    checks,
+                    rows: Vec::new(),
+                });
+                self.groups.len() - 1
+            }))
+        });
+        if let Some(group) = group {
+            self.groups[*group].rows.push((index, unit.name.clone()));
+        }
+    }
+
+    pub(in crate::service) async fn apply(
+        self,
+        service: &Service,
+        host: &Value,
+        values: &mut [Value],
+    ) -> Result<(), ErrorRecord> {
+        for group in self.groups {
+            let other;
+            let snapshot = if host["identity"] == group.identity {
+                host
+            } else {
+                other = read_snapshot(service, &group.identity, group.checks, &[]).await?;
+                &other
+            };
+            for (index, name) in group.rows {
+                values[index]["framework"] = snapshot["units"][name].clone();
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(in crate::service) async fn watched_notifications(

@@ -58,7 +58,7 @@ struct AgentFinder: View {
             HStack {
                 AButton("Accounts…", kind: .quiet, size: .sm, help: "Add, sign in or remove accounts") {
                     close()
-                    store.settingsTab = "Accounts"; store.settingsOpen = true
+                    store.openAccounts(host: host)
                 }
                 Spacer(minLength: 0)
             }.padding(.horizontal, Space.x8).frame(height: Space.scaled(32))
@@ -288,12 +288,8 @@ struct UnitComposerBar: View {
     private func switchAccount(_ next: String) {
         busy = true
         Task {
-            let result = await store.action(UnitAccount.restartArgv(unit, account: next), host: term.host, silent: true)
+            await store.switchAccount(unit, to: next, host: term.host)
             busy = false
-            if result.succeeded {
-                store.setToast(Toast(message: "Continuing on " + AccountID.name(next), error: false))
-                store.refreshLaunchCatalog(force: true)
-            }
         }
     }
 

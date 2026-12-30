@@ -39,7 +39,6 @@ struct NewThreadPane: View {
         }
         .background(P.canvas)
         .onChange(of: draft.text) { _, text in
-            store.saveNewDraft(draft)
             if !text.isEmpty { highlight = nil }
         }
     }
@@ -203,7 +202,7 @@ struct NewThreadPane: View {
                 NewThreadNote(text: blocked, warns: true)
             } else if let issue = LaunchResolver.issue(draft.target, snapshot: snapshot) {
                 NewThreadNote(text: issue.message, warns: true, action: issue == .signedOut || issue == .notInstalled ? "Accounts…" : nil) {
-                    store.settingsTab = "Accounts"; store.settingsOpen = true
+                    store.openAccounts(host: draft.target.host)
                 }
             } else if draft.text.hasPrefix("/") {
                 NewThreadNote(text: "Commands run once the thread exists; this text is kept as its first draft.")
@@ -238,7 +237,6 @@ struct NewThreadPane: View {
     private var laneRow: some View {
         let lanes = store.framework.laneRoles
         let role = lanes.first { $0.name == draft.lane?.role }
-        let valid = role.map { $0.ref?.type == "none" || $0.accepts(ref: draft.lane?.ref ?? "") } ?? false
         return HStack(alignment: .center, spacing: Space.x8) {
             SessionChip(value: draft.lane?.role.isEmpty == false ? draft.lane?.role ?? "" : "Role", help: "Lane role", symbol: "arrow.triangle.branch") { roles.toggle() }
                 .popover(isPresented: $roles, arrowEdge: .top) {
@@ -248,7 +246,7 @@ struct NewThreadPane: View {
                 }
             AField(text: Binding(get: { draft.lane?.ref ?? "" }, set: { draft.lane?.ref = $0 }), placeholder: role?.ref?.help ?? "Reference", mono: true)
             AButton("Start lane", kind: .primary, size: .sm, help: "Start this framework lane") { Task { await store.startLane(draft) } }
-                .disabled(!valid || draft.busy)
+                .disabled(!store.canStartLane(draft))
             AButton("Cancel", kind: .quiet, size: .sm) { draft.lane = nil }
         }
     }
@@ -274,7 +272,7 @@ struct NewThreadPane: View {
                     AButton("Raise limit…", kind: .quiet, size: .sm) { store.settingsTab = "Hosts"; store.settingsOpen = true }
                 }
                 if ["runtime_logged_out", "runtime_not_installed"].contains(failure.code ?? "") {
-                    AButton("Accounts…", kind: .quiet, size: .sm) { store.settingsTab = "Accounts"; store.settingsOpen = true }
+                    AButton("Accounts…", kind: .quiet, size: .sm) { store.openAccounts(host: draft.requestedLane?.host ?? draft.attempt?.target.host ?? draft.target.host) }
                 }
                 if failure.code == "invalid_value", draft.pendingText.isEmpty {
                     AButton("Choose folder…", kind: .quiet, size: .sm) { NotificationCenter.default.post(name: .airshipSessionChip, object: ComposerChipKey.place.rawValue) }

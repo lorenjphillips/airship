@@ -727,60 +727,68 @@ fn claude_partial_history_can_complete_without_sticky_loss() -> Result {
 }
 
 #[test]
-fn claude_middle_rewrite_uses_metadata_evidence() -> Result {
-    let clock = paused_clock()?;
-    let _clock = clock.enter();
+fn claude_middle_rewrites_reset_stale_events() -> Result {
     use std::io::{Seek, SeekFrom, Write};
-    let scratch = Scratch::new()?;
-    let path = scratch.0.join("session.jsonl");
-    let original = format!(
-        "{}\n{}\n{}\n",
-        json!({"type":"user","uuid":"head","message":{"content":"p".repeat(256)}}),
-        json!({"type":"user","uuid":"middle","message":{"content":"old"}}),
-        json!({"type":"user","uuid":"tail","message":{"content":"p".repeat(256)}})
-    );
-    fs::write(&path, &original)?;
-    let mut reader = transcript::Reader::new("session");
-    reader.read(&path);
-    let mut file = fs::OpenOptions::new().write(true).open(&path)?;
-    file.seek(SeekFrom::Start(original.find("old").ok_or("old")? as u64))?;
-    file.write_all(b"new")?;
-    file.set_times(
-        fs::FileTimes::new()
-            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)),
-    )?;
-    let batch = reader.read(&path);
-    assert!(batch.reset && batch.reconciliation_required);
-    assert_eq!(reader.parser.events[1].text, "new");
-    Ok(())
-}
 
-#[test]
-fn claude_growing_middle_rewrite_preserves_head_and_tail() -> Result {
     let clock = paused_clock()?;
     let _clock = clock.enter();
     let scratch = Scratch::new()?;
-    let path = scratch.0.join("session.jsonl");
+    let padding = "p".repeat(256);
     let original = format!(
         "{}\n{}\n{}\n",
-        json!({"type":"user","uuid":"head","message":{"content":"p".repeat(256)}}),
+        json!({"type":"user","uuid":"head","message":{"content":padding}}),
         json!({"type":"user","uuid":"middle","message":{"content":"old"}}),
-        json!({"type":"user","uuid":"tail","message":{"content":"p".repeat(256)}})
+        json!({"type":"user","uuid":"tail","message":{"content":padding}})
     );
-    fs::write(&path, &original)?;
-    let mut reader = transcript::Reader::new("session");
-    reader.read(&path);
-    fs::write(
-        &path,
-        format!(
-            "{}{}\n",
-            original.replace("old", "new"),
-            json!({"type":"user","uuid":"append","message":{"content":"appended"}})
-        ),
-    )?;
-    let batch = reader.read(&path);
-    assert!(batch.reset && batch.reconciliation_required);
-    assert_eq!(reader.parser.events[1].text, "new");
+    let append = json!({"type":"user","uuid":"append","message":{"content":"appended"}});
+    for (case, appended) in [("same-length", false), ("rewrite-and-append", true)] {
+        let path = scratch.0.join(format!("{case}.jsonl"));
+        fs::write(&path, &original)?;
+        let mut reader = transcript::Reader::new("session");
+        assert!(!reader.read(&path).continuation, "{case}");
+        assert_eq!(reader.parser.events[1].text, "old", "{case}");
+
+        let mut file = fs::OpenOptions::new().write(true).open(&path)?;
+        file.seek(SeekFrom::Start(original.find("old").ok_or("old")? as u64))?;
+        file.write_all(b"new")?;
+        if appended {
+            file.seek(SeekFrom::End(0))?;
+            writeln!(file, "{append}")?;
+            assert!(file.metadata()?.len() > original.len() as u64, "{case}");
+        } else {
+            assert_eq!(file.metadata()?.len(), original.len() as u64, "{case}");
+            file.set_times(
+                fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)),
+            )?;
+        }
+        let batch = reader.read(&path);
+        assert!(
+            batch.reset && batch.reconciliation_required && !batch.continuation,
+            "{case}"
+        );
+        let mut expected = vec![padding.as_str(), "new", padding.as_str()];
+        if appended {
+            expected.push("appended");
+        }
+        assert!(
+            batch
+                .events
+                .iter()
+                .map(|event| event.text.as_str())
+                .eq(expected.iter().copied()),
+            "{case}"
+        );
+        assert!(
+            reader
+                .parser
+                .events
+                .iter()
+                .map(|event| event.text.as_str())
+                .eq(expected),
+            "{case}"
+        );
+    }
     Ok(())
 }
 
