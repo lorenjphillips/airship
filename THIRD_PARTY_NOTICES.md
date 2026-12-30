@@ -39,9 +39,9 @@ data notice for regex-syntax's enabled Perl character classes.
   licenses. BoringSSL's Go and Chromium support-code sections describe
   test and build infrastructure. Check individual ISC headers on upgrades.
 
-The installer, Homebrew formula and Mac app staging currently omit the CLI
-license file. Supply it with the corresponding distribution materials until
-those paths carry it. Review source-level exceptions, generated data and the
+Mac app staging includes the CLI notices in `Contents/Resources/cli/LICENSES.txt`.
+The standalone installer and Homebrew formula install only the executable.
+Supply the matching license file with those distributions. Review source-level exceptions, generated data and the
 linked Rust toolchain separately when preparing a release.
 
 | Crate | Locked version | Declared license |
@@ -276,7 +276,6 @@ Before distributing binaries, check the following items.
   source for z2d available and supply any changes to covered files.
 - Resolve glyph rights separately. The [Nerd Fonts 3.4.0 audit](https://github.com/ryanoasis/nerd-fonts/blob/v3.4.0/license-audit.md)
   lists Font Logos as unlicensed despite the Symbols Only package's MIT file.
-- Supply the bundled CLI's applicable Rust and native notices described above.
 
 `ios/Package.swift` declares no external Swift package dependencies.
 

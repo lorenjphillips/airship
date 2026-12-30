@@ -286,6 +286,10 @@ that controller remains in the inventory. A configured alias that fails is still
 - `parent` is the caller’s stable `unit_id` for local `start` and `lane` launches,
   `origin-host:unit_id` for remote placement, or null for external operator launches.
   Framework resolvers cannot override it. `exec` steps retain their existing runner and its parent.
+- The default framework uses `codex exec` for headless Codex turns. Set
+  `--set launch.codex_app_server=true` on a fresh runner lane to use the local
+  Codex App Server over stdio. It refuses interactive approvals, write access
+  with auto approvals, resume and step replay. Interactive sessions are unchanged.
 - Built-in runners hold an exclusive per-unit lock from checkpoint loading through
   result publication. Overlapping runs fail immediately. On every return the runner
   explicitly releases the lock so a resume can start even if a child process still

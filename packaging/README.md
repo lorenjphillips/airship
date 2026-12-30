@@ -27,8 +27,8 @@ use the legacy archive extension. The Homebrew formula needs all four architectu
 binaries. Cask rendering needs Airship-<version>.dmg. Rendering validates repository names and
 requires every template placeholder to resolve.
 
-The stage command verifies the selected executable and installer against SHA256SUMS, then
-writes airship, install.sh and fresh sums into a dedicated app input directory. Set
+The stage command verifies the executable, installer and LICENSES-<platform>.txt against SHA256SUMS,
+then writes airship, install.sh, LICENSES.txt and fresh sums into a dedicated app input directory. Set
 AIRSHIP_CLI_DIST to that absolute directory when invoking app/build.sh --no-open --stage DIR.
 
 Plugin generation reads the candidate's offline command catalog with closed stdin and a disposable home.
