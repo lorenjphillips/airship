@@ -3,6 +3,20 @@ use super::*;
 type Terminals = (Vec<tmux::Pane>, std::collections::BTreeMap<String, String>);
 
 impl Launcher {
+    fn reconcile_end(&self, unit: &Unit, result: storage::Result<()>) -> storage::Result<()> {
+        use storage::Error;
+        let Err(error) = result else { return Ok(()) };
+        let mut cause = &error;
+        while let Error::Stop { cause: inner, .. } = cause {
+            cause = inner;
+        }
+        match cause {
+            Error::Io(_) | Error::RevisionChanged | Error::Refused | Error::InvalidRequest(_) => {
+                self.unconfirmed(unit, &error)
+            }
+            _ => Err(error),
+        }
+    }
     pub(super) fn prove_not_attempted(
         &self,
         unit: &Unit,
@@ -104,11 +118,21 @@ impl Launcher {
             &crate::host::process::ProcessIdentity,
         ) -> tmux::Result<()>,
     ) -> storage::Result<()> {
+        self.reconcile_with_table(verify, &NativeProcessInspector)
+    }
+    pub(crate) fn reconcile_with_table(
+        &self,
+        verify: impl Fn(
+            &ManagedServer,
+            &tmux::Pane,
+            &crate::host::process::ProcessIdentity,
+        ) -> tmux::Result<()>,
+        table: &impl tmux::ProcessTable,
+    ) -> storage::Result<()> {
         let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
             return Err(storage::Error::Closed);
         };
         let mut terminals = None;
-        let mut stop_error = None;
         for unit in snapshot.units.iter().filter(|unit| unit.closed.is_none()) {
             if super::super::move_hooks::reconciliation_held(&self.writer, &unit.id)? {
                 continue;
@@ -200,27 +224,23 @@ impl Launcher {
                             || pane.launch != unit.launch_id
                     })
                 {
-                    if self
-                        .ended_without_terminal(unit, root, panes)
-                        .unwrap_or(false)
-                    {
-                        self.finish_ended(
+                    let result = match self.ended_without_terminal(unit, root, panes, table) {
+                        Ok(true) => self.finish_ended(
                             unit,
                             Some(
                                 "Terminal ended (reboot or terminal restart); restart to resume."
                                     .into(),
                             ),
-                        )?;
-                    } else {
-                        self.probe_failed(unit, tmux::Error::IdentityChanged)?;
-                    }
+                        ),
+                        Ok(false) => self.probe_failed(unit, tmux::Error::IdentityChanged),
+                        Err(error) => Err(error),
+                    };
+                    self.reconcile_end(unit, result)?;
                     continue;
                 }
                 let pane = pane.ok_or(storage::Error::RevisionChanged)?;
                 if pane.dead {
-                    if let Err(error) = self.stop(unit) {
-                        stop_error.get_or_insert(error);
-                    }
+                    self.reconcile_end(unit, self.stop(unit))?;
                     continue;
                 }
                 match verify(&self.server, pane, &root.managed()?.process) {
@@ -253,7 +273,7 @@ impl Launcher {
                     && pane.launch == unit.launch_id
                     && pane.unit == unit.name
                 {
-                    return self.stop(unit);
+                    return self.reconcile_end(unit, self.stop(unit));
                 }
                 self.receipt(unit, launch, launch.phase != "released")?;
                 if let Some(step) = super::super::step_exec::current(self, &unit.id)?
@@ -299,6 +319,6 @@ impl Launcher {
             }
         }
         self.verification_roots()?;
-        stop_error.map_or(Ok(()), Err)
+        Ok(())
     }
 }

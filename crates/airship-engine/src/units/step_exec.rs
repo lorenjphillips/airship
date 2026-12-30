@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     pub root: LaunchRoot,
     pub parent: u32,
@@ -64,7 +64,12 @@ fn call(launcher: &Launcher, request: steps::Request) -> storage::Result<Option<
 pub fn current(launcher: &Launcher, unit: &str) -> storage::Result<Option<Step>> {
     call(launcher, steps::Request::Current { unit: unit.into() })
 }
-fn save(launcher: &Launcher, step: &Step, execution: Execution) -> storage::Result<Step> {
+fn save(
+    launcher: &Launcher,
+    step: &Step,
+    execution: Execution,
+    evidence_only: bool,
+) -> storage::Result<Step> {
     call(
         launcher,
         steps::Request::Execution {
@@ -72,6 +77,7 @@ fn save(launcher: &Launcher, step: &Step, execution: Execution) -> storage::Resu
             launch: step.launch_id.clone(),
             key: step.key.clone(),
             revision: step.revision,
+            evidence_only,
             execution: Box::new(execution),
         },
     )?
@@ -258,12 +264,13 @@ pub fn stage(
             dispatching: false,
             exit: None,
         },
+        false,
     )
 }
 pub fn spawn(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step> {
     let execution = step.execution.as_ref().ok_or(storage::Error::NotFound)?;
     if execution.dispatching || execution.client.is_some() || execution.root.is_some() {
-        return settle(launcher, unit, step);
+        return settle(launcher, unit, step, false);
     }
     let parent = launcher
         .verification_roots()?
@@ -285,7 +292,7 @@ pub fn spawn(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<S
     ];
     let mut claimed = execution.clone();
     claimed.dispatching = true;
-    let step = save(launcher, step, claimed)?;
+    let step = save(launcher, step, claimed, false)?;
     let execution = step.execution.as_ref().ok_or(storage::Error::NotFound)?;
     let opened =
         launcher
@@ -297,16 +304,16 @@ pub fn spawn(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<S
                     return Err(tmux::Error::IdentityChanged);
                 }
                 execution.client = Some(root(unit, client));
-                save(launcher, &step, execution)
+                save(launcher, &step, execution, false)
                     .map(|_| ())
                     .map_err(|_| tmux::Error::Invalid("step client persistence failed"))
             });
-    settle(launcher, unit, &step).map_err(|settled| match opened {
+    settle(launcher, unit, &step, false).map_err(|settled| match opened {
         Ok(()) => settled,
         Err(_) => storage::Error::InvalidRequest("step_window"),
     })
 }
-fn settle(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step> {
+fn settle(launcher: &Launcher, unit: &Unit, step: &Step, stopping: bool) -> storage::Result<Step> {
     retry_conflict(
         || {
             call(
@@ -318,13 +325,13 @@ fn settle(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step
             )?
             .ok_or(storage::Error::NotFound)
         },
-        |saved| reconcile(launcher, unit, saved),
+        |saved| observe(launcher, unit, saved, stopping),
     )
 }
 fn opened(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
-        match settle(launcher, unit, step) {
+        match settle(launcher, unit, step, true) {
             Err(storage::Error::RevisionChanged) if std::time::Instant::now() < until => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
@@ -359,6 +366,9 @@ pub(super) fn needs_reconciling(step: &Step) -> bool {
     })
 }
 pub fn reconcile(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step> {
+    observe(launcher, unit, step, false)
+}
+fn observe(launcher: &Launcher, unit: &Unit, step: &Step, stopping: bool) -> storage::Result<Step> {
     let mut execution = step.execution.clone().ok_or(storage::Error::NotFound)?;
     if execution.stopped {
         return Ok(step.clone());
@@ -391,14 +401,17 @@ pub fn reconcile(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Resu
             .map_err(failure)?;
         execution.pane = Some(pane.id.clone());
         execution.root = Some(root(unit, identity));
-        let saved = save(launcher, step, execution.clone())?;
+        let saved = save(launcher, step, execution.clone(), stopping)?;
+        if stopping {
+            return Ok(saved);
+        }
         durable(
             &execution.directory.join("release"),
             execution.id.as_bytes(),
         )?;
         return Ok(saved);
     }
-    if !pane.dead {
+    if !stopping && !pane.dead {
         let identity = execution
             .root
             .as_ref()
@@ -410,10 +423,12 @@ pub fn reconcile(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Resu
             .own(&pane.id, &unit.name, &unit.launch_id, identity)
             .map_err(failure)?;
         if !execution.directory.join("release").exists() {
+            let saved = save(launcher, step, execution.clone(), false)?;
             durable(
                 &execution.directory.join("release"),
                 execution.id.as_bytes(),
             )?;
+            return Ok(saved);
         }
     }
     Ok(step.clone())
@@ -521,6 +536,13 @@ impl Tail {
     }
 }
 pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
+    finish(launcher, unit, None::<&NativeProcessInspector>)
+}
+pub(super) fn finish(
+    launcher: &Launcher,
+    unit: &Unit,
+    passive: Option<&impl tmux::ProcessTable>,
+) -> storage::Result<()> {
     let Some(mut step) = current(launcher, &unit.id)? else {
         return Ok(());
     };
@@ -528,14 +550,17 @@ pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
         return Ok(());
     };
     if execution.stopped {
+        if passive.is_some() {
+            return Ok(());
+        }
         return close_window(launcher, unit, &execution);
     }
-    if !execution.dispatching {
+    if !execution.dispatching || execution.client.is_none() && execution.root.is_none() {
         execution.stopped = true;
-        save(launcher, &step, execution)?;
+        save(launcher, &step, execution, true)?;
         return Ok(());
     }
-    if execution.root.is_none() {
+    if execution.root.is_none() && passive.is_none() {
         step = opened(launcher, unit, &step)?;
         execution = step.execution.clone().ok_or(storage::Error::NotFound)?;
         if execution.stopped {
@@ -545,32 +570,6 @@ pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
     if execution.members.is_empty() {
         execution.exit = exit(&step).ok().flatten();
     }
-    confirm_execution(launcher, unit, &mut step, &mut execution, true)?;
-    execution.stopped = true;
-    save(launcher, &step, execution.clone())?;
-    close_window(launcher, unit, &execution)
-}
-
-pub(super) fn tree_absent(launcher: &Launcher, unit: &Unit) -> storage::Result<bool> {
-    let Some(mut step) = current(launcher, &unit.id)? else {
-        return Ok(true);
-    };
-    let Some(mut execution) = step.execution.clone() else {
-        return Ok(true);
-    };
-    if execution.stopped || !execution.dispatching {
-        return Ok(true);
-    }
-    confirm_execution(launcher, unit, &mut step, &mut execution, false)
-}
-
-fn confirm_execution(
-    launcher: &Launcher,
-    unit: &Unit,
-    step: &mut Step,
-    execution: &mut Execution,
-    stop: bool,
-) -> storage::Result<bool> {
     let process = execution
         .root
         .as_ref()
@@ -609,17 +608,25 @@ fn confirm_execution(
                 session: member.session,
             })
             .collect();
-        *step = save(launcher, step, execution.clone()).map_err(io::Error::other)?;
+        step = save(launcher, &step, execution.clone(), true).map_err(io::Error::other)?;
         Ok(())
     };
-    if !stop {
-        return Ok(tmux::tree_absent(&process, &known, record)?);
+    if let Some(table) = passive {
+        if !tmux::tree_absent(table, &process, &known, record)? {
+            return Err(storage::Error::InvalidRequest("stop_unconfirmed"));
+        }
+    } else {
+        launcher
+            .server
+            .confirm_stopped_tree_recorded(&process, &known, &mut record)
+            .map_err(failure)?;
     }
-    launcher
-        .server
-        .confirm_stopped_tree_recorded(&process, &known, &mut record)
-        .map_err(failure)?;
-    Ok(true)
+    execution.stopped = true;
+    save(launcher, &step, execution.clone(), true)?;
+    if passive.is_some() {
+        return Ok(());
+    }
+    close_window(launcher, unit, &execution)
 }
 fn close_window(launcher: &Launcher, unit: &Unit, execution: &Execution) -> storage::Result<()> {
     if let Some(pane) = &execution.pane {

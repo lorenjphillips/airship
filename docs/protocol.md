@@ -369,10 +369,14 @@ that controller remains in the inventory. A configured alias that fails is still
   the reservation-held guidance.
 - A dead or missing terminal alone cannot release a managed launch's reservation. On the same boot,
   two consecutive complete process scans must find no live root, saved descendant, session member
-  or member of a tracked process group. A lookup returning `ESRCH` requires a fresh check of that PID.
-  Unreadable identity, conflicting PID reuse or a failed scan keeps the reservation. After terminal
-  loss, reconciliation checks for survivors without signalling them. Once the launch and any runner
-  step are confirmed gone, the unit becomes `stopped` and a named `lane reap` can close it.
+  or member of a tracked process group, including new groups in a descendant's session. A lookup
+  returning `ESRCH` requires a fresh check of that PID. A validated boot change retires old process
+  identities, including the launch client. Unreadable or conflicting identities keep that unit's
+  reservation and diagnostic while other units continue to reconcile.
+- When the terminal is missing, reconciliation checks for survivors without signalling them. A runner step
+  keeps its root and descendant evidence under `launch_unknown` with launch authority revoked.
+  Only a live unit can claim or dispatch a step. Releasing capacity checks the current execution
+  in the same transaction. Once both trees are gone, a named `lane reap` can close the stopped unit.
 - A stop accepted without `--with-lanes` never stops a lane on any host. A lane found later, for example on a host
   that was silent when the stop was checked, keeps running. `left_lanes` lists it as `{unit, reason}`, as it does a
   lane on another host whose stop failed.

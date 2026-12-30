@@ -23,7 +23,7 @@ pub use teardown::Teardown;
 mod process_stop;
 pub use format::{Pane, Session};
 pub use process_stop::StopMember;
-pub(crate) use process_stop::{process_absent, tree_absent};
+pub(crate) use process_stop::{ProcessTable, process_absent, tree_absent};
 
 #[derive(Debug)]
 pub enum Error {

@@ -48,26 +48,22 @@ fn lookup(
     result: io::Result<ProcessMetadata>,
     probe: impl FnOnce() -> nix::Result<Pid>,
 ) -> io::Result<Option<ProcessMetadata>> {
-    match result {
-        Ok(record) => Ok(Some(record)),
-        Err(error)
-            if error
-                .get_ref()
-                .is_some_and(|cause| cause.is::<ProcessExited>()) =>
-        {
-            Ok(None)
-        }
-        Err(error)
-            if error.raw_os_error() == Some(Errno::ESRCH as i32)
-                || error.raw_os_error() == Some(Errno::ENOENT as i32) =>
-        {
-            match probe() {
-                Err(Errno::ESRCH) => Ok(None),
-                Err(cause) => Err(cause.into()),
-                Ok(_) => Err(changed()),
-            }
-        }
-        Err(error) => Err(error),
+    let error = match result {
+        Ok(record) => return Ok(Some(record)),
+        Err(error) => error,
+    };
+    if error.get_ref().is_some_and(|e| e.is::<ProcessExited>()) {
+        return Ok(None);
+    }
+    if error.raw_os_error() != Some(Errno::ESRCH as i32)
+        && error.raw_os_error() != Some(Errno::ENOENT as i32)
+    {
+        return Err(error);
+    }
+    match probe() {
+        Err(Errno::ESRCH) => Ok(None),
+        Err(cause) => Err(cause.into()),
+        Ok(_) => Err(changed()),
     }
 }
 
@@ -93,8 +89,16 @@ fn inspect(value: u32) -> io::Result<Option<ProcessMetadata>> {
     }
 }
 
+fn previous_boot(table: &impl ProcessTable, identity: &ProcessIdentity) -> io::Result<bool> {
+    let owner = table.owner()?;
+    if owner.uid != identity.uid || owner.boot_id.is_empty() || identity.boot_id.is_empty() {
+        return Err(changed());
+    }
+    Ok(owner.boot_id != identity.boot_id)
+}
+
 pub(crate) fn process_absent(identity: &ProcessIdentity) -> io::Result<bool> {
-    Ok(inspect(identity.pid)?.is_none())
+    Ok(previous_boot(&NativeProcessInspector, identity)? || inspect(identity.pid)?.is_none())
 }
 
 pub(super) fn live(identity: &ProcessIdentity) -> io::Result<bool> {
@@ -117,14 +121,15 @@ pub struct StopMember {
 }
 
 #[derive(Clone)]
-struct Member {
+pub(crate) struct Member {
     identity: ProcessIdentity,
     parent: u32,
     group: Pid,
     session: Pid,
 }
 
-trait ProcessTable {
+pub(crate) trait ProcessTable {
+    fn owner(&self) -> io::Result<ProcessIdentity>;
     fn list(&self, uid: u32) -> io::Result<Vec<u32>>;
     fn read(&self, value: u32) -> io::Result<Option<ProcessMetadata>>;
     fn location(&self, target: Pid) -> nix::Result<(Pid, Pid)>;
@@ -133,6 +138,9 @@ trait ProcessTable {
 }
 
 impl ProcessTable for NativeProcessInspector {
+    fn owner(&self) -> io::Result<ProcessIdentity> {
+        Ok(self.inspect_metadata(std::process::id())?.identity)
+    }
     fn list(&self, uid: u32) -> io::Result<Vec<u32>> {
         let listed = candidates(uid)?;
         if !listed.contains(&std::process::id()) {
@@ -165,20 +173,12 @@ impl ProcessTable for NativeProcessInspector {
 }
 
 fn member(table: &impl ProcessTable, value: u32, uid: u32) -> io::Result<Option<Member>> {
-    let Some(record) = table.read(value)? else {
+    let Some(record) = table.read(value)?.filter(|r| r.identity.uid == uid) else {
         return Ok(None);
     };
-    if record.identity.uid != uid {
-        return Ok(None);
-    }
     let (group, session) = match table.location(pid(value)?) {
         Ok(location) => location,
-        Err(Errno::ESRCH) => {
-            if table.read(value)?.is_none() {
-                return Ok(None);
-            }
-            return Err(changed());
-        }
+        Err(Errno::ESRCH) if table.read(value)?.is_none() => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     Ok(Some(Member {
@@ -220,6 +220,16 @@ fn scan(
         }) {
             return Err(changed());
         }
+        if known
+            .iter()
+            .any(|saved| saved.session.as_raw() as u32 == candidate)
+            && candidate != root.pid
+            && !known.iter().any(|leader| {
+                leader.identity == record.identity && leader.session == record.session
+            })
+        {
+            return Err(changed());
+        }
         records.push(record);
     }
     for previous in std::iter::once(root).chain(known.iter().map(|member| &member.identity)) {
@@ -249,7 +259,9 @@ fn scan(
             if record.identity == *root
                 || record.session == root_pid
                 || groups.contains(&record.group)
-                || known.iter().any(|known| known.identity == record.identity)
+                || known.iter().chain(&members).any(|owned| {
+                    owned.identity == record.identity || owned.session == record.session
+                })
                 || parent_owned
             {
                 if !groups.contains(&record.group) {
@@ -371,7 +383,7 @@ pub fn stop_tree_recorded(
     saved: &[StopMember],
     record: impl FnMut(&[StopMember]) -> io::Result<()>,
 ) -> io::Result<()> {
-    if confirm_tree(root, Some(grace), saved, record)? {
+    if confirm_tree(&NativeProcessInspector, root, Some(grace), saved, record)? {
         Ok(())
     } else {
         Err(changed())
@@ -379,48 +391,34 @@ pub fn stop_tree_recorded(
 }
 
 pub(crate) fn tree_absent(
+    table: &impl ProcessTable,
     root: &ProcessIdentity,
     saved: &[StopMember],
     record: impl FnMut(&[StopMember]) -> io::Result<()>,
 ) -> io::Result<bool> {
-    confirm_tree(root, None, saved, record)
+    confirm_tree(table, root, None, saved, record)
 }
 
 fn confirm_tree(
-    root: &ProcessIdentity,
-    grace: Option<Duration>,
-    saved: &[StopMember],
-    record: impl FnMut(&[StopMember]) -> io::Result<()>,
-) -> io::Result<bool> {
-    if grace.is_some_and(|time| time > Duration::from_secs(5)) || root.pid == std::process::id() {
-        return Err(changed());
-    }
-    let owner = NativeProcessInspector
-        .inspect_metadata(std::process::id())?
-        .identity;
-    if owner.uid != root.uid
-        || owner.boot_id.is_empty()
-        || root.boot_id.is_empty()
-        || saved.len() > 8192
-        || saved
-            .iter()
-            .any(|member| member.process.uid != root.uid || member.process.boot_id != root.boot_id)
-    {
-        return Err(changed());
-    }
-    if owner.boot_id != root.boot_id {
-        return Ok(true);
-    }
-    confirm_current_tree(&NativeProcessInspector, root, grace, saved, record)
-}
-
-fn confirm_current_tree(
     table: &impl ProcessTable,
     root: &ProcessIdentity,
     grace: Option<Duration>,
     saved: &[StopMember],
     mut record: impl FnMut(&[StopMember]) -> io::Result<()>,
 ) -> io::Result<bool> {
+    if grace.is_some_and(|time| time > Duration::from_secs(5)) || root.pid == std::process::id() {
+        return Err(changed());
+    }
+    if saved.len() > 8192
+        || saved
+            .iter()
+            .any(|member| member.process.uid != root.uid || member.process.boot_id != root.boot_id)
+    {
+        return Err(changed());
+    }
+    if previous_boot(table, root)? {
+        return Ok(true);
+    }
     let mut known = saved
         .iter()
         .map(|member| {
@@ -442,20 +440,23 @@ fn confirm_current_tree(
     let deadline = started + grace.unwrap_or_default() + Duration::from_secs(2);
     let mut empty_passes = 0;
     let mut term_started = None::<Instant>;
+    let mut persist = |known: &[Member]| {
+        let evidence: Vec<_> = known
+            .iter()
+            .map(|member| StopMember {
+                process: member.identity.clone(),
+                parent: member.parent,
+                group: member.group.as_raw() as u32,
+                session: member.session.as_raw() as u32,
+            })
+            .collect();
+        record(&evidence)
+    };
     for _ in 0..256 {
         let previous = known.len();
         let members = scan(table, root, &mut known, &mut groups)?;
         if known.len() != previous {
-            let evidence: Vec<_> = known
-                .iter()
-                .map(|member| StopMember {
-                    process: member.identity.clone(),
-                    parent: member.parent,
-                    group: member.group.as_raw() as u32,
-                    session: member.session.as_raw() as u32,
-                })
-                .collect();
-            record(&evidence)?;
+            persist(&known)?;
         }
         if members.is_empty() {
             empty_passes += 1;
@@ -539,10 +540,13 @@ mod boot_tests {
         let mut root = NativeProcessInspector
             .inspect_metadata(std::process::id())?
             .identity;
-        root.pid = u32::MAX;
+        assert!(!process_absent(&root)?);
         root.boot_id = "fixture-earlier-boot".into();
+        assert!(process_absent(&root)?);
+        root.pid = u32::MAX;
         stop_tree(&root, Duration::from_millis(500))?;
         root.boot_id.clear();
+        assert!(process_absent(&root).is_err());
         assert!(stop_tree(&root, Duration::from_millis(500)).is_err());
         Ok(())
     }

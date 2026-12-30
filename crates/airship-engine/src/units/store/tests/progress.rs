@@ -77,3 +77,62 @@ fn a_runner_reports_its_step_whatever_its_screen_shows() -> Result<()> {
     assert_eq!(exited["activity"], "stopped");
     Ok(())
 }
+
+#[test]
+fn stopping_fences_step_dispatch_but_keeps_revoked_descendant_evidence() -> Result<()> {
+    let mut db = database()?;
+    let unit = live(&mut db, "runner")?;
+    let saved = snapshot(&db)?;
+    let mut root = saved.launches[0].root.clone().ok_or(Error::Closed)?;
+    let launch = &unit.launch_id;
+    let id = new_launch_id()?;
+    root.pid = 43;
+    let mut step = json!({"revision":1,"unit_id":unit.id,"launch_id":launch,"key":"agent",
+        "session_id":"fixture","runtime":"fixture","phase":"running","execution":{
+            "id":id,"window":format!("step-{id}"),"directory":"/fixture","root":root,
+            "members":[],"dispatching":true,"stopped":false}});
+    db.execute(
+        "INSERT INTO runner_steps VALUES(?1,'agent',1,?2,1,?3,1001)",
+        params![unit.id, launch, step.to_string()],
+    )?;
+    root.pid = 44;
+    step["execution"]["members"] = json!([{"root":root,"parent":43,"group":43,"session":43}]);
+    let execution: crate::units::step_exec::Execution =
+        serde_json::from_value(step["execution"].take())?;
+    let update = |evidence_only| steps::Request::Execution {
+        unit: unit.id.clone(),
+        launch: launch.clone(),
+        key: "agent".into(),
+        revision: 1,
+        evidence_only,
+        execution: Box::new(execution.clone()),
+    };
+    for phase in ["stop_intent", "restart_intent", "launch_unknown"] {
+        db.execute("UPDATE units SET phase=?1", [phase])?;
+        assert!(matches!(
+            steps::apply(&mut db, update(false), 1002),
+            Err(Error::Refused)
+        ));
+    }
+    steps::apply(&mut db, update(true), 1002)?;
+    let roots = verification_roots(&db)?;
+    let runner = roots
+        .iter()
+        .find(|r| r.process.pid == 43)
+        .ok_or(Error::Closed)?;
+    assert!(runner.launch_id.is_empty());
+    assert_eq!(runner.known_descendants, [root.managed()?.process]);
+    for phase in ["stopped", "closed"] {
+        let release = Request::Transition {
+            unit: unit.id.clone(),
+            operation: unit.operation_id.clone(),
+            phase: phase.into(),
+            diagnostic: None,
+        };
+        assert!(matches!(
+            apply(&mut db, release, 1003),
+            Err(Error::RevisionChanged)
+        ));
+    }
+    Ok(())
+}

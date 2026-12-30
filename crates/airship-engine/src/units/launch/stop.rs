@@ -115,12 +115,14 @@ impl Launcher {
         unit: &Unit,
         root: &LaunchRoot,
         panes: &[tmux::Pane],
+        table: &impl tmux::ProcessTable,
     ) -> storage::Result<bool> {
-        if !self.terminal_absent(unit, panes)? || !super::super::step_exec::tree_absent(self, unit)?
-        {
+        if !self.terminal_absent(unit, panes)? {
             return Ok(false);
         }
+        super::super::step_exec::finish(self, unit, Some(table))?;
         Ok(tmux::tree_absent(
+            table,
             &root.managed()?.process,
             &self.stop_evidence(unit)?,
             |members| self.record_stop(unit, members),
@@ -285,19 +287,18 @@ impl Launcher {
         })();
         let outcome = outcome.map_err(|error| first_failure.unwrap_or(error));
         if let Err(error) = &outcome {
-            let _ = self.mark(
-                unit,
-                "launch_unknown",
-                Some(format!(
-                    "Stop evidence is incomplete; the reservation remains held. {}",
-                    match error {
-                        storage::Error::Io(cause) => cause.to_string(),
-                        _ => error.to_string(),
-                    }
-                )),
-            );
+            let _ = self.unconfirmed(unit, error);
         }
         outcome
+    }
+    pub(super) fn unconfirmed(&self, unit: &Unit, error: &storage::Error) -> storage::Result<()> {
+        let cause = match error {
+            storage::Error::Io(cause) => cause.to_string(),
+            _ => error.to_string(),
+        };
+        let diagnostic =
+            format!("Stop evidence is incomplete. The reservation remains held. {cause}");
+        self.mark(unit, "launch_unknown", Some(diagnostic))
     }
     fn closed(&self, unit: &Unit) -> storage::Result<()> {
         let kept = super::super::worktree::cleanup(&self.paths, &unit.spec)
