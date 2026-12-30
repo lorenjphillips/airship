@@ -294,6 +294,7 @@ impl FileWatches {
                 .filter_map(|path| watch_root(path).map(Path::to_path_buf))
                 .collect();
         }
+        let mut registered = BTreeSet::new();
         if (registration_changed || self.roots.len() != self.wanted.len())
             && let Some(watcher) = self.watcher.as_mut()
         {
@@ -312,16 +313,18 @@ impl FileWatches {
                     .watch(&root, notify::RecursiveMode::NonRecursive)
                     .is_ok()
                 {
+                    registered.insert(root.clone());
                     self.roots.insert(root);
                 }
             }
         }
         let transcripts = &self.transcripts;
         for (launch, path) in transcripts {
-            if changes
-                .paths
-                .iter()
-                .any(|changed| path.starts_with(changed))
+            if watch_root(path).is_some_and(|root| registered.contains(root))
+                || changes
+                    .paths
+                    .iter()
+                    .any(|changed| path.starts_with(changed))
             {
                 let unchanged = self
                     .stamps
