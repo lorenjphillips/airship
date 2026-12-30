@@ -29,7 +29,7 @@ struct ViewerMarkup: Sendable {
                 switch block {
                 case .heading(let level, let text): append(text, size: Double(max(14, 26 - level * 2)), bold: true)
                 case .paragraph(let text): append(text)
-                case .code(_, let text): append(text, size: 12, code: true)
+                case .code(_, let text), .source(let text): append(text, size: 12, code: true)
                 case .list(let ordered, let start, let items):
                     for (index, item) in items.enumerated() {
                         append(ordered ? "\(start + index). " : "• ")

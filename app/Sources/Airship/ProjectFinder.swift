@@ -2,32 +2,94 @@ import SwiftUI
 import AppKit
 
 @MainActor @Observable final class FolderCompletion {
-    private(set) var pages: [String: ProjectFolderPage] = [:]
-    private(set) var failures: [String: Envelope] = [:]
-    private(set) var loading: Set<String> = []
-    @ObservationIgnored private var requested: Set<String> = []
+    private struct Directory: Equatable {
+        let host: String
+        let path: String
+    }
 
-    static func key(_ host: String, _ directory: String) -> String { host + "|" + directory }
+    private struct Listing {
+        let directory: Directory
+        let base: ProjectFolderPage
+        var match: (prefix: String, page: ProjectFolderPage)?
+    }
 
-    func load(host: String, directory: String, runner: any CLIRunner) {
-        let key = Self.key(host, directory)
-        guard pages[key] == nil, !loading.contains(key), !requested.contains(key) else { return }
-        requested.insert(key); loading.insert(key); failures[key] = nil
-        Task {
-            let result = await runner.run(["folders", "--path", directory, "--limit", "200"], host: host, timeout: 12)
-            loading.remove(key); requested.remove(key)
-            if result.succeeded, let page = result.data(as: ProjectFolderPage.self) { pages[key] = page }
-            else { failures[key] = result.succeeded ? .local("folder_response", "Could not read the folder list") : result }
+    private var cache: [Listing] = []
+    private var active: Directory?
+    private var prefix = ""
+    private var failure: Envelope?
+    private var loading = false
+    @ObservationIgnored private var task: Task<Void, Never>?
+    private let debounce: @MainActor () async -> Void
+
+    init(debounce: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(180)) }) {
+        self.debounce = debounce
+    }
+
+    func settle() async { await task?.value }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        active = nil
+        loading = false
+        failure = nil
+    }
+
+    func load(host: String, directory: String, prefix: String = "", runner: any CLIRunner) {
+        let key = Directory(host: host, path: directory)
+        let index = cache.firstIndex { $0.directory == key }
+        if active == key, loading, index == nil || self.prefix == prefix {
+            self.prefix = prefix
+            return
         }
+        cancel()
+        active = key
+        self.prefix = prefix
+        if let index {
+            let listing = cache.remove(at: index)
+            cache.append(listing)
+            guard listing.base.truncated == true, !prefix.isEmpty, listing.match?.prefix != prefix else { return }
+        }
+        loading = true
+        task = Task {
+            guard !Task.isCancelled else { return }
+            let args = ["folders", "--path", directory, "--limit", "200"]
+            if index == nil {
+                let result = await runner.run(args, host: host, timeout: 12)
+                guard !Task.isCancelled else { return }
+                guard let page = decode(result) else { loading = false; return }
+                if cache.count == 16 { cache.removeFirst() }
+                cache.append(Listing(directory: key, base: page))
+                guard page.truncated == true, !self.prefix.isEmpty else { loading = false; return }
+            }
+            let requested = self.prefix
+            await debounce()
+            guard !Task.isCancelled else { return }
+            let result = await runner.run(args + ["--prefix", requested], host: host, timeout: 12)
+            guard !Task.isCancelled else { return }
+            if let page = decode(result), let slot = cache.firstIndex(where: { $0.directory == key }) {
+                cache[slot].match = (requested, page)
+            }
+            loading = false
+        }
+    }
+
+    private func decode(_ result: Envelope) -> ProjectFolderPage? {
+        if result.succeeded, let page = result.data(as: ProjectFolderPage.self) { return page }
+        failure = result.succeeded ? .local("folder_response", "Could not read the folder list") : result
+        return nil
     }
 
     func entries(host: String, query: String) -> (page: ProjectFolderPage?, rows: [ProjectFolder], failure: Envelope?, loading: Bool) {
         let parts = ProjectPath.split(query)
-        let key = Self.key(host, parts.directory)
-        let page = pages[key]
+        let key = Directory(host: host, path: parts.directory)
+        let listing = cache.first { $0.directory == key }
         let prefix = parts.prefix.lowercased()
+        var page = listing?.base
+        if let match = listing?.match, prefix.hasPrefix(match.prefix.lowercased()) { page = match.page }
         let rows = (page?.entries ?? []).filter { prefix.isEmpty || $0.name.lowercased().hasPrefix(prefix) }
-        return (page, rows, failures[key], loading.contains(key))
+        let current = active == key && (listing == nil || parts.prefix == self.prefix)
+        return (page, rows, current ? failure : nil, current && loading)
     }
 }
 
@@ -64,13 +126,14 @@ struct ProjectFinder: View {
             .textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
             .padding(.horizontal, Space.x12).frame(height: Space.scaled(32))
         }
-        .onDisappear { panel?.cancel(nil); panel = nil }
+        .onDisappear { completion.cancel(); panel?.cancel(nil); panel = nil }
     }
 
     private func request(_ state: FinderState) {
         let query = state.query.trimmingCharacters(in: .whitespaces)
-        guard ProjectPath.looksLikePath(query) else { return }
-        completion.load(host: pathHost(state), directory: ProjectPath.split(query).directory, runner: store.cli)
+        guard ProjectPath.looksLikePath(query) else { completion.cancel(); return }
+        let parts = ProjectPath.split(query)
+        completion.load(host: pathHost(state), directory: parts.directory, prefix: parts.prefix, runner: store.cli)
     }
 
     private func sections(_ state: FinderState) -> [FinderSection] {
@@ -118,10 +181,10 @@ struct ProjectFinder: View {
     private func complete(_ state: FinderState, _ item: FinderItem?) -> String? {
         let query = state.query.trimmingCharacters(in: .whitespaces)
         guard ProjectPath.looksLikePath(query) else { return nil }
-        guard let item, let bar = item.id.firstIndex(of: "|") else { return query }
+        guard let item, let bar = item.id.firstIndex(of: "|") else { return nil }
         let path = String(item.id[item.id.index(after: bar)...])
         let parts = ProjectPath.split(query)
-        if item.title.hasPrefix("Use ") && parts.prefix.isEmpty { return query }
+        if parts.prefix.isEmpty && path == completion.entries(host: pathHost(state), query: query).page?.path { return nil }
         let base = parts.directory == "/" ? "/" : parts.directory + "/"
         return base + ProjectPath.name(path) + "/"
     }

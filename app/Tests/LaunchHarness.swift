@@ -4,9 +4,13 @@ import Foundation
     nonisolated let path: String? = nil
     var calls: [[String]] = []
     var responses: [String: Envelope] = [:]
+    var beforeReply: (() -> Void)?
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(CLIArgs.full(args, host: host))
         let command = CLIArgs.command(args)
+        let callback = beforeReply
+        beforeReply = nil
+        callback?()
         return responses[command + "|" + (host ?? "")] ?? responses[command] ?? .local("unknown_command", "unknown command " + command)
     }
     nonisolated func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { preconditionFailure("No detached jobs") }
@@ -292,6 +296,28 @@ import Foundation
         check(state.current(items)?.id == "c", "A disabled highlight moves to the next row")
         state.cycleTab(1, count: 3); state.cycleTab(1, count: 3); state.cycleTab(1, count: 3)
         check(state.tab == 0 && state.index == 0, "Tab cycles sections and resets the highlight")
+        var changed = items
+        changed[0].disabledReason = "Full"
+        state.settle(changed)
+        check(state.current(changed)?.id == "c", "An existing row becoming unavailable moves the highlight")
+        changed[2].disabledReason = "Full"
+        state.settle(changed)
+        check(state.current(changed) == nil, "No disabled row can be confirmed")
+        changed[1].disabledReason = nil
+        state.settle(changed)
+        check(state.current(changed)?.id == "b", "An existing row becoming available restores selection")
+        check(!state.handleTab(1, count: 0, completion: nil) && !state.handleTab(-1, count: 1, completion: ""), "Unused Tab and Backtab reach AppKit")
+        check(state.handleTab(-1, count: 3, completion: nil) && state.tab == 2, "Backtab wraps to the last section")
+        let path = "~/🛩️/e\u{301}/"
+        check(state.handleTab(1, count: 3, completion: path) && state.query == path && state.tab == 2, "A completion takes precedence over cycling")
+        check(FinderField.endCaret(path) == NSRange(location: (path as NSString).length, length: 0), "The field editor places the caret after composed text")
+        let search = HistorySearch()
+        search.query = " \t\n "
+        check(!search.canSearch, "Whitespace cannot submit a history search")
+        search.query = "  signal  "
+        check(search.canSearch, "A padded search term can be submitted")
+        search.loading = true
+        check(!search.canSearch, "A pending search prevents duplicate submission")
         state.settle([])
         check(state.current([]) == nil, "An empty list has no selection")
         check(FinderState.filter(items, query: "gam").map(\.id) == ["c"] && FinderState.filter(items, query: "").count == 3, "Rows filter by fuzzy title")
@@ -357,20 +383,67 @@ import Foundation
         check(AccountCommands.removalHint(code: "busy")?.contains("Nothing was removed") == true && AccountCommands.removalHint(code: "not_found") == nil, "A refusal because threads use the account says what to do")
         check(StagedFiles.kept(2, on: "planner").contains("2 files") && StagedFiles.kept(1, on: "planner").contains("1 file kept") && StagedFiles.hint(terminal: true).contains("Nothing was typed"), "Files that could not be placed stay on the thread's draft with a notice")
         let folders = LaunchRunner(), completion = FolderCompletion()
-        func settled(_ query: String) async { while completion.entries(host: "studio", query: query).loading { await Task.yield() } }
         folders.responses["folders"] = .local("not_found", "No such folder")
         completion.load(host: "studio", directory: "/missing", runner: folders)
-        await settled("/missing/x")
+        await completion.settle()
         for _ in 0..<50 { _ = completion.entries(host: "studio", query: "/missing/x") }
         check(folders.calls.count == 1 && completion.entries(host: "studio", query: "/missing/x").failure?.error?.message == "No such folder", "A failed folder listing is attempted once and shown inline")
         completion.load(host: "studio", directory: "/missing", runner: folders)
-        await settled("/missing/xy")
+        await completion.settle()
         check(folders.calls.count == 2 && completion.entries(host: "studio", query: "/missing/xy").failure != nil, "A changed query retries the failed listing once")
         folders.responses["folders"] = .success(.object(["host": .string("studio"), "home": .string("/example"), "path": .string("/example/work"), "entries": .array([.object(["name": .string("airship"), "path": .string("/example/work/airship"), "repository": .bool(true), "symlink": .bool(false)])])]))
         completion.load(host: "studio", directory: "/example/work", runner: folders)
-        await settled("/example/work/")
-        completion.load(host: "studio", directory: "/example/work", runner: folders)
+        await completion.settle()
+        completion.load(host: "studio", directory: "/example/work", prefix: "air", runner: folders)
+        await completion.settle()
         check(folders.calls.count == 3 && completion.entries(host: "studio", query: "/example/work/air").rows.map(\.name) == ["airship"], "A loaded folder page is reused and filtered by prefix")
+
+        func page(_ names: [String], truncated: Bool = false) -> Envelope {
+            let entries: [JSONValue] = names.map { name in
+                .object(["name": .string(name), "path": .string("/work/" + name), "repository": .bool(false), "symlink": .bool(false)])
+            }
+            return .success(.object(["host": .string("studio"), "home": .string("/example"), "path": .string("/work"),
+                                     "entries": .array(entries), "truncated": .bool(truncated)]))
+        }
+        let remote = LaunchRunner()
+        var delays = 0
+        let picker = FolderCompletion { delays += 1 }
+        func typePrefix(_ value: String) { picker.load(host: "studio", directory: "/work", prefix: value, runner: remote) }
+        func matches(_ value: String) -> [String] { picker.entries(host: "studio", query: "/work/" + value).rows.map(\.name) }
+        remote.responses["folders"] = page((0..<199).map { "a\($0)" } + ["Zoom"], truncated: true)
+        remote.beforeReply = { typePrefix("z") }
+        typePrefix("")
+        await picker.settle()
+        check(remote.calls.count == 2 && remote.calls.last?.contains("--prefix") == true, "Typing during the first read shares it and triggers a prefix lookup")
+        remote.responses["folders"] = page(["Zoom", "Zoo"])
+        typePrefix("zo")
+        typePrefix("zoo")
+        check(matches("zoo") == ["Zoom"], "Cached rows remain visible during debounce")
+        await picker.settle()
+        check(remote.calls.count == 3 && remote.calls.last?.contains("zoo") == true && delays == 2, "A burst issues only the last prefix")
+        check(matches("zoo") == ["Zoom", "Zoo"], "Prefix lookup reaches folders beyond the first page")
+        typePrefix("zoo")
+        await picker.settle()
+        check(remote.calls.count == 3, "Repeated prefix uses the cached reply")
+        remote.responses["folders"] = .local("unavailable", "Unavailable")
+        remote.beforeReply = { typePrefix("") }
+        typePrefix("other")
+        await picker.settle()
+        let restored = picker.entries(host: "studio", query: "/work/")
+        check(restored.failure == nil && !restored.loading && restored.rows.count == 200, "A late failure cannot replace a restored directory listing")
+        remote.responses["folders"] = page(["Late"])
+        remote.beforeReply = { typePrefix("") }
+        typePrefix("late")
+        await picker.settle()
+        check(matches("late").isEmpty && matches("zoo") == ["Zoom", "Zoo"], "A late success cannot displace the last valid prefix")
+        for index in 0..<16 {
+            picker.load(host: "studio", directory: "/other/\(index)", runner: remote)
+            await picker.settle()
+        }
+        let priorCalls = remote.calls.count
+        typePrefix("")
+        await picker.settle()
+        check(remote.calls.count == priorCalls + 1, "Revisiting an evicted directory fetches a fresh page")
         print("launch harness: \(checks) checks passed")
     }
 }
