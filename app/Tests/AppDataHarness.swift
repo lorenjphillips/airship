@@ -777,8 +777,17 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
     }
 
     @MainActor static func testTypingStaysInMemoryUntilThreadSwitchOrQuit() {
+        final class HeldDefaults: UserDefaults {
+            let gate = DispatchSemaphore(value: 0)
+            override func set(_ value: Any?, forKey key: String) {
+                if key == DraftWriter.storageKey("box-a|alpha"), data(forKey: key) == nil {
+                    precondition(gate.wait(timeout: .now() + 5) == .success, "Navigation must not wait for the writer")
+                }
+                super.set(value, forKey: key)
+            }
+        }
         let suite = "airship-data-typing-" + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = HeldDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AirshipStore(env: [:], runner: DataRunner(), preferences: defaults)
         store.chat = ChatSession(draftPreferences: defaults)
@@ -789,15 +798,17 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         for count in 1...40 { store.chat.draft = String(repeating: "a", count: count) }
         check(saved("box-a|alpha") == nil, "Typing only touches memory")
         store.openTerminal("box-a", "beta")
-        check(saved("box-a|alpha")?.text.count == 40, "Switching threads writes the draft at once")
+        check(saved("box-a|alpha") == nil, "A switch can finish before disk writes")
         check(store.chat.draft.isEmpty, "The next thread starts with its own draft")
         for count in 1...12 { store.chat.draft = String(repeating: "b", count: count) }
         check(saved("box-a|beta") == nil, "Typing in the next thread stays in memory")
         store.openTerminal("box-a", "alpha")
-        check(store.chat.draft.count == 40 && saved("box-a|beta")?.text.count == 12, "Returning restores one draft and keeps the other")
+        check(store.chat.draft.count == 40, "Returning restores the draft while the writer is held")
+        defaults.gate.signal()
         store.chat.draft = "Unsaved at quit"
         store.shutdown()
         check(saved("box-a|alpha")?.text == "Unsaved at quit", "Quitting writes the last keystroke")
+        check(saved("box-a|beta")?.text.count == 12, "Quitting also drains the previous conversation")
     }
 
     @MainActor static func main() async throws {

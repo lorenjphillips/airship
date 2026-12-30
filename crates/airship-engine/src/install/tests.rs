@@ -217,7 +217,17 @@ fn recovery_preserves_no_scheduler_and_missing_installation() -> TestResult {
 fn fresh_repeated_init_persists_choice_and_releases_owner() -> TestResult {
     let fixture = Fixture::new()?;
     let writer = fixture.writer()?;
-    assert_eq!(apply(&writer, fixture.request())?["scheduler"], false);
+    let script = b"#!/bin/sh\nexit 0\n";
+    let request_with_script = || {
+        let mut request = fixture.request();
+        request.resources.push(Resource {
+            path: "fixture/bin/run.sh".into(),
+            bytes: script.to_vec(),
+            executable: true,
+        });
+        request
+    };
+    assert_eq!(apply(&writer, request_with_script())?["scheduler"], false);
     assert_eq!(
         crate::config::Config::load(fixture.paths.home())
             .map_err(|e| e.message)?
@@ -225,21 +235,17 @@ fn fresh_repeated_init_persists_choice_and_releases_owner() -> TestResult {
         "box-a"
     );
     let config = fs::read(fixture.paths.home().join("config.json"))?;
-    let mut request = fixture.request();
+    let mut request = request_with_script();
     request.options.scheduler = None;
     assert_eq!(apply(&writer, request)?["scheduler"], false);
     assert_eq!(fs::read(fixture.paths.home().join("config.json"))?, config);
-    assert_eq!(
-        fs::metadata(
-            fixture
-                .paths
-                .home()
-                .join("lib/frameworks/fixture/framework.json")
-        )?
-        .mode()
-            & 0o777,
-        0o600
-    );
+    let managed = fixture.paths.home().join("lib/frameworks/fixture");
+    let document = managed.join("framework.json");
+    let executable = managed.join("bin/run.sh");
+    assert_eq!(fs::read(&document)?, b"{}");
+    assert_eq!(fs::metadata(document)?.mode() & 0o777, 0o600);
+    assert_eq!(fs::read(&executable)?, script);
+    assert_eq!(fs::metadata(executable)?.mode() & 0o777, 0o700);
     assert!(!fixture.root.join("Library").exists());
     drop(writer);
     assert!(

@@ -16,16 +16,7 @@ pub(in crate::service) fn load_framework(
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let raw = units::raw_config(context.launcher.paths.home())?;
-    let mut loader = airship_engine::framework::Loader::new(context.launcher.paths.home());
-    loader.native_modes = airship_framework_default::NATIVE_MODES
-        .iter()
-        .copied()
-        .collect();
-    loader.bundled = airship_framework_default::RESOURCES
-        .iter()
-        .map(|resource| (resource.path, resource.bytes))
-        .collect();
-    loader.setting_overrides = raw["framework_settings"].clone();
+    let loader = crate::framework_builtin::loader(context.launcher.paths.home(), &raw, false);
     let name = name.unwrap_or(&context.framework);
     let framework = loader.active(name, &raw["framework_overrides"]);
     if let Some(failure) = &framework.failure {

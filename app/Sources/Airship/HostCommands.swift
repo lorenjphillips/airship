@@ -18,6 +18,8 @@ import Foundation
         return .local("host_not_ready", message, hint: "Recheck the machine and try again.")
     }
 
+    func readProjects() async -> CommandEnvelope<ProjectsData> { await runner.readProjects() }
+
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         if let error = refusal(args, host: host) { return error }
         return await runner.run(args, host: host, timeout: timeout)

@@ -1,5 +1,6 @@
 use super::super::composer::Scrolled;
-use super::screen::{composer_prefix, status_footer};
+use super::screen::status_footer;
+use crate::runtimes::screen::composer_prefix;
 
 pub(super) fn first_row<'a>(
     row: &'a str,

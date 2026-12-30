@@ -285,27 +285,24 @@ pub(super) async fn public_decision(
     } else {
         None
     };
-    let mut value = delivery::decision_public(decision, now(), attempt.as_ref());
-    if let Asker::Unit { unit: id } = &decision.input.asker {
-        let units = units::snapshot(service).await?;
-        let unit = units.units.iter().find(|unit| unit.id == *id);
-        if let Some(unit) = unit {
-            value["asker"]["unit"] = json!(unit.name);
-        }
-        value["asker_live"] = json!(unit.is_some());
-    } else if let Asker::External {
-        via_unit: Some(id), ..
-    } = &decision.input.asker
-        && let Some(unit) = units::snapshot(service)
-            .await?
+    let at = now();
+    let saved = match asker_id(decision) {
+        Some(_) => Some(units::snapshot(service).await?),
+        None => None,
+    };
+    Ok(decision_row(decision, at, attempt.as_ref(), |id| {
+        saved
+            .as_ref()?
             .units
             .iter()
-            .find(|unit| unit.id == *id)
-    {
-        value["asker"]["via_unit"] = json!(unit.name);
-    }
-    Ok(value)
+            .find(|unit| unit.id == id)
+            .map(|unit| unit.name.as_str())
+    }))
 }
+
+mod status_decisions;
+use status_decisions::{asker_id, decision_row, status_decisions};
+
 async fn find_unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
     find_retained_unit(service, target, false).await
 }
@@ -611,31 +608,27 @@ pub(super) async fn host_status_with_view(
     brief: bool,
     view: Option<Arc<airship_engine::units::view::Snapshot>>,
 ) -> Result<Value, ErrorRecord> {
-    let mut data = super::host_status(status, brief);
+    let mut data = empty_host(&status.host_identity, Vec::new(), brief);
     super::placement::publish(service, &mut data).await?;
     data["events"] = super::session_cmds::notification_status(service).await?;
     let mut extras = super::session_cmds::framework_host_status(service).await?;
-    let host = extras["host"].clone();
-    extras["chips"] = host["chips"].clone();
-    extras["data"] = host["data"].clone();
+    if !brief {
+        let saved = status_units(service, &mut data, view, &extras).await?;
+        let names = saved
+            .units
+            .iter()
+            .map(|unit| (unit.id.as_str(), unit.name.as_str()));
+        data["decisions"] = Value::Array(
+            status_decisions(&status.decisions, names, now(), |id| attempts(service, id)).await?,
+        );
+    }
+    extras["chips"] = extras["host"]["chips"].clone();
+    extras["data"] = extras["host"]["data"].clone();
     if let Some(object) = extras.as_object_mut() {
         object.remove("units");
         object.remove("host");
     }
     data["framework"] = extras;
-    if !brief {
-        status_units(service, &mut data, view).await?;
-        let mut attention = Vec::new();
-        for decision in &status.decisions {
-            if matches!(
-                decision.status.as_str(),
-                "open" | "moving" | "delivery_unknown"
-            ) {
-                attention.push(public_decision(service, decision).await?);
-            }
-        }
-        data["decisions"] = json!(attention);
-    }
     super::bound_status(&mut data)?;
     Ok(data)
 }
@@ -644,19 +637,20 @@ pub(super) async fn status_units(
     service: &Service,
     data: &mut Value,
     view: Option<Arc<airship_engine::units::view::Snapshot>>,
-) -> Result<(), ErrorRecord> {
+    host_framework: &Value,
+) -> Result<Arc<airship_engine::units::Snapshot>, ErrorRecord> {
     let (units, mut history) = match view {
-        Some(view) => units::public_shared_view(service, view).await?,
-        None => units::public_view(service, units::view(service).await?).await?,
+        Some(view) => units::public_shared_view(service, host_framework, view).await?,
+        None => units::public_view(service, host_framework, units::view(service).await?).await?,
     };
     let saved = units::snapshot(service).await?;
     for record in &mut history {
         super::lane_run::decorate_history(service, &saved.units, record);
     }
     data["stopped"] = super::public::count_stopped(&units);
-    data["units"] = json!(units);
-    data["history"] = json!(history);
-    Ok(())
+    data["units"] = Value::Array(units);
+    data["history"] = Value::Array(history);
+    Ok(saved)
 }
 
 #[cfg(test)]

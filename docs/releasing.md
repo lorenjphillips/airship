@@ -23,7 +23,10 @@ Use `app/dist/sign.sh`, `app/dist/dmg.sh` and `app/dist/verify.sh` locally to si
 
 For a universal bundle, build and stage `macos-universal` and set `AIRSHIP_ARCHS="arm64 x86_64"`.
 `AIRSHIP_CLI_DIST` must contain the staged `airship`, `install.sh` and `SHA256SUMS` files.
-`--stage` leaves the bundle unsigned; `--icon` regenerates the app icon before building.
+`--stage` gives the stripped executables temporary ad-hoc signatures for local checks.
+Archive the matching `Airship.app.dSYM` and `Airship.app.cli-symbols` beside the staged app
+for crash analysis. The latter is the original CLI executable with its local symbols.
+Keep both outside the DMG. Use `--icon` to regenerate the app icon before building.
 Bundle metadata can be set with `AIRSHIP_APP_NAME`, `AIRSHIP_BUNDLE_ID`, `AIRSHIP_VERSION`
 and `AIRSHIP_BUILD_NUMBER`.
 

@@ -251,9 +251,13 @@ enum CLIArgs {
     }
 
     static func envelope(from out: Data) -> Envelope? {
+        envelope(from: out, as: Envelope.self)
+    }
+
+    static func envelope<Payload>(from out: Data, as type: CommandEnvelope<Payload>.Type) -> CommandEnvelope<Payload>? {
         let lines = out.split(separator: UInt8(ascii: "\n"))
         for line in lines.reversed() {
-            guard let env = try? JSONDecoder().decode(Envelope.self, from: Data(line)), env.ok != nil else { continue }
+            guard let env = try? JSONDecoder().decode(type, from: Data(line)), env.ok != nil else { continue }
             guard env.schema == nil || env.schema == Schema.id else {
                 return .local("version_skew", "The CLI returned an incompatible schema", hint: "Update the CLI, then try again.")
             }
@@ -285,14 +289,27 @@ enum CLIArgs {
     }
 }
 
+private extension CommandEnvelope {
+    init(_ envelope: Envelope, data: Payload?) {
+        self.init(schema: envelope.schema, ok: envelope.ok, command: envelope.command, host: envelope.host,
+                  data: data, error: envelope.error, warnings: envelope.warnings)
+    }
+}
+
 protocol CLIRunner: AnyObject, Sendable {
     var path: String? { get }
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope
+    func readProjects() async -> CommandEnvelope<ProjectsData>
     func runInput(_ args: [String], host: String?, input: String) async -> Envelope
     @MainActor func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope
 }
 
 extension CLIRunner {
+    func readProjects() async -> CommandEnvelope<ProjectsData> {
+        let response = await run(["projects", "--host", "all"], host: nil, timeout: 20)
+        return CommandEnvelope(response, data: response.data(as: ProjectsData.self))
+    }
+
     func runInput(_ args: [String], host: String?, input: String) async -> Envelope {
         .local("internal", "This runner does not support secure input")
     }
@@ -364,6 +381,15 @@ final class CLI: CLIRunner, @unchecked Sendable {
     init(path: String?) { self.path = path }
 
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
+        await run(args, host: host, timeout: timeout, as: Envelope.self)
+    }
+
+    func readProjects() async -> CommandEnvelope<ProjectsData> {
+        await run(["projects", "--host", "all"], host: nil, timeout: 20, as: CommandEnvelope<ProjectsData>.self)
+    }
+
+    private func run<Payload>(_ args: [String], host: String?, timeout: TimeInterval?,
+                              as type: CommandEnvelope<Payload>.Type) async -> CommandEnvelope<Payload> {
         let argv = CLIArgs.full(args, host: host)
         guard let path else {
             return .local("cli_missing", "airship CLI not found", hint: "install it, then Check again", command: CLIArgs.command(args))
@@ -374,8 +400,8 @@ final class CLI: CLIRunner, @unchecked Sendable {
         guard !Task.isCancelled else { await gate.leave(lane); return .local("cancelled", "Read cancelled") }
         let r = await Shell.run(path, argv, env: CLIArgs.environment(), timeout: limit)
         await gate.leave(lane)
-        if let env = CLIArgs.envelope(from: r.out) { return env }
-        return CLIArgs.missingResult(r, args: argv)
+        if let env = CLIArgs.envelope(from: r.out, as: type) { return env }
+        return CommandEnvelope(CLIArgs.missingResult(r, args: argv), data: nil)
     }
 
     func runInput(_ args: [String], host: String?, input: String) async -> Envelope {

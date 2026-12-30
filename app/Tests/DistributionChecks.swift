@@ -47,6 +47,10 @@ extension NativeChecks {
                 }
             }
         }
+        let resourceRoot = bundle.appendingPathComponent("Contents/Resources")
+        let iconDirectories = FileManager.default.enumerator(at: resourceRoot, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }.filter { $0.lastPathComponent == "AppIcons" }
+        try equal(iconDirectories?.map(\.standardizedFileURL), [resourceRoot.appendingPathComponent("AppIcons", isDirectory: true).standardizedFileURL], "Single staged icon directory")
         let relocated = work.appendingPathComponent("Relocated.app")
         try FileManager.default.copyItem(at: bundle, to: relocated)
         let profile = "(version 1)(allow default)(deny file-read* (subpath " + String(data: try JSONSerialization.data(withJSONObject: app.appendingPathComponent(".build").path, options: .fragmentsAllowed), encoding: .utf8)! + "))"

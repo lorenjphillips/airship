@@ -64,7 +64,7 @@ struct SettingsView: View {
         case "General": general
         case "Appearance": appearance
         case "Hosts": HostsSettings()
-        case "Accounts": AccountsSettings()
+        case "Accounts": AccountsSettings(host: store.accountsHost)
         case "Providers": ProvidersSettings()
         case "Models & tiers": TiersSettings()
         case "Defaults": DefaultsSettings()

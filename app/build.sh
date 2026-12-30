@@ -66,7 +66,7 @@ for arch in "${target_archs[@]}"; do
 done
 
 if [[ "$mode" == stage ]]; then mkdir -p "$stage_dir"; stage="$(cd "$stage_dir" && pwd)/$app_name.app"; else stage="$PWD/.build/$app_name.app"; fi
-rm -rf "$stage"
+rm -rf "${stage:?}"
 mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources/cli"
 if (( ${#executables} == 1 )); then
   cp "${executables[1]}" "$stage/Contents/MacOS/$app_name"
@@ -84,9 +84,6 @@ if [[ -d Resources/AppIcons ]]; then
   mkdir -p "$stage/Contents/Resources/AppIcons"
   cp -R Resources/AppIcons/. "$stage/Contents/Resources/AppIcons/"
   find "$stage/Contents/Resources/AppIcons" \( -name .gitkeep -o -name .DS_Store \) -delete
-  for resource_bundle in "$stage"/Contents/Resources/*_Airship.bundle(N); do
-    cp -R "$stage/Contents/Resources/AppIcons" "$resource_bundle/AppIcons"
-  done
 fi
 
 cli_dist="${AIRSHIP_CLI_DIST:?set AIRSHIP_CLI_DIST to a native release directory}"
@@ -96,6 +93,21 @@ chmod 644 "$stage/Contents/Resources/cli/SHA256SUMS" "$stage/Contents/Resources/
 chmod 755 "$stage/Contents/Resources/cli/airship"
 lipo "$stage/Contents/Resources/cli/airship" -verify_arch "${target_archs[@]}"
 (cd "$stage/Contents/Resources/cli" && shasum -a 256 -c SHA256SUMS >/dev/null) || { print -u2 'bundled native CLI checksum failed'; exit 1; }
+cli="$stage/Contents/Resources/cli/airship"
+cp "$cli" "$stage.cli-symbols"
+xcrun strip -S -x "$stage/Contents/MacOS/$app_name" "$cli"
+for binary in "$stage/Contents/MacOS/$app_name" "$cli"; do
+  codesign --force --sign - "$binary"
+done
+uuids() { xcrun dwarfdump --uuid "$1" | awk '/^UUID:/ { print $2, $3 }' | sort; }
+verify_symbols() {
+  local ids
+  ids=$(uuids "$1")
+  [[ -n "$ids" && "$ids" == "$(uuids "$2")" ]] || { print -u2 "symbol UUID mismatch for $1"; exit 1; }
+}
+verify_symbols "$stage/Contents/MacOS/$app_name" "$stage.dSYM"
+verify_symbols "$cli" "$stage.cli-symbols"
+(cd "$stage/Contents/Resources/cli" && shasum -a 256 airship install.sh > SHA256SUMS)
 cli_check=$(mktemp -d "${TMPDIR:-/tmp}/airship-build.XXXXXXXX")
 trap 'rm -rf "$cli_check"' EXIT
 [[ -x /usr/bin/sandbox-exec ]] || { print -u2 'native CLI verification requires sandbox-exec'; exit 1; }

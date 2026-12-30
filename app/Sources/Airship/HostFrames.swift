@@ -90,6 +90,8 @@ extension AirshipStore {
         return now.timeIntervalSince(lastSeen[host] ?? .distantPast) >= Double(feedInterval * 2)
     }
 
+    var localConnectionHost: String { localHost ?? inventory.first(where: \.isLocal)?.id ?? "local" }
+
     func mutationBlock(_ host: String) -> String? {
         canMutate(host) ? nil : "Waiting for a status report from " + host
     }

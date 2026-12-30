@@ -579,19 +579,19 @@ import AppKit
                 ThemeState.shared.choose("airship-dark"); openUnit(s, "planner")
                 Task { @MainActor in try? await Task.sleep(for: .seconds(1.5)); ThemeState.shared.choose("cyber-wave") }
             }) { s in AnyView(RootView().environment(s)) },
-            usage("accounts", "Account cards: signed out, limit reached, old and current readings") { UsagePopover(accounts: $0.planAccounts, refresh: {}, manage: {}) },
+            usage("accounts", "Account cards: signed out, limit reached, old and current readings") { UsagePopover(accounts: $0.planAccounts, refresh: {}, manage: { _ in }) },
             usage("unreachable", "Account cards for a machine that is not answering") { s in
-                UsagePopover(accounts: UsageSummary.accounts(s.launchCatalog.snapshot, hosts: s.hosts, unreachable: Set(s.hosts)), refresh: {}, manage: {})
+                UsagePopover(accounts: UsageSummary.accounts(s.launchCatalog.snapshot, hosts: s.hosts, unreachable: Set(s.hosts)), refresh: {}, manage: { _ in })
             },
             usage("failed", "A failed account read under the cached cards") { s in
-                UsagePopover(accounts: Array(s.planAccounts.prefix(1)), failures: [UsageFailure(host: "studio", message: "The machine sent no usage data", hint: "Check that the Airship service is running there, then refresh.", command: "airship accounts ls --host studio")], refresh: {}, manage: {})
+                UsagePopover(accounts: Array(s.planAccounts.prefix(1)), failures: [UsageFailure(host: "studio", message: "The machine sent no usage data", hint: "Check that the Airship service is running there, then refresh.", command: "airship accounts ls --host studio")], refresh: {}, manage: { _ in })
             },
-            usage("loading", "The first account read") { _ in UsagePopover(accounts: [], reading: true, refresh: {}, manage: {}) },
-            usage("empty", "No signed-in accounts") { _ in UsagePopover(accounts: [], refresh: {}, manage: {}) },
+            usage("loading", "The first account read") { _ in UsagePopover(accounts: [], reading: true, refresh: {}, manage: { _ in }) },
+            usage("empty", "No signed-in accounts") { _ in UsagePopover(accounts: [], refresh: {}, manage: { _ in }) },
             usage("machines", "Token spend by machine: counted, reading and not read") { s in
                 UsagePopover(accounts: Array(s.planAccounts.prefix(1)), machineHosts: ["studio", "box-a", "box-b"],
                              machines: ["studio": HostUsage(id: "studio", units: [UsageUnit(unit: "planner", runtime: "codex", tokens: 48_200)], tokens: 48_200, tokens_complete: true)],
-                             machineReading: ["box-a"], machinesOpen: true, refresh: {}, manage: {})
+                             machineReading: ["box-a"], machinesOpen: true, refresh: {}, manage: { _ in })
             },
             Screen(name: "controls-states", kind: .page, note: "custom controls: rest, hover, pressed, disabled and keyboard focus") { _ in AnyView(ControlStatesPreview()) },
             Screen(name: "main-collapsed", kind: .window, note: "all hosts collapsed; nondefault permission modes remain visible", prepare: { s in ShellState.shared.collapsedHosts = Set(s.hosts) }) { s in AnyView(RootView().environment(s)) },
