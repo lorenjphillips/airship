@@ -152,7 +152,6 @@ struct NewThreadPane: View {
             VStack(spacing: 0) {
                 if !draft.attachments.isEmpty { attachments }
                 ChatPrompt(text: draft.pendingText.isEmpty ? $draft.text : .constant(""), autofocus: ShellState.shared.terminalAutofocus, enabled: !draft.busy, onSend: send, drops: store.fileDrops, onFocusChange: { focused = $0 }, onCommandKey: suggestionKey)
-                    .frame(height: draft.pendingText.isEmpty ? promptHeight : Space.scaled(60))
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
                     AIconButton("paperclip", size: .md, help: "Attach files; they upload when the thread starts") { chooseFiles() }
@@ -185,10 +184,6 @@ struct NewThreadPane: View {
             .focusRing(focused, radius: 16)
             if draft.pendingText.isEmpty { footnote }
         }
-    }
-
-    private var promptHeight: CGFloat {
-        Space.scaled(min(144, max(60, CGFloat(draft.text.components(separatedBy: "\n").count) * 20 + 24)))
     }
 
     @ViewBuilder private var footnote: some View {

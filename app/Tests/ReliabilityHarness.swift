@@ -241,26 +241,26 @@ import Foundation
         let stale = MessageQueue(revision: 2, messages: [message])
         unit.queue = stale
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: nil))
-        precondition(store.chat.visibleQueueMessages(unit).count == 1 && store.unitForDisplay(target)?.hasPending == true)
+        precondition(store.chat.queueProjection(unit).messages.count == 1 && store.unitForDisplay(target)?.hasPending == true)
         message.status = "delivered"; message.native_event_id = "native"
         unit.queue = MessageQueue(revision: 4, messages: [message]); unit.activity = "working"
         unit.model = "fixture-model"; unit.effort = "high"; unit.pending = nil
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: nil))
-        precondition(store.chat.visibleQueueMessages(unit).isEmpty && store.unitForDisplay(target)?.activity == "working")
+        precondition(store.chat.queueProjection(unit).messages.isEmpty && store.unitForDisplay(target)?.activity == "working")
         store.chat.observeQueue(stale, target: target)
         store.chat.history.apply([TranscriptEvent(id: "native", kind: "user", text: message.text)])
         runner.suspendedSend?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("message"), "operation_id": .string("operation")])))
         runner.suspendedSend = nil
         for _ in 0..<1000 { if !store.chat.sending { break }; await Task.yield() }
-        precondition(store.chat.visibleQueueMessages(unit).isEmpty && store.chat.inputs.first?.phase == .delivered)
+        precondition(store.chat.queueProjection(unit).messages.isEmpty && store.chat.inputs.first?.phase == .delivered)
         precondition(store.chat.queue(nil).revision == 4 && store.unitForDisplay(target)?.hasPending == false)
-        precondition(store.chat.visibleInputs(unit).isEmpty)
+        precondition(store.chat.queueProjection(unit).inputs.isEmpty)
         var removed = ConversationInput(text: "Removed", command: ["send", "worker"])
         removed.complete(.success(.object(["result": .string("queued"), "message_id": .string("removed"), "revision": .number(5)])))
         store.chat.inputs.append(removed)
-        precondition(store.chat.visibleInputs(unit).contains { $0.id == removed.id })
+        precondition(store.chat.queueProjection(unit).inputs.contains { $0.id == removed.id })
         store.chat.observeQueue(MessageQueue(revision: 6, messages: []), target: target)
-        precondition(store.chat.visibleInputs(unit).isEmpty && !store.chat.inputs.contains { $0.id == removed.id })
+        precondition(store.chat.queueProjection(unit).inputs.isEmpty && !store.chat.inputs.contains { $0.id == removed.id })
         print("Pushed queue replaces optimistic acceptance and rejects late snapshots.")
     }
 
@@ -571,7 +571,7 @@ import Foundation
                     store.openTerminal(target.host, target.target)
                     await store.chat.open(target, store: store)
                 }
-                check(store.chat.visibleQueueMessages(unit).isEmpty && store.chat.visibleInputs(unit).isEmpty, "Control receipt settles without a native user event")
+                check(store.chat.queueProjection(unit).messages.isEmpty && store.chat.queueProjection(unit).inputs.isEmpty, "Control receipt settles without a native user event")
                 check(store.chat.inputs[0].id == original.id && store.chat.inputs[0].session == "original" && store.chat.inputs[0].conversationRevision == 0, "Control preserves original accepted ownership")
                 check(store.chat.inputs[0].transcriptEvent == nil && store.chat.history.items.isEmpty, "Control never fabricates user history")
                 check(store.chat.awaitingFirstTranscript && store.chat.canSubmit(target, store: store), "Control does not consume ordinary first-input eligibility")
@@ -580,7 +580,7 @@ import Foundation
                 store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: nil))
                 await store.chat.open(target, store: store)
                 check(store.chat.awaitingFirstTranscript && store.chat.canSubmit(target, store: store) && store.chat.history.items.isEmpty, "Authenticated clear generation remains ready for first ordinary input")
-                check(store.chat.visibleQueueMessages(unit).isEmpty && runner.calls.filter { $0.first == "send" }.count == 1, "Clear receipt converges without replay")
+                check(store.chat.queueProjection(unit).messages.isEmpty && runner.calls.filter { $0.first == "send" }.count == 1, "Clear receipt converges without replay")
             }
         }
         print("Control receipt compose: \(checks) checks passed")

@@ -86,40 +86,6 @@ extension ConversationInput {
         message.draft == true || inputs.contains { $0.matches(message) && $0.placesDraft }
     }
 
-    func inlineMessage(_ unit: Unit?) -> QueuedMessage? {
-        let queued = (queue(unit).messages ?? []).filter { $0.status != "delivered" }
-        guard queued.count == 1, let message = queued.first, editingMessage == nil,
-              message.status == "pending" || message.status == "delivering", message.error == nil,
-              message.conversation_revision != nil, isCurrentConversation(message), !isDraftPlacement(message),
-              inputs.contains(where: { !$0.settled && $0.failure == nil && $0.matches(message) }) else { return nil }
-        return message
-    }
-
-    func visibleInputs(_ unit: Unit?) -> [ConversationInput] {
-        let messages = queue(unit).messages ?? []
-        let inline = inlineMessage(unit)
-        return inputs.filter { input in
-            guard !input.settled else { return false }
-            guard let message = messages.first(where: { input.matches($0) }) else { return true }
-            return message.id == inline?.id || message.status == "delivered" && message.draft != true && !input.placesDraft
-        }
-    }
-    func visibleQueueMessages(_ unit: Unit?) -> [QueuedMessage] {
-        let shown = visibleInputs(unit)
-        return (queue(unit).messages ?? []).map { message in
-            var projected = message
-            if isDraftPlacement(message) { projected.draft = true }
-            return projected
-        }.filter { message in
-            guard !message.id.isEmpty else { return false }
-            if shown.contains(where: { $0.matches(message) }) { return false }
-            if message.status != "delivered" { return true }
-            if message.draft != true { return false }
-            if let session = message.session_id, let current = unit?.session_id, session != current { return false }
-            return true
-        }
-    }
-
     func projectionIdentity(_ target: TermTarget, store: AirshipStore) -> String {
         let unit = store.unitForDisplay(target)
         let parts = [target.id, unit?.conversationBinding.identity ?? "", unit?.runtime ?? "", unit?.started.map { String($0) } ?? ""]

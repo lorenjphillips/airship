@@ -43,7 +43,13 @@ import Observation
     func requestTarget(_ target: TermTarget, store: AirshipStore) -> String { store.unitForDisplay(target)?.unit_id ?? target.target }
     private var draftSession: String?
     private var restoringDraft = false
-    var inputs: [ConversationInput] = [] { didSet { persistDraft() } }
+    var inputs: [ConversationInput] = [] {
+        didSet {
+            if inputs != oldValue { cachedQueueProjection = nil }
+            persistDraft()
+        }
+    }
+    @ObservationIgnored private var cachedQueueProjection: (key: QueueProjection.Key, value: QueueProjection)?
     private var inFlight: Set<String> = []
     var inspecting = false
     var interrupting = false
@@ -636,6 +642,7 @@ import Observation
         if queueSnapshots[scope] == nil, queueSnapshots.count >= 128 {
             queueSnapshots = queueSnapshots.filter { $0.key == draftKey }; queueReads = queueReads.filter { $0.key == draftKey }
         }
+        if scope == cachedQueueProjection?.key.scope, snapshot != queueSnapshots[scope] { cachedQueueProjection = nil }
         queueSnapshots[scope] = snapshot; if complete { queueReads[scope] = snapshot.revision ?? 0 }
         var saved = drafts.get(scope)
         for index in (saved.inputs ?? []).indices {
@@ -671,11 +678,23 @@ import Observation
         message.conversation_revision == draftBinding.revision
     }
     func queue(_ unit: Unit?) -> MessageQueue {
-        guard let draftKey, let snapshot = queueSnapshots[draftKey] else { return MessageQueue() }
+        queueSnapshot(unit) ?? MessageQueue()
+    }
+    private func queueSnapshot(_ unit: Unit?) -> MessageQueue? {
+        guard let draftKey, let snapshot = queueSnapshots[draftKey] else { return nil }
         if let unit {
-            guard unit.unit_id == draftBinding.unitID, snapshot.belongs(to: unit.displayName) else { return MessageQueue() }
+            guard unit.unit_id == draftBinding.unitID, snapshot.belongs(to: unit.displayName) else { return nil }
         }
         return snapshot
+    }
+    func queueProjection(_ unit: Unit?) -> QueueProjection {
+        let snapshot = queueSnapshot(unit), inputs = self.inputs
+        let key = QueueProjection.Key(scope: snapshot == nil ? nil : draftKey, revision: snapshot?.revision,
+                                      conversation: draftBinding.revision, session: unit?.session_id, editing: editingMessage != nil)
+        if let cachedQueueProjection, cachedQueueProjection.key == key { return cachedQueueProjection.value }
+        let projection = QueueProjection(snapshot: snapshot ?? MessageQueue(), inputs: inputs, key: key)
+        cachedQueueProjection = (key, projection)
+        return projection
     }
     func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], originalOrder: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {
         guard store.terminal?.id == target.id, draftTarget == target.id,

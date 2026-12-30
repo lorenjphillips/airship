@@ -128,7 +128,7 @@ import Foundation
         chat.inputs = [ConversationInput(text: pending.text, command: ["send", runner.unitID], messageID: pending.id,
                                          unitID: runner.unitID, conversationRevision: 2, phase: .queued)]
         func summary() -> String {
-            QueueSummary(visible: chat.visibleQueueMessages(unit), inline: chat.inlineMessage(unit), current: chat.isCurrentConversation).label
+            chat.queueProjection(unit).summary.label
         }
         precondition(summary() == "1 waiting · 19 held")
         runner.queue = MessageQueue(revision: 4, messages: [pending])
@@ -137,10 +137,10 @@ import Foundation
         precondition(Array(runner.calls.dropFirst(start)) == [["queue", "ls", runner.unitID]] && runner.callHosts.last == target.host)
         precondition(chat.queue(unit) == runner.queue && !chat.queueBusy)
         precondition(chat.draft == "Next unsent draft" && chat.draftAttachments == [file])
-        precondition(chat.inlineMessage(unit) == pending && chat.visibleQueueMessages(unit).isEmpty && summary() == "1 waiting")
+        precondition(chat.queueProjection(unit).inline == pending && chat.queueProjection(unit).messages.isEmpty && summary() == "1 waiting")
         chat.editingMessage = pending
         chat.queueEditText = "Uncommitted edit"
-        precondition(chat.inlineMessage(unit) == nil && summary() == "1 waiting")
+        precondition(chat.queueProjection(unit).inline == nil && summary() == "1 waiting")
         runner.queue = saved
         await ChatQueue.refresh(target, chat: chat, store: store)
         precondition(chat.queue(unit).revision == 4 && chat.queueEditText == "Uncommitted edit" && chat.editingMessage == pending)
@@ -215,7 +215,7 @@ import Foundation
             store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: nil))
             try await until("First user and assistant arrive through the production follower", { store.chat.history.items.contains { $0.id == "first-reply" } })
             check(store.chat.inputs.last?.transcriptEvent == "new-user", "Receipt matches exact native user event identity, excluding old identical text")
-            check(store.chat.visibleQueueMessages(unit).isEmpty, "Exact native acknowledgment removes the delivered queue projection without requiring another feed frame")
+            check(store.chat.queueProjection(unit).messages.isEmpty, "Exact native acknowledgment removes the delivered queue projection without requiring another feed frame")
             check(store.chat.draft == "Next draft edited during acceptance" && store.chat.draftAttachments == [nextFile], "First reply never clears next draft")
             store.closeTerminal(); store.openTerminal(target.host, target.target)
             await store.chat.open(target, store: store)
@@ -272,7 +272,7 @@ import Foundation
             let pending = QueuedMessage(id: "message-4", text: "Original queued edit", status: "pending", created: created + 7, operation: "operation-4")
             runner.queue = MessageQueue(revision: 5, messages: [pending])
             await store.chat.inspectQueue(target, store: store)
-            check(!store.chat.visibleInputs(unit).contains { $0.messageID == pending.id }, "Host queue owns the accepted row without duplicate local progress")
+            check(!store.chat.queueProjection(unit).inputs.contains { $0.messageID == pending.id }, "Host queue owns the accepted row without duplicate local progress")
             store.chat.queueEditText = "Edited queued text"
             store.chat.changeQueue("edit", message: pending, target: target, store: store)
             try await until("Queue edit completes", { !store.chat.queueBusy })
@@ -297,7 +297,7 @@ import Foundation
             await store.chat.inspectQueue(target, store: store)
             store.chat.changeQueue("cancel", message: cancel, target: target, store: store)
             try await until("Queue cancellation completes", { !store.chat.queueBusy })
-            check(store.chat.inputs.last?.phase == .cancelled && !store.chat.visibleInputs(unit).contains { $0.messageID == cancel.id }, "Confirmed cancellation retires queued progress without claiming delivery")
+            check(store.chat.inputs.last?.phase == .cancelled && !store.chat.queueProjection(unit).inputs.contains { $0.messageID == cancel.id }, "Confirmed cancellation retires queued progress without claiming delivery")
             runner.strictQueue = true
             func changes(_ action: String) -> [[String]] { runner.calls.filter { $0.prefix(2) == ["queue", action] } }
             let racing = QueuedMessage(id: "message-race", text: "Racing queued edit", status: "pending", created: created + 9.5, operation: "operation-race")
@@ -524,9 +524,9 @@ import Foundation
             generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [generationUnit]), ts: nil))
             await generationStore.chat.open(target, store: generationStore, restarting: false)
             check(generationRunner.callsOnDisk().count == 1 && generationStore.chat.inputs.last?.id == generationInputID && generationStore.chat.projectionIdentity(target, store: generationStore) == beforeBinding && generationStore.chat.draft == "Next generation draft\t  ", "First native ID leaves revision, follower, accepted identity and next edits stable")
-            check(generationStore.chat.visibleInputs(generationUnit).map(\.id) == [generationInputID] && generationStore.chat.visibleQueueMessages(generationUnit).isEmpty, "A single acknowledged queue item stays in its original bubble")
-            generationStore.chat.editingMessage = generationStore.chat.inlineMessage(generationUnit)
-            check(generationStore.chat.visibleInputs(generationUnit).isEmpty && generationStore.chat.visibleQueueMessages(generationUnit).count == 1, "Editing a queued bubble exposes the queue controls once")
+            check(generationStore.chat.queueProjection(generationUnit).inputs.map(\.id) == [generationInputID] && generationStore.chat.queueProjection(generationUnit).messages.isEmpty, "A single acknowledged queue item stays in its original bubble")
+            generationStore.chat.editingMessage = generationStore.chat.queueProjection(generationUnit).inline
+            check(generationStore.chat.queueProjection(generationUnit).inputs.isEmpty && generationStore.chat.queueProjection(generationUnit).messages.count == 1, "Editing a queued bubble exposes the queue controls once")
             generationStore.chat.editingMessage = nil
             let generationPage: [String: Any] = ["unit_id": generationRunner.unitID, "launch_id": generationRunner.launchID, "conversation_revision": 0, "session_id": generationRunner.session, "events": [["id": "generation-reply", "kind": "assistant", "text": "Original reply"]]]
             let generationBytes = try JSONSerialization.data(withJSONObject: generationPage)
