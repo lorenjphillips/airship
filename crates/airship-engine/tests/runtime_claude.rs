@@ -247,6 +247,45 @@ fn claude_exec_fixture_parity() -> Result {
             case["id"]
         );
     }
+    let parse = |line: Value| {
+        claude
+            .parse_exec_line(&line.to_string())
+            .ok_or("missing event")
+    };
+    let complete = parse(json!({
+        "type":"result", "subtype":"success", "is_error":false, "result":"finished",
+        "terminal_reason":"completed", "stop_reason":"end_turn"
+    }))?;
+    assert_eq!(complete.kind, "done");
+    assert_eq!(complete.text, "finished");
+    let failure = parse(json!({
+        "type":"result", "subtype":"error_max_turns", "is_error":false,
+        "errors":["Turn limit reached"], "session_id":"session-a",
+        "usage":{"input_tokens":5,"cache_read_input_tokens":7,"output_tokens":2}
+    }))?;
+    assert_eq!(failure.kind, "error");
+    assert_eq!(failure.text, "Turn limit reached");
+    assert_eq!(failure.session_id.as_deref(), Some("session-a"));
+    assert_eq!(failure.tokens, Some(12));
+    for line in [
+        json!({"type":"result","subtype":"success","is_error":false,"terminal_reason":"aborted_streaming","result":"partial"}),
+        json!({"type":"result","subtype":"success","stop_reason":"max_tokens","result":"partial"}),
+        json!({"type":"result","subtype":"error_during_execution","result":"partial"}),
+        json!({"type":"result","subtype":"success","result":{}}),
+        json!({"type":"result","is_error":"false","result":"partial"}),
+        json!({"type":"result"}),
+        json!({"type":"assistant","error":"rate_limit","message":{"content":[{"type":"text","text":"partial"}]}}),
+        json!({"type":"error","error":{"message":"Disconnected"}}),
+    ] {
+        let event = parse(line)?;
+        assert_eq!(event.kind, "error");
+        assert!(!event.text.trim().is_empty() && event.text != "partial");
+    }
+    let denied = parse(json!({
+        "type":"result","is_error":true,"permission_denials":[{"tool_name":"Edit"}]
+    }))?;
+    assert_eq!(denied.kind, "denied");
+    assert!(denied.text.contains("Edit"));
     Ok(())
 }
 

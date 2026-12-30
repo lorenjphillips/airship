@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::{AdapterError, ExecEvent, LaunchPlan, LaunchSpec, Runtime};
-use super::{error, hook_settings, json_spaced, string};
+use super::{error, hook_settings, json_spaced, session, string, text};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Capabilities {
@@ -243,6 +243,34 @@ impl Claude {
     }
 }
 
+fn exec_result(value: &Value) -> (&'static str, String) {
+    let errors = text(&value["errors"]);
+    if !errors.trim().is_empty() {
+        return ("error", errors);
+    }
+    let result = string(&value["result"]);
+    let subtype = value.get("subtype").map_or("success", string);
+    let terminal = value.get("terminal_reason").map_or("completed", string);
+    let stop = &value["stop_reason"];
+    let reason = if subtype != "success" {
+        subtype
+    } else if value["is_error"] == true {
+        result
+    } else if terminal != "completed" {
+        terminal
+    } else if !stop.is_null() && stop != "end_turn" && stop != "stop_sequence" {
+        string(stop)
+    } else if value.get("is_error").is_none_or(Value::is_boolean) && !result.trim().is_empty() {
+        return ("done", result.into());
+    } else {
+        ""
+    };
+    if reason.trim().is_empty() {
+        return ("error", "Invalid Claude result".into());
+    }
+    ("error", reason.into())
+}
+
 impl Runtime for Claude {
     fn allocate_session(&self) -> Result<Option<String>, AdapterError> {
         let hex = crate::operations::random_hex(16)
@@ -265,53 +293,37 @@ impl Runtime for Claude {
     }
     fn parse_exec_line(&self, line: &str) -> Option<ExecEvent> {
         let value: Value = serde_json::from_str(line).ok()?;
-        let mut event = ExecEvent {
-            session_id: value["session_id"].as_str().map(String::from),
-            kind: String::new(),
-            text: String::new(),
-            tokens: None,
-        };
-        match string(&value["type"]) {
-            "system" if value["subtype"] == "init" => event.kind = "session".into(),
-            "assistant" => {
-                event.text = value["message"]["content"]
-                    .as_array()?
-                    .iter()
-                    .filter(|b| b["type"] == "text")
-                    .map(|b| string(&b["text"]))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                event.kind = if event.text.is_empty() {
-                    "tool"
-                } else {
-                    "message"
-                }
-                .into();
+        let denials = &value["permission_denials"];
+        let (kind, text) = match string(&value["type"]) {
+            "system" if value["subtype"] == "init" => ("session", String::new()),
+            "assistant" if value["error"].is_null() => {
+                let text = session::assistant_text(&value["message"]["content"])?;
+                (if text.is_empty() { "tool" } else { "message" }, text)
             }
-            "result" => {
-                if value["permission_denials"]
-                    .as_array()
-                    .is_some_and(|a| !a.is_empty())
-                {
-                    event.kind = "denied".into();
-                    event.text = json_spaced(&value["permission_denials"]);
-                } else {
-                    event.kind = if value["is_error"] == true {
-                        "error"
-                    } else {
-                        "done"
-                    }
-                    .into();
-                    event.text = string(&value["result"]).into();
-                    event.tokens = super::session::usage_tokens(&value["usage"], false);
-                }
+            "result" if denials.as_array().is_some_and(|a| !a.is_empty()) => {
+                ("denied", json_spaced(denials))
             }
-            _ if value["usage"].is_object() => {
-                event.kind = "tokens".into();
-                event.tokens = value["usage"]["input_tokens"].as_u64();
+            "result" if value["error"].is_null() => exec_result(&value),
+            "assistant" | "error" | "result" => {
+                let message = [
+                    &value["error"]["message"],
+                    &value["error"],
+                    &value["message"],
+                ]
+                .into_iter()
+                .filter_map(Value::as_str)
+                .find(|s| !s.trim().is_empty())
+                .unwrap_or("Claude stream error");
+                ("error", message.into())
             }
+            _ if value["usage"].is_object() => ("tokens", String::new()),
             _ => return None,
-        }
-        Some(event)
+        };
+        Some(ExecEvent {
+            session_id: value["session_id"].as_str().map(String::from),
+            kind: kind.into(),
+            text,
+            tokens: session::usage_tokens(&value["usage"], false),
+        })
     }
 }
