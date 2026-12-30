@@ -28,7 +28,7 @@ pub(in crate::service) async fn input(
     unit: &Unit,
     projection: &Projection,
     attempt: &Attempt,
-) -> Result<(), ErrorRecord> {
+) -> Result<Option<String>, ErrorRecord> {
     input_from(service, unit, projection, attempt, false).await
 }
 
@@ -53,7 +53,9 @@ pub(super) async fn submit_leftover(
     else {
         return Ok(());
     };
-    input_from(service, unit, projection, &attempt, true).await
+    input_from(service, unit, projection, &attempt, true)
+        .await
+        .map(|_| ())
 }
 
 async fn input_from(
@@ -62,7 +64,7 @@ async fn input_from(
     projection: &Projection,
     attempt: &Attempt,
     resume: bool,
-) -> Result<(), ErrorRecord> {
+) -> Result<Option<String>, ErrorRecord> {
     let context = service
         .units
         .as_ref()
@@ -81,7 +83,7 @@ async fn input_from(
                 service,
                 Request::NoInputEffect {
                     attempt: attempt.id.clone(),
-                    reason: failure.message.clone(),
+                    reason: "Native input server or adapter unavailable".into(),
                 },
             )
             .await?;
@@ -140,8 +142,8 @@ async fn input_from(
                     .contains(&active.fence.launch);
             let mut source_pending = None;
             if active.first_input && admitted_projection.data["first_input_ready"] == true {
-                if let Some(reason) = latest.data["input_error"].as_str() {
-                    return Err(refused(&format!("Native input source refused: {reason}")));
+                if latest.data["input_error"].is_string() {
+                    return Err(refused("Native input source validation failed"));
                 }
                 if latest.data["history_seen"] == true {
                     return Err(refused("Native input source acquired history before submit"));
@@ -199,13 +201,13 @@ async fn input_from(
             if let Some(reason) = source_pending {
                 return Ok(RenderProbe::Pending(reason.into()));
             }
-            let (reason, turn) = input_gate(adapter, &current, &latest, &observed, &frame, true);
-            during_turn.set(reason == "busy" && turn.is_empty() && proof.turn.is_some());
-            if !reason.is_empty() && !during_turn.get() {
-                if pasted && matches!(reason.as_str(), "busy" | "starting") {
-                    Ok(RenderProbe::Pending(format!("native input gate: {reason}")))
+            let gate = input_gate(adapter, &current, latest, &observed, &frame, true);
+            during_turn.set(gate.open_during_turn() && proof.turn.is_some());
+            if !gate.reason.is_empty() && !during_turn.get() {
+                if pasted && matches!(gate.reason.as_str(), "busy" | "starting") {
+                    Ok(RenderProbe::Pending(gate.detail.into()))
                 } else {
-                    Err(refused(&format!("Native input gate closed: {reason}")))
+                    Err(refused(gate.detail))
                 }
             } else if rendered {
                 Ok(RenderProbe::Ready)
@@ -283,29 +285,23 @@ async fn input_from(
         }
     }).await;
     let failed = !matches!(result, Ok(Ok(_)));
-    if matches!(result, Ok(Ok(true))) {
-        return Ok(());
+    if matches!(result, Ok(Ok(true))) || failed && resume {
+        return Ok(None);
     }
-    if failed && resume {
-        return Ok(());
+    if failed {
+        let reason = match &result {
+            Ok(Err(failure)) if failure.code == "not_submitted" => failure.message.clone(),
+            _ => "Input worker stopped before any native paste request".into(),
+        };
+        let release = Request::NoInputEffect {
+            attempt: attempt.id.clone(),
+            reason: reason.clone(),
+        };
+        if matches!(request(service, release).await?, Reply::Updated(true)) {
+            return Ok(Some(reason));
+        }
     }
-    let no_effect = failed
-        && matches!(
-            request(
-                service,
-                Request::NoInputEffect {
-                    attempt: attempt.id.clone(),
-                    reason: match &result {
-                        Ok(Err(failure)) => failure.message.clone(),
-                        _ => "Input worker stopped before any native paste request".into(),
-                    },
-                }
-            )
-            .await?,
-            Reply::Updated(true)
-        );
     if failed
-        && !no_effect
         && let Some(active) = attempts(service, &unit.id)
             .await?
             .into_iter()
@@ -340,7 +336,7 @@ async fn input_from(
         )
         .await?;
     }
-    if !draft && attempt.message.is_some() && !no_effect {
+    if !draft && attempt.message.is_some() {
         let reason = if failed {
             match &result {
                 Ok(Err(failure)) => failure.message.clone(),
@@ -361,7 +357,7 @@ async fn input_from(
         )
         .await?;
     }
-    Ok(())
+    Ok(None)
 }
 
 async fn await_receipt(

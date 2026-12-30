@@ -326,32 +326,38 @@ async fn poll_with_clock(
         {
             continue;
         }
-        flush_channel(service, unit, "tick").await?;
-        report_stall(service, unit, wall_time()).await?;
+        if let Some(detail) = flush_channel(service, unit, "tick").await? {
+            report_stall(service, unit, wall_time(), &detail).await?;
+        }
     }
     Ok(())
 }
 
-async fn report_stall(service: &Service, unit: &Unit, at: u64) -> Result<(), ErrorRecord> {
+async fn report_stall(
+    service: &Service,
+    unit: &Unit,
+    at: u64,
+    detail: &str,
+) -> Result<(), ErrorRecord> {
     let queue = queue(service, &unit.id).await?;
-    let stalled = |message: &&delivery::Message| {
-        let error = message.error.as_ref();
-        message.status == "pending"
-            && at >= message.created_at.saturating_add(delivery::STALLED)
-            && error.is_none_or(|error| error["code"] != delivery::STALLED_CODE)
-    };
-    let next = queue.next_message(unit.conversation_revision);
-    let Some(message) = next.filter(stalled) else {
+    let Some(message) = queue.next_message(unit.conversation_revision) else {
         return Ok(());
     };
+    if message.status != "pending" || at < message.created_at.saturating_add(delivery::STALLED) {
+        return Ok(());
+    }
+    let error = message.error.as_ref().unwrap_or(&Value::Null);
+    let reason = format!("Delivery stalled after a minute idle. {detail}.");
+    if error["code"] == delivery::STALLED_CODE && error["message"] == reason {
+        return Ok(());
+    }
     let shown = observations::unit_with_queue_at(service, unit, at).await?;
-    let waiting = &shown["queue"]["waiting"];
-    if waiting["fault"] == true {
+    if shown["queue"]["waiting"]["fault"] == true {
         let report = Request::MessageError {
             unit: unit.id.clone(),
             id: message.id.clone(),
             code: delivery::STALLED_CODE.into(),
-            message: waiting["text"].as_str().unwrap_or_default().into(),
+            message: reason,
         };
         request(service, report).await?;
     }
@@ -359,7 +365,7 @@ async fn report_stall(service: &Service, unit: &Unit, at: u64) -> Result<(), Err
 }
 
 pub async fn flush(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
-    flush_channel(service, unit, "terminal").await
+    flush_channel(service, unit, "terminal").await.map(|_| ())
 }
 async fn refresh_nudge(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
     let queue = queue(service, &unit.id).await?;
@@ -374,16 +380,27 @@ async fn refresh_nudge(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
     Ok(())
 }
 
-async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<(), ErrorRecord> {
+async fn flush_channel(
+    service: &Service,
+    unit: &Unit,
+    channel: &str,
+) -> Result<Option<String>, ErrorRecord> {
     let Some(context) = &service.units else {
-        return Ok(());
+        return Ok(None);
     };
     refresh_nudge(service, unit).await?;
     let _guard = context.gate.lock().await;
     let unit = find_unit(service, &unit.id).await?;
     reconcile(service, &unit).await?;
-    let Ok(gate) = live_gate(service, &unit).await else {
-        return Ok(());
+    let gate = match live_gate(service, &unit).await {
+        Ok(gate) => gate,
+        Err(failure) => {
+            let detail = match failure.code.as_str() {
+                "not_running" => "The managed pane or process is unavailable",
+                _ => "The runtime readiness check failed",
+            };
+            return Ok(Some(detail.into()));
+        }
     };
     end_idle_holds(service, &unit, &gate).await?;
     let during_turn = gate.reason == "busy";
@@ -398,13 +415,14 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         {
             observations::request_input_observation(service, &unit)?;
         }
-        return submit_leftover(service, &unit, &projection, during_turn).await;
+        submit_leftover(service, &unit, &projection, during_turn).await?;
+        return Ok(Some(gate.detail.into()));
     }
     if matches!(gate.reason.as_str(), "busy" | "dialog_open" | "starting") {
         context.held.record(&projection);
     }
     if !gate.reason.is_empty() && !open {
-        return Ok(());
+        return Ok(Some(gate.detail.into()));
     }
 
     let attempt = if !open
@@ -420,62 +438,45 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             queue.next_message(unit.conversation_revision)
         };
         let Some(message) = next.filter(|message| message.status == "pending") else {
-            return Ok(());
+            return Ok(open.then(|| gate.detail.into()));
         };
-        let takes_turn =
-            message.takes_turn() && adapter(service, &unit)?.takes_during_turn(&message.text);
+        let adapter = adapter(service, &unit)?;
+        let takes_turn = message.takes_turn() && adapter.takes_during_turn(&message.text);
         if open && !takes_turn {
-            return Ok(());
+            return Ok(Some(gate.detail.into()));
         }
         if let Some(nudge) = &message.nudge {
             let known = session_cmds::framework_host_status(service).await?;
             if nudge.stale(&known["units"]) {
                 let (unit, id) = (unit.id.clone(), message.id.clone());
                 request(service, Request::Withdraw { unit, id }).await?;
-                return Ok(());
+                return Ok(None);
             }
         }
-        if let Err(failure) = adapter(service, &unit)?.input_control(&message.text) {
+        let invalid = match adapter.input_control(&message.text) {
+            Err(failure) => Some((failure.code, failure.message)),
+            Ok(Some(_)) if !message.attachments.is_empty() => Some((
+                "invalid_value".into(),
+                "Native conversation controls cannot carry attachments".into(),
+            )),
+            Ok(Some(_)) if source(&projection).is_none() => Some((
+                "busy".into(),
+                "Conversation control requires an authenticated current transcript; no control input was attempted".into(),
+            )),
+            _ => None,
+        };
+        if let Some((code, reason)) = invalid {
             request(
                 service,
                 Request::MessageError {
                     unit: unit.id.clone(),
                     id: message.id.clone(),
-                    code: failure.code,
-                    message: failure.message,
+                    code,
+                    message: reason,
                 },
             )
             .await?;
-            return Ok(());
-        }
-        if !message.attachments.is_empty()
-            && adapter(service, &unit)?
-                .input_control(&message.text)
-                .ok()
-                .flatten()
-                .is_some()
-        {
-            request(
-                service,
-                Request::MessageError {
-                    unit: unit.id.clone(),
-                    id: message.id.clone(),
-                    code: "invalid_value".into(),
-                    message: "Native conversation controls cannot carry attachments".into(),
-                },
-            )
-            .await?;
-            return Ok(());
-        }
-        if adapter(service, &unit)?
-            .input_control(&message.text)
-            .ok()
-            .flatten()
-            .is_some()
-            && source(&projection).is_none()
-        {
-            request(service, Request::MessageError { unit: unit.id.clone(), id: message.id.clone(), code: "busy".into(), message: "Conversation control requires an authenticated current transcript; no control input was attempted".into() }).await?;
-            return Ok(());
+            return Ok(None);
         }
         let paths = context.launcher.paths.clone();
         let selected = message.attachments.clone();
@@ -502,10 +503,10 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                     },
                 )
                 .await?;
-                return Ok(());
+                return Ok(None);
             }
         };
-        let native = adapter(service, &unit)?.attachment_text(&message.text, &snapshots);
+        let native = adapter.attachment_text(&message.text, &snapshots);
         let mut intent = prepare_intent(
             service,
             &unit,
@@ -524,7 +525,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         let Reply::Attempt(Some(attempt)) =
             request(service, Request::Intent(Box::new(intent))).await?
         else {
-            return Ok(());
+            return Ok(Some("The delivery reservation was declined".into()));
         };
         *attempt
     };
