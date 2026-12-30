@@ -538,13 +538,13 @@ struct ChatEventRow: View, Equatable {
                         Text(input.label).textStyle(.caption).foregroundStyle(P.text3)
                             .padding(.horizontal, 12).padding(.top, 8)
                         detail(MessageRender.plain(input.text, size: 11, mono: true, tone: "text2"),
-                               lines: max(input.text.utf8.count / 60, input.text.split(separator: "\n", omittingEmptySubsequences: false).count))
+                               scroll: ToolDetail.needsScroll(input.text))
                     }
                     if !item.diff.isEmpty {
-                        detail(MessageRender.diff(item.diff, source: item.event.tool?.result?.diff ?? ""), lines: item.diff.count)
+                        detail(MessageRender.diff(item.diff, source: item.event.tool?.result?.diff ?? ""), scroll: item.diff.count > ToolDetail.lineLimit)
                     }
                     if let output = item.event.tool?.result?.text, !output.isEmpty {
-                        detail(MessageRender.plain(output, size: 11, mono: true, tone: "text2"), lines: output.utf8.count / 60)
+                        detail(MessageRender.plain(output, size: 11, mono: true, tone: "text2"), scroll: ToolDetail.needsScroll(output))
                     }
                     HStack {
                         Text(item.event.tool?.name ?? "Tool").textStyle(.caption).foregroundStyle(P.text3)
@@ -556,9 +556,9 @@ struct ChatEventRow: View, Equatable {
         }.background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous)).stroked(P.border, radius: Radius.r3)
             .clipShape(RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
     }
-    @ViewBuilder private func detail(_ content: NSAttributedString, lines: Int) -> some View {
+    @ViewBuilder private func detail(_ content: NSAttributedString, scroll: Bool) -> some View {
         let body = MessageText(text: content, query: findQuery).padding(12)
-        if lines > 24 { ScrollView(.vertical) { body }.frame(height: Space.scaled(360)) } else { body }
+        if scroll { ScrollView(.vertical) { body }.frame(height: Space.scaled(360)) } else { body }
     }
     private var toolStatus: String { item.event.tool?.statusLabel ?? "Tool" }
     private var toolGlyph: String { item.event.tool?.glyph ?? "wrench" }
