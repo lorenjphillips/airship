@@ -434,20 +434,6 @@ struct ChatPane: View {
     }
 }
 
-enum ToolDetail {
-    static let lineLimit = 24
-
-    static func needsScroll(_ text: String) -> Bool {
-        if text.utf8.count / 60 > lineLimit { return true }
-        var lines = 1
-        for byte in text.utf8 where byte == 10 {
-            lines += 1
-            if lines > lineLimit { return true }
-        }
-        return false
-    }
-}
-
 struct ChatEventRow: View, Equatable {
     @Environment(AirshipStore.self) private var store
     @FocusState private var toolFocused: Bool
