@@ -333,11 +333,50 @@ fn native_offline_catalog_contracts() -> Result<(), Box<dyn std::error::Error>> 
         assert_eq!(reply.schema, "airship/v1");
         assert!(!reply.data.is_null(), "{}", spec.id.wire());
     }
-    for (name, source) in schema::SCHEMAS {
+    let schemas =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../airship-protocol/data/schemas");
+    let listed = execute(&args(&["schema", "--json"]), false);
+    assert_eq!(listed.exit_code(), 0);
+    let listed = listed.data["schemas"]
+        .as_array()
+        .ok_or("missing schema list")?;
+    let mut names = BTreeSet::new();
+    for entry in std::fs::read_dir(schemas)? {
+        let path = entry?.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .ok_or("invalid schema path")?;
+        let source = std::fs::read_to_string(&path)?;
+        names.insert(name.to_owned());
+        assert_eq!(schema::find(name), Some(source.as_str()), "{name}");
         let reply = execute(&args(&["schema", name, "--json"]), false);
         assert_eq!(reply.exit_code(), 0, "{name}");
-        assert_eq!(reply.data, serde_json::from_str::<Value>(source)?, "{name}");
+        assert_eq!(
+            reply.data,
+            serde_json::from_str::<Value>(&source)?,
+            "{name}"
+        );
     }
+    assert_eq!(listed.len(), names.len());
+    assert_eq!(
+        listed.iter().map(Value::as_str).collect::<BTreeSet<_>>(),
+        names
+            .iter()
+            .map(|name| Some(name.as_str()))
+            .collect::<BTreeSet<_>>()
+    );
+    let missing = execute(
+        &args(&["schema", "fixture-missing-schema", "--json"]),
+        false,
+    );
+    assert_eq!(
+        missing.error.ok_or("missing schema accepted")?.code,
+        "bad_args"
+    );
     let reply = execute(&args(&["version", "--json"]), false);
     assert_eq!(reply.exit_code(), 0);
     assert_eq!(reply.data["python"], Value::Null);
