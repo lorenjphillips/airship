@@ -238,8 +238,9 @@ GhosttyTerminal copies terminfo and shell integration, including
 
 Before distributing binaries, check the following items.
 
-- Check the final link. Both Ghostty objects reference libintl's locale
-  canonicalization function. If statically included, address GNU gettext
+- The arm64 Mac test executable defines `__libintl_locale_name_canonicalize`
+  and `_libintl_bindtextdomain` without a dynamic libintl dependency. Check the
+  unstripped release executable with `nm` and `otool -L`. For static linkage, address GNU gettext
   0.24 [LGPL 2.1 §6](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)
   obligations, including corresponding source and a way to relink. The
   notices alone do not provide those materials. Keep the linked MPL 2.0
