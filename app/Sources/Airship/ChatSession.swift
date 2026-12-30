@@ -167,7 +167,9 @@ import Observation
     private var stream: Transcript?
     let recovery = StreamRecovery()
     private var token = UUID()
-    private var dialogToken = UUID()
+    @ObservationIgnored var dialogRequest: ChatDialogRequest?
+    @ObservationIgnored var dialogTask: Task<Envelope, Never>?
+    var dialogEpoch = 0
     private var currentTarget: String?
     private var currentProjection: String?
     private var transcriptSession: String?
@@ -195,10 +197,11 @@ import Observation
             ?? (draftTarget == target.id ? draftSession : nil) ?? ""
     }
 
-    func close() { composerCommands.cancelHandoff(); interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
+    func close() { clearDialog(); closeTranscript() }
+    private func closeTranscript() { composerCommands.cancelHandoff(); interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(); token = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
     func invalidateProjection() {
         close(); timeline.invalidate(retaining: contextSession == nil); transcriptSession = nil; currentProjection = nil
-        find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil
+        find.close(); contextSession = nil; contextAnchor = nil
         unavailable = nil; unavailableReason = nil; failure = nil
     }
     func open(_ target: TermTarget, store: AirshipStore, restarting: Bool = true) async {
@@ -212,8 +215,8 @@ import Observation
         let resetRecovery = restarting || currentProjection != projection
         if resetRecovery || changedSession { automaticResets = 0 }
         if !restarting, failure?.error?.details?["resync"]?.bool == true { return }
-        close()
-        if currentProjection != projection || changedSession { find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
+        closeTranscript()
+        if currentProjection != projection || changedSession { find.close(); contextSession = nil; contextAnchor = nil }
         currentTarget = target.id; currentProjection = projection
         guard store.sessionSurfaceVisible else { return }
         contextSession = nil; contextAnchor = nil
@@ -248,7 +251,7 @@ import Observation
         recovery.receivedPage()
         unavailable = page.unavailableMessage
         unavailableReason = page.reason
-        if page.reason == "runtime_unsupported" { close() }
+        if page.reason == "runtime_unsupported" { closeTranscript() }
         if page.reason == "transcript_missing", let session = page.session_id {
             let expected = sessionIdentity(target, store: store)
             if expected.isEmpty || expected == session { transcriptSession = session }
@@ -316,7 +319,7 @@ import Observation
                     return
                 }
                 automaticResets += 1; history.refetched = Date()
-                close()
+                closeTranscript()
                 transcriptSession = nil
                 let reset = token
                 Task { if reset == token { await open(target, store: store, restarting: false) } }
@@ -341,7 +344,7 @@ import Observation
         history.apply(events); observeInputs(target: target); refreshAnchor(target, store: store)
     }
     private func loseHistory(_ error: Envelope) {
-        close(); history.reset(); transcriptSession = nil; find.close()
+        closeTranscript(); history.reset(); transcriptSession = nil; find.close()
         unavailable = nil; unavailableReason = nil; ended = true; failure = error
     }
     private func rejectRead(_ result: Envelope) {
@@ -393,23 +396,6 @@ import Observation
             } else { rejectRead(result); command = args }
         }
         else { failure = result; command = args }
-    }
-    var showsDialog: Bool { dialog != nil || dialogOutput != nil || dialogFailure != nil }
-    func clearDialog() { dialogToken = UUID(); dialog = nil; dialogOutput = nil; dialogFailure = nil }
-    func readDialog(_ target: TermTarget, blocked: Blocked?, store: AirshipStore) async {
-        guard store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
-        guard let blocked, store.sessionSurfaceVisible else { clearDialog(); return }
-        guard store.unit(target.host, target.target)?.blocked?.fingerprint == blocked.fingerprint else { return }
-        dialogToken = UUID(); let reading = dialogToken
-        if dialog?.fingerprint != blocked.fingerprint { dialog = blocked; dialogOutput = nil }
-        dialogFailure = nil
-        guard blocked.kind != "input_held" else { return }
-        let result = await read(["dialog", requestTarget(target, store: store)], host: target.host, store: store)
-        guard reading == dialogToken, store.terminal?.id == target.id, store.sessionSurfaceVisible else { return }
-        if result.succeeded {
-            dialog = result.data?["blocked"]?.decode(Blocked.self)
-            dialogOutput = result.data?["screen_tail"]?.string
-        } else { dialogFailure = result }
     }
     func keepFirstDraft(_ text: String, target: TermTarget, store: AirshipStore, unit: Unit? = nil) {
         drafts.configure(durable: !store.mock && durableDrafts)

@@ -7,6 +7,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
     private var recorded: [[String]] = []
     private var running = 0
     private var peak = 0
+    var describe: (@MainActor () async -> Envelope)?
     var serviceDown = false
     var chosenMode = "ask"
     var partialHostSet = false
@@ -51,6 +52,10 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         let head = args.prefix(2).joined(separator: " ")
         if lock.withLock({ () -> Bool in guard let left = timeouts[head], left > 0 else { return false }; timeouts[head] = left - 1; return true }) { return .local("timeout", "The CLI timed out") }
         if let saved = lock.withLock({ replies[head] ?? replies[args.first ?? ""] }) { return saved }
+        if head == "framework describe", let describe {
+            precondition(host == nil)
+            return await describe()
+        }
         switch head {
         case "version": return .success(.object(["version": .string(Schema.minCLI), "schema": .string(Schema.id)]))
         case "service ensure":
@@ -193,6 +198,63 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(runner.calls.count == 4)
         check(store.inventory.compactMap(\.id) == ["box-a", "box-b"]); check(store.cliVersion == Schema.minCLI)
         store.shutdown()
+    }
+
+    @MainActor static func testFrameworkChangesDuringLaunch() async {
+        let runner = DataRunner()
+        var held: [CheckedContinuation<Envelope, Never>] = []
+        runner.describe = { await withCheckedContinuation { held.append($0) } }
+        let store = AirshipStore(env: [:], runner: runner)
+        defer { store.shutdown() }
+        func frame(_ host: String, _ identity: String, _ time: Double) {
+            let status = HostStatus(id: host, reachable: true, framework: FrameworkStatus(identity: identity))
+            store.apply(.host(id: host, status: status, ts: time))
+        }
+        func waitFor(_ ready: () -> Bool) async {
+            for _ in 0..<1000 {
+                if ready() { return }
+                await Task.yield()
+            }
+            check(ready(), "Framework read did not settle")
+        }
+        func complete(_ identity: String) {
+            check(held.count == 1, "Only one local framework read may occupy a slot")
+            held.removeFirst().resume(returning: .success(.object(["identity": .string(identity)])))
+        }
+        func describes() -> Int { runner.heads().filter { $0 == "framework describe" }.count }
+
+        let launch = Task { await store.launch() }
+        await waitFor { !held.isEmpty }
+        frame("box-a", "base", 1)
+        frame("box-b", "remote", 1)
+        complete("base")
+        await launch.value
+        check(describes() == 1 && store.framework.identity == "base", "Launch covers both initial frames")
+
+        store.feedState(false)
+        frame("box-b", "remote", 2)
+        frame("box-a", "next", 2)
+        await waitFor { !held.isEmpty }
+        frame("box-a", "latest", 3)
+        frame("box-b", "other", 3)
+        frame("box-a", "obsolete", 1)
+        complete("next")
+        await waitFor { !held.isEmpty }
+        check(store.framework.identity == "base", "Superseded reads never replace the displayed framework")
+        complete("latest")
+        await waitFor { store.framework.identity == "latest" }
+        check(describes() == 3, "Changes during a read share one follow-up")
+
+        let refresh = Task { await store.reloadFramework() }
+        await waitFor { !held.isEmpty }
+        let old = held.removeFirst()
+        let relaunch = Task { await store.launch() }
+        await waitFor { !held.isEmpty }
+        complete("reconnected")
+        await relaunch.value
+        old.resume(returning: .success(.object(["identity": .string("old")])))
+        _ = await refresh.value
+        check(store.framework.identity == "reconnected", "A previous launch cannot overwrite a fresh result")
     }
 
     @MainActor static func testUnavailableServiceIsEnsuredOnceThenReadsRepeat() async {
@@ -450,6 +512,51 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(!(store.canMutate("box-a")))
         store.apply(.beat(id: "box-a", ts: 4)); store.feedState(true)
         check(store.connection == .connected); check(store.canMutate("box-a"), "The feed returning restores actions without a manual reconnect")
+    }
+
+    @MainActor static func testBatchHealthAndCompletionDeadlines() {
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: DataRunner())
+        defer { store.shutdown() }
+        let delivery = FeedDelivery(), now = Date()
+        var batches = 0, trees = 0, posts: [NotificationPost] = []
+        store.notifier.onPost = { posts.append($0) }
+        store.completions.tree = { host, store in
+            trees += 1
+            return SidebarTree.tree(host, store)
+        }
+        func batch(_ lines: [FeedLine], at seconds: Double) {
+            for line in lines { _ = delivery.enqueue(.line(line), session: delivery.capture()) }
+            delivery.drain(onLine: store.applyFeedLine, onState: store.feedState, onInterval: { _ in }) {
+                batches += 1
+                store.finishFeedBatch(now: now.addingTimeInterval(seconds))
+            }
+        }
+        let planner = Unit(name: "planner", role: "orchestrator", activity: "idle", unit_id: "u-planner")
+        var lane = Unit(name: "build", role: "lane", activity: "working", owner: "box-a:u-planner")
+        func frame(_ host: String, _ unit: Unit) -> FeedLine {
+            .host(id: host, status: HostStatus(id: host, reachable: true, units: [unit]), ts: nil)
+        }
+        batch([frame("box-a", planner), frame("box-b", lane)], at: 0)
+        check(batches == 1 && trees == 2, "The batch sees both hosts before checking lane ownership")
+        let beats = [FeedLine.beat(id: "box-a", ts: nil), .beat(id: "box-b", ts: nil)]
+        store.lastSeen = ["box-a": .distantPast, "box-b": .distantPast]
+        check(store.isStale("box-a") && store.isStale("box-b"))
+        for _ in 0..<20 { batch(beats, at: 1) }
+        check(!store.isStale("box-a") && !store.isStale("box-b"), "Both hosts recover by the end of the beat batch")
+        check(batches == 21 && trees == 2, "Forty unchanged beats build no more session trees")
+        lane.owner = "operator"
+        batch([frame("box-b", lane)], at: 2)
+        let afterChange = trees
+        store.inventory = [InventoryHost(id: "box-a", label: "Renamed"), InventoryHost(id: "box-b")]
+        store.frames["box-b"]?.metrics = HostMetrics(load1: 3)
+        store.updateHealth(now: now.addingTimeInterval(30))
+        check(store.isStale("box-a") && store.isStale("box-b"), "A silent host still goes stale")
+        store.updateHealth(now: now.addingTimeInterval(60))
+        store.updateHealth(now: now.addingTimeInterval(62))
+        check(posts.isEmpty, "Completion still waits for the notification burst window")
+        store.updateHealth(now: now.addingTimeInterval(92))
+        check(posts.count == 1 && posts.first?.kind == .finished && posts.first?.unit == "planner")
+        check(posts.first?.machine == "Renamed" && trees == afterChange, "Cached summaries use fresh labels through the deadline")
     }
 
     @MainActor static func testOneHostUpdateDoesNotInvalidateOtherHostsOrUnitList() {
@@ -780,6 +887,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         await testTransientReadFailuresAreRetriedWithBackoff()
         try await testStoreShowsCachedSnapshotAsStaleThenLiveData()
         await testLaunchReadsRunInParallelWithoutPrechecks()
+        await testFrameworkChangesDuringLaunch()
         await testUnavailableServiceIsEnsuredOnceThenReadsRepeat()
         testUnreachableHostKeepsLastRowsAndRecovers()
         testHostShowsAppliedModeUntilTheChosenOneArrives()
@@ -790,6 +898,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         try await testOmittedQueueIsReadInsteadOfTreatedAsEmpty()
         try await testOmittedQueueFollowsItsRevisionAndRetries()
         testOneHostUpdateDoesNotInvalidateOtherHostsOrUnitList()
+        testBatchHealthAndCompletionDeadlines()
         await testHistoryAbsentFromFramesIsFetchedOnceAndKept()
         try await testHeldLanesKeepARowWithTheirReasonAndActions()
         try testHistoryRowsShowTheRecordedResult()
