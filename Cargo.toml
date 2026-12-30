@@ -31,6 +31,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+[profile.dist]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+
 [profile.fast]
 inherits = "release"
 incremental = true

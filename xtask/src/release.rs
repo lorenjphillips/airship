@@ -143,7 +143,8 @@ fn build(platform: &str, out: &Path) -> io::Result<()> {
         .find(|(name, _)| *name == platform)
         .map(|(_, targets)| *targets)
         .ok_or_else(|| io::Error::other("unsupported release platform"))?;
-    if platform.starts_with("macos-") != cfg!(target_os = "macos") {
+    let macos = platform.starts_with("macos-");
+    if macos != cfg!(target_os = "macos") {
         return Err(io::Error::other(
             "release must be built on its target operating system",
         ));
@@ -158,7 +159,9 @@ fn build(platform: &str, out: &Path) -> io::Result<()> {
     let encoded = std::env::var("CARGO_ENCODED_RUSTFLAGS").ok();
     let plain = std::env::var("RUSTFLAGS").ok();
     let flags = release_rustflags(encoded.as_deref(), plain.as_deref(), &paths);
+    let profile = if macos { "dist" } else { "release" };
     let target_dir = root().join("target/release-artifacts");
+    let executable = |target: &str| target_dir.join(target).join(profile).join("airship");
     for target in targets {
         checked(
             Command::new("cargo")
@@ -167,7 +170,8 @@ fn build(platform: &str, out: &Path) -> io::Result<()> {
                 .args([
                     "build",
                     "--locked",
-                    "--release",
+                    "--profile",
+                    profile,
                     "--package",
                     "airship",
                     "--bin",
@@ -182,12 +186,12 @@ fn build(platform: &str, out: &Path) -> io::Result<()> {
     fs::create_dir_all(out)?;
     let binary = out.join(format!("airship-{platform}"));
     if targets.len() == 1 {
-        fs::copy(target_dir.join(targets[0]).join("release/airship"), &binary)?;
+        fs::copy(executable(targets[0]), &binary)?;
     } else {
         let mut command = Command::new("/usr/bin/lipo");
         command.arg("-create");
         for target in targets {
-            command.arg(target_dir.join(target).join("release/airship"));
+            command.arg(executable(target));
         }
         checked(command.arg("-output").arg(&binary))?;
     }
