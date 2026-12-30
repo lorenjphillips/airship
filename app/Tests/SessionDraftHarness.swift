@@ -1,5 +1,23 @@
 import Foundation
 
+private final class DraftPreferences: UserDefaults {
+    private let lock = NSLock()
+    private var writes = 0
+    private var mainWrites = 0
+    var draftWrites: Int { lock.withLock { writes } }
+    var mainDraftWrites: Int { lock.withLock { mainWrites } }
+
+    override func set(_ value: Any?, forKey key: String) {
+        if key == AirshipStore.draftKey, value is Data {
+            lock.withLock {
+                writes += 1
+                if Thread.isMainThread { mainWrites += 1 }
+            }
+        }
+        super.set(value, forKey: key)
+    }
+}
+
 @MainActor private final class DraftRunner: CLIRunner {
     nonisolated let path: String? = nil
     var calls: [[String]] = []
@@ -219,10 +237,93 @@ import Foundation
         prefs.removeObject(forKey: AirshipStore.draftKey)
     }
 
+    @MainActor private static func persistence(_ check: (Bool, String) -> Void) async {
+        let suite = "new-thread-" + UUID().uuidString
+        let prefs = DraftPreferences(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let runner = DraftRunner()
+        let store = await fresh(runner, prefs)
+        store.beginNew()
+        let draft = store.pendingSession!
+        store.newDrafts.delay = .zero
+        for _ in 0..<200 { draft.text += "a" }
+        check(prefs.draftWrites == 0, "Typing does not write preferences synchronously")
+        await store.newDrafts.settle()
+        check(prefs.draftWrites == 1 && store.savedDraft()?.text == draft.text, "One typing burst writes one complete draft")
+        print("New thread: 200 edits, \(prefs.draftWrites) write, \(prefs.mainDraftWrites) on the main thread")
+
+        draft.text += "!"
+        store.closeTerminal()
+        store.beginNew()
+        let next = store.pendingSession!
+        check(next.text == draft.text && prefs.draftWrites == 2, "An immediate switch flushes the final character once")
+        draft.text = "Detached editor"
+        next.text += "?"
+        store.shutdown()
+        let restored = AirshipStore(env: [:], runner: runner, preferences: prefs).savedDraft()
+        check(restored?.text == next.text && prefs.mainDraftWrites == 0, "Quit drains the last edit and all saves run off the main thread")
+    }
+
+    @MainActor private static func delayedCompletion(_ check: (Bool, String) -> Void) async {
+        enum Edit { case open, closed, unconfirmed, inPlace }
+        for edit in [Edit.open, .closed, .unconfirmed, .inPlace] {
+            let suite = "held-start-" + UUID().uuidString
+            let prefs = UserDefaults(suiteName: suite)!
+            defer { prefs.removePersistentDomain(forName: suite) }
+            let runner = DraftRunner()
+            let store = await fresh(runner, prefs)
+            store.beginNew()
+            let first = store.pendingSession!
+            first.text = "First request"
+            runner.holdStart = true
+            let start = store.beginLaunch(first)
+            for _ in 0..<200 where runner.heldStart == nil { await Task.yield() }
+            check(runner.heldStart != nil && store.savedDraft()?.requestID == first.requestID, "Start persists the retry before the CLI returns")
+            if edit != .inPlace { store.closeTerminal(); store.beginNew() }
+            let second = store.pendingSession!
+            if edit != .inPlace { store.editDraft(second) { $0.cwd = "/workspace/changed" } }
+            store.newDrafts.delay = .seconds(60)
+            second.attach([URL(fileURLWithPath: "/synthetic/later.md")])
+            second.text = "Next request\n  "
+            runner.holdStart = false
+            if edit == .unconfirmed {
+                runner.startFailure = .local("timeout", "The CLI timed out")
+                await store.launchDraft(second)
+                runner.startFailure = nil
+            }
+            if edit == .closed || edit == .unconfirmed { store.closeTerminal() }
+            let originalID = first.requestID
+            runner.heldStart?.resume(); runner.heldStart = nil
+            await start?.value
+
+            let relaunched = await fresh(runner, prefs)
+            relaunched.beginNew()
+            let recovered = relaunched.pendingSession!
+            check(recovered.text == second.text && recovered.attachments == second.attachments && recovered.target == second.target,
+                  "A late success preserves the next draft through relaunch whether still open or already closed")
+            check(first.opened != nil && recovered.requestID != originalID && (edit == .inPlace || store.terminal == nil),
+                  "Relaunch cannot retry the completed request and the older response leaves selection alone")
+            if edit == .unconfirmed {
+                check(recovered.requestID == second.requestID && recovered.attempt != nil && recovered.attempt == second.attempt,
+                      "The next unconfirmed start keeps its own retry identity")
+            } else {
+                check(recovered.attempt == nil, "Relaunch releases the completed attempt")
+            }
+            if edit == .open {
+                check(store.pendingSession === second && second.requestID != first.requestID && second.attempt == nil,
+                      "A pending edit is saved with its running request released")
+            }
+            store.shutdown()
+            relaunched.shutdown()
+        }
+    }
+
     @MainActor static func main() async throws {
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
         func option(_ call: [String]?, _ flag: String) -> String? { call.flatMap { call in call.firstIndex(of: flag).map { call[$0 + 1] } } }
+        await persistence { check($0, $1) }
+        await delayedCompletion { check($0, $1) }
         let suite = "session-draft-harness-" + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
         defer { prefs.removePersistentDomain(forName: suite) }
@@ -356,12 +457,20 @@ import Foundation
 
         store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew(lane: true)
         let lane = store.pendingSession!
+        store.framework.roles = [Role(name: "review", ref: RoleRef(type: "number", pattern: "[0-9]+"))]
         lane.lane = LaneChoice(role: "review", ref: " 42 ")
         lane.text = "Kept beside the lane"
         store.editDraft(lane) { $0.host = "build-box" }
         runner.buildAccepts = ["lane"]
         store.refreshLaunchCatalog(force: true)
         await store.launchCatalog.settle()
+        check(store.canStartLane(lane), "A valid reference enables Start lane on a connected lane machine")
+        store.frames["build-box"]?.reachable = false
+        check(!store.canStartLane(lane), "Disconnect disables Start lane")
+        await store.startLane(lane)
+        check(!runner.calls.contains { $0.first == "lane" }, "Submission rechecks connectivity")
+        store.frames["build-box"]?.reachable = true
+        check(store.canStartLane(lane) && lane.lane?.ref == " 42 ", "Reconnect enables Start lane without editing the reference")
         runner.startFailure = .local("no_capacity", "No free slots")
         await store.startLane(lane)
         let firstLane = runner.calls.last { $0.first == "lane" }, threads = runner.calls.filter { $0.first == "start" }.count
@@ -428,8 +537,8 @@ import Foundation
         runner.holdStart = false
         runner.heldStart?.resume(); runner.heldStart = nil
         await running.value
-        store.saveNewDraft(copy)
-        check(retried.opened != nil && copy.opened == nil && copy.requestID != retried.requestID && copy.attempt == nil && store.savedDraft()?.requestID == nil, "A start that succeeds releases its request from the reopened draft")
+        let savedCopy = AirshipStore(env: [:], runner: runner, preferences: prefs).savedDraft()
+        check(retried.opened != nil && copy.opened == nil && copy.requestID != retried.requestID && copy.attempt == nil && savedCopy?.text == copy.text && savedCopy?.requestID == nil, "A start that succeeds releases its request from the reopened draft")
         store.pendingSession = nil; prefs.removeObject(forKey: AirshipStore.draftKey)
 
         let notes = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("session-draft-notes-" + UUID().uuidString + ".md")
