@@ -373,28 +373,30 @@ struct UnitSidebarRow: View, Equatable {
     }
 
     private var menuHead: [AMenuItem] {
+        let blocked = store.mutationBlock(host)
         var items = [AMenuItem("Open Terminal", key: Shortcuts.find(.openTerminal).menuEquivalent?.description) { ShellState.shared.activate(rowID.key, store, focusTerminal: true) },
                      AMenuItem(Shortcuts.find(.openShell).title) { store.openShell(host, unit.commandTarget, title: unit.displayName) },
                      AMenuItem("Send Message…", key: Shortcuts.key(.sendMessage)) { store.sheet = .send(host, unit) },
                      AMenuItem("Details", key: Shortcuts.find(.details).menuEquivalent?.description) { details = true },
                      AMenuItem("Model…", key: Shortcuts.key(.modelContext)) { store.showModelPicker(host, unit) }]
         if unit.caps?.refresh == true {
-            items.append(AMenuItem("Refresh Context", key: Shortcuts.key(.refreshContext)) { store.perform(["refresh", unit.commandTarget], host: host) })
+            items.append(AMenuItem("Refresh Context", key: Shortcuts.key(.refreshContext), disabledReason: blocked) { store.perform(["refresh", unit.commandTarget], host: host) })
         }
         if unit.caps?.canToggleAuto == true {
-            items.append(AMenuItem("Auto Nudges", key: Shortcuts.key(.autoNudges), checked: unit.auto == true) { store.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
+            items.append(AMenuItem("Auto Nudges", key: Shortcuts.key(.autoNudges), disabledReason: blocked, checked: unit.auto == true) { store.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
         }
-        items.append(AMenuItem("Restart", key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.commandTarget], host: host) })
-        items.append(AMenuItem("Rename title…", key: Shortcuts.key(.rename)) { store.sheet = .rename(host, unit) })
+        items.append(AMenuItem("Restart", key: Shortcuts.key(.restart), disabledReason: blocked, separatorBefore: true) { store.perform(["restart", unit.commandTarget], host: host) })
+        items.append(AMenuItem("Rename title…", key: Shortcuts.key(.rename), disabledReason: blocked) { store.sheet = .rename(host, unit) })
         return items
     }
     private var menuTail: [AMenuItem] {
+        let blocked = store.mutationBlock(host)
         var items: [AMenuItem] = []
         if let id = unit.move?.id { items.append(AMenuItem("Move Details", id: "move-details") { store.sheet = .details(id) }) }
         items.append(AMenuItem("Copy Name") { copyText("\(host):\(unit.displayName)") })
         items.append(AMenuItem("Host Permissions…", key: Shortcuts.key(.permissions), separatorBefore: true) { store.sheet = .permissions(host) })
-        items.append(AMenuItem("Stop", key: Shortcuts.key(.stop), destructive: true, separatorBefore: true) { UnitActions.stop(host, unit, store) })
-        items.append(AMenuItem("Close to History", key: Shortcuts.key(.closeToHistory), destructive: true) { UnitActions.close(host, unit, store) })
+        items.append(AMenuItem("Stop", key: Shortcuts.key(.stop), destructive: true, disabledReason: blocked, separatorBefore: true) { UnitActions.stop(host, unit, store) })
+        items.append(AMenuItem("Close to History", key: Shortcuts.key(.closeToHistory), destructive: true, disabledReason: blocked) { UnitActions.close(host, unit, store) })
         return items
     }
     private var moveItems: [AMenuItem] {
@@ -517,8 +519,8 @@ struct PaneSidebarRow: View {
 
     private var menu: [AMenuItem] {
         [AMenuItem("Attach") { ShellState.shared.activate(key, store, focusTerminal: true) },
-         AMenuItem("Adopt", disabledReason: pane.adoptable?.in_place == true ? nil : (pane.adoptable?.reason ?? "Not adoptable in place")) { store.perform(["adopt", pane.paneRef, "--in-place"], host: host) },
-         AMenuItem("Adopt as Orchestrator…", disabledReason: pane.adoptable?.reparent == true ? nil : (pane.adoptable?.reason ?? "Not adoptable")) { store.sheet = .adopt(host, pane) }]
+         AMenuItem("Adopt", disabledReason: pane.adoptable?.in_place == true ? store.mutationBlock(host) : (pane.adoptable?.reason ?? "Not adoptable in place")) { store.perform(["adopt", pane.paneRef, "--in-place"], host: host) },
+         AMenuItem("Adopt as Orchestrator…", disabledReason: pane.adoptable?.reparent == true ? store.mutationBlock(host) : (pane.adoptable?.reason ?? "Not adoptable")) { store.sheet = .adopt(host, pane) }]
     }
     private var moveItems: [AMenuItem] {
         store.hosts.filter { $0 != host }.map { h in AMenuItem(store.label(h), id: h) { store.sheet = .move(PendingMove(source: MoveSource(host: host, name: pane.paneRef), to: h)) } }

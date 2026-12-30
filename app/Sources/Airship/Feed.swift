@@ -219,6 +219,21 @@ final class FeedDelivery: @unchecked Sendable {
         }
     }
 
+    private func advanceLaunch() {
+        epoch.launch += 1
+        pending = pending.compactMapValues { order, update in
+            update.afterReconnect.map { (order, $0) }
+        }
+    }
+
+    func restart() -> Int {
+        lock.withLock {
+            session += 1
+            advanceLaunch()
+            return session
+        }
+    }
+
     func capture() -> Int { lock.withLock { session } }
     func current(_ update: FeedUpdate, from batch: Epoch) -> FeedUpdate? {
         lock.withLock {
@@ -233,10 +248,7 @@ final class FeedDelivery: @unchecked Sendable {
             let key: Key
             switch update {
             case .launch:
-                epoch.launch += 1
-                pending = pending.compactMapValues { order, update in
-                    update.afterReconnect.map { (order, $0) }
-                }
+                advanceLaunch()
                 key = .launch
             case .down: key = .down
             case .line(.resync):
@@ -328,8 +340,10 @@ final class Feed: @unchecked Sendable {
     }
 
     func restart() {
+        let token = delivery.restart()
         queue.async {
             guard !self.stopped else { return }
+            self.session = token
             self.attempt = 0
             self.relaunch()
         }

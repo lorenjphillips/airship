@@ -179,9 +179,13 @@ enum CLIArgs {
 
     static func isRead(_ args: [String]) -> Bool {
         if args.contains("--dry-run") { return true }
+        return readCommand(args)
+    }
+
+    static func readCommand(_ args: [String]) -> Bool {
         let first = args.first ?? "", head = args.prefix(2).joined(separator: " ")
-        if ["status", "version", "show", "peek", "transcript", "search", "usage", "launch-options", "projects", "unit-commands", "ls"].contains(first) { return true }
-        if first == "dialog" { return !args.contains("--choose") }
+        if ["status", "version", "show", "peek", "transcript", "search", "usage", "launch-options", "projects", "folders", "unit-commands", "ls"].contains(first) { return true }
+        if first == "dialog" { return !args.contains { $0 == "--choose" || $0.hasPrefix("--choose=") } }
         if first == "doctor" { return connectionRead(args) }
         return ["host ls", "host show", "framework describe", "framework ls", "framework show", "tiers ls", "role ls", "models ls", "models defaults", "config get", "service status",
                 "queue ls", "move check", "move ls", "move show", "history ls", "decisions ls", "accounts ls", "providers ls", "runtimes ls", "runtimes sign-in-status", "operation ls", "operation show"].contains(head)
@@ -201,20 +205,27 @@ enum CLIArgs {
     }
 
     static func lane(for args: [String], host: String?, timeout: TimeInterval) -> GateLane {
-        var target = host
-        if target == nil, let index = args.firstIndex(of: "--host"), index + 1 < args.count { target = args[index + 1] }
+        let target = destination(args, host: host)
         let kind: GateLane.Kind = timeout >= 120 ? .transfer : isRead(args) ? .read : .action
         return GateLane(host: target ?? "local", kind: kind)
     }
 
-    static func full(_ args: [String], host: String?) -> [String] {
+    static func destination(_ args: [String], host: String?) -> String? {
+        guard args.contains(where: { $0 == "--host" || $0.hasPrefix("--host=") }) else { return host }
+        return routed(args, host: host).host
+    }
+
+    static func full(_ args: [String], host: String?) -> [String] { routed(args, host: host).argv }
+
+    private static func routed(_ args: [String], host: String?) -> (argv: [String], host: String?) {
         let valued: Set<String> = ["--accepts", "--access", "--account", "--request-id", "--path", "--prefix", "--app", "--apply", "--around", "--as", "--asker", "--attach", "--attach-range", "--attachment", "--attempt", "--base", "--base-url", "--before", "--block", "--branch", "--cap", "--carry", "--choose", "--code", "--confirm", "--context", "--conversation-revision", "--ctx-limit", "--cwd", "--dest-down", "--effort", "--emulate", "--evacuate-target", "--extends", "--extra-path", "--file", "--fingerprint", "--for", "--format", "--framework", "--full", "--header", "--host", "--https-origin", "--ids", "--interval", "--key", "--launch-id", "--label", "--last-message", "--leave", "--limit", "--lines", "--message", "--min-disk-gb", "--min-free-pct", "--model", "--name", "--note", "--only", "--option", "--parallel", "--parent", "--permissions", "--port", "--prompt", "--prompt-file", "--provider", "--question", "--rec", "--rename", "--render", "--resume", "--revision", "--role", "--runtime", "--session", "--set", "--slots", "--ssh", "--state", "--status", "--statusline-command", "--tag", "--tags", "--tail", "--text", "--tier", "--timeout", "--to", "--unattended", "--unit", "--until", "--wait", "--when", "--wire-api"]
         var options: [String] = [], tail: [String] = []
-        var hasHost = false, hasJSON = false, i = 0
+        var explicitHost: String?, hasJSON = false, i = 0
         while i < args.count {
             let arg = args[i]
             if arg == "--" { tail = Array(args[i...]); break }
-            if arg == "--host" || arg.hasPrefix("--host=") { hasHost = true }
+            if arg == "--host" { explicitHost = i + 1 < args.count ? args[i + 1] : "" }
+            if arg.hasPrefix("--host=") { explicitHost = String(arg.dropFirst("--host=".count)) }
             if arg == "--json" { hasJSON = true }
             if valued.contains(arg), i + 1 < args.count {
                 let value = args[i + 1]
@@ -223,9 +234,9 @@ enum CLIArgs {
                 i += 2
             } else { options.append(arg); i += 1 }
         }
-        if let host, !hasHost { options += ["--host", host] }
+        if let host, explicitHost == nil { options += ["--host", host] }
         if !hasJSON { options.append("--json") }
-        return options + tail
+        return (options + tail, explicitHost ?? host)
     }
 
     static let inheritedSession = ["TMUX", "TMUX_PANE", "AIRSHIP_UNIT", "AIRSHIP_CALLER", "AIRSHIP_FORWARDED"]
@@ -240,9 +251,13 @@ enum CLIArgs {
     }
 
     static func envelope(from out: Data) -> Envelope? {
+        envelope(from: out, as: Envelope.self)
+    }
+
+    static func envelope<Payload>(from out: Data, as type: CommandEnvelope<Payload>.Type) -> CommandEnvelope<Payload>? {
         let lines = out.split(separator: UInt8(ascii: "\n"))
         for line in lines.reversed() {
-            guard let env = try? JSONDecoder().decode(Envelope.self, from: Data(line)), env.ok != nil else { continue }
+            guard let env = try? JSONDecoder().decode(type, from: Data(line)), env.ok != nil else { continue }
             guard env.schema == nil || env.schema == Schema.id else {
                 return .local("version_skew", "The CLI returned an incompatible schema", hint: "Update the CLI, then try again.")
             }
@@ -274,14 +289,27 @@ enum CLIArgs {
     }
 }
 
+private extension CommandEnvelope {
+    init(_ envelope: Envelope, data: Payload?) {
+        self.init(schema: envelope.schema, ok: envelope.ok, command: envelope.command, host: envelope.host,
+                  data: data, error: envelope.error, warnings: envelope.warnings)
+    }
+}
+
 protocol CLIRunner: AnyObject, Sendable {
     var path: String? { get }
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope
+    func readProjects() async -> CommandEnvelope<ProjectsData>
     func runInput(_ args: [String], host: String?, input: String) async -> Envelope
-    func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope
+    @MainActor func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope
 }
 
 extension CLIRunner {
+    func readProjects() async -> CommandEnvelope<ProjectsData> {
+        let response = await run(["projects", "--host", "all"], host: nil, timeout: 20)
+        return CommandEnvelope(response, data: response.data(as: ProjectsData.self))
+    }
+
     func runInput(_ args: [String], host: String?, input: String) async -> Envelope {
         .local("internal", "This runner does not support secure input")
     }
@@ -353,6 +381,15 @@ final class CLI: CLIRunner, @unchecked Sendable {
     init(path: String?) { self.path = path }
 
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
+        await run(args, host: host, timeout: timeout, as: Envelope.self)
+    }
+
+    func readProjects() async -> CommandEnvelope<ProjectsData> {
+        await run(["projects", "--host", "all"], host: nil, timeout: 20, as: CommandEnvelope<ProjectsData>.self)
+    }
+
+    private func run<Payload>(_ args: [String], host: String?, timeout: TimeInterval?,
+                              as type: CommandEnvelope<Payload>.Type) async -> CommandEnvelope<Payload> {
         let argv = CLIArgs.full(args, host: host)
         guard let path else {
             return .local("cli_missing", "airship CLI not found", hint: "install it, then Check again", command: CLIArgs.command(args))
@@ -363,8 +400,8 @@ final class CLI: CLIRunner, @unchecked Sendable {
         guard !Task.isCancelled else { await gate.leave(lane); return .local("cancelled", "Read cancelled") }
         let r = await Shell.run(path, argv, env: CLIArgs.environment(), timeout: limit)
         await gate.leave(lane)
-        if let env = CLIArgs.envelope(from: r.out) { return env }
-        return CLIArgs.missingResult(r, args: argv)
+        if let env = CLIArgs.envelope(from: r.out, as: type) { return env }
+        return CommandEnvelope(CLIArgs.missingResult(r, args: argv), data: nil)
     }
 
     func runInput(_ args: [String], host: String?, input: String) async -> Envelope {

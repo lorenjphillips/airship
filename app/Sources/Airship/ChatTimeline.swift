@@ -29,6 +29,12 @@ struct InterruptFeedback {
     var text: String?
 }
 
+extension ConversationInput {
+    var inspectionOperationID: String? {
+        operationID ?? failure?.error?.details?["operation_id"]?.string
+    }
+}
+
 @MainActor extension ChatSession {
     var interruptNotice: String? {
         guard let feedback = interruptFeedback, contextSession == nil,
@@ -59,9 +65,21 @@ struct InterruptFeedback {
         return prompt
     }
 
-    func inspectionArguments() -> [String] {
-        if let operation = inputs.last(where: \.fenced)?.operationID ?? sendFailure?.error?.details?["operation_id"]?.string { return ["operation", "show", operation] }
-        if let unit = inputs.last(where: \.fenced)?.unitID { return ["queue", "ls", unit] }
+    var inputToInspect: ConversationInput? {
+        inputs.last { $0.fenced && $0.phase != .submitting }
+    }
+
+    func inspectionQueueSelector(for input: ConversationInput, target: TermTarget, store: AirshipStore) -> String? {
+        input.unitID ?? (input.session != nil && input.session == store.unitForDisplay(target)?.session_id ? target.target : nil)
+    }
+
+    func inspectionArguments(for input: ConversationInput?, target: TermTarget, store: AirshipStore) -> [String] {
+        if let input {
+            if let operation = input.inspectionOperationID { return ["operation", "show", operation] }
+            if let selector = inspectionQueueSelector(for: input, target: target, store: store) { return ["queue", "ls", selector] }
+        } else if let operation = sendFailure?.error?.details?["operation_id"]?.string {
+            return ["operation", "show", operation]
+        }
         return ["operation", "ls", "--state", "unknown"]
     }
     func isDraftPlacement(_ message: QueuedMessage) -> Bool {

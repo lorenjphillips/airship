@@ -1,14 +1,32 @@
 import Foundation
+import SwiftUI
 
 @MainActor final class LaunchRunner: CLIRunner {
     nonisolated let path: String? = nil
     var calls: [[String]] = []
     var responses: [String: Envelope] = [:]
+    var beforeReply: (() -> Void)?
+    var held: Set<String> = []
+    private(set) var waiting: [String: CheckedContinuation<Envelope, Never>] = [:]
+
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(CLIArgs.full(args, host: host))
         let command = CLIArgs.command(args)
-        return responses[command + "|" + (host ?? "")] ?? responses[command] ?? .local("unknown_command", "unknown command " + command)
+        let callback = beforeReply
+        beforeReply = nil
+        callback?()
+        let key = host.map { command + "|" + $0 } ?? command
+        if held.contains(key) {
+            return await withCheckedContinuation { waiting[key] = $0 }
+        }
+        return responses[key] ?? responses[command] ?? .local("unknown_command", "unknown command " + command)
     }
+
+    func release(_ key: String, returning response: Envelope) {
+        held.remove(key)
+        waiting.removeValue(forKey: key)?.resume(returning: response)
+    }
+
     nonisolated func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { preconditionFailure("No detached jobs") }
 }
 
@@ -56,11 +74,188 @@ import Foundation
         return snapshot
     }
 
+    @MainActor static func waitFor(_ message: String, until ready: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !ready() {
+            precondition(ContinuousClock.now < deadline, message)
+            await Task.yield()
+        }
+    }
+
+    static func options(_ hosts: [String]) -> Envelope {
+        .success(.object(["hosts": .array(hosts.map {
+            .object(["host": .string($0), "agents": .array([.object(["runtime": .string("codex")])])])
+        })]))
+    }
+
+    @MainActor static func checkPickerPublication() async {
+        let runner = LaunchRunner()
+        let catalog = LaunchCatalog(cache: nil)
+        var cached = snapshot()
+        cached.hosts[2].agents = [agent("codex", "cached")]
+        catalog.replace(cached)
+        runner.held = ["projects", "accounts ls|box-a"]
+        var partial = options(["studio", "box-a"])
+        partial.ok = false
+        partial.error = CLIError(code: "partial")
+        runner.responses["launch-options"] = partial
+        runner.responses["accounts ls|studio"] = .success(.object(["accounts": .array([])]))
+        catalog.refresh(runner: runner, inventory: ["studio", "box-a", "box-b"])
+        await waitFor("Healthy options and accounts publish while projects and another account are held") {
+            runner.waiting["projects"] != nil && runner.waiting["accounts ls|box-a"] != nil &&
+                catalog.snapshot.host("studio")?.runtimes == ["codex"] &&
+                catalog.snapshot.host("box-a")?.runtimes == ["codex"] && catalog.snapshot.accounts["studio"]?.isEmpty == true
+        }
+        precondition(catalog.snapshot.host("box-b")?.isReachable == false &&
+                     catalog.snapshot.host("box-b")?.agents?.first?.account == "codex:cached",
+                     "An omitted host keeps its cached agents and is marked stale")
+        runner.release("projects", returning: .success(.object(["projects": .array([])])))
+        await waitFor("Projects publish while an account read is held") { catalog.projects.isEmpty }
+        precondition(catalog.refreshing, "An outstanding account read keeps the refresh active")
+        runner.release("accounts ls|box-a", returning: .local("timeout", "No answer"))
+        await catalog.settle()
+    }
+
+    @MainActor static func checkLegacyPublication(roster: Envelope, defaults: Envelope) async {
+        let runner = LaunchRunner()
+        let catalog = LaunchCatalog(cache: nil)
+        let first = ["box-a", "studio", "box-b", "box-c"]
+        runner.held = Set(first.map { "models ls|" + $0 })
+        runner.responses["models defaults"] = defaults
+        catalog.refresh(runner: runner, inventory: first + ["box-d"])
+        await waitFor("Legacy reads start across several hosts") { runner.waiting.count == first.count }
+        precondition(!runner.calls.contains { $0.prefix(2) == ["models", "ls"] && $0.contains("box-d") },
+                     "A queued legacy read waits for a slot")
+        runner.release("models ls|studio", returning: roster)
+        await waitFor("The healthy legacy host publishes before the first host answers") {
+            catalog.snapshot.host("studio")?.agent(runtime: "codex", account: "")?.default_model == "alpha-large" &&
+                runner.calls.contains { $0.prefix(2) == ["models", "ls"] && $0.contains("box-d") }
+        }
+        for host in first where host != "studio" {
+            runner.release("models ls|" + host, returning: .local("timeout", "No answer"))
+        }
+        await catalog.settle()
+        precondition(catalog.projects.isEmpty, "A service without a project index leaves the finder on path completion")
+    }
+
+    @MainActor static func checkCoalescedRefresh() async {
+        let runner = LaunchRunner()
+        let catalog = LaunchCatalog(cache: nil)
+        catalog.replace(snapshot())
+        runner.held = ["launch-options"]
+        runner.responses["projects"] = .success(.object(["projects": .array([
+            .object(["host": .string("studio"), "path": .string("/work/old")]),
+            .object(["host": .string("box-c"), "path": .string("/work/new")])
+        ])]))
+        catalog.refresh(runner: runner, inventory: ["studio"])
+        await waitFor("First options request is held") { runner.waiting["launch-options"] != nil }
+        await waitFor("Projects publish while options are held") { catalog.projects.map(\.path) == ["/work/old"] }
+        catalog.refresh(runner: runner, inventory: ["studio", "box-b"], force: true)
+        catalog.refresh(runner: runner, inventory: ["box-c"], force: true)
+
+        let settled = Task {
+            await catalog.settle()
+            precondition(catalog.hosts.map(\.host) == ["box-c"] && catalog.projects.map(\.path) == ["/work/new"] &&
+                         catalog.snapshot.accounts["studio"] == nil && !catalog.refreshing,
+                         "Settle includes the forced follow-up and the picker reflects the newest inventory")
+        }
+        runner.release("launch-options", returning: options(["studio"]))
+        runner.held.insert("launch-options")
+        await waitFor("One follow-up options request is held") { runner.waiting["launch-options"] != nil }
+        runner.release("launch-options", returning: options(["studio", "box-c"]))
+        await settled.value
+        precondition(runner.calls.filter { $0.first == "launch-options" }.count == 2 &&
+                     runner.calls.filter { $0.first == "projects" }.count == 2, "Multiple forced requests coalesce into one follow-up")
+    }
+
+    @MainActor static func checkTypedProjects() async {
+        let reply = #"""
+        {"schema":"airship/v1","ok":false,"future":true,"warnings":[{"code":"limited","message":"Partial index","hint":"Retry"},42],
+         "error":{"code":"partial","details":{"hosts":{"box-b":{"code":"unreachable"}}}},
+         "data":{"projects":[false,{"host":"studio","path":"/work/fresh","uses":7.0,"branch":false,"future":1},
+                             {"host":"studio","path":"/work/next","last":{"runtime":"codex","future":true}}]}}
+        """#
+        let bytes = Data((#"{"event":"starting"}"# + "\n" + reply.replacingOccurrences(of: "\n", with: " ")).utf8)
+        guard let raw = CLIArgs.envelope(from: bytes),
+              let typed = CLIArgs.envelope(from: bytes, as: CommandEnvelope<ProjectsData>.self) else {
+            preconditionFailure("Expected a partial projects reply")
+        }
+        let rows = typed.data?.projects ?? []
+        precondition(!typed.succeeded && typed.error?.details?["hosts"]?["box-b"]?["code"]?.string == "unreachable" &&
+                     typed.warnings == [CLIWarning(code: "limited", message: "Partial index", hint: "Retry")] &&
+                     rows == raw.data(as: ProjectsData.self)?.projects && rows.count == 2 &&
+                     rows.first?.uses == 7 && rows.first?.branch == nil && rows.last?.runtime == "codex",
+                     "A typed reply keeps partial errors, warnings and usable fields from lossy rows")
+        let runner = LaunchRunner()
+        let catalog = LaunchCatalog(cache: nil)
+        catalog.replace(snapshot())
+        runner.responses["launch-options"] = options(["studio", "box-a", "box-b"])
+        runner.responses["projects"] = raw
+        catalog.refresh(runner: runner, inventory: ["studio", "box-a", "box-b"])
+        await catalog.settle()
+        precondition(Set(catalog.index(labels: [:]).all(host: "studio").compactMap(\.path)) == ["/work/fresh", "/work/next"] &&
+                     catalog.index(labels: [:]).all(host: "box-a").isEmpty &&
+                     catalog.index(labels: [:]).all(host: "box-b").first?.name == "app-server",
+                     "Partial projects replace answered hosts, including empty ones, and keep the failed host's cached projects")
+    }
+    @MainActor private static func settings(_ check: (Bool, String) -> Void) async throws {
+        var form = AccountForm()
+        form.name = "first"
+        let submitted = form
+        form.name = "second"
+        form.added(submitted)
+        check(form.name == "second", "A late success keeps the next account name")
+        form.name = "first"
+        form.added(submitted)
+        check(form.name == "first", "Retyping the submitted name is still a new edit")
+        let current = form
+        form.added(current)
+        check(form.name.isEmpty, "An untouched successful submission clears the name")
+
+        var writes: [String] = []
+        let model = Binding<String>(get: { writes.last ?? "initial" }, set: { writes.append($0) })
+        var edit = CustomModelEdit()
+        edit.begin(model.wrappedValue)
+        check(edit.text == "initial", "The custom editor starts from the selected model")
+        edit.text = ""
+        for character in "custom-model" { edit.text.append(character) }
+        check(writes.isEmpty, "Clearing and typing leave the live model binding untouched")
+        edit.commit(to: model)
+        edit.commit(to: model)
+        check(writes == ["custom-model"], "Submitting publishes the complete model exactly once")
+        edit.begin(model.wrappedValue)
+        edit.commit(to: model)
+        check(writes.count == 1, "Accepting an unchanged model leaves the preference alone")
+
+        let cli = LaunchRunner(), reader = DefaultsReader()
+        cli.responses["config get"] = .success(.object(["config": .object([:])]))
+        let initial = reader.host
+        reader.select(nil, local: "studio")
+        await reader.load(cli, host: initial)
+        check(cli.calls.isEmpty, "The initial empty task cannot read the newly selected machine")
+        for host in ["studio", "box-a"] {
+            if host == "box-a" { reader.select(host, local: "studio") }
+            let roster = #"{"hosts":[{"id":"\#(host)","runtimes":{"claude":{"models":[{"id":"model-\#(host)"}]}}}]}"#
+            cli.responses["models ls|" + host] = .success(try JSONDecoder().decode(JSONValue.self, from: Data(roster.utf8)))
+            cli.responses["models defaults|" + host] = .success(.object(["host": .string(host)]))
+            await reader.load(cli, host: reader.host)
+            let expected = [["config", "get", "--json"], ["models", "ls", "--all", "--host", host, "--json"], ["models", "defaults", "--host", host, "--json"]]
+            check(cli.calls.count == expected.count && expected.allSatisfy { cli.calls.contains($0) },
+                  "Each Defaults visit reads config once and both model commands once on the selected machine")
+            check(reader.models("claude").first?.id == "model-" + host && reader.defaults.host == host, "The roster and defaults follow the machine")
+            cli.calls.removeAll()
+        }
+        reader.select(nil, local: "studio")
+        await reader.load(cli, host: "box-a")
+        check(cli.calls.isEmpty && reader.models("claude").isEmpty, "An obsolete task cannot load the remote roster for All hosts")
+    }
+
     @MainActor static func main() async throws {
         try await checkTiers()
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ message: String) { precondition(value(), message); checks += 1 }
 
+        try await settings { check($0, $1) }
         check(FuzzyMatch.score("air", in: "airship") != nil, "Prefix matches")
         check(FuzzyMatch.score("asp", in: "airship") != nil, "Subsequence matches")
         check(FuzzyMatch.score("xyz", in: "airship") == nil, "Missing letters reject")
@@ -269,15 +464,13 @@ import Foundation
         memory.remember(LaunchTarget(host: "studio"))
         check(LaunchCatalog(cache: nil).snapshot.last == nil, "Without a cache path nothing is written")
 
-        let old = LaunchRunner()
-        old.responses["models ls"] = .success(.object(["hosts": .array([.object(["id": .string("studio"), "runtimes": .object(["codex": .object(["installed": .bool(true), "logged_in": .bool(true),
+        let roster = Envelope.success(.object(["hosts": .array([.object(["id": .string("studio"), "runtimes": .object(["codex": .object(["installed": .bool(true), "logged_in": .bool(true),
             "models": .array([.object(["id": .string("alpha-large"), "label": .string("Alpha Large"), "efforts": .array([.string("high")])])])])])])])]), command: "models ls")
-        old.responses["models defaults"] = .success(.object(["runtimes": .object(["codex": .object(["default": .object(["model": .string("alpha-large"), "effort": .string("high")])])])]), command: "models defaults")
-        let legacy = LaunchCatalog(cache: nil)
-        legacy.refresh(runner: old, inventory: ["studio"])
-        await legacy.settle()
-        check(legacy.snapshot.host("studio")?.agent(runtime: "codex", account: "")?.default_model == "alpha-large", "A service without launch-options falls back to the model roster")
-        check(legacy.projects.isEmpty, "A service without a project index leaves the finder on path completion")
+        let defaults = Envelope.success(.object(["runtimes": .object(["codex": .object(["default": .object(["model": .string("alpha-large"), "effort": .string("high")])])])]), command: "models defaults")
+        await checkPickerPublication()
+        await checkLegacyPublication(roster: roster, defaults: defaults)
+        await checkCoalescedRefresh()
+        await checkTypedProjects()
         try? FileManager.default.removeItem(at: cache)
 
         var state = FinderState()
@@ -292,6 +485,28 @@ import Foundation
         check(state.current(items)?.id == "c", "A disabled highlight moves to the next row")
         state.cycleTab(1, count: 3); state.cycleTab(1, count: 3); state.cycleTab(1, count: 3)
         check(state.tab == 0 && state.index == 0, "Tab cycles sections and resets the highlight")
+        var changed = items
+        changed[0].disabledReason = "Full"
+        state.settle(changed)
+        check(state.current(changed)?.id == "c", "An existing row becoming unavailable moves the highlight")
+        changed[2].disabledReason = "Full"
+        state.settle(changed)
+        check(state.current(changed) == nil, "No disabled row can be confirmed")
+        changed[1].disabledReason = nil
+        state.settle(changed)
+        check(state.current(changed)?.id == "b", "An existing row becoming available restores selection")
+        check(!state.handleTab(1, count: 0, completion: nil) && !state.handleTab(-1, count: 1, completion: ""), "Unused Tab and Backtab reach AppKit")
+        check(state.handleTab(-1, count: 3, completion: nil) && state.tab == 2, "Backtab wraps to the last section")
+        let path = "~/🛩️/e\u{301}/"
+        check(state.handleTab(1, count: 3, completion: path) && state.query == path && state.tab == 2, "A completion takes precedence over cycling")
+        check(FinderField.endCaret(path) == NSRange(location: (path as NSString).length, length: 0), "The field editor places the caret after composed text")
+        let search = HistorySearch()
+        search.query = " \t\n "
+        check(!search.canSearch, "Whitespace cannot submit a history search")
+        search.query = "  signal  "
+        check(search.canSearch, "A padded search term can be submitted")
+        search.loading = true
+        check(!search.canSearch, "A pending search prevents duplicate submission")
         state.settle([])
         check(state.current([]) == nil, "An empty list has no selection")
         check(FinderState.filter(items, query: "gam").map(\.id) == ["c"] && FinderState.filter(items, query: "").count == 3, "Rows filter by fuzzy title")
@@ -357,20 +572,67 @@ import Foundation
         check(AccountCommands.removalHint(code: "busy")?.contains("Nothing was removed") == true && AccountCommands.removalHint(code: "not_found") == nil, "A refusal because threads use the account says what to do")
         check(StagedFiles.kept(2, on: "planner").contains("2 files") && StagedFiles.kept(1, on: "planner").contains("1 file kept") && StagedFiles.hint(terminal: true).contains("Nothing was typed"), "Files that could not be placed stay on the thread's draft with a notice")
         let folders = LaunchRunner(), completion = FolderCompletion()
-        func settled(_ query: String) async { while completion.entries(host: "studio", query: query).loading { await Task.yield() } }
         folders.responses["folders"] = .local("not_found", "No such folder")
         completion.load(host: "studio", directory: "/missing", runner: folders)
-        await settled("/missing/x")
+        await completion.settle()
         for _ in 0..<50 { _ = completion.entries(host: "studio", query: "/missing/x") }
         check(folders.calls.count == 1 && completion.entries(host: "studio", query: "/missing/x").failure?.error?.message == "No such folder", "A failed folder listing is attempted once and shown inline")
         completion.load(host: "studio", directory: "/missing", runner: folders)
-        await settled("/missing/xy")
+        await completion.settle()
         check(folders.calls.count == 2 && completion.entries(host: "studio", query: "/missing/xy").failure != nil, "A changed query retries the failed listing once")
         folders.responses["folders"] = .success(.object(["host": .string("studio"), "home": .string("/example"), "path": .string("/example/work"), "entries": .array([.object(["name": .string("airship"), "path": .string("/example/work/airship"), "repository": .bool(true), "symlink": .bool(false)])])]))
         completion.load(host: "studio", directory: "/example/work", runner: folders)
-        await settled("/example/work/")
-        completion.load(host: "studio", directory: "/example/work", runner: folders)
+        await completion.settle()
+        completion.load(host: "studio", directory: "/example/work", prefix: "air", runner: folders)
+        await completion.settle()
         check(folders.calls.count == 3 && completion.entries(host: "studio", query: "/example/work/air").rows.map(\.name) == ["airship"], "A loaded folder page is reused and filtered by prefix")
+
+        func page(_ names: [String], truncated: Bool = false) -> Envelope {
+            let entries: [JSONValue] = names.map { name in
+                .object(["name": .string(name), "path": .string("/work/" + name), "repository": .bool(false), "symlink": .bool(false)])
+            }
+            return .success(.object(["host": .string("studio"), "home": .string("/example"), "path": .string("/work"),
+                                     "entries": .array(entries), "truncated": .bool(truncated)]))
+        }
+        let remote = LaunchRunner()
+        var delays = 0
+        let picker = FolderCompletion { delays += 1 }
+        func typePrefix(_ value: String) { picker.load(host: "studio", directory: "/work", prefix: value, runner: remote) }
+        func matches(_ value: String) -> [String] { picker.entries(host: "studio", query: "/work/" + value).rows.map(\.name) }
+        remote.responses["folders"] = page((0..<199).map { "a\($0)" } + ["Zoom"], truncated: true)
+        remote.beforeReply = { typePrefix("z") }
+        typePrefix("")
+        await picker.settle()
+        check(remote.calls.count == 2 && remote.calls.last?.contains("--prefix") == true, "Typing during the first read shares it and triggers a prefix lookup")
+        remote.responses["folders"] = page(["Zoom", "Zoo"])
+        typePrefix("zo")
+        typePrefix("zoo")
+        check(matches("zoo") == ["Zoom"], "Cached rows remain visible during debounce")
+        await picker.settle()
+        check(remote.calls.count == 3 && remote.calls.last?.contains("zoo") == true && delays == 2, "A burst issues only the last prefix")
+        check(matches("zoo") == ["Zoom", "Zoo"], "Prefix lookup reaches folders beyond the first page")
+        typePrefix("zoo")
+        await picker.settle()
+        check(remote.calls.count == 3, "Repeated prefix uses the cached reply")
+        remote.responses["folders"] = .local("unavailable", "Unavailable")
+        remote.beforeReply = { typePrefix("") }
+        typePrefix("other")
+        await picker.settle()
+        let restored = picker.entries(host: "studio", query: "/work/")
+        check(restored.failure == nil && !restored.loading && restored.rows.count == 200, "A late failure cannot replace a restored directory listing")
+        remote.responses["folders"] = page(["Late"])
+        remote.beforeReply = { typePrefix("") }
+        typePrefix("late")
+        await picker.settle()
+        check(matches("late").isEmpty && matches("zoo") == ["Zoom", "Zoo"], "A late success cannot displace the last valid prefix")
+        for index in 0..<16 {
+            picker.load(host: "studio", directory: "/other/\(index)", runner: remote)
+            await picker.settle()
+        }
+        let priorCalls = remote.calls.count
+        typePrefix("")
+        await picker.settle()
+        check(remote.calls.count == priorCalls + 1, "Revisiting an evicted directory fetches a fresh page")
         print("launch harness: \(checks) checks passed")
     }
 }

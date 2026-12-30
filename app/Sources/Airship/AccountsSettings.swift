@@ -1,16 +1,25 @@
 import SwiftUI
 
+struct AccountForm {
+    var runtime = "claude" { didSet { if runtime != oldValue { revision += 1 } } }
+    var name = "" { didSet { if name != oldValue { revision += 1 } } }
+    private var revision = 0
+
+    mutating func added(_ submitted: AccountForm) {
+        if revision == submitted.revision { name = "" }
+    }
+}
+
 struct AccountsSettings: View {
     @Environment(AirshipStore.self) private var store
-    @State private var host = ""
+    let host: String
     @State private var hostOpen = false
     @State private var busy: String?
     @State private var failure: Envelope?
     @State private var failed: String?
     @State private var removing: String?
     @State private var command = ""
-    @State private var runtime = "claude"
-    @State private var name = ""
+    @State private var form = AccountForm()
 
     private var accounts: [RuntimeAccount] { store.launchCatalog.snapshot.accounts[host] ?? [] }
     private var runtimes: [String] {
@@ -26,7 +35,7 @@ struct AccountsSettings: View {
                     .popover(isPresented: $hostOpen, arrowEdge: .bottom) {
                         AFinder(placeholder: "Machine", width: Space.scaled(260), sections: { state in
                             [FinderSection(id: "hosts", items: FinderState.filter(store.hosts.map { FinderItem(id: $0, title: store.label($0), icon: .symbol("desktopcomputer"), checked: $0 == host) }, query: state.query))]
-                        }, onSelect: { item, _ in host = item.id; hostOpen = false; removing = nil; failure = nil; failed = nil; reload() }, onClose: { hostOpen = false })
+                        }, onSelect: { item, _ in store.settingsAccountHost = item.id; hostOpen = false }, onClose: { hostOpen = false })
                     }
                 Spacer()
                 if store.launchCatalog.refreshing { ASpinner(size: 10, color: P.text3) }
@@ -49,10 +58,10 @@ struct AccountsSettings: View {
             VStack(alignment: .leading, spacing: Space.x8) {
                 Text("Add account").textStyle(.heading).foregroundStyle(P.text)
                 HStack(alignment: .center, spacing: Space.x8) {
-                    ASegmented([ASegment("claude", "Claude Code"), ASegment("codex", "Codex"), ASegment("antigravity", "Antigravity")], selection: $runtime, size: .sm).frame(width: Space.scaled(320))
-                    AField(text: $name, placeholder: "name, such as work", mono: true, onSubmit: add).frame(maxWidth: Space.scaled(200))
+                    ASegmented([ASegment("claude", "Claude Code"), ASegment("codex", "Codex"), ASegment("antigravity", "Antigravity")], selection: $form.runtime, size: .sm).frame(width: Space.scaled(320))
+                    AField(text: $form.name, placeholder: "name, such as work", mono: true, onSubmit: add).frame(maxWidth: Space.scaled(200))
                     AButton("Add", kind: .primary, size: .sm, loading: busy == "add", help: "Create a separate sign-in for this agent on " + store.label(host), action: add)
-                        .disabled(!AccountCommands.validName(name) || busy != nil)
+                        .disabled(!AccountCommands.validName(form.name) || busy != nil)
                 }
                 Text("Each account is its own sign-in. Add one, then sign in from its row. Lowercase letters, digits and dashes.").textStyle(.caption).foregroundStyle(P.text3)
             }
@@ -60,10 +69,10 @@ struct AccountsSettings: View {
                 ErrorBlock(message: failure.error?.message ?? "Account command failed", hint: failure.error?.hint, command: command)
             }
         }
-        .task {
-            if host.isEmpty { host = store.inventory.first(where: \.isLocal)?.id ?? store.hosts.first ?? "" }
-            reload()
+        .onChange(of: host) { _, _ in
+            hostOpen = false; removing = nil; failure = nil; failed = nil
         }
+        .task(id: host) { if store.settingsOpen || store.mock { reload() } }
     }
 
     private func row(_ account: RuntimeAccount) -> some View {
@@ -120,9 +129,10 @@ struct AccountsSettings: View {
     private func reload() { store.refreshLaunchCatalog(force: true) }
 
     private func add() {
-        guard AccountCommands.validName(name) else { return }
-        let args = AccountCommands.add(runtime: runtime, name: name)
-        run(args, tag: "add") { name = "" }
+        guard AccountCommands.validName(form.name) else { return }
+        let submitted = form
+        let args = AccountCommands.add(runtime: submitted.runtime, name: submitted.name)
+        run(args, tag: "add") { form.added(submitted) }
     }
 
     private func run(_ args: [String], tag: String, row: String? = nil, done: @escaping () -> Void = {}) {
@@ -131,9 +141,14 @@ struct AccountsSettings: View {
         let target = host
         Task {
             let result = await store.cli.run(args, host: target)
-            command = "airship " + Shell.join(CLIArgs.full(args, host: target))
             busy = nil
-            if result.succeeded { done(); reload() } else { failure = result; failed = row }
+            if result.succeeded {
+                if store.accountsHost == target { done() }
+                reload()
+            } else if store.accountsHost == target {
+                command = "airship " + Shell.join(CLIArgs.full(args, host: target))
+                failure = result; failed = row
+            }
         }
     }
 
@@ -144,9 +159,10 @@ struct AccountsSettings: View {
         Task {
             let args = AccountCommands.signIn(id)
             let result = await store.cli.run(args, host: target, timeout: 60)
-            command = "airship " + Shell.join(CLIArgs.full(args, host: target))
             busy = nil
             guard result.succeeded, let unit = result.data?["unit"]?.string, !unit.isEmpty else {
+                guard store.accountsHost == target else { return }
+                command = "airship " + Shell.join(CLIArgs.full(args, host: target))
                 failure = result.succeeded ? .local("sign_in_response", "The sign-in terminal did not report its name", hint: "Refresh, then open it from the sidebar.") : result
                 return
             }
@@ -155,7 +171,32 @@ struct AccountsSettings: View {
     }
 }
 
+struct AccountSwitchFailure {
+    let result: Envelope
+    let command: String
+}
+
 @MainActor extension AirshipStore {
+    var accountsHost: String { settingsAccountHost ?? hosts.first ?? "" }
+
+    func openAccounts(host: String?) {
+        settingsAccountHost = host
+        settingsTab = "Accounts"
+        if settingsOpen, !mock { ShellSettingsWindow.shared.set(open: true, store: self) }
+        settingsOpen = true
+    }
+
+    @discardableResult func switchAccount(_ unit: Unit, to next: String, host: String) async -> AccountSwitchFailure? {
+        let args = UnitAccount.restartArgv(unit, account: next)
+        let result = await action(args, host: host, silent: true)
+        guard result.succeeded else {
+            return AccountSwitchFailure(result: result, command: "airship " + Shell.join(CLIArgs.full(args, host: host)))
+        }
+        setToast(Toast(message: "Continuing on " + AccountID.name(next), error: false))
+        refreshLaunchCatalog(force: true)
+        return nil
+    }
+
     func openSignIn(host: String, unit: String) {
         refresh()
         settingsOpen = false
@@ -175,7 +216,7 @@ struct LimitCard: View {
     @State private var busy = false
     @State private var others = false
     @State private var waiting: String?
-    @State private var failure: Envelope?
+    @State private var failure: AccountSwitchFailure?
 
     private var runtime: String { unit.runtime ?? "" }
     private var account: String { blocked.account ?? unit.account ?? "" }
@@ -203,13 +244,12 @@ struct LimitCard: View {
                             }
                     }
                     if alternative == nil {
-                        AButton("Accounts…", kind: .secondary, size: .sm, help: "Add or sign in to another account") { store.settingsTab = "Accounts"; store.settingsOpen = true }
+                        AButton("Accounts…", kind: .secondary, size: .sm, help: "Add or sign in to another account") { store.openAccounts(host: term.host) }
                     }
                     AButton("Wait", kind: .quiet, size: .sm, help: "Hide this until the limit changes") { waiting = key }
                 }.disabled(busy || !store.canMutate(term.host))
                 if let failure {
-                    ErrorBlock(message: failure.error?.message ?? "Could not switch account", hint: failure.error?.hint,
-                               command: "airship " + Shell.join(CLIArgs.full(UnitAccount.restartArgv(unit, account: account), host: term.host)))
+                    ErrorBlock(message: failure.result.error?.message ?? "Could not switch account", hint: failure.result.error?.hint, command: failure.command)
                 }
             }
             .padding(Space.cardPad)
@@ -223,12 +263,8 @@ struct LimitCard: View {
         guard !busy, AccountID.name(next) != AccountID.name(account) else { return }
         busy = true; failure = nil
         Task {
-            let result = await store.action(UnitAccount.restartArgv(unit, account: next), host: term.host, silent: true)
+            failure = await store.switchAccount(unit, to: next, host: term.host)
             busy = false
-            if result.succeeded {
-                store.setToast(Toast(message: "Continuing on " + AccountID.name(next), error: false))
-                store.refreshLaunchCatalog(force: true)
-            } else { failure = result }
         }
     }
 }

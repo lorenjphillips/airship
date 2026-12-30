@@ -31,10 +31,11 @@ struct HistorySearchPage: Decodable {
     var failure: Envelope?
     var warnings: [String] = []
     var command: [String] = []
+    var canSearch: Bool { !loading && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var generation = UUID()
     func reset() { generation = UUID(); results = []; before = nil; failure = nil; warnings = []; loading = false; indexing = false; searched = false }
     func run(store: AirshipStore, target: TermTarget? = nil, more: Bool = false) async {
-        guard !loading, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard canSearch else { return }
         if !more { reset() }
         let active = generation
         command = ["search", "--limit", "30"]
@@ -70,9 +71,10 @@ struct FeedMatch: Equatable { var event: String; var range: NSRange }
     private var indexedQuery = ""
     let history = HistorySearch()
     var current: FeedMatch? { matches.indices.contains(selected) ? matches[selected] : nil }
-    func update(_ items: [ChatItem], scroll: Bool = false) {
+    func update(_ items: @autoclosure () -> [ChatItem], scroll: Bool = false) {
+        guard open else { return }
         let prior = query == indexedQuery ? current : nil
-        matches = query.isEmpty ? [] : items.flatMap { item in
+        matches = query.isEmpty ? [] : items().flatMap { item in
             FindText.ranges(FindText.content(item.event), query).map { FeedMatch(event: item.id, range: $0) }
         }
         if let prior, let index = matches.firstIndex(of: prior) { selected = index }
@@ -81,7 +83,12 @@ struct FeedMatch: Equatable { var event: String; var range: NSRange }
         if scroll { revision += 1 }
     }
     func step(_ delta: Int) { guard !matches.isEmpty else { return }; selected = (selected + delta + matches.count) % matches.count; revision += 1 }
-    func show() { open = true; focus += 1 }
+    func show(_ items: [ChatItem]) {
+        focus += 1
+        guard !open else { return }
+        open = true
+        update(items)
+    }
     func close() { open = false; earlier = false; fieldFocused = false; history.reset() }
 }
 
@@ -253,7 +260,7 @@ struct HistorySearchSheet: View {
             }.frame(height: Space.scaled(300))
         } footer: {
             Spacer()
-            AButton("Search", kind: .primary, action: run).disabled(search.loading || search.query.isEmpty)
+            AButton("Search", kind: .primary, action: run).disabled(!search.canSearch)
         }.onChange(of: search.query) { _, _ in search.reset() }
     }
     private func run() { Task { await search.run(store: store) } }
@@ -270,6 +277,6 @@ extension AirshipStore {
         } else {
             shell.page = .history; shell.selection = .page(.history)
         }
-        chat.find.show()
+        chat.find.show(chat.history.items)
     }
 }

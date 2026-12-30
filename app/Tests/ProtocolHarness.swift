@@ -170,7 +170,15 @@ import Foundation
         guard case .line(.resync) = resumed[0], case .down = resumed[1],
               case .launch(15) = resumed[2], case .line(.beat("new", 2)) = resumed[3]
         else { fatalError("Lost resync across reconnect") }
+        send(.line(.host(id: "old", status: HostStatus(id: "old"), ts: 3)))
         send(.down)
+        let replacement = delivery.restart()
+        send(.line(.host(id: "late", status: HostStatus(id: "late"), ts: 4)))
+        let (_, restarted) = delivery.take()
+        guard restarted.count == 1, case .down = restarted[0] else {
+            fatalError("An explicit restart must discard queued and late snapshots while preserving the outage")
+        }
+        precondition(delivery.enqueue(.launch(15), session: replacement))
         delivery.stop()
         send(.launch(5))
         precondition(delivery.current(.down, from: next) == nil && delivery.take().1.isEmpty)

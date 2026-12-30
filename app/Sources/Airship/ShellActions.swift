@@ -43,6 +43,13 @@ import AppKit
         let listLive = st.listFocused(s) && !st.terminalFocused && !st.explorerFocused && !ViewerCommands.owns(s)
         let terminalDetail = s.terminal.map { s.showsTerminal($0) } == true && !st.sidebarFocused
         switch id {
+        case .stop, .closeToHistory, .rename, .restart, .autoNudges, .refreshContext, .move, .interruptTurn:
+            guard let (host, _) = currentUnit(s), s.canMutate(host) else { return false }
+        case .reap, .evacuate:
+            guard let host = currentHost(s), s.canMutate(host) else { return false }
+        default: break
+        }
+        switch id {
         case .reconnect: return true
         case .savedDrafts: return true
         case .close, .closeWindow, .palette, .shortcuts, .settings, .new, .addHost, .toggleTerminal, .fontBigger, .fontSmaller, .fontReset, .focusList, .historySearch, .appearance: return true
@@ -97,12 +104,12 @@ import AppKit
         s.chat.history.items.last { $0.event.kind == "assistant" && $0.event.text?.isEmpty == false }?.event.text
     }
     private static var isUnitSelected: Bool { if case .unit? = ShellState.shared.selection { return true }; return false }
-    static func recommendations(_ s: AirshipStore) -> [(String, Decision)] { s.decisions.filter { $0.1.action == nil && !$0.1.isMoving && !$0.1.isDeliveryUnknown && $0.1.recommendation?.isEmpty == false } }
+    static func recommendations(_ s: AirshipStore) -> [(String, Decision)] { s.decisions.filter { s.canMutate($0.0) && $0.1.action == nil && !$0.1.isMoving && !$0.1.isDeliveryUnknown && $0.1.recommendation?.isEmpty == false } }
 
     private static func currentAnswerItem(_ s: AirshipStore) -> NeedsItem? {
         guard s.terminal == nil, ShellState.shared.page == .needsYou, s.sheet == nil, !s.settingsOpen,
               !s.paletteOpen, let id = currentItemID(s) else { return nil }
-        return NeedsYou.items(s).first { $0.id == id }
+        return NeedsYou.items(s).first { $0.id == id && s.canMutate($0.host) }
     }
     private static func canAcceptCurrent(_ s: AirshipStore) -> Bool {
         switch currentAnswerItem(s) {
@@ -176,7 +183,7 @@ import AppKit
         case .findPrevious: s.chat.find.step(-1)
         case .findClose: s.chat.find.close(); NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         case .filter:
-            if chatLive(s) && !st.sidebarFocused && !st.filterFocused { s.chat.find.show() }
+            if chatLive(s) && !st.sidebarFocused && !st.filterFocused { s.chat.find.show(s.chat.history.items) }
             else {
                 if st.filterFocused { st.filterText = "" }
                 NotificationCenter.default.post(name: .airshipFocusFilter, object: nil)

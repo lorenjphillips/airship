@@ -64,16 +64,7 @@ pub(super) fn active_framework(service: &Service, unit: &Unit) -> Result<Framewo
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let raw = units::raw_config(&service.home)?;
-    let mut loader = Loader::new(&service.home);
-    loader.native_modes = airship_framework_default::NATIVE_MODES
-        .iter()
-        .copied()
-        .collect();
-    loader.bundled = airship_framework_default::RESOURCES
-        .iter()
-        .map(|resource| (resource.path, resource.bytes))
-        .collect();
-    loader.setting_overrides = raw["framework_settings"].clone();
+    let loader = crate::framework_builtin::loader(&service.home, &raw, false);
     let framework = loader.active(&context.framework, &raw["framework_overrides"]);
     if let Some(failure) = &framework.failure {
         return Err(error(&failure.code, &failure.message));

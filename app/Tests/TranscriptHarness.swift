@@ -299,12 +299,20 @@ final class PreparationHeartbeat: @unchecked Sendable {
     }
 
     static func incrementalMarkdown() {
+        let sparse = String(repeating: "x|", count: 16) + "\n" + String(repeating: "---|", count: 16)
+            + String(repeating: "\n|", count: 32)
+        precondition(MarkdownDocument.parse(sparse).blocks == [.source(sparse)])
         let samples = [
             "Intro **bold** 🛫\n\n# Heading\n\n```swift\nlet x = 1\n\nlet y = 2\n```\n\nAfter",
             "Before\n\n| A | B |\n| --- | --- |\n| 1 | `a|b` |\n| 2 | end |\n\nAfter",
             "Start\n\n- one\n\n  continuation\n  - nested\n- two\n\nAfter",
             "> quote\n>\n> paragraph\n\nAfter\n\n---\nend",
-            "Heading\r\n\r\ntext\r\nnext"
+            "Heading\r\n\r\ntext\r\nnext",
+            "A | B\n--- | ---\nx | y",
+            "# Earlier\n\nIntro\n" + sparse + "\nAfter",
+            "# Settled\n\nIntro 雪\nA | B\n--- | --- | ---\nnext",
+            "Before\n\n> A | B\n> --- | ---\n> x | y",
+            "Start\n\nEarlier\n\nA | B\r\n- | -\r\nx | y\r\nafter"
         ]
         for sample in samples {
             var previous = "", document = MarkdownDocument.parse("")
@@ -327,6 +335,11 @@ final class PreparationHeartbeat: @unchecked Sendable {
     }
 
     @MainActor static func toolArguments() throws {
+        let short = Array(repeating: "x", count: 24).joined(separator: "\n")
+        precondition(!ToolDetail.needsScroll(short))
+        precondition(ToolDetail.needsScroll(short + "\nx"))
+        precondition(ToolDetail.needsScroll(short + "\n"))
+        precondition(ToolDetail.needsScroll(String(repeating: "x", count: 1500)))
         let decoder = JSONDecoder()
         let raw = #"{"id":"a","kind":"tool","tool":{"name":"Grep","title":"src","input":{"pattern":"needle","path":"src","flags":[true,null,3]},"status":"ok","result":{"text":"none"}}}"#
         let event = try decoder.decode(TranscriptEvent.self, from: Data(raw.utf8))
