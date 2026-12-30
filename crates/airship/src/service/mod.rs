@@ -18,7 +18,6 @@ use dispatch::dispatch_secret;
 mod public;
 pub(crate) use public::bound_status;
 pub use public::empty_host;
-use public::host_status;
 pub use public::now;
 pub use public::public_decision;
 use public::public_operation;
