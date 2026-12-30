@@ -1,7 +1,7 @@
 use super::*;
 
 mod entry;
-pub(super) use entry::{dispatch, dispatch_secret};
+pub(super) use entry::{dispatch, dispatch_secret, dispatch_watch};
 
 async fn dispatch_inner(
     service: &Service,
@@ -10,6 +10,7 @@ async fn dispatch_inner(
     key: Option<airship_protocol::ipc::RequestKey>,
     input: Option<&str>,
     secret_input: Option<airship_protocol::ipc::SecretInput>,
+    watch_cursor: Option<&Value>,
 ) -> DispatchResult {
     if input.is_some() && !entry::accepts_input(invocation.command) {
         return Err(error(
@@ -567,9 +568,7 @@ async fn dispatch_inner(
                 .await
                 .map_err(storage_error)?;
             }
-            let mut host = boxed(|| status_memo::host(service, flag(invocation, "brief"))).await?;
-            public::shape_status(&mut host, invocation);
-            json!({"hosts": [host]})
+            boxed(|| status_memo::status(service, invocation, watch_cursor)).await?
         }
         CommandId::Whoami => {
             let mut whoami = public_whoami(caller, &service.host)?;

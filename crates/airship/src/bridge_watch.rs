@@ -30,13 +30,112 @@ impl Queue {
     }
 }
 
+#[derive(Default)]
+struct Remote {
+    connection: String,
+    cursor: Value,
+    heartbeat: bool,
+}
+
+impl Remote {
+    async fn poll(
+        &mut self,
+        channel: &transport::MultiplexedChannel,
+        mut request: ForwardRequest,
+        caller: &VerifiedCaller,
+        refresh: &mut watch::Receiver<u64>,
+        force: &mut bool,
+    ) -> Result<Option<Message>, transport::Error> {
+        if self.connection != channel.connection_id() {
+            self.connection = channel.connection_id().to_owned();
+            self.heartbeat = channel
+                .capabilities()
+                .iter()
+                .any(|cap| cap == airship_protocol::ipc::STATUS_HEARTBEAT);
+            *force = true;
+        }
+        if *force || refresh.has_changed().unwrap_or(false) {
+            refresh.borrow_and_update();
+            *force = true;
+            self.cursor = Value::Null;
+        }
+        request.body = Some(self.cursor.to_string());
+        if self.cursor.is_null() {
+            let response = channel.forward(request, caller).await?;
+            if *force {
+                refresh.borrow_and_update();
+            }
+            return Ok(Some(response));
+        }
+        channel
+            .forward_interruptible(request, caller, async {
+                let _ = refresh.changed().await;
+            })
+            .await
+    }
+
+    fn frame(
+        &mut self,
+        result: Result<Envelope, ErrorRecord>,
+        host: &str,
+        force: bool,
+        last: &mut Value,
+    ) -> (&'static str, Value) {
+        if let Ok(reply) = &result
+            && reply.ok
+        {
+            if self.heartbeat
+                && !force
+                && !last.is_null()
+                && self.cursor["snapshot"].is_u64()
+                && reply.data == json!({"watch_cursor": self.cursor, "unchanged": true})
+            {
+                return ("host_beat", Value::Null);
+            }
+            let cursor = &reply.data["watch_cursor"];
+            self.cursor = if cursor["generation"].is_string() && cursor["revision"].is_u64() {
+                cursor.clone()
+            } else {
+                Value::Null
+            };
+        }
+        let frame = watch_frame(result, host, force, true, last);
+        if frame.0 == "host_error" {
+            self.cursor = Value::Null;
+        }
+        frame
+    }
+}
+
 pub(in crate::service) async fn watch(
+    stream: UnixStream,
+    service: Arc<Service>,
+    caller: VerifiedCaller,
+    id: String,
+    invocation: Invocation,
+) -> io::Result<()> {
+    watch_with(
+        stream,
+        service,
+        caller,
+        id,
+        invocation,
+        |service, host| async move { connect_remote(&service, &host).await },
+    )
+    .await
+}
+
+pub(super) async fn watch_with<F>(
     stream: UnixStream,
     service: Arc<Service>,
     mut caller: VerifiedCaller,
     id: String,
     invocation: Invocation,
-) -> io::Result<()> {
+    connect: impl Fn(Arc<Service>, String) -> F + Clone + Send + 'static,
+) -> io::Result<()>
+where
+    F: Future<Output = Result<transport::MultiplexedChannel, ErrorRecord>> + Send + 'static,
+{
     let invocation = crate::cli::validate_invocation(&invocation)
         .map_err(|failure| io::Error::other(failure.message))?;
     if invocation.command != CommandId::Status || !flag(&invocation, "watch") {
@@ -67,6 +166,7 @@ pub(in crate::service) async fn watch(
     let overflow = queue.overflow.clone();
     let mut tasks = JoinSet::new();
     for host in hosts {
+        let connect = connect.clone();
         let service = service.clone();
         let principal = principal.clone();
         let queue = queue.clone();
@@ -79,7 +179,7 @@ pub(in crate::service) async fn watch(
             let mut last = Value::Null;
             let presentation = Duration::from_secs_f64(interval);
             let mut changes = service.writer.changes();
-            let mut remote_cursor = Value::Null;
+            let mut remote = Remote::default();
             let mut ticks = tokio::time::interval(presentation.min(Duration::from_secs(20)));
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut force = true;
@@ -98,14 +198,14 @@ pub(in crate::service) async fn watch(
                     }
                     revalidate(&service, &mut caller, &invocation).await?;
                     if host == service.host {
-                        return Ok(
+                        return Ok(Some(
                             match dispatch(&service, &mut caller, &invocation, None, None).await {
                                 Ok(reply) => Envelope::success("status", &host, reply.data),
                                 Err(failure) => Envelope::failure("status", &host, failure),
                             },
-                        );
+                        ));
                     }
-                    let channel = connect_remote(&service, &host).await?;
+                    let channel = connect(service.clone(), host.clone()).await?;
                     revalidate(&service, &mut caller, &invocation).await?;
                     let policy_revision = framework::policy(&service).await?;
                     let key = airship_engine::operations::RequestKey::generate(now())
@@ -115,11 +215,12 @@ pub(in crate::service) async fn watch(
                     request
                         .arguments
                         .insert("interval".into(), json!(interval.min(5.0).to_string()));
-                    let response = channel
-                        .forward(
+                    let response = remote
+                        .poll(
+                            &channel,
                             ForwardRequest {
                                 invocation: request,
-                                body: Some(remote_cursor.to_string()),
+                                body: None,
                                 request_key: airship_protocol::ipc::RequestKey {
                                     random: key.random,
                                     issued_at: key.issued_at,
@@ -132,29 +233,28 @@ pub(in crate::service) async fn watch(
                                 policy_revision,
                             },
                             &caller,
+                            &mut refresh,
+                            &mut force,
                         )
                         .await
                         .map_err(|failure| watch_failure(&service, &host, failure))?;
                     match response {
-                        Message::Reply { envelope, .. } => {
-                            remote_cursor = envelope.data["watch_cursor"].clone();
-                            Ok(envelope)
-                        }
+                        Some(Message::Reply { envelope, .. }) => Ok(Some(envelope)),
+                        None => Ok(None),
                         _ => Err(error("delegation_invalid", "invalid watch response")),
                     }
                 }
                 .await;
-                let connected = result.as_ref().is_ok_and(|envelope| envelope.ok);
-                let (kind, data) = watch_frame(result, &host, force, true, &mut last);
+                let Some(result) = result.transpose() else {
+                    force = true;
+                    continue;
+                };
+                let (kind, data) = remote.frame(result, &host, force, &mut last);
                 if !queue.push((host.clone(), kind, data)) {
                     return;
                 }
-                if host != service.host && connected && remote_cursor.is_object() {
-                    force = refresh.has_changed().unwrap_or(false);
-                    refresh.borrow_and_update();
-                    if force {
-                        remote_cursor = Value::Null;
-                    }
+                if host != service.host && remote.cursor.is_object() {
+                    force = false;
                     continue;
                 }
                 if force {
@@ -233,13 +333,17 @@ pub(super) async fn changed_status(
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     body: Option<&str>,
+    heartbeat: bool,
 ) -> Result<DispatchReply, ErrorRecord> {
     let mut changes = service.writer.changes();
     let requested: Value = body
         .and_then(|body| serde_json::from_str(body).ok())
         .unwrap_or(Value::Null);
     let current = json!({"generation":service.generation,"revision":*changes.borrow_and_update()});
-    if requested == current {
+    let mut timed_out = false;
+    if requested["generation"] == current["generation"]
+        && requested["revision"] == current["revision"]
+    {
         let interval = invocation
             .arguments
             .get("interval")
@@ -248,12 +352,22 @@ pub(super) async fn changed_status(
             .filter(|value| value.is_finite() && *value >= 2.0)
             .unwrap_or(5.0)
             .min(5.0);
-        let _ = tokio::time::timeout(Duration::from_secs_f64(interval), changes.changed()).await;
+        timed_out = tokio::time::timeout(Duration::from_secs_f64(interval), changes.changed())
+            .await
+            .is_err();
     }
     let cursor = json!({"generation":service.generation,"revision":*changes.borrow_and_update()});
     let mut invocation = invocation.clone();
     invocation.arguments.remove("watch");
     invocation.arguments.remove("interval");
+    if heartbeat {
+        let requested = if timed_out && cursor == current {
+            &requested
+        } else {
+            &Value::Null
+        };
+        return dispatch::dispatch_watch(service, caller, &invocation, requested).await;
+    }
     let mut reply = dispatch(service, caller, &invocation, None, None).await?;
     reply.data["watch_cursor"] = cursor;
     Ok(reply)

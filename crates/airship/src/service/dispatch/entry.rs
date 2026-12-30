@@ -18,9 +18,40 @@ pub(in crate::service) async fn dispatch_secret(
     input: Option<&str>,
     secret_input: Option<airship_protocol::ipc::SecretInput>,
 ) -> ReplyResult {
-    let result = boxed(|| dispatch_inner(service, caller, invocation, key, input, secret_input))
-        .await
-        .map_err(|failure| explain(caller, failure));
+    dispatch_with(service, caller, invocation, key, input, secret_input, None).await
+}
+
+pub(in crate::service) async fn dispatch_watch(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    cursor: &Value,
+) -> ReplyResult {
+    dispatch_with(service, caller, invocation, None, None, None, Some(cursor)).await
+}
+
+async fn dispatch_with(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    input: Option<&str>,
+    secret_input: Option<airship_protocol::ipc::SecretInput>,
+    watch_cursor: Option<&Value>,
+) -> ReplyResult {
+    let result = boxed(|| {
+        dispatch_inner(
+            service,
+            caller,
+            invocation,
+            key,
+            input,
+            secret_input,
+            watch_cursor,
+        )
+    })
+    .await
+    .map_err(|failure| explain(caller, failure));
     let mut reply = DispatchReply::from_result(result)?;
     if framework_cmds::is_read(invocation.command) {
         let home = service.home.clone();

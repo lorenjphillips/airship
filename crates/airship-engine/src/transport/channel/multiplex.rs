@@ -231,6 +231,10 @@ impl Drop for FrameDelivery<'_> {
 }
 
 impl MultiplexedChannel {
+    pub fn connection_id(&self) -> &str {
+        &self.0.binding.connection_id
+    }
+
     pub fn capabilities(&self) -> &[String] {
         &self.0.capabilities
     }
@@ -256,11 +260,37 @@ impl MultiplexedChannel {
         &self,
         request: ForwardRequest,
         caller: &VerifiedCaller,
-        mut accepted: F,
+        accepted: F,
     ) -> Result<Message>
     where
         F: FnMut(Message) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
+    {
+        self.forward_inner(request, caller, accepted, std::future::pending())
+            .await?
+            .ok_or(Error::OutcomeUnknown)
+    }
+
+    pub async fn forward_interruptible(
+        &self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+        interrupt: impl Future<Output = ()>,
+    ) -> Result<Option<Message>> {
+        self.forward_inner(request, caller, |_| async { Ok(()) }, interrupt)
+            .await
+    }
+
+    async fn forward_inner<F, Fut>(
+        &self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+        mut accepted: F,
+        interrupt: impl Future<Output = ()>,
+    ) -> Result<Option<Message>>
+    where
+        F: FnMut(Message) -> Fut,
+        Fut: Future<Output = Result<()>>,
     {
         self.revalidate()?;
         let _permit = self
@@ -320,8 +350,19 @@ impl MultiplexedChannel {
                 }
                 pending.written = true;
                 drop(sending);
+                let mut interrupt = std::pin::pin!(interrupt);
                 loop {
-                    match rx.recv().await.ok_or(Error::OutcomeUnknown)? {
+                    let response = std::future::poll_fn(|cx| {
+                        if interrupt.as_mut().poll(cx).is_ready() {
+                            return std::task::Poll::Ready(None);
+                        }
+                        rx.poll_recv(cx).map(Some)
+                    })
+                    .await;
+                    let Some(response) = response else {
+                        return Ok(None);
+                    };
+                    match response.ok_or(Error::OutcomeUnknown)? {
                         ref response @ Message::Accepted {
                             id: ref received, ..
                         } if received == &id => accepted(response.clone()).await?,
@@ -337,7 +378,7 @@ impl MultiplexedChannel {
                             && envelope.schema == airship_protocol::SCHEMA
                             && envelope.ok == envelope.error.is_none() =>
                         {
-                            return Ok(response.clone());
+                            return Ok(Some(response.clone()));
                         }
                         _ => {
                             self.0.authority.close();

@@ -246,28 +246,28 @@ fn memo_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         };
         let message = |failure: ErrorRecord| io::Error::other(failure.message);
         for _ in 0..3 {
-            let host = status_memo::reuse(&service, false, build)
+            let (memo, _) = status_memo::reuse(&service, false, build)
                 .await
                 .map_err(message)?;
-            assert_eq!(host["build"], 0);
+            assert_eq!(memo.host["build"], 0);
         }
-        let brief = status_memo::reuse(&service, true, build)
+        let (brief, _) = status_memo::reuse(&service, true, build)
             .await
             .map_err(message)?;
-        assert_eq!(brief["build"], 1);
+        assert_eq!(brief.host["build"], 1);
         airship_engine::notifications::request(
             &service.writer,
             airship_engine::notifications::Request::AppSeen,
         )
         .await?;
-        let rebuilt = status_memo::reuse(&service, false, build)
+        let (rebuilt, _) = status_memo::reuse(&service, false, build)
             .await
             .map_err(message)?;
-        assert_eq!(rebuilt["build"], 2);
-        let reused = status_memo::reuse(&service, false, build)
+        assert_eq!(rebuilt.host["build"], 2);
+        let (reused, _) = status_memo::reuse(&service, false, build)
             .await
             .map_err(message)?;
-        assert_eq!(reused["build"], 2);
+        assert_eq!(reused.host["build"], 2);
         assert!(status_memo::app_seen_due(&service.home));
         assert!(!status_memo::app_seen_due(&service.home));
         Ok(())
