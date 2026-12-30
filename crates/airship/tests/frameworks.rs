@@ -307,6 +307,7 @@ if request; then exit 1; fi
     for (finish, expected) in [
         (format!("{legacy}\n{completed}"), Some("complete")),
         (format!("{progress}\n{completed}"), None),
+        (completed.to_string(), None),
         (
             format!("{finding}\n{verdict}\n{completed}"),
             Some("[MAJOR] Missing check\nVERDICT: changes-needed"),

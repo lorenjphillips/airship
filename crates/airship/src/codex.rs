@@ -191,9 +191,8 @@ impl Server {
         let (thread, turn) = timeout(Duration::from_secs(60), self.start(params, prompt))
             .await
             .map_err(|_| io::Error::other("turn start timed out"))??;
-        let mut item_id = String::new();
         let mut answer = String::new();
-        let mut text = String::new();
+        let mut legacy = String::new();
         loop {
             let frame = self.receive().await?;
             let method = frame["method"]
@@ -208,7 +207,7 @@ impl Server {
                 if completed["status"] != "completed" || !completed["error"].is_null() {
                     return Err(failure(&completed["error"]));
                 }
-                append_answer(&mut answer, &text)?;
+                append_answer(&mut answer, &legacy)?;
                 if answer.trim().is_empty() {
                     return Err(io::Error::other("turn completed without an answer"));
                 }
@@ -220,20 +219,9 @@ impl Server {
             let item = &params["item"];
             match method {
                 "item/agentMessage/delta" => {
-                    let id = params["itemId"]
-                        .as_str()
-                        .ok_or_else(|| io::Error::other("missing item id"))?;
-                    if id != item_id {
-                        item_id = id.into();
-                        text.clear();
-                    }
                     let delta = params["delta"]
                         .as_str()
                         .ok_or_else(|| io::Error::other("missing delta"))?;
-                    if text.len() + delta.len() > MESSAGE_LIMIT {
-                        return Err(io::Error::other("message exceeds runner limit"));
-                    }
-                    text.push_str(delta);
                     emit(
                         json!({"type":"item.updated","item":{"type":"agent_message","text":delta}}),
                     )?;
@@ -242,14 +230,14 @@ impl Server {
                     let message = item["text"]
                         .as_str()
                         .ok_or_else(|| io::Error::other("missing agent message"))?;
-                    text.clear();
+                    legacy.clear();
                     if matches!(
                         item["phase"].as_str(),
                         Some("partial_answer" | "final_answer")
                     ) {
                         append_answer(&mut answer, message)?;
                     } else if item["phase"] != "commentary" {
-                        text.push_str(message);
+                        legacy.push_str(message);
                     }
                     emit(
                         json!({"type":"item.completed","item":{"type":"agent_message","text":message}}),
