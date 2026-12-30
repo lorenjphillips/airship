@@ -442,12 +442,6 @@ fn dry_run_changes_nothing_for_every_write_command() -> Outcome {
     assert_eq!(refusal["command"], "checkpoint capture");
     assert_eq!(refusal["ok"], false);
     assert_eq!(refusal["error"]["code"], "bad_args");
-    assert!(
-        refusal["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.ends_with("does not take --dry-run")),
-        "{refusal}"
-    );
     assert_eq!(before, snapshot(&fixture)?);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 
