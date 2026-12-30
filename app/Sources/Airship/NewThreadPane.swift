@@ -39,7 +39,6 @@ struct NewThreadPane: View {
         }
         .background(P.canvas)
         .onChange(of: draft.text) { _, text in
-            store.saveNewDraft(draft)
             if !text.isEmpty { highlight = nil }
         }
     }
@@ -238,7 +237,6 @@ struct NewThreadPane: View {
     private var laneRow: some View {
         let lanes = store.framework.laneRoles
         let role = lanes.first { $0.name == draft.lane?.role }
-        let valid = role.map { $0.ref?.type == "none" || $0.accepts(ref: draft.lane?.ref ?? "") } ?? false
         return HStack(alignment: .center, spacing: Space.x8) {
             SessionChip(value: draft.lane?.role.isEmpty == false ? draft.lane?.role ?? "" : "Role", help: "Lane role", symbol: "arrow.triangle.branch") { roles.toggle() }
                 .popover(isPresented: $roles, arrowEdge: .top) {
@@ -248,7 +246,7 @@ struct NewThreadPane: View {
                 }
             AField(text: Binding(get: { draft.lane?.ref ?? "" }, set: { draft.lane?.ref = $0 }), placeholder: role?.ref?.help ?? "Reference", mono: true)
             AButton("Start lane", kind: .primary, size: .sm, help: "Start this framework lane") { Task { await store.startLane(draft) } }
-                .disabled(!valid || draft.busy)
+                .disabled(!store.canStartLane(draft))
             AButton("Cancel", kind: .quiet, size: .sm) { draft.lane = nil }
         }
     }

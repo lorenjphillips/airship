@@ -57,6 +57,16 @@ struct FinderState: Equatable {
         }
     }
 
+    mutating func handleTab(_ delta: Int, count: Int, completion: String?) -> Bool {
+        if let completion, completion != query {
+            query = completion
+            return true
+        }
+        guard count > 1 else { return false }
+        cycleTab(delta, count: count)
+        return true
+    }
+
     mutating func cycleTab(_ delta: Int, count: Int) {
         guard count > 1 else { return }
         tab = (tab + delta + count) % count

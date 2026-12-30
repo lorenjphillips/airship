@@ -27,37 +27,47 @@ enum ChatScrollRegion: Equatable {
     }
 }
 
+struct ChatExtent: Equatable {
+    var height: CGFloat
+    var short: Bool
+
+    init(measuring geometry: ScrollGeometry) {
+        height = geometry.contentSize.height
+        short = height - geometry.visibleRect.maxY > 12
+    }
+}
+
 final class ChatScroll {
     private(set) var region = ChatScrollRegion.unavailable
     private var interacting = false
     private var paged = false
     private var pendingTop = false
     private var aiming: Task<Void, Never>?
-    private static let corrections = 30, detourLimit = 5, detourWait = 3
-    var contentHeight: CGFloat = 0
+    private static let corrections = 30, detours = [8, 2, 32, 1, 128, 8, 2, 0], detourWait = 1
+    var extent: ChatExtent?
     var visibleRows: Int?
 
     @MainActor private func aim(toBottom: Bool, detour: @escaping @MainActor (Int) -> Void, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
-        var height = contentHeight
+        var height = extent?.height
         aiming = Task { @MainActor [weak self] in
             var detours = 0, waited = 0, away = false, returned = false
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                 guard let self else { return }
-                let blank = self.visibleRows == 0, short = toBottom && self.region.awayFromBottom
+                let blank = self.visibleRows == 0, short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
                 if away, blank, waited < Self.detourWait {
                     waited += 1
-                } else if !away, blank, detours < Self.detourLimit {
+                } else if !away, blank, detours < Self.detours.count {
                     detours += 1
                     waited = 0
                     away = true
-                    detour([8, 32, 128][(detours - 1) % 3])
-                } else if away || returned || short || self.contentHeight != height {
-                    let toRow = detours > 0 && (away || !short)
+                    detour(Self.detours[detours - 1])
+                } else if away || returned || short || self.extent?.height != height {
+                    let toRow = detours > 0 && (away || returned || blank || !short)
                     returned = away
                     away = false
-                    height = self.contentHeight
+                    height = self.extent?.height
                     scroll(toRow)
                 }
             }
@@ -90,6 +100,7 @@ final class ChatScroll {
         aiming?.cancel()
         region = .unavailable
         visibleRows = nil
+        extent = nil
         pendingTop = false
         interacting = false
         paged = false

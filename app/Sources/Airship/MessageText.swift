@@ -172,6 +172,9 @@ import AppKit
             switch block {
             case .paragraph(let text):
                 paragraph(inline(text, font: body, color: color), style(indent: indent, spacing: spacing, containers: containers))
+            case .source(let text):
+                let literal = NSAttributedString(string: text, attributes: [.font: CodeStyle.font, .foregroundColor: color])
+                paragraph(literal, style(indent: indent, spacing: spacing, containers: containers))
             case .heading(let level, let text):
                 let sizes: [CGFloat] = [21, 17, 15]
                 let heading = NSFont.systemFont(ofSize: Space.scaled(level <= sizes.count ? sizes[max(0, level - 1)] : 14), weight: .semibold)

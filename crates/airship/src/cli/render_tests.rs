@@ -108,3 +108,25 @@ fn lane_launch_text_identifies_the_task_and_preserves_json() {
         );
     }
 }
+
+#[test]
+fn status_uses_verified_host_framework_warnings_and_falls_back_on_errors() {
+    let mut envelope = Envelope::success(
+        "status",
+        "fixture-host",
+        json!({"hosts":[{"id":"fixture-host","framework":{"identity":"synthetic@1","errors":[],"warnings":[{"code":"framework_changed","message":"Synthetic change","hint":null}]}}]}),
+    );
+    let warnings =
+        status_framework_choices(&envelope, "fixture-host").map(|choices| choices.warnings);
+    assert_eq!(warnings.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        warnings.as_ref().map(|rows| rows[0].code.as_str()),
+        Some("framework_changed")
+    );
+    assert!(status_framework_choices(&envelope, "other-host").is_none());
+    envelope.data["hosts"][0]["framework"]["errors"] = json!([{"message":"unavailable"}]);
+    assert!(status_framework_choices(&envelope, "fixture-host").is_none());
+    envelope.data["hosts"][0]["framework"]["errors"] = json!([]);
+    envelope.ok = false;
+    assert!(status_framework_choices(&envelope, "fixture-host").is_none());
+}

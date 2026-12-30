@@ -37,6 +37,21 @@ import AppKit
         }
     }
 
+    func testOversizedTablesCopyAsLiteralSource() {
+        let wide = String(repeating: "**a**|", count: 513) + "\n" + String(repeating: "---|", count: 513)
+        let tall = "| x |\n| --- |" + String(repeating: "\n| `a|b` \\| 雪  ", count: 512)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for source in [wide, tall] {
+            let view = MessageTextView.make()
+            view.show(rendered(source))
+            view.selectAll(nil)
+            board.clearContents()
+            XCTAssertTrue(view.writeSelection(to: board, types: [.string]))
+            XCTAssertEqual(board.string(forType: .string), source)
+        }
+    }
+
     func testFenceTextIsHiddenOnlyOnScreen() throws {
         let view = view()
         let storage = try XCTUnwrap(view.textStorage), layout = try XCTUnwrap(view.layoutManager)

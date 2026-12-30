@@ -586,7 +586,7 @@ import Foundation
             generationStore.chat.selectDraft(target, store: generationStore)
             check(generationStore.chat.inputs.count == 2 && generationStore.chat.inputs.allSatisfy { $0.conversationRevision == 0 } && generationStore.chat.draft == "Keep the next draft\n\t  " && generationStore.chat.sendUncertain, "Relaunch preserves previous-revision uncertainty separately from current draft and native binding")
             let originalUnknown = generationStore.chat.inputs.last!
-            check(generationStore.chat.inspectionArguments() == ["operation", "show", "generation-unknown"], "Copyable recovery targets the original operation after clear")
+            check(generationStore.chat.inspectionArguments(for: originalUnknown, target: target, store: generationStore) == ["operation", "show", "generation-unknown"], "Copyable recovery targets the original operation after clear")
             generationRunner.operation = .object(["id": .string("generation-unknown"), "phase": .string("failed"), "outcome": .string("unknown")])
             generationRunner.queue = generationUnit.queue!
             let generationSends = generationRunner.calls.filter { $0.first == "send" }.count

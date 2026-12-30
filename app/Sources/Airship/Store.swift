@@ -85,7 +85,7 @@ enum ConnectionPhase: String {
     @ObservationIgnored var historyPages = HistoryPages()
     private var supportingLoaded = false
     private var supportingLoading = false
-    private var inventoryLive = false
+    private(set) var inventoryLive = false
     @ObservationIgnored var inventoryWatch = InventoryWatch()
     private var ensuredService = false
     @ObservationIgnored var lastSeen: [String: Date] = [:] { didSet { refreshStale() } }
@@ -108,7 +108,8 @@ enum ConnectionPhase: String {
     var writtenFiles: [String] = []
     var framework = FrameworkDescribe()
     var frameworkList = FrameworkList()
-    var pendingSession: ThreadDraft?
+    @ObservationIgnored lazy var newDrafts = NewThreadDrafts(sessionPreferences)
+    var pendingSession: ThreadDraft? { willSet { switchNewDraft(to: newValue) } }
     let launchCatalog: LaunchCatalog
     var terminal: TermTarget? {
         willSet { if terminal?.id != newValue?.id { laneDetails.invalidate(); fileDropHover = nil } }
@@ -431,13 +432,13 @@ enum ConnectionPhase: String {
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
             let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
             for id in removed { inventoryWatch.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); historyPages.remove(id); snapshots.remove(host: id) }
-            let changed = inventoryLive && Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
+            let changed = Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
             if inventory != hosts { inventory = hosts; snapshots.save(inventory: hosts) }
-            inventoryLive = true
+            let wasLive = inventoryLive; inventoryLive = true
             localHost = hosts.first(where: \.isLocal)?.id ?? localHost
-            if changed { feed?.restart() }
+            if wasLive && changed { feed?.restart() }
             for id in hosts.compactMap(\.id) where lastSeen[id] == nil { lastSeen[id] = Date() }
-            if changed, launchCatalog.requested { refreshLaunchCatalog(force: true) }
+            if changed || !wasLive, launchCatalog.requested { refreshLaunchCatalog(force: true) }
         } else if !e.succeeded, report { show(e, args: ["host", "ls"]) }
         return e
     }
@@ -650,13 +651,12 @@ enum ConnectionPhase: String {
         if let next { selectedUnit = (id, next); retainedUnits[id] = next }
         if destination.isPane { terminalModes[id] = true }
         chat.selectDraft(destination, store: self)
-        saveNewDraft(pendingSession)
         pendingSession = nil
         chat.activateHistory(destination, store: self)
         terminal = destination; activateViewer(destination)
         if terminals.peek(id)?.ended != false { endedTerminals.remove(id) }
     }
-    func closeTerminal() { viewer.showSession(); saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
+    func closeTerminal() { viewer.showSession(); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
     func newAgent(in dir: String) {
         beginNew(host: inventory.first(where: \.isLocal)?.id ?? "local", folder: dir)

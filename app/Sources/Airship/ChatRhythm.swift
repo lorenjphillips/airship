@@ -52,15 +52,17 @@ struct PendingMessage: View {
             let inline = chat.inlineMessage(unit).flatMap { input.matches($0) ? $0 : nil }
             let pending = inline?.status == "pending" && !input.fenced ? inline : nil
             let label = queueLabel(inline)
+            let revision = chat.queue(unit).revision
             PendingInputRow(text: input.queuedText ?? input.text, attachments: input.attachments.map(\.name), label: label,
                             edit: pending.map { message in {
-                                chat.editingMessage = message; chat.queueEditText = message.text; chat.queueEditRevision = chat.queue(unit).revision
+                                chat.beginQueueEdit(message, revision: revision)
                             } }, remove: pending.map { message in {
                                 chat.changeQueue("cancel", message: message, target: term, store: store)
                             } })
                 .disabled(chat.queueBusy || !store.canCompose(term) || !store.canSend(term))
             if let failure = input.failure {
-                let args = input.fenced ? chat.inspectionArguments() : input.id == chat.inputs.last?.id ? chat.failedSendCommand : input.command
+                let args = input.fenced ? chat.inspectionArguments(for: input, target: term, store: store)
+                    : input.id == chat.inputs.last?.id ? chat.failedSendCommand : input.command
                 ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: input.fenced), command: "airship " + Shell.join(CLIArgs.full(args, host: term.host)))
             }
             if inline == nil && input.fenced && input.phase != .submitting {

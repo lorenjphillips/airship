@@ -195,9 +195,9 @@ import Observation
             ?? (draftTarget == target.id ? draftSession : nil) ?? ""
     }
 
-    func close() { composerCommands.cancelHandoff(); interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
+    func close(waitForDrafts: Bool = true) { composerCommands.cancelHandoff(); interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(wait: waitForDrafts); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
     func invalidateProjection() {
-        close(); timeline.invalidate(retaining: contextSession == nil); transcriptSession = nil; currentProjection = nil
+        close(waitForDrafts: false); timeline.invalidate(retaining: contextSession == nil); transcriptSession = nil; currentProjection = nil
         find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil
         unavailable = nil; unavailableReason = nil; failure = nil
     }
@@ -212,7 +212,7 @@ import Observation
         let resetRecovery = restarting || currentProjection != projection
         if resetRecovery || changedSession { automaticResets = 0 }
         if !restarting, failure?.error?.details?["resync"]?.bool == true { return }
-        close()
+        close(waitForDrafts: false)
         if currentProjection != projection || changedSession { find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
         currentTarget = target.id; currentProjection = projection
         guard store.sessionSurfaceVisible else { return }
@@ -260,7 +260,7 @@ import Observation
         history.reconcile(page)
         observeInputs(target: target)
         if store.mock, let state = store.findPreview {
-            find.show(); find.query = state == "zero" ? "unmatched phrase" : state == "one" ? "Conversation started" : "retry"
+            find.show(history.items); find.query = state == "zero" ? "unmatched phrase" : state == "one" ? "Conversation started" : "retry"
             find.update(history.items, scroll: true)
             if ["earlier", "loading", "error"].contains(state) {
                 find.earlier = true; find.history.query = "retry"
@@ -593,7 +593,7 @@ import Observation
         defer { inspecting = false }
         let scope = input.draftKey ?? key(target)
         var updated = input
-        if let operation = input.operationID {
+        if let operation = input.inspectionOperationID {
             let result = await read(["operation", "show", operation], host: target.host, store: store)
             guard store.active, reading == token, !Task.isCancelled else { return }
             updated = drafts.get(scope).inputs?.first(where: { $0.id == input.id }) ?? updated
@@ -602,7 +602,7 @@ import Observation
                 else if record["phase"]?.string == "cancelled", record["outcome"]?.string == "confirmed", let data = record["result"], data["result"]?.string == "cancelled", updated.messageID == nil || data["message_id"]?.string == updated.messageID { updated.complete(.success(data)) }
             } else if draftTarget == target.id, draftKey == scope { queueFailure = result; queueCommand = ["operation", "show", operation] }
         }
-        guard let selector = input.unitID ?? (input.session != nil && input.session == store.unitForDisplay(target)?.session_id ? target.target : nil) else {
+        guard let selector = inspectionQueueSelector(for: input, target: target, store: store) else {
             if !updated.fenced { updated.failure = nil }
             finishInput(updated, target: target)
             return
@@ -677,13 +677,13 @@ import Observation
         }
         return snapshot
     }
-    func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {
+    func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], originalOrder: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {
         guard store.terminal?.id == target.id, draftTarget == target.id,
               store.unitForDisplay(target)?.conversationBinding == draftBinding,
               store.canCompose(target), !queueBusy else { return }
         if action == "edit", let message, !isCurrentConversation(message) { return }
         let scope = key(target), selector = requestTarget(target, store: store), owner = draftBinding
-        var change = QueueChange(action: action, selector: selector, message: message, order: order, text: queueEditText, revision: revision ?? queue(nil).revision ?? 0)
+        var change = QueueChange(action: action, selector: selector, message: message, order: order, originalOrder: originalOrder, text: queueEditText, revision: revision ?? queue(nil).revision ?? 0)
         queueBusy = true; queueFailure = nil; queueCommand = change.arguments
         Task {
             var result = await store.cli.run(change.arguments, host: target.host)
