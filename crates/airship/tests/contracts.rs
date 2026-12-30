@@ -375,7 +375,7 @@ fn native_offline_catalog_contracts() -> Result<(), Box<dyn std::error::Error>> 
     );
     assert_eq!(
         missing.error.ok_or("missing schema accepted")?.code,
-        "invalid_value"
+        "bad_args"
     );
     let reply = execute(&args(&["version", "--json"]), false);
     assert_eq!(reply.exit_code(), 0);
