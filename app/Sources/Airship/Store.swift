@@ -71,9 +71,11 @@ enum ConnectionPhase: String {
         get { frameTable }
         set { frameTable.replace(with: newValue) }
     }
-    private(set) var units: [(String, Unit)] = []
+    let completions = OrchestratorSummaries()
+    private(set) var units: [(String, Unit)] = [] { didSet { completions.invalidate() } }
     private(set) var decisions: [(String, Decision)] = []
-    private(set) var historyCount = 0; private(set) var laneRoll = LaneRoll()
+    private(set) var historyCount = 0
+    private(set) var laneRoll = LaneRoll() { didSet { completions.invalidate() } }
     private var unitKeys: Set<String> = []
     @ObservationIgnored private var unitRows: [String: UnitRow] = [:]
     func unit(_ host: String, _ name: String) -> Unit? {
@@ -88,7 +90,11 @@ enum ConnectionPhase: String {
     private(set) var inventoryLive = false
     @ObservationIgnored var inventoryWatch = InventoryWatch()
     private var ensuredService = false
-    @ObservationIgnored var lastSeen: [String: Date] = [:] { didSet { refreshStale() } }
+    @ObservationIgnored private var seenTimes: [String: Date] = [:]
+    var lastSeen: [String: Date] {
+        get { seenTimes }
+        set { seenTimes = newValue; refreshStale() }
+    }
     @ObservationIgnored private(set) var reports = HostReports()
     var feedUp = false { didSet { if !feedUp { reports = HostReports() }; refreshStale() } }
     private(set) var active = true
@@ -202,12 +208,12 @@ enum ConnectionPhase: String {
     let answers: AnswerQueue
     let notifier: Notifier
     private var feed: Feed?
-    private(set) var launchID = UUID()
+    private(set) var launchID = UUID() { didSet { frameworkReads.reset() } }
     private var retrying: Set<String> = []
     private var moveDetailCache: [String: (Date, MoveShow)] = [:]
     private var rosterCache: [String: (Date, ModelsList, ModelsDefaults)] = [:]
     var readGenerations: [String: UUID] = [:]
-    private var frameworkIdentity: [String: String] = [:]
+    let frameworkReads = FrameworkReads()
     private var toastGeneration = 0
     @ObservationIgnored private var resumeAfterWake = false
     @ObservationIgnored let reconnects = ReconnectQueue()
@@ -303,8 +309,8 @@ enum ConnectionPhase: String {
         async let versionRead = cli.retrying(["version"])
         async let doctorRead = cli.run(["doctor"])
         async let inventoryRead = reloadInventory(report: false)
-        async let frameworkRead = reloadFramework(report: false)
-        let (version, doctor, inventory, framework) = await (versionRead, doctorRead, inventoryRead, frameworkRead)
+        let frameworkRead = frameworkReads.request(self, refresh: false, report: false)
+        let (version, doctor, inventory, framework) = await (versionRead, doctorRead, inventoryRead, frameworkRead.value)
         guard launchID == id, !Task.isCancelled else { return }
         guard version.succeeded else { stopFeed(); failConnection(version, args: ["version"]); return }
         let v = version.data(as: VersionInfo.self)
@@ -349,11 +355,13 @@ enum ConnectionPhase: String {
     private func startFeed(_ id: UUID) {
         guard feedsEnabled else { return }
         let f = Feed(path: mock ? nil : cli.path, fixtures: fixtures, onLine: { [weak self] line in
-            guard let self, self.launchID == id else { return }; self.apply(line)
+            guard let self, self.launchID == id else { return }; self.applyFeedLine(line)
         }, onState: { [weak self] up in
             guard let self, self.launchID == id else { return }; self.feedState(up)
         }, onInterval: { [weak self] interval in
             guard let self, self.launchID == id else { return }; self.feedLaunched(interval: interval)
+        }, onBatchEnd: { [weak self] in
+            guard let self, self.launchID == id else { return }; self.finishFeedBatch()
         })
         feed = f
         f.start(interval: 5)
@@ -429,7 +437,7 @@ enum ConnectionPhase: String {
         guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return e }
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
             let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
-            for id in removed { inventoryWatch.forget(id); reports.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); historyPages.remove(id); snapshots.remove(host: id) }
+            for id in removed { frameworkReads.forget(id); inventoryWatch.forget(id); reports.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); historyPages.remove(id); snapshots.remove(host: id) }
             let changed = Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
             if inventory != hosts { inventory = hosts; snapshots.save(inventory: hosts) }
             let wasLive = inventoryLive; inventoryLive = true
@@ -438,14 +446,6 @@ enum ConnectionPhase: String {
             for id in hosts.compactMap(\.id) where lastSeen[id] == nil { lastSeen[id] = Date() }
             if changed || !wasLive, launchCatalog.requested { refreshLaunchCatalog(force: true) }
         } else if !e.succeeded, report { show(e, args: ["host", "ls"]) }
-        return e
-    }
-    @discardableResult func reloadFramework(report: Bool = true) async -> Envelope {
-        let id = launchID
-        let reading = UUID(); readGenerations["framework"] = reading
-        let e = await cli.run(["framework", "describe"])
-        guard launchID == id, readGenerations["framework"] == reading, !Task.isCancelled else { return e }
-        if e.succeeded { framework = e.data(as: FrameworkDescribe.self) ?? FrameworkDescribe() } else if report { show(e, args: ["framework", "describe"]) }
         return e
     }
     func roster(_ host: String, fresh: Bool = false) async -> (ModelsList, ModelsDefaults) {
@@ -471,14 +471,14 @@ enum ConnectionPhase: String {
         moveDetailCache[id] = (Date(), detail)
         return detail
     }
-    func apply(_ line: FeedLine) {
+    func applyFeedLine(_ line: FeedLine) {
         switch line {
         case .host(let id, let status, let timestamp):
             if status.units == nil, status.reachable == false || feedsEnabled && !mock {
                 let offline = status.reachable == false
                 var error = status.error ?? BriefError(code: offline ? "unreachable" : "incomplete_status", message: offline ? "Machine unreachable" : "Status omitted the unit list")
                 error.reachable = !offline
-                apply(.hostError(id: id, error: error, ts: timestamp))
+                applyFeedLine(.hostError(id: id, error: error, ts: timestamp))
                 return
             }
             guard reports.accept(id, timestamp: timestamp, healthy: status.reachable != false && status.error == nil && status.units != nil) else { return }
@@ -544,13 +544,10 @@ enum ConnectionPhase: String {
             }
             if inventoryLive, !mock, inventoryWatch.stale(id, frame: status, inventory: inventory.first(where: { $0.id == id })) || inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             notifier.consume(host: id, label: label(id), frame: visible)
-            if let identity = status.framework?.identity, identity != frameworkIdentity[id] {
-                frameworkIdentity[id] = identity
-                Task { await reloadFramework() }
-            }
+            if let identity = status.framework?.identity { frameworkReads.observe(identity, host: id, store: self) }
             Task { await retryAnswers() }
         case .beat(let id, _):
-            if reports.confirmed.contains(id) { lastSeen[id] = Date() }
+            if reports.confirmed.contains(id) { seenTimes[id] = Date() }
             if inventoryLive, !mock, inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             Task { await retryAnswers() }
         case .hostError(let id, let error, let timestamp):
@@ -568,7 +565,7 @@ enum ConnectionPhase: String {
         case .final(let e):
             if let snapshot = e.data(as: StatusData.self) {
                 for status in snapshot.hosts ?? [] {
-                    if let id = status.id { apply(.host(id: id, status: status, ts: snapshot.ts)) }
+                    if let id = status.id { applyFeedLine(.host(id: id, status: status, ts: snapshot.ts)) }
                 }
             }
             if !e.succeeded {
@@ -577,16 +574,6 @@ enum ConnectionPhase: String {
             }
         case .invalid: break
         }
-        updateHealth()
-        PowerWatch.updateAssertion(store: self)
-    }
-
-    func updateHealth(now: Date = Date()) {
-        healthTime = now
-        let n = needsYouCount
-        if !mock { let badge = n > 0 ? String(n) : hosts.contains(where: { isStale($0) }) ? "!" : nil; if NSApp.dockTile.badgeLabel != badge { NSApp.dockTile.badgeLabel = badge } }
-        for host in hosts { notifier.unreachable(host, label: label(host), stale: isStale(host), seen: lastSeen[host], now: now) }
-        announceFinishedOrchestrators(now: now)
     }
 
     @discardableResult func action(_ args: [String], host: String? = nil, silent: Bool = false) async -> Envelope {

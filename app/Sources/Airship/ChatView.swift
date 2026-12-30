@@ -5,7 +5,6 @@ struct SessionWorkspace: View {
     let term: TermTarget
     private var terminalMode: Bool { store.showsTerminal(term) }
     private var unit: Unit? { store.unitForDisplay(term) }
-    private var dialogBlocked: Blocked? { unit?.blocked.flatMap { $0.kind == "limit" ? nil : $0 } }
     var body: some View {
         Group {
             if terminalMode { TerminalPane(term: term) }
@@ -24,11 +23,9 @@ struct SessionWorkspace: View {
             guard !Task.isCancelled, store.terminal?.id == term.id, !terminalMode, store.sessionSurfaceVisible else { return }
             guard unit?.isCommand != true else { store.chat.close(); return }
             await store.chat.open(term, store: store, restarting: false)
-            await store.chat.readDialog(term, blocked: dialogBlocked, store: store)
         }
-        .task(id: dialogBlocked?.fingerprint) {
-            guard !terminalMode, store.historyHit == nil else { return }
-            await store.chat.readDialog(term, blocked: dialogBlocked, store: store)
+        .task(id: ChatDialogRequest(term, store: store)) {
+            await store.chat.readDialog(term, store: store)
         }
         .onDisappear { if store.terminal?.id == term.id { store.chat.close() } }
     }
