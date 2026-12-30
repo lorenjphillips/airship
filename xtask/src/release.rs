@@ -230,7 +230,8 @@ fn stage(platform: &str, source: &Path, destination: &Path) -> io::Result<()> {
     }
     let name = format!("airship-{platform}");
     let sums = fs::read_to_string(source.join("SHA256SUMS"))?;
-    for name in [name.as_str(), "install.sh"] {
+    let licenses = format!("LICENSES-{platform}.txt");
+    for name in [name.as_str(), "install.sh", &licenses] {
         let expected = sums
             .lines()
             .filter_map(|line| line.split_once("  "))
@@ -250,6 +251,7 @@ fn stage(platform: &str, source: &Path, destination: &Path) -> io::Result<()> {
         fs::Permissions::from_mode(0o755),
     )?;
     fs::copy(source.join("install.sh"), destination.join("install.sh"))?;
+    fs::copy(source.join(licenses), destination.join("LICENSES.txt"))?;
     checksums(destination)
 }
 

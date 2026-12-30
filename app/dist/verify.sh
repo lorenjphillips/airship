@@ -28,7 +28,7 @@ verify_app() {
   [[ "$(plist_get "$app" LSMinimumSystemVersion)" == 15.0 ]] || fail "LSMinimumSystemVersion is not 15.0"
   version=$(app_version "$app"); cli_version=$(plist_get "$app" AirshipCLIVersion)
   [[ "$version" == "$cli_version" ]] && pass "app and bundled CLI version $version" || fail "app version $version but bundled CLI $cli_version"
-  for value in airship SHA256SUMS install.sh; do [[ -f "$app/Contents/Resources/cli/$value" ]] || fail "missing Contents/Resources/cli/$value"; done
+  for value in airship SHA256SUMS install.sh LICENSES.txt; do [[ -f "$app/Contents/Resources/cli/$value" ]] || fail "missing Contents/Resources/cli/$value"; done
   (cd "$app/Contents/Resources/cli" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1) && pass "bundled airship matches SHA256SUMS" || fail "bundled airship does not match SHA256SUMS"
   [[ -x "$app/Contents/Resources/cli/airship" ]] || fail "native CLI is not executable"
   codesign --verify --strict "$app/Contents/Resources/cli/airship" || fail "native CLI signature"

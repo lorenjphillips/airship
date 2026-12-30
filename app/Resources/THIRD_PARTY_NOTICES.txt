@@ -15,6 +15,8 @@ https://github.com/ghostty-org/ghostty/tree/3c47ca159368eb4a860ffe5333abdf4a85b2
 GhosttyTerminal supplies terminfo entries and Bash and Zsh integration.
 The bash-preexec notice also appears in shell-integration/bash/LICENSE-bash-preexec.md.
 
+The packaged app includes the CLI license texts in Contents/Resources/cli/LICENSES.txt.
+
 Provider identification marks
 -----------------------------
 The OpenAI Blossom, Google Antigravity icon and Anthropic abbreviated mark
