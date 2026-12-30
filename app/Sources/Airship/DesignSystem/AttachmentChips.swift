@@ -5,13 +5,23 @@ struct ComposerAttachments: View {
     @Bindable var chat: ChatSession
     var support: AttachmentSupport?
     var body: some View {
+        if chat.preparingAttachments {
+            HStack(spacing: Space.x6) {
+                ProgressView().controlSize(.small)
+                Text("Preparing attachments…").textStyle(.caption).foregroundStyle(P.text2)
+            }.padding(.top, Space.x8)
+        }
+        let unsupported = chat.draftAttachments.filter { $0.isUnsupported(by: support) }
+        if !unsupported.isEmpty {
+            Text("Remove unsupported attachments to send: " + unsupported.map(\.name).joined(separator: ", "))
+                .textStyle(.caption).foregroundStyle(P.badFg).padding(.horizontal, Space.x8).padding(.top, Space.x8)
+        }
         if !chat.draftAttachments.isEmpty {
             ScrollView(.horizontal) {
                 HStack(spacing: 4) {
                     ForEach(chat.draftAttachments) { item in
                         DraftAttachmentChip(item: item, busy: chat.sending,
-                                            failed: chat.sendFailure != nil || chat.attachmentFailure != nil,
-                                            unsupported: support?.files == false || (item.kind == "image" && support?.images == false)) { start, end in
+                                            unsupported: item.isUnsupported(by: support)) { start, end in
                             guard let index = chat.draftAttachments.firstIndex(where: { $0.id == item.id }) else { return }
                             chat.draftAttachments[index].lineStart = start; chat.draftAttachments[index].lineEnd = end
                         } remove: {
@@ -28,7 +38,6 @@ struct ComposerAttachments: View {
 private struct DraftAttachmentChip: View {
     let item: DraftAttachment
     let busy: Bool
-    let failed: Bool
     let unsupported: Bool
     let setRange: (Int?, Int?) -> Void
     let remove: () -> Void
@@ -54,10 +63,10 @@ private struct DraftAttachmentChip: View {
                     .accessibilityLabel("Choose lines in \(item.name)")
             }
             Text(item.descriptor.sizeLabel).textStyle(.caption).foregroundStyle(P.text3).fixedSize()
-            if unsupported || busy || failed {
+            if unsupported || busy {
                 if busy { ProgressView().controlSize(.mini).frame(width: 12, height: 12) }
-                Text(unsupported ? "Unsupported" : busy ? "Uploading…" : "Retry")
-                    .textStyle(.caption).foregroundStyle(unsupported || failed ? P.badFg : P.text3).fixedSize()
+                Text(unsupported ? "Unsupported" : "Uploading…")
+                    .textStyle(.caption).foregroundStyle(unsupported ? P.badFg : P.text3).fixedSize()
             }
             AIconButton(.close, size: .sm, help: "Remove \(item.name)") { remove() }.disabled(busy)
         }.padding(.leading, Space.x6).frame(minHeight: Space.scaled(24))

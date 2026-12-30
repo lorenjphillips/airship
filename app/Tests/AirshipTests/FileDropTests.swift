@@ -42,7 +42,8 @@ final class FileDropTests: XCTestCase {
         await settle(s, target)
     }
     @MainActor private func settle(_ s: AirshipStore, _ target: TermTarget) async {
-        for _ in 0..<2000 where s.fileTransfers[target.id]?.busy == true { await Task.yield() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat { try? await Task.sleep(for: .milliseconds(5)) } while (s.fileTransfers[target.id]?.busy == true || s.chat.preparingAttachments) && ContinuousClock.now < deadline
         XCTAssertFalse(s.fileTransfers[target.id]?.busy == true)
     }
     private func board(_ fill: (NSPasteboard) -> Void) -> NSPasteboard {
@@ -346,8 +347,9 @@ final class FileDropTests: XCTestCase {
         let image = board { $0.setData(png, forType: .png) }
         XCTAssertEqual(FileDropDecoder.read(image), DroppedFiles(images: [png]))
         let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-        let tiff = board { $0.setData(bitmap.tiffRepresentation, forType: .tiff) }
-        XCTAssertEqual(FileDropDecoder.read(tiff).images.first?.prefix(4), png)
+        let tiffBytes = bitmap.tiffRepresentation
+        let tiff = board { $0.setData(tiffBytes, forType: .tiff) }
+        XCTAssertEqual(FileDropDecoder.read(tiff).images, [tiffBytes])
         for other in [board { $0.setString("plain text", forType: .string) }, board { $0.writeObjects([URL(string: "https://example.com/file")! as NSURL]) }] {
             XCTAssertFalse(FileDropDecoder.accepts(other))
             XCTAssertTrue(FileDropDecoder.read(other).isEmpty)
@@ -516,6 +518,7 @@ final class FileDropTests: XCTestCase {
         XCTAssertTrue(s.chat.draftAttachments.isEmpty)
         s.terminalModes[target.id] = false
         XCTAssertTrue(s.fileDrops.perform(pasteboard))
+        await settle(s, target)
         XCTAssertEqual(pastes.count, 1)
         XCTAssertEqual(s.chat.draftAttachments.map(\.path), [fixture.files[0].path])
         XCTAssertTrue(s.chat.inputs.isEmpty)

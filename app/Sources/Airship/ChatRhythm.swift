@@ -66,6 +66,20 @@ struct PendingMessage: View {
                     : input.id == chat.inputs.last?.id ? chat.failedSendCommand : input.command
                 ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: input.fenced), command: "airship " + Shell.join(CLIArgs.full(args, host: term.host)))
             }
+            if input.canRecoverDraft {
+                HStack {
+                    if !input.text.isEmpty {
+                        AButton("Copy text", kind: .quiet, size: .sm) { copyText(input.text) }
+                    }
+                    if !input.attachments.isEmpty {
+                        AButton("Copy paths", kind: .quiet, size: .sm) { copyText(Shell.join(input.attachments.map(\.path))) }
+                    }
+                    let canRestore = chat.canRestoreInput(input, target: term, store: store)
+                    AButton("Restore draft", kind: .quiet, size: .sm, help: "Restore this input to an empty composer in its original conversation") {
+                        chat.restoreInput(input, target: term, store: store)
+                    }.disabled(!canRestore)
+                }
+            }
             if inline == nil && input.fenced && input.phase != .submitting {
                 HStack {
                     AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) {

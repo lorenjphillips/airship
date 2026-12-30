@@ -4,6 +4,70 @@ import CryptoKit
 import Darwin
 
 extension ChatSession {
+    var preparingAttachments: Bool { draftKey.map { isPreparingAttachments(in: $0) } == true }
+    func isPreparingAttachments(in scope: String) -> Bool { attachmentJobs.contains(.draft(scope)) }
+
+    func applyAttachments(_ prepared: PreparedAttachments, target: TermTarget, scope: String) {
+        guard !prepared.files.isEmpty || !prepared.folders.isEmpty || !prepared.issues.isEmpty else { return }
+        let failure = prepared.failure?.envelope
+        let command = failure == nil ? [] : ["help", "send"]
+        func addingFolders(to text: String) -> String {
+            guard !prepared.folders.isEmpty else { return text }
+            let separator = text.isEmpty || text.last?.isWhitespace == true ? "" : " "
+            return text + separator + DropPaths.typed(prepared.folders)
+        }
+
+        if draftTarget == target.id && draftKey == scope {
+            if !prepared.folders.isEmpty { draft = addingFolders(to: draft) }
+            draftAttachments += prepared.files
+            attachmentCommand = command; attachmentFailure = failure
+        } else {
+            var saved = drafts.get(scope)
+            saved.title = saved.title ?? target.title
+            saved.text = addingFolders(to: saved.text)
+            saved.attachments = (saved.attachments ?? []) + prepared.files
+            saved.attachmentCommand = command; saved.attachmentFailure = failure
+            drafts.put(saved, key: scope)
+        }
+    }
+
+    func attachmentScope(_ target: TermTarget, store: AirshipStore) -> String {
+        if store.terminal?.id == target.id { selectDraft(target, store: store) }
+        return key(target)
+    }
+    func attachments(for target: TermTarget, scope: String? = nil) -> [DraftAttachment] {
+        let scope = scope ?? key(target)
+        return draftTarget == target.id && draftKey == scope ? draftAttachments : drafts.get(scope).attachments ?? []
+    }
+    func keepAttachment(_ item: DraftAttachment, target: TermTarget, scope: String? = nil) {
+        let scope = scope ?? key(target)
+        if draftTarget == target.id && draftKey == scope { draftAttachments.append(item) }
+        else {
+            var saved = drafts.get(scope); saved.attachments = (saved.attachments ?? []) + [item]
+            drafts.put(saved, key: scope)
+        }
+    }
+    func attachmentFailed(_ failure: Envelope, command: [String], target: TermTarget, scope: String? = nil) {
+        let scope = scope ?? key(target)
+        if draftTarget == target.id && draftKey == scope { attachmentCommand = command; attachmentFailure = failure }
+        else {
+            var saved = drafts.get(scope); saved.attachmentCommand = command; saved.attachmentFailure = failure
+            drafts.put(saved, key: scope)
+        }
+    }
+    func canRestoreInput(_ input: ConversationInput, target: TermTarget, store: AirshipStore) -> Bool {
+        store.terminal?.id == target.id && (input.draftKey == nil || input.draftKey == draftKey)
+            && input.binding.sameConversation(as: draftBinding)
+            && input.canRecoverDraft && canRecoverDraft(store: store)
+    }
+
+    @discardableResult func restoreInput(_ input: ConversationInput, target: TermTarget, store: AirshipStore) -> Bool {
+        guard canRestoreInput(input, target: target, store: store), inputs.contains(input) else { return false }
+        draft = input.text; draftAttachments = input.attachments
+        drafts.flush()
+        return true
+    }
+
     func submitAttachments(_ input: ConversationInput, target: TermTarget, store: AirshipStore) async -> (Envelope, [String]) {
         guard !store.mock, !input.attachments.isEmpty, store.inventory.first(where: { $0.id == target.host })?.isLocal != true else {
             return (await store.cli.run(input.command, host: target.host, timeout: input.attachments.isEmpty ? 30 : 660), input.command)
@@ -43,53 +107,45 @@ extension ChatSession {
             return (.local("attachment_upload_failed", issue?.message ?? "Could not read attachment", hint: issue?.hint ?? "No message was sent. Check the original files and retry Send."), upload)
         }
     }
-    func attachFiles(_ urls: [URL], target: TermTarget, store: AirshipStore, scope: String? = nil) {
-        guard !store.mock else { return }
+    @discardableResult func attachFiles(_ urls: [URL], target: TermTarget, store: AirshipStore, scope: String? = nil) -> Task<Int, Never>? {
+        prepareAttachments(DroppedFiles(urls: urls), target: target, store: store, scope: scope)
+    }
+
+    @discardableResult func prepareAttachments(_ files: DroppedFiles, target: TermTarget, store: AirshipStore, scope: String? = nil,
+                                               localFolders: Bool = false, providers: [NSItemProvider] = []) -> Task<Int, Never>? {
+        guard !store.mock else { return nil }
         let scope = scope ?? attachmentScope(target, store: store)
-        for url in urls where url.isFileURL {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                guard info.isRegularFile == true else { throw AttachmentIssue(message: "Choose individual files", hint: "Folders are never uploaded as chat attachments.") }
-                let size = info.fileSize ?? 0
-                guard size <= 20 * 1024 * 1024, attachments(for: target, scope: scope).count < 10,
-                      attachments(for: target, scope: scope).reduce(size, { $0 + $1.size }) <= 50 * 1024 * 1024 else {
-                    throw AttachmentIssue(message: "Attachment limit reached", hint: "Use up to 10 files, 20 MiB each and 50 MiB total.")
-                }
-                guard !attachments(for: target, scope: scope).contains(where: { $0.path == url.path }) else { continue }
-                let image = ["png", "jpg", "jpeg", "gif", "webp"].contains(url.pathExtension.lowercased())
-                var thumbnail: Data?
-                if image, let source = NSImage(contentsOf: url) {
-                    let thumb = NSImage(size: NSSize(width: 40, height: 40))
-                    thumb.lockFocus(); source.draw(in: NSRect(x: 0, y: 0, width: 40, height: 40)); thumb.unlockFocus()
-                    thumbnail = thumb.tiffRepresentation
-                }
-                keepAttachment(DraftAttachment(path: url.path, name: url.lastPathComponent, size: size, kind: image ? "image" : "file", thumbnail: thumbnail), target: target, scope: scope)
-            } catch {
-                let issue = error as? AttachmentIssue
-                attachmentFailed(.local("attachment_type_unsupported", issue?.message ?? "Could not read attachment", hint: issue?.hint ?? "Choose the file again and check its permissions."),
+        let existing = attachments(for: target, scope: scope)
+        var seen = Set(existing.map(\.path))
+        let files = DroppedFiles(urls: files.urls.filter { $0.isFileURL && seen.insert($0.path).inserted }, images: files.images)
+        guard !files.isEmpty || !providers.isEmpty else { return nil }
+        if let issue = files.limitIssue ?? (providers.count > AttachmentWorker.maxItems ? .selectionLimit : nil) {
+            attachmentFailed(issue.envelope, command: ["help", "send"], target: target, scope: scope)
+            return nil
+        }
+        let job = AttachmentJob.draft(scope)
+        guard attachmentJobs.start(job) else {
+            let issue = AttachmentIssue.busy
+            store.setToast(Toast(message: issue.message, hint: issue.hint, error: true))
+            return nil
+        }
+        let directory = attachmentDirectory
+        return Task {
+            defer { attachmentJobs.end(job) }
+            let selection = providers.isEmpty ? files : DroppedFiles(urls: await FileDropDecoder.urls(providers))
+            guard !selection.isEmpty else {
+                attachmentFailed(.local("attachment_type_unsupported", "Could not read the dropped files", hint: "Select the original files and drop them again."),
                                  command: ["help", "send"], target: target, scope: scope)
+                return 0
             }
+            let prepared = await attachmentWorker.perform {
+                AttachmentWorker.prepare(selection, existing: existing, localFolders: localFolders, directory: directory)
+            }
+            applyAttachments(prepared, target: target, scope: scope)
+            return prepared.files.count
         }
     }
-    func saveImage(_ data: Data) -> URL? {
-        guard data.count <= 20 * 1024 * 1024 else { return nil }
-        let url = attachmentDirectory.appendingPathComponent("Pasted image \(UUID().uuidString).png")
-        do {
-            try FileManager.default.createDirectory(at: attachmentDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try data.write(to: url, options: .atomic)
-            return url
-        } catch { return nil }
-    }
-    func attachImage(_ data: Data, target: TermTarget, store: AirshipStore, scope: String? = nil) {
-        guard !store.mock else { return }
-        let scope = scope ?? attachmentScope(target, store: store)
-        if let url = saveImage(data) { attachFiles([url], target: target, store: store, scope: scope) }
-        else {
-            attachmentFailed(.local("attachment_upload_failed", "Could not save pasted image", hint: "Images are limited to 20 MiB. Save the image as a file and attach it again."), command: ["help", "send"], target: target, scope: scope)
-        }
-    }
+
     func chooseAttachments(target: TermTarget, store: AirshipStore) {
         guard !store.mock, let window = NSApp.keyWindow else { return }
         let scope = attachmentScope(target, store: store)
@@ -102,11 +158,10 @@ extension ChatSession {
         }
     }
 }
-private struct AttachmentIssue: Error { let message: String; let hint: String }
 
 private enum RemoteChatAttachments {
     static func describe(_ files: [DraftAttachment]) throws -> [[String: JSONValue]] {
-        guard files.count <= 10 else { throw limit() }
+        guard files.count <= AttachmentWorker.maxFiles else { throw limit() }
         var total = 0
         return try files.map { file in
             let url = URL(fileURLWithPath: file.path).resolvingSymlinksInPath()
@@ -118,11 +173,11 @@ private enum RemoteChatAttachments {
             guard fstat(descriptor, &before) == 0, before.st_mode & S_IFMT == S_IFREG else {
                 throw AttachmentIssue(message: "Choose individual files", hint: "No message was sent. Folders and special files cannot be chat attachments.")
             }
-            guard before.st_size <= 20 * 1024 * 1024 else { throw limit() }
+            guard before.st_size <= AttachmentWorker.maxFileBytes else { throw limit() }
             var hash = SHA256(), size = 0
             while let data = try handle.read(upToCount: 64 * 1024), !data.isEmpty {
                 size += data.count; total += data.count
-                guard size <= 20 * 1024 * 1024, total <= 50 * 1024 * 1024 else { throw limit() }
+                guard size <= AttachmentWorker.maxFileBytes, total <= AttachmentWorker.maxDraftBytes else { throw limit() }
                 hash.update(data: data)
             }
             guard fstat(descriptor, &after) == 0, before.st_dev == after.st_dev, before.st_ino == after.st_ino,

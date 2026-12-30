@@ -87,7 +87,7 @@ import CryptoKit
         let mock = AirshipStore(env: ["AIRSHIP_MOCK": "1"], preferences: prefs)
         mock.terminal = a; mock.chat.selectDraft(a, store: mock)
         mock.chat.attachFiles([URL(fileURLWithPath: "/must-not-read")], target: a, store: mock)
-        mock.chat.attachImage(Data([0]), target: a, store: mock)
+        mock.chat.prepareAttachments(DroppedFiles(images: [Data([0])]), target: a, store: mock)
         precondition(mock.chat.draftAttachments.isEmpty && (mock.cli as? MockCLI)?.calls.isEmpty == true)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -243,6 +243,7 @@ import CryptoKit
         store.fileDrops.surface = { $0 == target.id ? surface : nil }
         store.terminalModes[target.id] = false
         store.dropFiles(DroppedFiles(urls: [url]), on: target)
+        try await until { !store.chat.preparingAttachments }
         precondition(store.chat.draftAttachments.map(\.path) == [url.path] && pastes.isEmpty && runner.calls.isEmpty, "Chat mode stages a chip and uploads nothing before Send")
         store.terminalModes[target.id] = true
         for change in ["revision", "session", "none"] {

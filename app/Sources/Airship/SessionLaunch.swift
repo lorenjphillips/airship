@@ -261,7 +261,7 @@ struct LaneRequest: Equatable {
             if pendingSession === draft { saveNewDraft(draft) } else { show(result, args: args) }
             return
         }
-        acceptStart(result, draft: draft, text: prompt.isEmpty ? text : "", staged: staged, terminal: terminal)
+        await acceptStart(result, draft: draft, text: prompt.isEmpty ? text : "", staged: staged, terminal: terminal)
     }
 
     static func rejects(_ result: Envelope, option: String) -> Bool {
@@ -269,7 +269,7 @@ struct LaneRequest: Equatable {
         return (result.error?.message ?? "").contains(option) || (result.error?.hint ?? "").contains(option)
     }
 
-    private func acceptStart(_ result: Envelope, draft: ThreadDraft, text: String, staged: [URL], terminal: Bool) {
+    private func acceptStart(_ result: Envelope, draft: ThreadDraft, text: String, staged: [URL], terminal: Bool) async {
         guard let unit = result.data(as: StartSessionResult.self)?.unit,
               let name = unit.name ?? unit.id?.split(separator: ":").last.map(String.init) else {
             draft.failure = .local("start_response", "Started, but the session address was missing", hint: draft.requestedLane == nil ? "Retry is safe: it returns the session that already started." : "Look for the lane in the sidebar. Retry starts another one.")
@@ -307,16 +307,19 @@ struct LaneRequest: Equatable {
             }
             NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         }
-        if !staged.isEmpty { deliverStaged(staged, to: target, unit: unit, showing: showing, terminal: terminal) }
         launchCatalog.invalidate()
+        if !staged.isEmpty { await deliverStaged(staged, to: target, unit: unit, showing: showing, terminal: terminal) }
     }
 
-    private func deliverStaged(_ staged: [URL], to target: TermTarget, unit: Unit, showing: Bool, terminal: Bool) {
+    private func deliverStaged(_ staged: [URL], to target: TermTarget, unit: Unit, showing: Bool, terminal: Bool) async {
         if showing, acceptsFileDrop(target) { dropFiles(DroppedFiles(urls: staged), on: target); return }
         guard !mock else { return }
         if !terminal { terminalModes[target.id] = false }
-        chat.attachFiles(staged, target: target, store: self, scope: unit.unit_id.map { target.host + "|unit:" + $0 })
-        setToast(Toast(message: StagedFiles.kept(staged.count, on: target.title), hint: StagedFiles.hint(terminal: terminal), error: false))
+        let scope = unit.unit_id.map { target.host + "|unit:" + $0 }
+        guard let task = chat.attachFiles(staged, target: target, store: self, scope: scope) else { return }
+        let count = await task.value
+        guard count > 0 else { return }
+        setToast(Toast(message: StagedFiles.kept(count, on: target.title), hint: StagedFiles.hint(terminal: terminal), error: false))
     }
 
     func showModelPicker(_ host: String, _ unit: Unit) {
@@ -360,7 +363,7 @@ struct LaneRequest: Equatable {
         draft.busy = false; draft.message = ""
         guard result.succeeded else { draft.failure = result; return }
         draft.lane = nil
-        acceptStart(result, draft: draft, text: draft.text, staged: [], terminal: false)
+        await acceptStart(result, draft: draft, text: draft.text, staged: [], terminal: false)
     }
 }
 
