@@ -40,7 +40,7 @@ struct ChatPane: View {
     @Bindable var chat: ChatSession
     @State private var viewportHeight: CGFloat = 600
     @State private var scroll = ChatScroll()
-    @State private var pinTop = false
+    @State private var disclosure = ChatDisclosure()
     private static let transcriptID = "transcript"
     @State private var composerFocused = false
     private var commands: ComposerCommands { chat.composerCommands }
@@ -69,7 +69,7 @@ struct ChatPane: View {
                         Text("Earlier conversation · read only").textStyle(.caption).foregroundStyle(P.text3)
                         Spacer()
                         AButton(liveUnit ? "Return to latest" : "Close history", kind: .quiet, size: .sm) {
-                            if liveUnit { Task { await chat.latest(term, store: store) } } else { store.closeTerminal() }
+                            if liveUnit { latest(proxy) } else { store.closeTerminal() }
                         }
                     }.padding(.horizontal, Space.x24).padding(.vertical, Space.x4)
                     if let failure = chat.failure {
@@ -103,7 +103,7 @@ struct ChatPane: View {
                         let currentMatch = chat.find.open ? chat.find.current : nil
                         ForEach(chat.history.items) { item in
                             ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch?.range : nil, onToggle: { toggle(item.id) }) {
-                                Task { await chat.full(item.event, target: term, store: store) }
+                                Task { await chat.full(item, target: term, store: store) }
                             }.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18)))
                         }
                         if let notice = chat.interruptNotice {
@@ -130,6 +130,7 @@ struct ChatPane: View {
                 }
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.000_001) { ids in scroll.visibleRows = ids.count }
                 .onAppear { restorePosition(proxy) }
+                .onDisappear { disclosure.cancel() }
                 .onChange(of: ObjectIdentifier(chat.history)) { _, _ in restorePosition(proxy) }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .onScrollPhaseChange { _, phase, context in
@@ -215,6 +216,7 @@ struct ChatPane: View {
     }
 
     private func restorePosition(_ proxy: ScrollViewProxy) {
+        disclosure.cancel()
         scroll.reset()
         if chat.history.browsing, let anchor = chat.history.scrollAnchor {
             show(anchor, proxy)
@@ -224,11 +226,12 @@ struct ChatPane: View {
         scroll.show(id, in: chat.history, proxy)
     }
     private func follow(_ proxy: ScrollViewProxy) {
-        scroll.follow(Self.transcriptID, in: chat.history, proxy, while: { !pinTop && !chat.history.browsing }) {
+        scroll.follow(Self.transcriptID, in: chat.history, proxy, while: { disclosure.follows(chat.history) }) {
             chat.visibleInputs(unit).last?.id ?? (chat.interruptNotice == nil ? chat.history.items.last?.id : "interrupt-notice")
         }
     }
     private func latest(_ proxy: ScrollViewProxy) {
+        disclosure.cancel()
         Task {
             await chat.latest(term, store: store)
             follow(proxy)
@@ -239,20 +242,14 @@ struct ChatPane: View {
         let history = chat.history
         let anchor = history.scrollAnchor ?? history.items.first?.id
         Task {
-            await chat.earlier(term, store: store)
-            guard chat.history === history else { return }
+            guard chat.history === history, await chat.earlier(term, store: store),
+                  chat.history === history, history.browsing else { return }
             let retained = history.items.contains { $0.id == anchor }
             if let target = retained ? anchor : history.items.first?.id { show(target, proxy) }
         }
     }
     private func toggle(_ id: String) {
-        pinTop = true
-        chat.history.toggle(id)
-        Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            pinTop = false
-            if scroll.region.awayFromBottom, chat.contextSession == nil { chat.history.browse() }
-        }
+        disclosure.toggle(id, chat: chat, scroll: scroll)
     }
     @ViewBuilder private func notices(limit noticeLimit: CGFloat) -> some View {
         if slashRequested && !slashOpen, let failure = commands.failure {

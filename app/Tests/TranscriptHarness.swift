@@ -416,6 +416,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         ChatScrollHarness.run()
+        await ChatScrollHarness.historyReads()
         emptyReplacement()
         browsingReconnect()
         try toolPaging()
