@@ -174,9 +174,8 @@ enum ConnectionPhase: String {
     var settingsModelHost: String?
     var settingsOverridesOpen = false
     var focusedDecision: String?
-    var paletteOpen = false
+    var paletteOpen = false; var paletteIndex = 0
     var paletteQuery = "" { didSet { if oldValue != paletteQuery { paletteIndex = 0 } } }
-    var paletteIndex = 0
     let paletteResults = PaletteResults()
     var toast: Toast?
     var movesEnabled: Bool

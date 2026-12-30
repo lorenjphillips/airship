@@ -59,11 +59,54 @@ import SwiftUI
 
     @MainActor static func accessibilityButton(in element: Any, named title: String) -> NSAccessibilityProtocol? {
         guard let node = element as? NSAccessibilityProtocol else { return nil }
-        if node.accessibilityRole() == .button, node.accessibilityLabel()?.hasPrefix(title) == true { return node }
+        if node.accessibilityRole() == .button,
+           node.accessibilityTitle()?.hasPrefix(title) == true || node.accessibilityLabel()?.hasPrefix(title) == true {
+            return node
+        }
         for child in node.accessibilityChildren() ?? [] {
             if let button = accessibilityButton(in: child, named: title) { return button }
         }
         return nil
+    }
+
+    @MainActor static func checkPalette(_ window: NSWindow, host: NSView, store: AirshipStore) async -> String? {
+        store.closeTerminal()
+        let target = Unit(title: "Palette activation", name: "activation-target", runtime: "codex", activity: "idle", session_id: "synthetic-activation")
+        store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [target])
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        await settle(window)
+        guard let unit = store.unit("box-a", target.displayName) else { return "Palette target missing from host inventory" }
+        store.paletteQuery = unit.visibleTitle
+        ShellActions.perform(.palette, store)
+        guard Palette.results(store).contains(where: { $0.title == unit.visibleTitle }) else {
+            return "Palette search did not return \(unit.visibleTitle)"
+        }
+
+        let buttonDeadline = Date().addingTimeInterval(3)
+        var button: NSAccessibilityProtocol?
+        repeat {
+            await settle(window)
+            button = accessibilityButton(in: host, named: unit.visibleTitle)
+        } while button == nil && Date() < buttonDeadline
+        guard let button else { return "Palette did not expose a native button for \(unit.visibleTitle)" }
+        guard store.paletteOpen, store.terminal == nil else { return "Unexpected thread or palette state before accessibility press" }
+        guard button.accessibilityPerformPress() else { return "Palette button rejected the accessibility press" }
+
+        let presentationDeadline = Date().addingTimeInterval(3)
+        var failure: String
+        repeat {
+            await settle(window)
+            if store.paletteOpen {
+                failure = "Accessibility press left the palette open"
+            } else if store.terminal?.host != "box-a" || store.terminal?.target != unit.displayName {
+                failure = "Expected box-a|\(unit.displayName) after accessibility press, got \(store.terminal?.id ?? "no thread")"
+            } else if store.pendingSession != nil || views(PromptTextView.self, in: host).isEmpty {
+                failure = "Accessibility press selected the thread but its chat composer did not appear"
+            } else {
+                return nil
+            }
+        } while Date() < presentationDeadline
+        return failure
     }
 
     @MainActor static func main() async throws {
@@ -202,15 +245,7 @@ import SwiftUI
             }
             draft.busy = false; draft.text = ""
         }
-        store.frames["box-a"]?.units = [Unit(title: "Palette activation", name: "activation-target")]
-        store.paletteQuery = "Palette activation"
-        store.paletteOpen = true
-        await settle(window)
-        let pressed = accessibilityButton(in: host, named: "Palette activation,")?.accessibilityPerformPress() == true
-        await settle(window)
-        if !pressed || store.paletteOpen || store.terminal?.target != "activation-target" {
-            failures.append("Palette result did not open its thread through native accessibility press")
-        }
+        if let failure = await checkPalette(window, host: host, store: store) { failures.append(failure) }
 
         for failure in failures { print("FAIL: " + failure) }
         fflush(stdout)
