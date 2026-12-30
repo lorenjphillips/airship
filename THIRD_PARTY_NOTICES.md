@@ -224,16 +224,29 @@ The pinned wrapper identifies Ghostty revision
 `3c47ca159368eb4a860ffe5333abdf4a85b2767b` in `Ghostty.ref` and downloads the
 `upstream.3c47ca159368-2` `GhosttyKit.xcframework.zip` binary artifact, with SHA-256
 `804d4c92cad153eb8d85ed86f4c98ca587e90ff47ac0a62c846c985ece02a9c3`.
-Ghostty is MIT-licensed. The MIT notices for these three projects are in
-[app/Resources/THIRD_PARTY_NOTICES.txt](app/Resources/THIRD_PARTY_NOTICES.txt) and
-[app/Resources/Terminal-Licenses.txt](app/Resources/Terminal-Licenses.txt); both
-files ship in the macOS app bundle. They do not constitute a complete inventory
-of the native libraries, fonts and other resources embedded in the prebuilt
-terminal engine. Those components require their own applicable notices in
-binary distributions. The pinned macOS static library contains FreeType, libpng,
-zlib, Oniguruma and simdutf code; the Ghostty source dependency graph also
-includes embedded font resources. The upstream wrapper ships shell-integration
-resources, including `LICENSE-bash-preexec.md`.
+The wrapper applies its [Ghostty patches](https://github.com/Lakr233/libghostty-spm/tree/b7f888e3baf8585ea9d590ab1a45b49475e00d1c/Patches/ghostty).
+Both macOS slices of `libghostty.a` contain FreeType, libpng, zlib, Oniguruma,
+simdutf, Highway, libintl, stb and Wuffs. Both contain byte matches for the
+regular and italic variable JetBrains Mono 2.304 fonts and
+`SymbolsNerdFont-Regular.ttf` from Nerd Fonts 3.4.0. The vendored simdutf
+header reports 9.0.0 despite the Zig package manifest saying 5.2.8.
+
+The app bundles the [source and mark inventory](app/Resources/THIRD_PARTY_NOTICES.txt)
+and [terminal licenses](app/Resources/Terminal-Licenses.txt) shown in About.
+GhosttyTerminal copies terminfo and shell integration, including
+`LICENSE-bash-preexec.md`. Airship does not depend on the GhosttyTheme target.
+
+Before distributing binaries, check the following items.
+
+- Check the final link. Both Ghostty objects reference libintl's locale
+  canonicalization function. If statically included, address GNU gettext
+  0.24 [LGPL 2.1 §6](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)
+  obligations, including corresponding source and a way to relink. The
+  notices alone do not provide those materials. Keep the linked MPL 2.0
+  source for z2d available and supply any changes to covered files.
+- Resolve glyph rights separately. The [Nerd Fonts 3.4.0 audit](https://github.com/ryanoasis/nerd-fonts/blob/v3.4.0/license-audit.md)
+  lists Font Logos as unlicensed despite the Symbols Only package's MIT file.
+- Supply the bundled CLI's applicable Rust and native notices described above.
 
 `ios/Package.swift` declares no external Swift package dependencies.
 
@@ -251,8 +264,10 @@ to the macOS, iOS and `brand/` assets. See [brand/README.md](brand/README.md) fo
 sources and usage. Helvetica/Arial references in the social-card SVG name system
 fonts; those font binaries are not vendored here.
 
-The OpenAI and Anthropic marks in `app/Resources/ProviderLogoSources/` and
+The OpenAI, Google Antigravity and Anthropic marks in
+`app/Resources/ProviderLogoSources/` and
 `app/Sources/Airship/ProviderLogos/` belong to their respective owners. They are
 used to identify providers and are not relicensed under Airship's MIT license.
-Their sources and usage guidelines are recorded in the
+Confirm permitted commercial use and template recoloring with each provider.
+Sources and guidelines are recorded in the
 [provider-mark inventory](app/Resources/ProviderLogoSources/README.md).

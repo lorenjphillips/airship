@@ -1,64 +1,26 @@
-Airship embeds Ghostty through libghostty-spm.
+Terminal components
+-------------------
+See Licenses in About (Terminal-Licenses.txt) for the terminal engine, Swift
+packages, native libraries and fonts. GhosttyKit includes GNU gettext libintl
+under the GNU Lesser General Public License, version 2.1 or later, and z2d
+under the Mozilla Public License 2.0. Source links accompany their notices.
 
-libghostty-spm — MIT License
-Copyright (c) 2026 @Lakr233
-Source: https://github.com/Lakr233/libghostty-spm
+libghostty-spm 1.6.20260922
+https://github.com/Lakr233/libghostty-spm/tree/b7f888e3baf8585ea9d590ab1a45b49475e00d1c
+MSDisplayLink 2.2.0
+https://github.com/Lakr233/MSDisplayLink/tree/87eb0af130744c8cbe2e31b6e1a5bcd659f1c220
+Ghostty (with libghostty-spm patches)
+https://github.com/ghostty-org/ghostty/tree/3c47ca159368eb4a860ffe5333abdf4a85b2767b
 
-Ghostty — MIT License
-Copyright (c) Mitchell Hashimoto
-Source: https://github.com/ghostty-org/ghostty
-
-The MIT notices for Ghostty and these Swift packages appear in Terminal-Licenses.txt.
-
-MIT License
-
-Copyright (c) 2026 @Lakr233
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-MSDisplayLink (transitive dependency)
-MIT License
-
-Copyright (c) 2024 Lakr Aream
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+GhosttyTerminal supplies terminfo entries and Bash and Zsh integration.
+The bash-preexec notice also appears in shell-integration/bash/LICENSE-bash-preexec.md.
 
 Provider identification marks
-----------------------------
-The OpenAI Blossom belongs to OpenAI. The Anthropic abbreviated mark belongs to
-Anthropic. These marks identify model providers and do not imply endorsement.
-Sources and usage guidelines: https://developers.openai.com/,
-https://openai.com/brand/, https://www.anthropic.com/,
-https://www.anthropic.com/legal.
+-----------------------------
+The OpenAI Blossom, Google Antigravity icon and Anthropic abbreviated mark
+belong to their respective owners. They identify providers and do not imply
+endorsement.
+
+OpenAI       https://openai.com/brand/
+Google       https://antigravity.google/press
+Anthropic    https://www.anthropic.com/legal
