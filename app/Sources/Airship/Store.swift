@@ -118,13 +118,14 @@ enum ConnectionPhase: String {
     var pendingSession: ThreadDraft? { willSet { switchNewDraft(to: newValue) } }
     let launchCatalog: LaunchCatalog
     var terminal: TermTarget? {
-        willSet { if terminal?.id != newValue?.id { laneDetails.invalidate(); fileDropHover = nil } }
+        willSet { if terminal?.id != newValue?.id { laneDetails.invalidate(); fileDropHover = nil; fileDropGeneration += 1 } }
     }
     var terminalModes: [String: Bool] = [:] {
         didSet {
             guard oldValue != terminalModes else { return }
             if let target = terminal, oldValue[target.id] != terminalModes[target.id] {
                 laneDetails.invalidate()
+                fileDropGeneration += 1
                 if showsTerminal(target) { chat.close() }
             }
             persistTerminalModes()
@@ -189,7 +190,8 @@ enum ConnectionPhase: String {
     var evacuateOffer: String? { didSet { if evacuateOffer == nil { notifier.withdraw("evacuate") } } }
     var showNumbers = false
     var fileTransfers: [String: FileTransfer] = [:]
-    @ObservationIgnored var fileUploads: [String: Int] = [:]
+    @ObservationIgnored var pendingFileDrops: [String: Int] = [:]
+    @ObservationIgnored private(set) var fileDropGeneration = 0
     var fileDropHover: String?
     var explorerOpen: Bool
     private var client: any CLIRunner
