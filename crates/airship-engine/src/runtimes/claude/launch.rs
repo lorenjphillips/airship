@@ -300,9 +300,6 @@ impl Runtime for Claude {
                 let text = session::assistant_text(&value["message"]["content"])?;
                 (if text.is_empty() { "tool" } else { "message" }, text)
             }
-            "result" if denials.as_array().is_some_and(|a| !a.is_empty()) => {
-                ("denied", json_spaced(denials))
-            }
             "result" if value["error"].is_null() => exec_result(&value),
             "assistant" | "error" | "result" => {
                 let message = [
@@ -319,11 +316,18 @@ impl Runtime for Claude {
             _ if value["usage"].is_object() => ("tokens", String::new()),
             _ => return None,
         };
+        let (kind, text, outcome) =
+            if value["type"] == "result" && denials.as_array().is_some_and(|a| !a.is_empty()) {
+                ("denied", json_spaced(denials), Some((kind, text)))
+            } else {
+                (kind, text, None)
+            };
         Some(ExecEvent {
             session_id: value["session_id"].as_str().map(String::from),
             kind: kind.into(),
             text,
             tokens: session::usage_tokens(&value["usage"], false),
+            outcome,
         })
     }
 }

@@ -66,6 +66,13 @@ pub(super) struct TurnOutput {
 }
 
 impl TurnOutput {
+    pub(super) fn observe(&mut self, event: airship_engine::runtimes::ExecEvent) {
+        self.record(&event.kind, event.text);
+        if let Some((kind, text)) = event.outcome {
+            self.record(kind, text);
+        }
+    }
+
     pub(super) fn record(&mut self, kind: &str, text: String) {
         match kind {
             "denied" => return self.denied.push(&text),
@@ -646,11 +653,11 @@ pub(super) async fn exec(
         let exit = step_exec::exit(&step).map_err(step_error)?;
         loop {
             let (lines, more) = tail.lines(&step, exit.is_some()).map_err(step_error)?;
-            for event in lines
+            for mut event in lines
                 .iter()
                 .filter_map(|line| runtime.parse_exec_line(line))
             {
-                if let Some(session) = event.session_id {
+                if let Some(session) = event.session_id.take() {
                     if !step.session_id.is_empty() && step.session_id != session {
                         return Err(error(
                             "exec_outside_runner",
@@ -662,7 +669,7 @@ pub(super) async fn exec(
                         bound = true;
                     }
                 }
-                output.record(&event.kind, event.text);
+                output.observe(event);
             }
             if !more {
                 break;
