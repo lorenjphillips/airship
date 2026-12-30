@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 @MainActor final class LaunchRunner: CLIRunner {
     nonisolated let path: String? = nil
@@ -56,11 +57,64 @@ import Foundation
         return snapshot
     }
 
+    @MainActor private static func settings(_ check: (Bool, String) -> Void) async throws {
+        var form = AccountForm()
+        form.name = "first"
+        let submitted = form
+        form.name = "second"
+        form.added(submitted)
+        check(form.name == "second", "A late success keeps the next account name")
+        form.name = "first"
+        form.added(submitted)
+        check(form.name == "first", "Retyping the submitted name is still a new edit")
+        let current = form
+        form.added(current)
+        check(form.name.isEmpty, "An untouched successful submission clears the name")
+
+        var writes: [String] = []
+        let model = Binding<String>(get: { writes.last ?? "initial" }, set: { writes.append($0) })
+        var edit = CustomModelEdit()
+        edit.begin(model.wrappedValue)
+        check(edit.text == "initial", "The custom editor starts from the selected model")
+        edit.text = ""
+        for character in "custom-model" { edit.text.append(character) }
+        check(writes.isEmpty, "Clearing and typing leave the live model binding untouched")
+        edit.commit(to: model)
+        edit.commit(to: model)
+        check(writes == ["custom-model"], "Submitting publishes the complete model exactly once")
+        edit.begin(model.wrappedValue)
+        edit.commit(to: model)
+        check(writes.count == 1, "Accepting an unchanged model leaves the preference alone")
+
+        let cli = LaunchRunner(), reader = DefaultsReader()
+        cli.responses["config get"] = .success(.object(["config": .object([:])]))
+        let initial = reader.host
+        reader.select(nil, local: "studio")
+        await reader.load(cli, host: initial)
+        check(cli.calls.isEmpty, "The initial empty task cannot read the newly selected machine")
+        for host in ["studio", "box-a"] {
+            if host == "box-a" { reader.select(host, local: "studio") }
+            let roster = #"{"hosts":[{"id":"\#(host)","runtimes":{"claude":{"models":[{"id":"model-\#(host)"}]}}}]}"#
+            cli.responses["models ls|" + host] = .success(try JSONDecoder().decode(JSONValue.self, from: Data(roster.utf8)))
+            cli.responses["models defaults|" + host] = .success(.object(["host": .string(host)]))
+            await reader.load(cli, host: reader.host)
+            let expected = [["config", "get", "--json"], ["models", "ls", "--all", "--host", host, "--json"], ["models", "defaults", "--host", host, "--json"]]
+            check(cli.calls.count == expected.count && expected.allSatisfy { cli.calls.contains($0) },
+                  "Each Defaults visit reads config once and both model commands once on the selected machine")
+            check(reader.models("claude").first?.id == "model-" + host && reader.defaults.host == host, "The roster and defaults follow the machine")
+            cli.calls.removeAll()
+        }
+        reader.select(nil, local: "studio")
+        await reader.load(cli, host: "box-a")
+        check(cli.calls.isEmpty && reader.models("claude").isEmpty, "An obsolete task cannot load the remote roster for All hosts")
+    }
+
     @MainActor static func main() async throws {
         try await checkTiers()
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ message: String) { precondition(value(), message); checks += 1 }
 
+        try await settings { check($0, $1) }
         check(FuzzyMatch.score("air", in: "airship") != nil, "Prefix matches")
         check(FuzzyMatch.score("asp", in: "airship") != nil, "Subsequence matches")
         check(FuzzyMatch.score("xyz", in: "airship") == nil, "Missing letters reject")
