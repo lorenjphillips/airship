@@ -108,7 +108,8 @@ enum ConnectionPhase: String {
     var writtenFiles: [String] = []
     var framework = FrameworkDescribe()
     var frameworkList = FrameworkList()
-    var pendingSession: ThreadDraft?
+    @ObservationIgnored lazy var newDrafts = NewThreadDrafts(sessionPreferences)
+    var pendingSession: ThreadDraft? { willSet { switchNewDraft(to: newValue) } }
     let launchCatalog: LaunchCatalog
     var terminal: TermTarget? {
         willSet { if terminal?.id != newValue?.id { laneDetails.invalidate(); fileDropHover = nil } }
@@ -650,13 +651,12 @@ enum ConnectionPhase: String {
         if let next { selectedUnit = (id, next); retainedUnits[id] = next }
         if destination.isPane { terminalModes[id] = true }
         chat.selectDraft(destination, store: self)
-        saveNewDraft(pendingSession)
         pendingSession = nil
         chat.activateHistory(destination, store: self)
         terminal = destination; activateViewer(destination)
         if terminals.peek(id)?.ended != false { endedTerminals.remove(id) }
     }
-    func closeTerminal() { viewer.showSession(); saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
+    func closeTerminal() { viewer.showSession(); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
     func newAgent(in dir: String) {
         beginNew(host: inventory.first(where: \.isLocal)?.id ?? "local", folder: dir)
