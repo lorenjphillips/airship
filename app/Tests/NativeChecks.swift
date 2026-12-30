@@ -78,7 +78,7 @@ final class NativeChecks {
     }
 
     static let regressions = ["ViewerIntegrationHarness", "RenderStateHarness", "AppDataHarness", "TranscriptRecoveryHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ReconnectHarness", "ConversationLifecycleHarness", "ComposerStateHarness", "ShellLayoutHarness"]
-    static let shared = ["ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness", "ChatLayoutHarness"]
+    static let shared = ["AttachmentPreparationHarness", "ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness", "ChatLayoutHarness"]
 
     func concurrently(_ jobs: [() throws -> Void]) throws {
         let queue = OperationQueue()
@@ -331,6 +331,7 @@ struct NativeChecksMain {
         case "harnesses": try checks.harnesses()
         case "explorer": try checks.shared(["ExplorerListingHarness"])
         case "drafts": try checks.shared(["DraftHarness"])
+        case "attachments": try checks.shared(["AttachmentPreparationHarness"])
         case "composer": try checks.shared(["ComposerStateHarness", "SessionDraftHarness", "ProgrammaticHarness"])
         case "queue": try checks.shared(["QueueHarness"])
         case "transcript": try checks.shared(["TranscriptHarness"])

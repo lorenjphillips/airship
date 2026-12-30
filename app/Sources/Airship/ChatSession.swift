@@ -27,17 +27,22 @@ import Observation
     var draftAttachments: [DraftAttachment] = [] { didSet { persistDraft() } }
     var attachmentFailure: Envelope? { didSet { persistDraft() } }
     var attachmentCommand: [String] = []
-    private let drafts: ConversationDrafts
+    let drafts: ConversationDrafts
     private let durableDrafts: Bool
     let attachmentDirectory: URL
-    init(draftPreferences: UserDefaults = .standard, durableDrafts: Bool = true, attachmentDirectory: URL = AirshipPaths.support.appendingPathComponent("ComposerAttachments", isDirectory: true)) {
+    let attachmentWorker: AttachmentWorker
+    let attachmentJobs = AttachmentJobs()
+    init(draftPreferences: UserDefaults = .standard, durableDrafts: Bool = true,
+         attachmentDirectory: URL = AirshipPaths.support.appendingPathComponent("ComposerAttachments", isDirectory: true),
+         attachmentWorker: AttachmentWorker = AttachmentWorker()) {
         drafts = ConversationDrafts(defaults: draftPreferences); self.durableDrafts = durableDrafts
         self.attachmentDirectory = attachmentDirectory
+        self.attachmentWorker = attachmentWorker
     }
-    private var draftTarget: String?
+    private(set) var draftTarget: String?
     private(set) var draftKey: String?
     private var draftTitle: String?
-    private var draftBinding = ConversationBinding()
+    private(set) var draftBinding = ConversationBinding()
     private var storageKeys: [String: String] = [:]
     func key(_ target: TermTarget) -> String { storageKeys[target.id] ?? target.id }
     func requestTarget(_ target: TermTarget, store: AirshipStore) -> String { store.unitForDisplay(target)?.unit_id ?? target.target }
@@ -55,30 +60,6 @@ import Observation
     var editingMessage: QueuedMessage?
     var queueEditText = ""
     var queueEditRevision: Int?; var queueEdits: [String: QueueEdit] = [:]
-    func attachmentScope(_ target: TermTarget, store: AirshipStore) -> String {
-        if store.terminal?.id == target.id { selectDraft(target, store: store) }
-        return key(target)
-    }
-    func attachments(for target: TermTarget, scope: String? = nil) -> [DraftAttachment] {
-        let scope = scope ?? key(target)
-        return draftTarget == target.id && draftKey == scope ? draftAttachments : drafts.get(scope).attachments ?? []
-    }
-    func keepAttachment(_ item: DraftAttachment, target: TermTarget, scope: String? = nil) {
-        let scope = scope ?? key(target)
-        if draftTarget == target.id && draftKey == scope { draftAttachments.append(item) }
-        else {
-            var saved = drafts.get(scope); saved.attachments = (saved.attachments ?? []) + [item]
-            drafts.put(saved, key: scope)
-        }
-    }
-    func attachmentFailed(_ failure: Envelope, command: [String], target: TermTarget, scope: String? = nil) {
-        let scope = scope ?? key(target)
-        if draftTarget == target.id && draftKey == scope { attachmentCommand = command; attachmentFailure = failure }
-        else {
-            var saved = drafts.get(scope); saved.attachmentCommand = command; saved.attachmentFailure = failure
-            drafts.put(saved, key: scope)
-        }
-    }
     func persistDraft() {
         guard !restoringDraft, let key = draftKey else { return }
         drafts.put(.init(text: draft, session: draftSession, slashSelection: composerCommands.selected,
@@ -91,7 +72,7 @@ import Observation
         let unit = store.unitForDisplay(target)
         let binding = unit?.conversationBinding ?? ConversationBinding()
         let proposedKey = unit?.unit_id.map { target.host + "|unit:" + $0 } ?? target.id
-        let nextKey = drafts.migrate(target.id, to: proposedKey, unitID: unit?.unit_id)
+        let nextKey = isPreparingAttachments(in: target.id) ? proposedKey : drafts.migrate(target.id, to: proposedKey, unitID: unit?.unit_id)
         guard draftTarget != target.id || draftKey != nextKey || draftBinding != binding else {
             draftSession = store.unitForDisplay(target)?.session_id ?? draftSession
             persistDraft(); return
@@ -134,7 +115,7 @@ import Observation
         guard entry?.canRecover(on: target.host) != false else { return false }
         return store.canCompose(target) && store.historyHit == nil && contextSession == nil && draftTarget == target.id
             && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
-            && draft.isEmpty && draftAttachments.isEmpty
+            && draft.isEmpty && draftAttachments.isEmpty && !preparingAttachments
     }
     func recoverDraft(_ entry: ConversationDrafts.Recovery, store: AirshipStore) -> Bool {
         guard canRecoverDraft(entry, store: store), let scope = draftKey else { return false }
@@ -480,10 +461,12 @@ import Observation
     }
 
     func canSubmit(_ target: TermTarget, store: AirshipStore) -> Bool {
-        store.canCompose(target) && store.canSend(target) && !currentSendUncertain && store.historyHit == nil
-            && !queueUnread(target, store: store) && !(queue(store.unitForDisplay(target)).messages ?? []).contains(where: draftBinding.blocksInput)
-            && contextSession == nil && draftTarget == target.id && !sending
-            && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
+        let unit = store.unitForDisplay(target)
+        return store.canCompose(target) && store.canSend(target) && !currentSendUncertain && store.historyHit == nil
+            && !queueUnread(target, store: store) && !(queue(unit).messages ?? []).contains(where: draftBinding.blocksInput)
+            && contextSession == nil && draftTarget == target.id && !sending && !preparingAttachments
+            && !draftAttachments.contains { $0.isUnsupported(by: unit?.attachment_support) }
+            && draftBinding == (unit?.conversationBinding ?? ConversationBinding())
             && store.sessionSurfaceVisible && store.terminal?.id == target.id
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)
             && (!draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)))
@@ -519,14 +502,18 @@ import Observation
         if draftTarget == target.id { interruptFeedback = nil }
         inFlight.insert(target.id)
         saved.inputs = (saved.inputs ?? []) + [input]
-        if consumesDraft && saved.text == text && (saved.attachments ?? []) == attachments { saved.text = ""; saved.attachments = [] }
+        if consumesDraft && saved.text == text && (saved.attachments ?? []) == attachments {
+            saved.text = ""; saved.attachments = []; saved.attachmentFailure = nil; saved.attachmentCommand = []
+        }
         saved.failure = nil; saved.command = []
         drafts.put(saved, key: scope, consumingTextFrom: sourceScope, matchingText: text)
         drafts.flush()
         if draftTarget == target.id, draftKey == scope {
             restoringDraft = true
             inputs = saved.inputs ?? []
-            if consumesDraft && draft == text && draftAttachments == attachments { draft = ""; draftAttachments = [] }
+            if consumesDraft && draft == text && draftAttachments == attachments {
+                draft = ""; draftAttachments = []; attachmentFailure = nil; attachmentCommand = []
+            }
             sendFailure = nil; failedSendCommand = []; failedSendTargetID = nil
             restoringDraft = false; persistDraft()
         }
@@ -534,7 +521,7 @@ import Observation
     }
 
     @discardableResult private func submit(_ input: ConversationInput, target: TermTarget, store: AirshipStore) async -> ConversationInput {
-        let scoped = input.attachments.map { URL(fileURLWithPath: $0.path) }.filter { $0.startAccessingSecurityScopedResource() }
+        let scoped = input.attachments.map { URL(fileURLWithPath: $0.path, isDirectory: false) }.filter { $0.startAccessingSecurityScopedResource() }
         defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
         let (result, submittedCommand) = await submitAttachments(input, target: target, store: store)
         inFlight.remove(target.id)
@@ -566,22 +553,28 @@ import Observation
         let scope = input.draftKey ?? key(target)
         var saved = drafts.get(scope)
         var values = saved.inputs ?? []
-        if let index = values.firstIndex(where: { $0.id == input.id }) { values[index] = input }
+        let index = values.firstIndex(where: { $0.id == input.id })
+        let alreadyFailed = index.map { values[$0].phase == .notAttempted } ?? false
+        if let index { values[index] = input }
         else { values.append(input) }
         saved.inputs = values
         let latest = values.last
         saved.failure = latest?.failure
         saved.command = latest?.failure == nil ? [] : (latest?.id == input.id ? failureCommand : nil) ?? latest?.command ?? []
-        if input.restoresDraft != false && input.phase == .notAttempted && saved.text.isEmpty && (saved.attachments ?? []).isEmpty && latest?.id == input.id && input.binding.sameConversation(as: saved.binding ?? ConversationBinding()) {
+        if input.canRecoverDraft && !alreadyFailed && !isPreparingAttachments(in: scope)
+            && saved.text.isEmpty && (saved.attachments ?? []).isEmpty && latest?.id == input.id
+            && input.binding.sameConversation(as: saved.binding ?? ConversationBinding()) {
             saved.text = input.text; saved.attachments = input.attachments
         }
         drafts.put(saved, key: scope)
+        if input.canRecoverDraft { drafts.flush() }
         guard draftTarget == target.id, draftKey == scope else { return }
         restoringDraft = true
-        inputs = values; draft = saved.text; draftAttachments = saved.attachments ?? []
+        inputs = values
+        if draft != saved.text { draft = saved.text }
+        if draftAttachments != (saved.attachments ?? []) { draftAttachments = saved.attachments ?? [] }
         failedSendCommand = saved.command; failedSendTargetID = input.failure == nil ? nil : target.id
         sendFailure = saved.failure
-        if input.failure == nil { attachmentFailure = nil; attachmentCommand = [] }
         restoringDraft = false; persistDraft()
         observeInputs(target: target)
     }
