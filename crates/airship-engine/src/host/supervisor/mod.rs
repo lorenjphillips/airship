@@ -5,6 +5,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::net::UnixStream,
     path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -114,6 +115,8 @@ pub struct Reply {
     pub history: u64,
     pub dead: bool,
     pub exit_status: Option<i32>,
+    #[serde(default)]
+    pub following: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -121,6 +124,20 @@ struct Envelope {
     version: u32,
     token: String,
     request: Request,
+    #[serde(default)]
+    follow: bool,
+}
+
+pub struct ScreenStream(UnixStream);
+
+impl ScreenStream {
+    pub fn read(&mut self) -> io::Result<Reply> {
+        let reply: Reply = receive(&mut self.0)?;
+        if let Some(error) = &reply.error {
+            return Err(invalid(error));
+        }
+        Ok(reply)
+    }
 }
 
 impl Registry {
@@ -355,8 +372,30 @@ impl Registry {
     }
 
     pub fn request(&self, launch: &str, request: Request) -> io::Result<Reply> {
+        self.open(launch, request, false)?.read()
+    }
+
+    pub fn screens(
+        &self,
+        launch: &str,
+        history: Option<u64>,
+    ) -> io::Result<(Reply, Option<ScreenStream>)> {
+        let mut stream = self.open(
+            launch,
+            Request::Screen {
+                offset: None,
+                history,
+            },
+            true,
+        )?;
+        let reply = stream.read()?;
+        let follow = reply.following && !reply.dead;
+        Ok((reply, follow.then_some(stream)))
+    }
+
+    fn open(&self, launch: &str, request: Request, follow: bool) -> io::Result<ScreenStream> {
         let receipt = self.receipt(launch)?;
-        let mut stream = std::os::unix::net::UnixStream::connect(self.path(launch, "sock")?)?;
+        let mut stream = UnixStream::connect(self.path(launch, "sock")?)?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         send(
@@ -365,13 +404,10 @@ impl Registry {
                 version: 1,
                 token: receipt.token,
                 request,
+                follow,
             },
         )?;
-        let reply: Reply = receive(&mut stream)?;
-        if let Some(error) = &reply.error {
-            return Err(invalid(error));
-        }
-        Ok(reply)
+        Ok(ScreenStream(stream))
     }
 
     pub fn for_unit(&self, unit: &str) -> io::Result<Option<Receipt>> {

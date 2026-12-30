@@ -417,3 +417,145 @@ fn wait_timeout_keeps_the_last_activity_and_immediate_success_wins()
     );
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn streamed_attach_wakes_on_keys_resize_and_final_output_without_polling() -> io::Result<()> {
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let mut output = Vec::new();
+    let mut sent = Vec::new();
+    let mut received = Vec::new();
+    let size = std::cell::Cell::new((24, 80));
+    let mut sizes = Vec::new();
+    let events = async {
+        let mut seed = 301_u32;
+        for key in 0..64 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            tokio::time::sleep(Duration::from_millis(1 + u64::from(seed % 47))).await;
+            let byte = if key % 2 == 0 { b'X' } else { b'Z' };
+            sent.push((byte, tokio::time::Instant::now()));
+            assert!(tx.send(AttachEvent::Input(vec![byte])).await.is_ok());
+            assert!(
+                tx.send(AttachEvent::Frame(Ok(Reply {
+                    bytes: vec![byte],
+                    ..Reply::default()
+                })))
+                .await
+                .is_ok()
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        size.set((31, 91));
+        assert!(tx.send(AttachEvent::Resize).await.is_ok());
+        assert!(
+            tx.send(AttachEvent::Frame(Ok(Reply {
+                bytes: b"done".to_vec(),
+                dead: true,
+                ..Reply::default()
+            })))
+            .await
+            .is_ok()
+        );
+    };
+    let drive = drive_attach(
+        rx,
+        Reply {
+            following: true,
+            ..Reply::default()
+        },
+        None,
+        size.get(),
+        || Ok(size.get()),
+        |request| {
+            match request {
+                Request::Input {
+                    bytes,
+                    paste: false,
+                } => received.push((bytes[0], tokio::time::Instant::now())),
+                Request::Resize { rows, cols } => sizes.push((rows, cols)),
+                _ => return Err(io::Error::other("unexpected request")),
+            }
+            Ok(Reply::default())
+        },
+        &mut output,
+    );
+    let (result, ()) = tokio::join!(drive, events);
+    result?;
+    assert_eq!(sent, received);
+    assert_eq!(sizes, [(31, 91)]);
+    assert_eq!(output, [b"XZ".repeat(32), b"done".to_vec()].concat());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn uncertain_input_is_sent_once_and_pending_exit_is_rendered() {
+    let (tx, rx) = tokio::sync::mpsc::channel(3);
+    for _ in 0..2 {
+        assert!(tx.try_send(AttachEvent::Input(vec![b'x'])).is_ok());
+    }
+    assert!(
+        tx.try_send(AttachEvent::Frame(Ok(Reply {
+            bytes: b"last".to_vec(),
+            dead: true,
+            ..Reply::default()
+        })))
+        .is_ok()
+    );
+    let mut requests = 0;
+    let mut output = Vec::new();
+    let result = drive_attach(
+        rx,
+        Reply {
+            following: true,
+            ..Reply::default()
+        },
+        None,
+        (24, 80),
+        || Ok((24, 80)),
+        |_| {
+            requests += 1;
+            Err(io::ErrorKind::BrokenPipe.into())
+        },
+        &mut output,
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(requests, 1);
+    assert_eq!(output, b"last");
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_shot_fallback_paces_idle_reads_and_preserves_history() -> io::Result<()> {
+    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let start = tokio::time::Instant::now();
+    let mut output = Vec::new();
+    drive_attach(
+        rx,
+        Reply {
+            offset: 5,
+            history: 2,
+            ..Reply::default()
+        },
+        Some(0),
+        (24, 80),
+        || Ok((24, 80)),
+        |request| {
+            assert!(matches!(
+                request,
+                Request::Screen {
+                    offset: Some(5),
+                    history: Some(2)
+                }
+            ));
+            Ok(Reply {
+                bytes: b"end".to_vec(),
+                dead: true,
+                ..Reply::default()
+            })
+        },
+        &mut output,
+    )
+    .await?;
+    assert!(start.elapsed() >= Duration::from_millis(30));
+    assert_eq!(output, b"end");
+    Ok(())
+}

@@ -1,4 +1,5 @@
 use crate::{client, service::error};
+use airship_engine::host::supervisor::{Registry, Reply, Request};
 use airship_protocol::{ipc::Invocation, public::ErrorRecord};
 use serde_json::{Value, json};
 mod sharing;
@@ -52,8 +53,19 @@ impl Drop for RawTerminal {
     }
 }
 
+enum AttachEvent {
+    Input(Vec<u8>),
+    Resize,
+    Stop,
+    Frame(io::Result<Reply>),
+}
+
+fn terminal_size() -> io::Result<(u16, u16)> {
+    let (cols, rows) = crossterm::terminal::size()?;
+    Ok((rows.clamp(1, 200), cols.clamp(1, 500)))
+}
+
 fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::Result<()> {
-    use airship_engine::host::supervisor::{Registry, Request};
     use std::io::Read;
     if !io::stdin().is_terminal() {
         return Err(io::Error::other("attach needs a terminal"));
@@ -62,82 +74,177 @@ fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::R
     registry.receipt(launch)?;
     crossterm::terminal::enable_raw_mode()?;
     let _terminal = RawTerminal;
-    let mut history = (std::env::var("AIRSHIP_CLIENT").as_deref() == Ok("app")).then_some(0);
+    let history = (std::env::var("AIRSHIP_CLIENT").as_deref() == Ok("app")).then_some(0);
     if history.is_none() {
         io::stdout().lock().write_all(b"\x1b[?1049h")?;
     }
-    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
     let signal_tx = tx.clone();
     let mut signals = signal_hook::iterator::Signals::new([
         signal_hook::consts::SIGTERM,
         signal_hook::consts::SIGHUP,
         signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGWINCH,
     ])?;
     std::thread::spawn(move || {
-        if signals.forever().next().is_some() {
-            let _ = signal_tx.send(Vec::new());
+        for signal in signals.forever() {
+            if signal != signal_hook::consts::SIGWINCH {
+                let _ = signal_tx.blocking_send(AttachEvent::Stop);
+                break;
+            }
+            if signal_tx.blocking_send(AttachEvent::Resize).is_err() {
+                break;
+            }
         }
     });
+    let size = terminal_size()?;
+    registry.request(
+        launch,
+        Request::Resize {
+            rows: size.0,
+            cols: size.1,
+        },
+    )?;
+    let (first, stream) = registry.screens(launch, history)?;
+    if let Some(mut stream) = stream {
+        let frames = tx.clone();
+        std::thread::spawn(move || {
+            loop {
+                let frame = stream.read();
+                let done = matches!(&frame, Err(_) | Ok(Reply { dead: true, .. }));
+                if frames.blocking_send(AttachEvent::Frame(frame)).is_err() || done {
+                    break;
+                }
+            }
+        });
+    }
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         let mut buffer = [0; 4096];
         loop {
             match stdin.read(&mut buffer) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Ok(0) | Err(_) => {
-                    let _ = tx.send(Vec::new());
+                    let _ = tx.blocking_send(AttachEvent::Stop);
                     break;
                 }
                 Ok(length) => {
-                    if tx.send(buffer[..length].to_vec()).is_err() {
+                    if tx
+                        .blocking_send(AttachEvent::Input(buffer[..length].to_vec()))
+                        .is_err()
+                    {
                         break;
                     }
                 }
             }
         }
     });
-    let mut offset = None;
-    let mut size = (0, 0);
-    loop {
-        let current = crossterm::terminal::size()?;
-        let current = (current.0.clamp(1, 500), current.1.clamp(1, 200));
-        if current != size {
-            registry.request(
-                launch,
-                Request::Resize {
-                    rows: current.1,
-                    cols: current.0,
-                },
-            )?;
-            size = current;
-            offset = None;
-        }
-        for bytes in rx.try_iter() {
-            if bytes.is_empty() || bytes.contains(&0x1d) {
-                return Ok(());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?
+        .block_on(drive_attach(
+            rx,
+            first,
+            history,
+            size,
+            terminal_size,
+            |request| registry.request(launch, request),
+            &mut io::stdout().lock(),
+        ))
+}
+
+fn render(stdout: &mut impl Write, reply: &Reply) -> io::Result<()> {
+    if reply.reset {
+        stdout.write_all(
+            b"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[2J\x1b[H",
+        )?;
+    }
+    stdout.write_all(&reply.bytes)?;
+    stdout.flush()
+}
+
+async fn drain_frames(rx: &mut tokio::sync::mpsc::Receiver<AttachEvent>, stdout: &mut impl Write) {
+    while let Some(event) = rx.recv().await {
+        match event {
+            AttachEvent::Frame(Ok(reply)) => {
+                if render(stdout, &reply).is_err() || reply.dead {
+                    break;
+                }
             }
-            registry.request(
-                launch,
-                Request::Input {
+            AttachEvent::Stop | AttachEvent::Frame(Err(_)) => break,
+            _ => {}
+        }
+    }
+}
+
+async fn drive_attach(
+    mut rx: tokio::sync::mpsc::Receiver<AttachEvent>,
+    first: Reply,
+    mut history: Option<u64>,
+    mut size: (u16, u16),
+    mut measure: impl FnMut() -> io::Result<(u16, u16)>,
+    mut request: impl FnMut(Request) -> io::Result<Reply>,
+    stdout: &mut impl Write,
+) -> io::Result<()> {
+    let following = first.following;
+    let mut offset = None;
+    let mut event = AttachEvent::Frame(Ok(first));
+    loop {
+        let mut refresh = false;
+        match event {
+            AttachEvent::Stop => return Ok(()),
+            AttachEvent::Input(bytes) => {
+                if bytes.contains(&0x1d) {
+                    return Ok(());
+                }
+                if let Err(error) = request(Request::Input {
                     bytes,
                     paste: false,
-                },
-            )?;
+                }) {
+                    if following {
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(250),
+                            drain_frames(&mut rx, stdout),
+                        )
+                        .await;
+                    }
+                    return Err(error);
+                }
+                refresh = true;
+            }
+            AttachEvent::Frame(frame) => {
+                let reply = frame?;
+                render(stdout, &reply)?;
+                if reply.dead {
+                    return Ok(());
+                }
+                history = history.map(|_| reply.history);
+                offset = Some(reply.offset);
+            }
+            AttachEvent::Resize => {}
         }
-        let reply = registry.request(launch, Request::Screen { offset, history })?;
-        history = history.map(|_| reply.history);
-        let mut stdout = io::stdout().lock();
-        if reply.reset {
-            stdout.write_all(
-                b"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[2J\x1b[H",
-            )?;
+        let current = measure()?;
+        if current != size {
+            let (rows, cols) = current;
+            request(Request::Resize { rows, cols })?;
+            size = current;
+            offset = None;
+            refresh = true;
         }
-        stdout.write_all(&reply.bytes)?;
-        stdout.flush()?;
-        offset = Some(reply.offset);
-        if reply.dead {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(30));
+        let next = if following {
+            Some(rx.recv().await)
+        } else if refresh {
+            None
+        } else {
+            tokio::time::timeout(Duration::from_millis(30), rx.recv())
+                .await
+                .ok()
+        };
+        event = match next {
+            Some(Some(event)) => event,
+            Some(None) => return Err(io::Error::other("terminal input disconnected")),
+            None => AttachEvent::Frame(request(Request::Screen { offset, history })),
+        };
     }
 }
 

@@ -125,6 +125,26 @@ commands count even when the history buffer is full. The count is independent
 of where reads split a screen switch or a line. Resizing or reconnecting another
 client does not consume those rows.
 
+The optional supervisor accepts up to four read-only screen streams per PTY.
+Each attach checks the launch receipt and opens a private socket. The supervisor
+checks the peer UID and launch token before moving a viewer out of the eight
+request slots. A stream carries one initial snapshot, then wakes on output or
+resize. One second of inactivity produces an empty heartbeat so the client can
+check its size if it missed a window signal. Older supervisors and additional
+viewers use one-shot snapshots with a 30 ms idle interval. Input and window
+signals wake the client on both paths.
+
+Input uses a fresh authenticated request for each chunk. A failed write or
+missing reply stops input immediately. The client allows up to 250 ms for
+pending streamed frames, reports the error and never retries the input.
+Reattaching starts a new authentication and snapshot exchange.
+
+The PTY resize and parser size change share the output parser's lock. A failed
+resize leaves the parser unchanged. The supervisor writes snapshots outside
+that lock and tracks each viewer's history independently. It marks the last
+frame complete only after both child exit and PTY drain. An explicit close
+allows up to five seconds for existing streams to finish.
+
 ## 4. Event lines (streaming commands)
 
 `move`, `evacuate`, `status --watch`, `tour`, `adopt --wait`, `wait`, `move wait` and `transcript --follow` print one
