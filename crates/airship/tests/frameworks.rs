@@ -291,17 +291,29 @@ if request; then exit 1; fi
             "turn":{"id":"one","status":status,"error":error}}})
     };
     let completed = end("completed", Value::Null);
-    let message = json!({"method":"item/completed","params":{"threadId":thread,"turnId":"one","item":{"type":"agentMessage","id":"answer","text":"complete"}}});
+    let message = |id: &str, phase: Option<&str>, text: &str| {
+        json!({"method":"item/completed","params":{"threadId":thread,"turnId":"one",
+            "item":{"type":"agentMessage","id":id,"phase":phase,"text":text}}})
+    };
+    let legacy = message("answer", None, "complete");
+    let progress = message("answer", Some("commentary"), "checking");
+    let finding = message("answer", Some("partial_answer"), "[MAJOR] Missing check");
+    let verdict = message("end", Some("final_answer"), "VERDICT: changes-needed");
     let approval = json!({"id":4,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"one"}});
     let failed = end("failed", json!({"message":"synthetic failure"}));
     let plan = runtime.launch(&spec)?;
     let stdin = plan.stdin.as_ref().ok_or("missing prompt")?;
     fs::write(stdin, &plan.files[stdin])?;
-    for (finish, success) in [
-        (format!("{message}\n{completed}"), true),
-        (failed.to_string(), false),
-        (format!("{approval}\n{completed}"), false),
-        (String::new(), false),
+    for (finish, expected) in [
+        (format!("{legacy}\n{completed}"), Some("complete")),
+        (format!("{progress}\n{completed}"), None),
+        (
+            format!("{finding}\n{verdict}\n{completed}"),
+            Some("[MAJOR] Missing check\nVERDICT: changes-needed"),
+        ),
+        (failed.to_string(), None),
+        (format!("{approval}\n{completed}"), None),
+        (String::new(), None),
     ] {
         let log = root.join("requests");
         fs::write(&log, "")?;
@@ -336,13 +348,14 @@ if request; then exit 1; fi
             .collect::<Vec<_>>();
         assert_eq!(events[0].session_id.as_deref(), Some(thread));
         assert_eq!(events[1].text, "partial");
-        assert_eq!(output.status.success(), success, "{stdout}");
-        if success {
-            assert_eq!(events[2].text, "complete");
-            assert_eq!(events[3].kind, "done");
+        assert_eq!(output.status.success(), expected.is_some(), "{stdout}");
+        let last = events.last().ok_or("missing result")?;
+        if let Some(answer) = expected {
+            assert_eq!(last.kind, "done");
+            assert_eq!(last.text, answer);
         } else {
-            assert_eq!(events[2].kind, "error");
-            assert!(!events[2].text.is_empty());
+            assert_eq!(last.kind, "error");
+            assert!(!last.text.is_empty());
         }
     }
     spec.env.insert("AIRSHIP_ACCESS".into(), "write".into());

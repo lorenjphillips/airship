@@ -192,6 +192,7 @@ impl Server {
             .await
             .map_err(|_| io::Error::other("turn start timed out"))??;
         let mut item_id = String::new();
+        let mut answer = String::new();
         let mut text = String::new();
         loop {
             let frame = self.receive().await?;
@@ -207,7 +208,11 @@ impl Server {
                 if completed["status"] != "completed" || !completed["error"].is_null() {
                     return Err(failure(&completed["error"]));
                 }
-                return Ok(text);
+                append_answer(&mut answer, &text)?;
+                if answer.trim().is_empty() {
+                    return Err(io::Error::other("turn completed without an answer"));
+                }
+                return Ok(answer);
             }
             if params["turnId"] != turn {
                 continue;
@@ -238,6 +243,14 @@ impl Server {
                         .as_str()
                         .ok_or_else(|| io::Error::other("missing agent message"))?;
                     text.clear();
+                    if matches!(
+                        item["phase"].as_str(),
+                        Some("partial_answer" | "final_answer")
+                    ) {
+                        append_answer(&mut answer, message)?;
+                    } else if item["phase"] != "commentary" {
+                        text.push_str(message);
+                    }
                     emit(
                         json!({"type":"item.completed","item":{"type":"agent_message","text":message}}),
                     )?;
@@ -252,6 +265,17 @@ impl Server {
             }
         }
     }
+}
+
+fn append_answer(answer: &mut String, message: &str) -> io::Result<()> {
+    if !answer.is_empty() && !message.is_empty() {
+        answer.push('\n');
+    }
+    if answer.len() + message.len() > MESSAGE_LIMIT {
+        return Err(io::Error::other("message exceeds runner limit"));
+    }
+    answer.push_str(message);
+    Ok(())
 }
 
 fn failure(error: &Value) -> io::Error {
