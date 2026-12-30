@@ -398,12 +398,12 @@ pub(crate) fn composer_input(frame: &str) -> Option<Composer> {
             if composer_prefix(next).is_some() {
                 let start = index + 1;
                 let end = start + rows[start..].iter().position(|row| row == rule)?;
-                if !super::composer::bordered_footer(rule, rows.get(end + 1)?, &rows[end + 2..]) {
+                if !super::composer::bordered_footer(rule, &rows[end + 1..]) {
                     return None;
                 }
                 return composer_body(rows, plain, start, end);
             }
-            if status_footer(next, &[]) {
+            if super::composer::bordered_footer(rule, &[next]) {
                 return None;
             }
         }
@@ -538,7 +538,11 @@ pub(super) fn status_footer(first: &str, rest: &[&str]) -> bool {
     {
         return false;
     }
-    let mut remaining = rest.iter().filter(|line| !line.trim().is_empty());
+    status_hints(rest)
+}
+
+pub(super) fn status_hints(lines: &[&str]) -> bool {
+    let mut remaining = lines.iter().filter(|line| !line.trim().is_empty());
     remaining.next().is_none_or(|line| {
         warning_footer(line) || shortcut_footer(status_hint(line)) || queue_footer(line)
     }) && remaining.next().is_none()

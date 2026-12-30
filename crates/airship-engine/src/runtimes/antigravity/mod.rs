@@ -48,6 +48,7 @@ impl Runtime for Antigravity {
             kind: "assistant".into(),
             text: line.into(),
             tokens: None,
+            outcome: None,
         })
     }
 }

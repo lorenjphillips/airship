@@ -1,5 +1,21 @@
-use super::{ReadAdapter, ReadInput, ReadTurn, Reader, claude, codex, prefix::UNVERIFIED};
+use super::{
+    Observation, ReadAdapter, ReadInput, ReadTurn, Reader, claude, codex, prefix::UNVERIFIED,
+};
 use serde_json::Value;
+
+impl ReadAdapter {
+    pub fn observe_screen(self, frame: &str, observation: &mut Observation, now: i64) {
+        self.delivery_screen(frame, observation, now);
+        if let Some(blocked) = &observation.blocked {
+            observation.activity = "needs_you".into();
+            observation.reason = blocked.text.clone();
+            observation.turn_active = Some(false);
+        } else if observation.turn_active == Some(true) {
+            observation.activity = "working".into();
+            observation.reason.clear();
+        }
+    }
+}
 
 impl Reader {
     pub fn compaction_end(&self, state: &Value) -> Option<i64> {

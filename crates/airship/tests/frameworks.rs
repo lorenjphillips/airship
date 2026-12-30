@@ -11,7 +11,7 @@ impl Fixture {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let path = std::env::temp_dir().join(format!(
             "airship-test-framework-catalog-{}",
-            std::process::id()
+            airship_engine::units::new_launch_id()?
         ));
         fs::create_dir(&path)?;
         Ok(Self(path.canonicalize()?))
@@ -240,5 +240,131 @@ fn a_lane_setting_reaches_the_gate_or_refuses_the_launch() -> Result<(), Box<dyn
     };
     assert_eq!(result["status"], "done", "{result}");
     assert_eq!(result["data"]["command"], json!(["sh", "-c", "\"true\""]));
+    Ok(())
+}
+
+#[test]
+fn codex_lane_streams_one_turn_and_fails_closed() -> Result<(), Box<dyn std::error::Error>> {
+    use airship_engine::runtimes::{LaunchSpec, ReadAdapter, Runtime, codex::Codex};
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+
+    let fixture = Fixture::new()?;
+    let root = &fixture.0;
+    let framework = loader(root).load("default", &Value::Null)?;
+    let settings = json!(framework.setting_values(&json!({"launch.codex_app_server":true}))?);
+    let adapter = ReadAdapter::Codex;
+    let runtime = Codex::default();
+    let mut spec: LaunchSpec = serde_json::from_value(json!({
+        "unit":"probe","unit_dir":root,"cwd":root,"permission":"unattended",
+        "mode":adapter.runner_mode(&json!(framework.values), false)?,"allow":[],"extra_dirs":[],
+        "model":"fixture-model","prompt":"A \"quoted\"\nrequest",
+        "env":{"AIRSHIP_BIN":env!("CARGO_BIN_EXE_airship"),"AIRSHIP_ACCESS":"read",
+               "HOME":root,"CODEX_HOME":root.join("runtime"),"PATH":root,"AIRSHIP_TEST_NO_SERVICES":"1"}
+    }))?;
+    assert_eq!(&runtime.launch(&spec)?.argv[..2], ["codex", "exec"]);
+    spec.mode = adapter.runner_mode(&settings, false)?.into();
+    let shim = root.join("codex");
+    fs::write(
+        &shim,
+        r#"#!/bin/sh
+set -e
+test "$1 $2 $3" = "app-server --listen stdio://"
+request() { IFS= read -r line && printf '%s\n' "$line" >> requests; }
+request
+echo '{"id":1,"result":{}}'
+request
+request
+echo '{"id":2,"result":{"approvalPolicy":"never","sandbox":{"type":"readOnly"},"thread":{"id":"11111111-2222-4333-8444-555555555555"}}}'
+request
+echo '{"id":3,"result":{"turn":{"id":"one","status":"inProgress"}}}'
+echo '{"method":"item/agentMessage/delta","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"one","itemId":"answer","delta":"partial"}}'
+echo '{"method":"turn/completed","params":{"threadId":"11111111-2222-4333-8444-555555555555","turn":{"id":"other","status":"completed"}}}'
+[ -n "$FINISH" ] || exit 0
+printf '%s\n' "$FINISH"
+if request; then exit 1; fi
+"#,
+    )?;
+    fs::set_permissions(shim, fs::Permissions::from_mode(0o700))?;
+    let thread = "11111111-2222-4333-8444-555555555555";
+    let end = |status: &str, error: Value| {
+        json!({"method":"turn/completed","params":{"threadId":thread,
+            "turn":{"id":"one","status":status,"error":error}}})
+    };
+    let completed = end("completed", Value::Null);
+    let message = |id: &str, phase: Option<&str>, text: &str| {
+        json!({"method":"item/completed","params":{"threadId":thread,"turnId":"one",
+            "item":{"type":"agentMessage","id":id,"phase":phase,"text":text}}})
+    };
+    let legacy = message("answer", None, "complete");
+    let progress = message("answer", Some("commentary"), "checking");
+    let finding = message("answer", Some("partial_answer"), "[MAJOR] Missing check");
+    let verdict = message("end", Some("final_answer"), "VERDICT: changes-needed");
+    let approval = json!({"id":4,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"one"}});
+    let failed = end("failed", json!({"message":"synthetic failure"}));
+    let plan = runtime.launch(&spec)?;
+    let stdin = plan.stdin.as_ref().ok_or("missing prompt")?;
+    fs::write(stdin, &plan.files[stdin])?;
+    for (finish, expected) in [
+        (format!("{legacy}\n{completed}"), Some("complete")),
+        (format!("{progress}\n{completed}"), None),
+        (completed.to_string(), None),
+        (
+            format!("{finding}\n{verdict}\n{completed}"),
+            Some("[MAJOR] Missing check\nVERDICT: changes-needed"),
+        ),
+        (failed.to_string(), None),
+        (format!("{approval}\n{completed}"), None),
+        (String::new(), None),
+    ] {
+        let log = root.join("requests");
+        fs::write(&log, "")?;
+        let output = Command::new(&plan.argv[0])
+            .args(&plan.argv[1..])
+            .current_dir(root)
+            .env_clear()
+            .envs(&plan.env)
+            .env("FINISH", finish)
+            .stdin(fs::File::open(stdin)?)
+            .output()?;
+        let requests = fs::read_to_string(log)?
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(
+            requests.iter().map(|r| &r["method"]).collect::<Vec<_>>(),
+            ["initialize", "initialized", "thread/start", "turn/start"]
+        );
+        assert_eq!(requests[2]["params"]["sandbox"], "read-only");
+        assert_eq!(requests[2]["params"]["approvalPolicy"], "never");
+        assert_eq!(requests[2]["params"]["model"], "fixture-model");
+        assert_eq!(requests[3]["params"]["threadId"], thread);
+        assert_eq!(
+            requests[3]["params"]["input"][0]["text"],
+            json!(spec.prompt)
+        );
+        let stdout = String::from_utf8(output.stdout)?;
+        let events = stdout
+            .lines()
+            .filter_map(|line| runtime.parse_exec_line(line))
+            .collect::<Vec<_>>();
+        assert_eq!(events[0].session_id.as_deref(), Some(thread));
+        assert_eq!(events[1].text, "partial");
+        assert_eq!(output.status.success(), expected.is_some(), "{stdout}");
+        let last = events.last().ok_or("missing result")?;
+        if let Some(answer) = expected {
+            assert_eq!(last.kind, "done");
+            assert_eq!(last.text, answer);
+        } else {
+            assert_eq!(last.kind, "error");
+            assert!(!last.text.is_empty());
+        }
+    }
+    spec.env.insert("AIRSHIP_ACCESS".into(), "write".into());
+    spec.permission = "auto".into();
+    assert!(runtime.launch(&spec).is_err());
+    spec.permission = "ask".into();
+    spec.resume_id = Some(thread.into());
+    assert!(runtime.resume(&spec).is_err());
+    assert!(adapter.runner_mode(&settings, true).is_err());
     Ok(())
 }

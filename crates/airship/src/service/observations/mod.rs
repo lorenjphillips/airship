@@ -601,15 +601,7 @@ fn deferred(
     observation.activity = "unknown".into();
     observation.reason = "observation discovery continuation".into();
     observation.turn_active = None;
-    adapter.delivery_screen(frame, &mut observation, now() as i64);
-    if let Some(blocked) = &observation.blocked {
-        observation.activity = "needs_you".into();
-        observation.reason = blocked.text.clone();
-        observation.turn_active = Some(false);
-    } else if observation.turn_active == Some(true) {
-        observation.activity = "working".into();
-        observation.reason.clear();
-    }
+    adapter.observe_screen(frame, &mut observation, now() as i64);
     airship_engine::runtimes::ReadTurn {
         title: None,
         first_input_ready: false,
@@ -721,6 +713,20 @@ pub(super) async fn unit_with_queue_at(
     unit: &Unit,
     at: u64,
 ) -> Result<Value, ErrorRecord> {
+    let mut value = observed_unit(service, unit).await?;
+    super::moves::decorate(service, unit, &mut value).await?;
+    let extras = session_cmds::framework_status(service, unit).await?;
+    value["framework"] = extras["units"][&unit.name].clone();
+    units::decorate_capabilities(service, unit, &mut value);
+    airship_engine::delivery::mark_waiting(&mut value, at);
+    if unit.spec.role == "lane" {
+        let askers = units::settle::askers(service).await?;
+        units::settle::decorate(service, &mut value, &askers)?;
+    }
+    Ok(value)
+}
+
+pub(super) async fn observed_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
     let projection = projection(service, unit).await?;
     let progress = observations::progress(&service.writer, unit)
         .await
@@ -748,14 +754,7 @@ pub(super) async fn unit_with_queue_at(
     super::lane_run::decorate(service, unit, &mut value)?;
     value["queue"] = delivery::public_queue(service, unit).await?;
     airship_engine::delivery::mark_held(&mut value, &projection);
-    super::moves::decorate(service, unit, &mut value).await?;
     super::session_cmds::decorate(service, unit, &mut value).await?;
-    units::decorate_capabilities(service, unit, &mut value);
-    airship_engine::delivery::mark_waiting(&mut value, at);
-    if unit.spec.role == "lane" {
-        let askers = units::settle::askers(service).await?;
-        units::settle::decorate(service, &mut value, &askers)?;
-    }
     if let Some(pending) = policy::pending(service, &unit.id).await?
         && !pending.applied
     {

@@ -9,7 +9,7 @@ make check
 make release-artifacts PLATFORM=macos-arm64
 ```
 
-Choose the supported platform for each build: `macos-arm64`, `macos-x86_64`, `macos-universal`, `linux-x86_64` or `linux-aarch64`. `cargo xtask release build PLATFORM OUT` writes the executable, installer and `SHA256SUMS`; preserve these release filenames and checksum verification.
+Choose the supported platform for each build: `macos-arm64`, `macos-x86_64`, `macos-universal`, `linux-x86_64` or `linux-aarch64`. `cargo xtask release build PLATFORM OUT` writes the executable, installer, `LICENSES-<platform>.txt` and `SHA256SUMS`. Publish the checksummed notices alongside each executable.
 
 For a Mac bundle, use Swift 6.2+ and macOS SDK 26+, with a temporary staging directory:
 
@@ -22,7 +22,7 @@ AIRSHIP_ARCHS=arm64 AIRSHIP_CLI_DIST="$PWD/dist/app-cli" app/build.sh --no-open 
 Use `app/dist/sign.sh`, `app/dist/dmg.sh` and `app/dist/verify.sh` locally to sign, package and verify the staged bundle. Keep signing credentials outside the repository. Public DMGs must be Developer ID signed and notarized; ad-hoc bundles are development artifacts.
 
 For a universal bundle, build and stage `macos-universal` and set `AIRSHIP_ARCHS="arm64 x86_64"`.
-`AIRSHIP_CLI_DIST` must contain the staged `airship`, `install.sh` and `SHA256SUMS` files.
+`AIRSHIP_CLI_DIST` must contain the staged `airship`, `install.sh`, `LICENSES.txt` and `SHA256SUMS` files. Signing refreshes the checksums inside the app.
 `--stage` gives the stripped executables temporary ad-hoc signatures for local checks.
 Archive the matching `Airship.app.dSYM` and `Airship.app.cli-symbols` beside the staged app
 for crash analysis. The latter is the original CLI executable with its local symbols.

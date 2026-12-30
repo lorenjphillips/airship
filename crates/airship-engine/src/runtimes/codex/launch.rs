@@ -2,8 +2,26 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::{Codex, EffortSource, error};
-use crate::runtimes::{AdapterError, LaunchPlan, LaunchSpec};
-use serde_json::Value;
+use crate::runtimes::{AdapterError, LaunchPlan, LaunchSpec, ReadAdapter};
+use serde_json::{Value, json};
+
+pub const APP_SERVER_TURN: &str = "_codex-app-server-turn";
+const APP_SERVER: &str = "app-server";
+
+impl ReadAdapter {
+    pub fn runner_mode(self, settings: &Value, again: bool) -> Result<&'static str, AdapterError> {
+        if matches!(self, Self::Codex) && settings["launch.codex_app_server"] == true {
+            if again {
+                return Err(error(
+                    "unsupported",
+                    "Codex App Server cannot replay a runner step",
+                ));
+            }
+            return Ok(APP_SERVER);
+        }
+        Ok("exec")
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Context {
@@ -47,11 +65,22 @@ impl Codex {
         spec: &LaunchSpec,
         resuming: bool,
     ) -> Result<LaunchPlan, AdapterError> {
-        if !["tui", "exec"].contains(&spec.mode.as_str()) {
+        let server = spec.mode == APP_SERVER;
+        if server && (resuming || spec.resume_id.is_some() || spec.session_id.is_some()) {
+            return Err(error(
+                "unsupported",
+                "Codex App Server requires a fresh turn",
+            ));
+        }
+        if !["tui", "exec", APP_SERVER].contains(&spec.mode.as_str()) {
             return Err(error("invalid_value", "invalid launch mode"));
         }
         let mut plan = LaunchPlan {
-            argv: vec!["codex".into()],
+            argv: if server {
+                app_server_argv(spec)?
+            } else {
+                vec!["codex".into()]
+            },
             env: spec.env.clone(),
             files: BTreeMap::new(),
             stdin: None,
@@ -151,7 +180,7 @@ impl Codex {
             plan.secret_env
                 .insert(super::ENDPOINT.key_env.into(), id.into());
         }
-        if let Some(model) = &spec.model {
+        if !server && let Some(model) = &spec.model {
             plan.argv.extend(["-m".into(), model.clone()]);
         }
         if let Some(effort) = &spec.effort {
@@ -187,7 +216,7 @@ impl Codex {
             Value::Bool(false),
         );
         plan.argv
-            .extend(crate::runtimes::ReadAdapter::Codex.account_arguments(&spec.env));
+            .extend(ReadAdapter::Codex.account_arguments(&spec.env));
         if let Some((window, limit)) = size_window(&self.context)? {
             config(&mut plan.argv, "model_context_window", window.into());
             config(
@@ -215,7 +244,7 @@ impl Codex {
         } else {
             &spec.mode
         };
-        if spec.env.get("AIRSHIP_ACCESS").is_some_and(|s| s == "read") {
+        if !server && spec.env.get("AIRSHIP_ACCESS").is_some_and(|s| s == "read") {
             config(
                 &mut plan.argv,
                 "sandbox_mode",
@@ -226,7 +255,7 @@ impl Codex {
                 "approval_policy",
                 Value::String(if exec { "never" } else { "on-request" }.into()),
             );
-        } else {
+        } else if !server {
             plan.argv
                 .extend(self.permission_argv(&spec.permission, mode)?);
         }
@@ -249,8 +278,10 @@ impl Codex {
                     .ok_or_else(|| error("invalid_value", "resume requires an exact session id"))?,
             );
         }
-        if exec && !resuming {
-            plan.argv.push("-".into());
+        if server || exec && !resuming {
+            if exec {
+                plan.argv.push("-".into());
+            }
             let path = file("prompt.md");
             plan.files
                 .insert(path.clone(), spec.prompt.clone().unwrap_or_default());
@@ -265,6 +296,37 @@ impl Codex {
         }
         Ok(plan)
     }
+}
+
+fn app_server_argv(spec: &LaunchSpec) -> Result<Vec<String>, AdapterError> {
+    let access = spec.env.get("AIRSHIP_ACCESS").map(String::as_str);
+    let sandbox = match (access, spec.permission.as_str()) {
+        (Some("read"), _) => "read-only",
+        (Some("write"), "ask") => "workspace-write",
+        (Some("write"), "unattended") => "danger-full-access",
+        (Some("write"), "auto") => {
+            return Err(error(
+                "unsupported",
+                "Codex App Server does not support auto approvals",
+            ));
+        }
+        _ => return Err(error("invalid_value", "invalid permission mode")),
+    };
+    let bin = spec
+        .env
+        .get("AIRSHIP_BIN")
+        .ok_or_else(|| error("invalid_value", "runner executable missing"))?;
+    let params =
+        json!({"cwd":spec.cwd,"model":spec.model,"sandbox":sandbox,"approvalPolicy":"never"});
+    let mut argv = vec![bin.clone(), APP_SERVER_TURN.into(), params.to_string()];
+    if sandbox == "workspace-write" && !spec.extra_dirs.is_empty() {
+        config(
+            &mut argv,
+            "sandbox_workspace_write.writable_roots",
+            json!(spec.extra_dirs),
+        );
+    }
+    Ok(argv)
 }
 
 fn config(argv: &mut Vec<String>, key: &str, value: Value) {

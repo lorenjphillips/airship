@@ -408,6 +408,8 @@ esac"#;
 struct Commands {
     root: std::path::PathBuf,
     turn: String,
+    projection: Option<serde_json::Value>,
+    warnings: Vec<String>,
     pull: String,
     turns: Vec<Vec<String>>,
     calls: Vec<Vec<String>>,
@@ -493,8 +495,24 @@ impl airship_framework_default::native::Host for Commands {
         _: Option<&Path>,
     ) -> Result<airship_framework_default::native::Output, String> {
         self.turns.push(argv.to_vec());
+        if let Some(agent) = self.projection.take() {
+            let last = argv
+                .windows(2)
+                .find(|a| a[0] == "--last-message")
+                .ok_or("missing output")?;
+            let path = Path::new(&last[1]);
+            std::fs::write(
+                path.with_file_name("exec.json"),
+                serde_json::json!({"agent":agent}).to_string(),
+            )
+            .and_then(|_| std::fs::write(path, agent["last_message"].as_str().unwrap_or_default()))
+            .map_err(|e| e.to_string())?;
+        }
         Ok(airship_framework_default::native::Output {
-            code: 0,
+            code: i32::from(
+                serde_json::from_str::<serde_json::Value>(&self.turn)
+                    .is_ok_and(|v| v["ok"] == false),
+            ),
             stdout: self.turn.clone(),
             stderr: String::new(),
         })
@@ -505,7 +523,9 @@ impl airship_framework_default::native::Host for Commands {
     fn framework_dir(&self) -> &Path {
         Path::new("/fixture/default")
     }
-    fn warning(&mut self, _: &str) {}
+    fn warning(&mut self, message: &str) {
+        self.warnings.push(message.into());
+    }
 }
 
 struct Checkout {
@@ -529,6 +549,8 @@ impl Checkout {
             host: Commands {
                 root,
                 turn: String::new(),
+                projection: None,
+                warnings: vec![],
                 pull: r#"{"number":7,"title":"Synthetic","headRefName":"topic"}"#.into(),
                 turns: vec![],
                 calls: vec![],
@@ -1211,8 +1233,10 @@ fn a_lane_never_pushes_the_default_branch() -> Result<(), Box<dyn std::error::Er
 }
 
 #[test]
-fn a_failed_turn_keeps_its_work_and_runs_again_on_restart() -> Result<(), Box<dyn std::error::Error>>
-{
+fn restart_retries_failed_turns_and_preserves_completed_reviews()
+-> Result<(), Box<dyn std::error::Error>> {
+    use airship_framework_default::native::runner;
+    use serde_json::json;
     let mut checkout = Checkout::new()?;
     let source = checkout.source.clone();
     let main = checkout.git(&source, &["rev-parse", "HEAD"])?;
@@ -1221,21 +1245,12 @@ fn a_failed_turn_keeps_its_work_and_runs_again_on_restart() -> Result<(), Box<dy
     let unit = checkout.host.root.join("unit");
     std::fs::create_dir(&unit)?;
     std::fs::write(unit.join("prompt.md"), "Synthetic")?;
-    let mut spec = serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first",
+    let mut spec = json!({"unit":"lane","unit_id":"u-lane","launch_id":"first",
         "base":main,"branch":"topic","ref":"7","cwd":source,"prompt_file":unit.join("prompt.md")});
-    checkout.host.turn =
-        serde_json::json!({"ok":true,"data":{"exit":1,"last_message":"Synthetic limit"}})
-            .to_string();
-    std::fs::write(
-        unit.join("exec.json"),
-        r#"{"agent":{"exit":1,"last_message":"Synthetic limit"}}"#,
-    )?;
-    let failed = airship_framework_default::native::runner(
-        "default.build",
-        spec.clone(),
-        &unit,
-        &mut checkout.host,
-    )?;
+    let failure = json!({"exit":1,"last_message":"Synthetic limit"});
+    checkout.host.turn = json!({"ok":true,"data":failure}).to_string();
+    checkout.host.projection = Some(failure);
+    let failed = runner("default.build", spec.clone(), &unit, &mut checkout.host)?;
     assert_eq!(
         failed["summary"],
         "Agent runtime failed (exit 1): Synthetic limit. Unpushed work is committed on topic"
@@ -1247,23 +1262,61 @@ fn a_failed_turn_keeps_its_work_and_runs_again_on_restart() -> Result<(), Box<dy
     );
     assert!(!checkout.host.turns[0].contains(&"--again".into()));
 
-    spec["resume"] = serde_json::json!(true);
-    spec["launch_id"] = serde_json::json!("second");
-    checkout.host.turn =
-        serde_json::json!({"ok":true,"data":{"last_message":"SUMMARY: Done"}}).to_string();
-    std::fs::write(unit.join("last-message.md"), "SUMMARY: Done")?;
-    let recorded = unit.join("exec.json");
-    let resumed = airship_framework_default::native::runner(
-        "default.build",
-        spec,
-        &unit,
-        &mut Recovering {
-            host: &mut checkout.host,
-            recorded,
-        },
-    )?;
+    spec["resume"] = json!(true);
+    spec["launch_id"] = json!("second");
+    checkout.host.turn = json!({"ok":true,"data":{"last_message":"SUMMARY: Done"}}).to_string();
+    checkout.host.projection = Some(json!({"exit":0,"last_message":"SUMMARY: Done"}));
+    let resumed = runner("default.build", spec.clone(), &unit, &mut checkout.host)?;
     assert!(checkout.host.turns[1].contains(&"--again".into()));
     assert_eq!(resumed["status"], "done", "{resumed}");
+
+    let review = checkout.host.root.join("review");
+    std::fs::create_dir(&review)?;
+    spec["unit_id"] = json!("u-review");
+    spec["resume"] = json!(false);
+    let cause = "Storage IO failure (synthetic read)";
+    checkout.host.turn =
+        json!({"ok":false,"error":{"code":"internal","message":cause}}).to_string();
+    let mut agent = json!({"key":"agent","session_id":"old","exit":0,"timed_out":false,
+        "last_message":"VERDICT: ready","denied":[]});
+    std::fs::write(review.join("exec.json"), json!({"agent":agent}).to_string())?;
+    std::fs::write(review.join("last-message.md"), "VERDICT: ready")?;
+    let stale = runner("default.review", spec.clone(), &review, &mut checkout.host)?;
+    assert_eq!(stale["status"], "failed");
+    assert_eq!(stale["summary"], cause);
+
+    let message = "[MAJOR] Missing check\nVERDICT: changes-needed";
+    agent["session_id"] = json!("new");
+    agent["last_message"] = json!(message);
+    agent["denied"] = json!(["synthetic denial"]);
+    checkout.host.projection = Some(agent);
+    checkout.host.turns.clear();
+    spec["resume"] = json!(true);
+    spec["launch_id"] = json!("third");
+    let done = runner("default.review", spec.clone(), &review, &mut checkout.host)?;
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(done["data"]["verdict"], "changes-needed");
+    assert_eq!(done["denied"], json!(["synthetic denial"]));
+    assert!(
+        checkout
+            .host
+            .warnings
+            .iter()
+            .any(|warning| warning.contains(cause))
+    );
+    spec["launch_id"] = json!("fourth");
+    let resumed = runner("default.review", spec, &review, &mut checkout.host)?;
+    assert_eq!(resumed["status"], "done");
+    assert_eq!(checkout.host.turns.len(), 1);
+    assert!(!checkout.host.turns[0].contains(&"--again".into()));
+    let posts = checkout
+        .host
+        .calls
+        .iter()
+        .filter(|call| call[0] == "gh" && call[2] == "comment")
+        .collect::<Vec<_>>();
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].iter().any(|arg| arg.starts_with(message)));
     Ok(())
 }
 
@@ -1300,39 +1353,6 @@ fn a_lost_service_leaves_the_lane_resumable() -> Result<(), Box<dyn std::error::
     assert_eq!(refused?["status"], "failed");
     assert!(unit.join("result.json").exists());
     Ok(())
-}
-
-struct Recovering<'a> {
-    host: &'a mut Commands,
-    recorded: std::path::PathBuf,
-}
-
-impl airship_framework_default::native::Host for Recovering<'_> {
-    fn run(
-        &mut self,
-        argv: &[String],
-        cwd: Option<&Path>,
-    ) -> Result<airship_framework_default::native::Output, String> {
-        self.host.run(argv, cwd)
-    }
-    fn turn(
-        &mut self,
-        argv: &[String],
-        cwd: Option<&Path>,
-    ) -> Result<airship_framework_default::native::Output, String> {
-        std::fs::write(&self.recorded, r#"{"agent":{"exit":0}}"#)
-            .map_err(|failure| failure.to_string())?;
-        self.host.turn(argv, cwd)
-    }
-    fn airship_bin(&self) -> &Path {
-        self.host.airship_bin()
-    }
-    fn framework_dir(&self) -> &Path {
-        self.host.framework_dir()
-    }
-    fn warning(&mut self, message: &str) {
-        self.host.warning(message);
-    }
 }
 
 #[test]

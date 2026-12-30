@@ -65,9 +65,7 @@ impl<H: Host> Runner<'_, H> {
             return Ok(value.clone());
         }
         let value = operation(self)?;
-        self.state["steps"][name] = value.clone();
-        save(&self.dir.join("runner.json"), &self.state)?;
-        Ok(value)
+        self.checkpoint(name, value)
     }
     fn delivery(&mut self, name: &str, op: &str, data: Value) -> Result<Value> {
         if let Some(value) = self.state["steps"].get(name) {
@@ -320,7 +318,7 @@ impl<H: Host> Runner<'_, H> {
         self.spec["base"] = json!(self.git(&["rev-parse", &base], true)?);
         Ok(())
     }
-    fn agent(&mut self, access: &str, metadata: &Value) -> Result<Value> {
+    fn agent(&mut self, review: bool, metadata: &Value) -> Result<Value> {
         let bin = self.host.airship_bin().display().to_string();
         let prompt = context::message(self.dir, text(&self.spec, "prompt_file", ""), metadata)?;
         let last = self.dir.join("last-message.md");
@@ -330,7 +328,7 @@ impl<H: Host> Runner<'_, H> {
             "--key",
             "agent",
             "--access",
-            access,
+            if review { "read" } else { "write" },
             "--prompt-file",
             &prompt,
             "--last-message",
@@ -339,43 +337,20 @@ impl<H: Host> Runner<'_, H> {
         ]
         .map(String::from);
         let mut argv = argv.to_vec();
+        let exec = self.dir.join("exec.json");
+        let previous = read(&exec);
         if self.spec["resume"] == true
-            && read(&self.dir.join("exec.json"))["agent"]["exit"]
+            && previous["agent"]["exit"]
                 .as_i64()
                 .is_some_and(|exit| exit != 0)
         {
             argv.push("--again".into());
         }
-        let output = self.host.turn(&argv, cwd(&self.spec))?;
-        if service_lost(&output) {
-            return Err(SERVICE_LOST.into());
-        }
-        let env: Value = serde_json::from_str(&output.stdout)
-            .map_err(|_| "airship exec did not return JSON".to_owned())?;
-        if output.code != 0 || !truth(&env["ok"]) {
-            return Err(text(&env["error"], "message", "agent failed").into());
-        }
-        let recorded = read(&self.dir.join("exec.json"));
-        let exit = [&recorded["agent"], &env["data"]]
-            .into_iter()
-            .find_map(|result| result["exit"].as_i64());
-        let text = fs::read_to_string(last).unwrap_or_else(|_| {
-            recorded["agent"]["last_message"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| env["data"]["last_message"].as_str())
-                .unwrap_or("")
-                .into()
-        });
-        if let Some(exit) = exit.filter(|exit| *exit != 0) {
-            return Err(runtime_error(exit, &text));
-        }
-        let denied = recorded["agent"]
-            .get("denied")
-            .or_else(|| env["data"].get("denied"))
-            .cloned()
-            .unwrap_or(json!([]));
-        Ok(json!({"text":text,"denied":denied}))
+        let before = (review
+            && (previous["agent"].is_object() || matches!(exec.try_exists(), Ok(false))))
+        .then_some(&previous["agent"]);
+        let output = self.host.turn(&argv, cwd(&self.spec));
+        checkpoint::agent(self.host, output, before, &read(&exec)["agent"], &last)
     }
     fn agent_runner(&mut self, role: &str) -> Result<Value> {
         let reference = self.spec["ref"]
@@ -401,9 +376,7 @@ impl<H: Host> Runner<'_, H> {
             Ok(metadata)
         })?;
         let title = text(&metadata, "title", &reference).to_owned();
-        let agent = match self.step("agent", |r| {
-            r.agent(if role == "review" { "read" } else { "write" }, &metadata)
-        }) {
+        let agent = match self.step("agent", |r| r.agent(role == "review", &metadata)) {
             Err(failure) if role != "review" && failure != SERVICE_LOST => {
                 return Err(self.keep_work(&title, &reference, role, failure));
             }

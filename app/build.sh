@@ -87,9 +87,9 @@ if [[ -d Resources/AppIcons ]]; then
 fi
 
 cli_dist="${AIRSHIP_CLI_DIST:?set AIRSHIP_CLI_DIST to a native release directory}"
-[[ -x "$cli_dist/airship" && -f "$cli_dist/SHA256SUMS" && -f "$cli_dist/install.sh" ]] || { print -u2 "native release needs airship, SHA256SUMS and install.sh in $cli_dist"; exit 1; }
-cp "$cli_dist/airship" "$cli_dist/SHA256SUMS" "$cli_dist/install.sh" "$stage/Contents/Resources/cli/"
-chmod 644 "$stage/Contents/Resources/cli/SHA256SUMS" "$stage/Contents/Resources/cli/install.sh"
+[[ -x "$cli_dist/airship" && -f "$cli_dist/SHA256SUMS" && -f "$cli_dist/install.sh" && -s "$cli_dist/LICENSES.txt" ]] || { print -u2 "native release needs airship, SHA256SUMS, LICENSES.txt and install.sh in $cli_dist"; exit 1; }
+cp "$cli_dist/airship" "$cli_dist/SHA256SUMS" "$cli_dist/install.sh" "$cli_dist/LICENSES.txt" "$stage/Contents/Resources/cli/"
+chmod 644 "$stage/Contents/Resources/cli/LICENSES.txt" "$stage/Contents/Resources/cli/SHA256SUMS" "$stage/Contents/Resources/cli/install.sh"
 chmod 755 "$stage/Contents/Resources/cli/airship"
 lipo "$stage/Contents/Resources/cli/airship" -verify_arch "${target_archs[@]}"
 (cd "$stage/Contents/Resources/cli" && shasum -a 256 -c SHA256SUMS >/dev/null) || { print -u2 'bundled native CLI checksum failed'; exit 1; }
@@ -107,7 +107,7 @@ verify_symbols() {
 }
 verify_symbols "$stage/Contents/MacOS/$app_name" "$stage.dSYM"
 verify_symbols "$cli" "$stage.cli-symbols"
-(cd "$stage/Contents/Resources/cli" && shasum -a 256 airship install.sh > SHA256SUMS)
+(cd "$stage/Contents/Resources/cli" && shasum -a 256 airship install.sh LICENSES.txt > SHA256SUMS)
 cli_check=$(mktemp -d "${TMPDIR:-/tmp}/airship-build.XXXXXXXX")
 trap 'rm -rf "$cli_check"' EXIT
 [[ -x /usr/bin/sandbox-exec ]] || { print -u2 'native CLI verification requires sandbox-exec'; exit 1; }

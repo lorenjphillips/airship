@@ -286,6 +286,10 @@ that controller remains in the inventory. A configured alias that fails is still
 - `parent` is the caller’s stable `unit_id` for local `start` and `lane` launches,
   `origin-host:unit_id` for remote placement, or null for external operator launches.
   Framework resolvers cannot override it. `exec` steps retain their existing runner and its parent.
+- The default framework uses `codex exec` for headless Codex turns. Set
+  `--set launch.codex_app_server=true` on a fresh runner lane to use the local
+  Codex App Server over stdio. It refuses interactive approvals, write access
+  with auto approvals, resume and step replay. Interactive sessions are unchanged.
 - Built-in runners hold an exclusive per-unit lock from checkpoint loading through
   result publication. Overlapping runs fail immediately. On every return the runner
   explicitly releases the lock so a resume can start even if a child process still
@@ -1409,6 +1413,16 @@ mismatch is idempotency_conflict/generation. Effective time uses committed servi
 never client times; wall-clock rollback cannot revalidate a pruned key. Results retain 7 days,
 tombstones 8 days; unknown/unresolved never prune. New ordinary mutations stop at 180,000 of
 200,000 operation rows, reserving 10% for lookup/cancel/recovery, with store_busy remedy.
+
+Bulk content has two active transfer slots per process, shared by local IPC and authenticated
+channels. Up to 16 callers may wait for a slot; excess callers receive a capacity error.
+Waiting uses semaphore notification, lasts at most 30 seconds, and counts toward the caller's
+existing frame or request deadline. Cancellation and timeout release admission and any acquired
+slot. Receiving reserves retained bytes only after acquiring a transfer slot. Byte-budget
+exhaustion still fails immediately. Storage IO summaries retain allowlisted typed bulk cause codes
+(`bulk_transfer_capacity`, `bulk_capacity`, `content_too_large`, `bulk_invalid`, `bulk_json`,
+`bulk_io`) and `deadline_exceeded` for elapsed async deadlines. Unknown IO errors retain only their
+error kind; summaries never append arbitrary error text or paths.
 
 An intentional public text ceiling is 16 MiB UTF-8 bytes per value; existing smaller field limits
 remain. Above 512 KiB use hashed chunked bulk content rather than oversized control frames;

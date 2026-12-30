@@ -377,27 +377,24 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
         } => {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut queue = queue(&tx, &unit)?;
-            let mut changed = false;
-            if let Some(message) = queue
-                .messages
-                .iter_mut()
-                .find(|message| message.id == id && message.status == "pending")
-                && message
-                    .error
-                    .as_ref()
-                    .and_then(|error| error["code"].as_str())
-                    != Some(&code)
-            {
-                message.error = Some(
-                    json!({"kind":"usage","code":code,"message":reason,"hint":"Inspect this queue entry before editing or cancelling it.","details":{}}),
-                );
-                changed = true;
-            }
-            if changed {
-                save_queue(&tx, &mut queue, now)?;
-            }
+            let hint = if code == STALLED_CODE {
+                waiting::INPUT_HINT
+            } else {
+                "Inspect this queue entry before editing or cancelling it."
+            };
+            let error =
+                json!({"kind":"usage","code":code,"message":reason,"hint":hint,"details":{}});
+            let Some(message) = queue.messages.iter_mut().find(|message| {
+                message.id == id
+                    && message.status == "pending"
+                    && message.error.as_ref() != Some(&error)
+            }) else {
+                return Ok(Reply::Updated(false));
+            };
+            message.error = Some(error);
+            save_queue(&tx, &mut queue, now)?;
             tx.commit()?;
-            Ok(Reply::Updated(changed))
+            Ok(Reply::Updated(true))
         }
     }
 }

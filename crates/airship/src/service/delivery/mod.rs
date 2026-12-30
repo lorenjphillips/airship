@@ -410,13 +410,15 @@ pub(super) async fn gate(
 
 struct Gate {
     reason: String,
+    detail: &'static str,
     turn: &'static str,
     projection: Projection,
 }
 impl Gate {
-    fn closed(reason: &str, projection: Projection) -> Self {
+    fn closed(reason: &str, detail: &'static str, projection: Projection) -> Self {
         Self {
             reason: reason.into(),
+            detail,
             turn: "busy",
             projection,
         }
@@ -436,7 +438,11 @@ async fn live_gate(service: &Service, unit: &Unit) -> Result<Gate, ErrorRecord> 
         .await
         .map_err(storage_error)?
     {
-        return Ok(Gate::closed("unit_moving", projection));
+        return Ok(Gate::closed(
+            "unit_moving",
+            "The unit is moving",
+            projection,
+        ));
     }
     if context
         .observers
@@ -445,7 +451,11 @@ async fn live_gate(service: &Service, unit: &Unit) -> Result<Gate, ErrorRecord> 
         .map_err(|_| error("internal", "inspection retry state unavailable"))?
         .contains(&unit.launch_id)
     {
-        return Ok(Gate::closed("runtime_observation_unavailable", projection));
+        return Ok(Gate::closed(
+            "runtime_observation_unavailable",
+            "Runtime inspection is retrying",
+            projection,
+        ));
     }
     ready_projection(service, unit, projection).await
 }
@@ -456,7 +466,11 @@ async fn ready_projection(
     projection: Projection,
 ) -> Result<Gate, ErrorRecord> {
     if unit.diagnostic.is_some() {
-        return Ok(Gate::closed("busy", projection));
+        return Ok(Gate::closed(
+            "busy",
+            "The unit has a launch diagnostic",
+            projection,
+        ));
     }
     let mut observation: Observation =
         serde_json::from_value(projection.data["observation"].clone()).unwrap_or(Observation {
@@ -507,66 +521,94 @@ async fn ready_projection(
     .await
     .map_err(|_| error("internal", "ready gate failed"))??;
     adapter.delivery_screen(&frame, &mut observation, now() as i64);
-    let (mut reason, turn) = input_gate(adapter, unit, &projection, &observation, &frame, running);
-    if reason.is_empty() && projection.data["first_input_ready"] == true {
+    let gate = input_gate(adapter, unit, projection, &observation, &frame, running);
+    if gate.reason.is_empty() && gate.projection.data["first_input_ready"] == true {
         let conversation =
             airship_engine::units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
                 .await
                 .map_err(storage_error)?;
-        if !conversation.first_input()
-            || conversation.transcript_bound
-                && (projection.data["complete"] != true || source(&projection).is_none())
+        if !conversation.first_input() {
+            return Ok(Gate::closed(
+                "busy",
+                "The conversation no longer qualifies for first input",
+                gate.projection,
+            ));
+        }
+        if conversation.transcript_bound
+            && (gate.projection.data["complete"] != true || source(&gate.projection).is_none())
         {
-            reason = "busy".into();
+            return Ok(Gate::closed(
+                "busy",
+                "The bound transcript is incomplete or unavailable",
+                gate.projection,
+            ));
         }
     }
-    Ok(Gate {
-        reason,
-        turn,
-        projection,
-    })
+    Ok(gate)
 }
 
 fn input_gate(
     adapter: ReadAdapter,
     unit: &Unit,
-    projection: &Projection,
+    projection: Projection,
     observation: &Observation,
     frame: &str,
     running: bool,
-) -> (String, &'static str) {
+) -> Gate {
+    let data = &projection.data;
     let first_input = unit.session_id == projection.fence.session
-        && projection.data["first_input_ready"] == true
-        && projection.data["continuation"] != true
+        && data["first_input_ready"] == true
+        && data["continuation"] != true
         && adapter.first_input_ready(frame, observation);
-    let complete = projection.data["complete"] == true
-        && projection.data["continuation"] != true
-        && projection.data["reconciliation"] != true
-        && observation.session_id == unit.session_id
-        && unit.session_id.is_some();
-    let mut reason = if first_input {
+    let unbound = if data["continuation"] == true {
+        Some("Transcript discovery is continuing")
+    } else if data["reconciliation"] == true {
+        Some("Transcript reconciliation is pending")
+    } else if unit.session_id.is_none() {
+        Some("The session is unbound")
+    } else if observation.session_id != unit.session_id {
+        Some("The observed session changed")
+    } else {
+        None
+    };
+    let complete = unbound.is_none() && data["complete"] == true;
+    let reason = if first_input {
         delivery::first_input_ready(running, &unit.phase, observation)
     } else {
         delivery::ready(running, &unit.phase, complete, observation)
-    }
-    .to_owned();
-    if reason.is_empty()
-        && !(adapter.ready(observation, &projection.data) && adapter.shows_input_box(frame))
-    {
-        reason = "busy".into();
-    }
-    let bound = unit.session_id.is_some()
-        && observation.session_id == unit.session_id
+    };
+    let (reason, detail) = match reason {
+        "" if !adapter.ready(observation, data) => ("busy", "The runtime declined input"),
+        "" if !adapter.shows_input_box(frame) => ("busy", "The input box was not recognized"),
+        "busy" if let Some(detail) = unbound => (reason, detail),
+        "busy" if !complete => (reason, "The runtime observation is incomplete"),
+        "busy" if observation.turn_active == Some(true) => (reason, "A turn is still active"),
+        "busy" => (reason, "Turn completion is unconfirmed"),
+        "not_running" => (reason, "The managed process is not running"),
+        "dialog_open" => (reason, "A dialog is open"),
+        "draft_in_input" => (reason, "The input box contains a draft"),
+        "starting" => (reason, "The runtime is starting"),
+        _ => (reason, reason),
+    };
+    let turn = if reason == "busy"
+        && unbound.is_none()
         && projection.fence.session == unit.session_id
-        && projection.data["continuation"] != true
-        && projection.data["reconciliation"] != true
-        && source(projection).is_some();
-    let turn = if reason == "busy" && bound {
-        adapter.turn_gate(frame, observation, &projection.data)
+        && source(&projection).is_some()
+    {
+        adapter.turn_gate(frame, observation, data)
     } else {
         "busy"
     };
-    (reason, turn)
+    Gate {
+        reason: reason.into(),
+        detail: match turn {
+            "draft_in_input" => "The input box contains a draft",
+            "compacting" => "The runtime is compacting the conversation",
+            _ => detail,
+        },
+        turn,
+        projection,
+    }
 }
 async fn revalidate(service: &Service, caller: &mut VerifiedCaller) -> Result<(), ErrorRecord> {
     caller

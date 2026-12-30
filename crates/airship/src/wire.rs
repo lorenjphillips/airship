@@ -1,3 +1,4 @@
+use airship_engine::transport::bulk_slot;
 use airship_protocol::ipc::{self, Message, Record, bulk};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
@@ -60,6 +61,7 @@ async fn incoming(
             },
         ));
     };
+    let _transfer = bulk_slot().await.map_err(io::Error::other)?;
     let mut assembly = bulk::Assembly::new(begin).map_err(io::Error::other)?;
     drop(charge);
     loop {
@@ -128,15 +130,17 @@ async fn send_frame(stream: &mut (impl AsyncWrite + Unpin), message: Message) ->
 }
 
 pub async fn send(stream: &mut (impl AsyncWrite + Unpin), message: Message) -> io::Result<()> {
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let value = serde_json::to_value(Record::new(message.clone())).map_err(io::Error::other)?;
+    tokio::time::timeout(FRAME_DEADLINE, async {
         if matches!(message, Message::Bulk { .. }) {
             return Err(io::Error::other("unexpected bulk record"));
         }
+        let record = Record::new(message);
+        let value = serde_json::to_value(&record).map_err(io::Error::other)?;
         let Some(plan) = bulk::Plan::new(value).map_err(io::Error::other)? else {
-            return send_frame(stream, message).await;
+            return send_frame(stream, record.message).await;
         };
-        let _transfer = bulk::Transfer::new().map_err(io::Error::other)?;
+        drop(record);
+        let _transfer = bulk_slot().await.map_err(io::Error::other)?;
         let bulk::Frame::Begin { contents, .. } = &plan.begin else {
             return Err(io::Error::other("invalid bulk plan"));
         };
@@ -194,12 +198,12 @@ pub async fn send_binary(
     content: &bulk::Content,
     source: &mut (impl std::io::Read + Send),
 ) -> io::Result<()> {
-    let _transfer = bulk::Transfer::new().map_err(io::Error::other)?;
     let mut verifier =
         bulk::Verifier::new(content.clone(), bulk::BINARY_LIMIT).map_err(io::Error::other)?;
     let mut buffer = vec![0; bulk::CHUNK_LEN];
     let mut offset = 0u64;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(FRAME_DEADLINE, async {
+        let _transfer = bulk_slot().await.map_err(io::Error::other)?;
         loop {
             let count = source.read(&mut buffer)?;
             if count == 0 {
@@ -232,10 +236,10 @@ pub async fn receive_binary(
     sink: &mut (impl std::io::Write + Send),
     budget: Arc<Semaphore>,
 ) -> io::Result<()> {
-    let _transfer = bulk::Transfer::new().map_err(io::Error::other)?;
     let mut verifier =
         bulk::Verifier::new(content.clone(), bulk::BINARY_LIMIT).map_err(io::Error::other)?;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(FRAME_DEADLINE, async {
+        let _transfer = bulk_slot().await.map_err(io::Error::other)?;
         loop {
             let (message, _charge) = frame(stream, budget.clone(), None).await?;
             let Message::Bulk { frame } = message else {
@@ -260,6 +264,34 @@ mod tests {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
+    }
+
+    #[test]
+    fn third_bulk_send_waits_for_space_and_respects_deadlines() -> io::Result<()> {
+        let _serial = SERIAL.lock().map_err(|_| io::Error::other("test lock"))?;
+        runtime()?.block_on(async {
+            tokio::time::pause();
+            let first = bulk_slot().await.map_err(io::Error::other)?;
+            let _second = bulk_slot().await.map_err(io::Error::other)?;
+            let mut bytes = Vec::new();
+            let message = || Message::UploadReady {
+                id: "x".repeat(bulk::THRESHOLD + 1),
+            };
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), send(&mut bytes, message()))
+                    .await
+                    .is_err()
+            );
+            assert!(bytes.is_empty());
+            let release = async {
+                tokio::task::yield_now().await;
+                drop(first);
+            };
+            let (sent, ()) = tokio::join!(send(&mut bytes, message()), release);
+            sent?;
+            assert!(!bytes.is_empty());
+            Ok(())
+        })
     }
 
     #[test]

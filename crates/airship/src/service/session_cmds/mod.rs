@@ -58,7 +58,7 @@ pub(super) use maintenance::collect_status;
 pub(super) use maintenance::followed;
 pub(super) use maintenance::framework_host_status;
 use maintenance::framework_snapshot;
-use maintenance::framework_status;
+pub(super) use maintenance::framework_status;
 use maintenance::retire_aliases;
 use maintenance::upload_retention;
 mod foreign_notifications;
@@ -166,8 +166,6 @@ pub(super) async fn decorate(
         value["caps"]["restart"] = json!(false);
         value["caps_reason"] = json!("adopted in place: reparent to enable");
     }
-    let extras = framework_status(service, unit).await?;
-    value["framework"] = extras["units"][&unit.name].clone();
     Ok(())
 }
 

@@ -5,14 +5,44 @@ Third-party code, fonts and provider marks retain their own terms.
 
 ## Rust dependencies
 
-The inventory below comes from `cargo metadata --locked --format-version 1` for
-`Cargo.lock`. It includes transitive, build, test and target-specific packages;
-not every package is included in every executable. License expressions are the
-upstream manifest declarations, including legacy slash notation. They are not a
-selection of a license alternative or a substitute for upstream license texts
-and copyright notices. Binary distributions must carry the notices required by
-the dependencies they include, including bundled native code such as SQLite and
-ring's BoringSSL-derived code. Regenerate this inventory when the lockfile changes.
+The table covers all 193 third-party packages in the locked workspace, including
+build, test and other-target dependencies. Regenerate it with
+`cargo metadata --locked --format-version 1` after lockfile changes. The license
+column preserves upstream declarations, including legacy slash notation.
+
+For each target in `xtask/src/release.rs`, check
+`cargo tree --locked -p airship --target TARGET -e normal,no-proc-macro`.
+Counting unique third-party name/version pairs gives 84 shared packages plus
+the following OS-specific dependencies. Both architectures agree within each
+OS. The universal Mac release combines both Mac graphs. This measures Cargo
+dependencies before linker dead-code elimination.
+
+- macOS (97 total) adds byteorder, core-foundation-sys, darwin-libproc,
+  darwin-libproc-sys, kqueue, kqueue-sys, libproc, mach2, nix 0.30.1, psutil,
+  sysctl, sysinfo and thiserror 2.0.21.
+- Linux GNU (87 total) adds inotify, inotify-sys and linux-raw-sys.
+
+### CLI distribution
+
+Publish the checksummed `LICENSES-<platform>.txt` from `cargo xtask release build`
+with each executable. It collects the root MIT license and upstream license
+files from the locked sources, retaining alternatives and grouping identical
+texts. Preserve the complete notices, including the BSD conditions and disclaimer
+for subtle, the ISC terms for rustls-webpki and Linux inotify, and the Unicode
+data notice for regex-syntax's enabled Perl character classes.
+
+- rusqlite 0.41.1 enables `libsqlite3-sys` 0.39.1's bundled SQLite 3.54.1
+  (`sqlite3/sqlite3.c`). The SQLite authors disclaim copyright and offer a
+  blessing. Both Rust wrappers retain their own MIT notices.
+- ring 0.17.14 uses both ISC and Apache 2.0. Keep `LICENSE-other-bits`,
+  `LICENSE-BoringSSL`, `third_party/fiat/LICENSE` and the once_cell polyfill
+  licenses. BoringSSL's Go and Chromium support-code sections describe
+  test and build infrastructure. Check individual ISC headers on upgrades.
+
+Mac app staging includes the CLI notices in `Contents/Resources/cli/LICENSES.txt`.
+The standalone installer and Homebrew formula install only the executable.
+Supply the matching license file with those distributions. Review source-level exceptions, generated data and the
+linked Rust toolchain separately when preparing a release.
 
 | Crate | Locked version | Declared license |
 | --- | --- | --- |
@@ -110,8 +140,6 @@ ring's BoringSSL-derived code. Regenerate this inventory when the lockfile chang
 | num-conv | 0.2.2 | MIT OR Apache-2.0 |
 | num-integer | 0.1.47 | MIT OR Apache-2.0 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
-| objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
-| objc2-core-services | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | oid-registry | 0.8.1 | MIT OR Apache-2.0 |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
@@ -146,6 +174,7 @@ ring's BoringSSL-derived code. Regenerate this inventory when the lockfile chang
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |
 | serde_json | 1.0.154 | MIT OR Apache-2.0 |
 | serial2 | 0.2.39 | BSD-2-Clause OR Apache-2.0 |
+| sha1 | 0.11.0 | MIT OR Apache-2.0 |
 | sha2 | 0.11.1 | MIT OR Apache-2.0 |
 | shared_library | 0.1.9 | Apache-2.0/MIT |
 | shell-words | 1.1.1 | MIT/Apache-2.0 |
@@ -224,16 +253,29 @@ The pinned wrapper identifies Ghostty revision
 `3c47ca159368eb4a860ffe5333abdf4a85b2767b` in `Ghostty.ref` and downloads the
 `upstream.3c47ca159368-2` `GhosttyKit.xcframework.zip` binary artifact, with SHA-256
 `804d4c92cad153eb8d85ed86f4c98ca587e90ff47ac0a62c846c985ece02a9c3`.
-Ghostty is MIT-licensed. The MIT notices for these three projects are in
-[app/Resources/THIRD_PARTY_NOTICES.txt](app/Resources/THIRD_PARTY_NOTICES.txt) and
-[app/Resources/Terminal-Licenses.txt](app/Resources/Terminal-Licenses.txt); both
-files ship in the macOS app bundle. They do not constitute a complete inventory
-of the native libraries, fonts and other resources embedded in the prebuilt
-terminal engine. Those components require their own applicable notices in
-binary distributions. The pinned macOS static library contains FreeType, libpng,
-zlib, Oniguruma and simdutf code; the Ghostty source dependency graph also
-includes embedded font resources. The upstream wrapper ships shell-integration
-resources, including `LICENSE-bash-preexec.md`.
+The wrapper applies its [Ghostty patches](https://github.com/Lakr233/libghostty-spm/tree/b7f888e3baf8585ea9d590ab1a45b49475e00d1c/Patches/ghostty).
+Both macOS slices of `libghostty.a` contain FreeType, libpng, zlib, Oniguruma,
+simdutf, Highway, libintl, stb and Wuffs. Both contain byte matches for the
+regular and italic variable JetBrains Mono 2.304 fonts and
+`SymbolsNerdFont-Regular.ttf` from Nerd Fonts 3.4.0. The vendored simdutf
+header reports 9.0.0 despite the Zig package manifest saying 5.2.8.
+
+The app bundles the [source and mark inventory](app/Resources/THIRD_PARTY_NOTICES.txt)
+and [terminal licenses](app/Resources/Terminal-Licenses.txt) shown in About.
+GhosttyTerminal copies terminfo and shell integration, including
+`LICENSE-bash-preexec.md`. Airship does not depend on the GhosttyTheme target.
+
+Before distributing binaries, check the following items.
+
+- The arm64 Mac test executable defines `__libintl_locale_name_canonicalize`
+  and `_libintl_bindtextdomain` without a dynamic libintl dependency. Check the
+  unstripped release executable with `nm` and `otool -L`. For static linkage, address GNU gettext
+  0.24 [LGPL 2.1 §6](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)
+  obligations, including corresponding source and a way to relink. The
+  notices alone do not provide those materials. Keep the linked MPL 2.0
+  source for z2d available and supply any changes to covered files.
+- Resolve glyph rights separately. The [Nerd Fonts 3.4.0 audit](https://github.com/ryanoasis/nerd-fonts/blob/v3.4.0/license-audit.md)
+  lists Font Logos as unlicensed despite the Symbols Only package's MIT file.
 
 `ios/Package.swift` declares no external Swift package dependencies.
 
@@ -251,8 +293,10 @@ to the macOS, iOS and `brand/` assets. See [brand/README.md](brand/README.md) fo
 sources and usage. Helvetica/Arial references in the social-card SVG name system
 fonts; those font binaries are not vendored here.
 
-The OpenAI and Anthropic marks in `app/Resources/ProviderLogoSources/` and
+The OpenAI, Google Antigravity and Anthropic marks in
+`app/Resources/ProviderLogoSources/` and
 `app/Sources/Airship/ProviderLogos/` belong to their respective owners. They are
 used to identify providers and are not relicensed under Airship's MIT license.
-Their sources and usage guidelines are recorded in the
+Confirm permitted commercial use and template recoloring with each provider.
+Sources and guidelines are recorded in the
 [provider-mark inventory](app/Resources/ProviderLogoSources/README.md).

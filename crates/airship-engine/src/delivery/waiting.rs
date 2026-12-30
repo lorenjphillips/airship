@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 pub const STALLED: u64 = 60;
 pub const STALLED_CODE: &str = "delivery_stalled";
+pub(super) const INPUT_HINT: &str = "Run `airship peek <unit>` to check the runtime prompt.";
 const UNSUBMITTED: &str = "Submit or clear the text in the input box.";
 
 pub(super) fn note_input(value: &mut Value, data: &Value, follows: bool) {
@@ -55,18 +56,22 @@ fn reason(value: &Value, head: &Value, now: u64) -> (&'static str, String) {
         _ if ran && now < since.unwrap_or(0).saturating_add(STALLED) => {
             ("ready", "Ready. Airship is delivering this now.")
         }
+        _ if ran => {
+            let text = error["message"]
+                .as_str()
+                .filter(|_| error["code"] == STALLED_CODE);
+            (
+                "stalled",
+                text.unwrap_or("Delivery stalled after a minute idle."),
+            )
+        }
         _ => {
             let details = [&value["observation_diagnostic"], &value["reason"]];
             let mut details = details.into_iter().filter_map(Value::as_str);
-            let detail = details.find(|detail| !detail.is_empty());
-            let detail = detail.unwrap_or("no reason was recorded");
-            let (code, text) = if ran {
-                let text = "Fault: the session has been idle for over a minute without delivery";
-                ("stalled", text)
-            } else {
-                ("not_ready", "The session is not ready")
-            };
-            return (code, format!("{text}: {detail}."));
+            if let Some(detail) = details.find(|detail| !detail.is_empty()) {
+                return ("not_ready", format!("The session is not ready: {detail}."));
+            }
+            ("not_ready", "The session is not ready.")
         }
     };
     (code, text.into())

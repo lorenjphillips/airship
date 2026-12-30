@@ -53,7 +53,7 @@ else
     codesign "${common[@]}" --entitlements "$entitlements" --sign "$identity" "$bundle"
   done
   if [[ -x "$target/Contents/Resources/cli/airship" ]]; then
-    (cd "$target/Contents/Resources/cli" && shasum -a 256 airship install.sh > SHA256SUMS)
+    (cd "$target/Contents/Resources/cli" && shasum -a 256 airship install.sh LICENSES.txt > SHA256SUMS)
   fi
   codesign "${common[@]}" --entitlements "$entitlements" --sign "$identity" "$target"
 fi

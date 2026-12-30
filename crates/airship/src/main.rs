@@ -1,3 +1,5 @@
+mod codex;
+
 use std::io::{self, Write};
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -9,6 +11,9 @@ fn main() -> std::process::ExitCode {
     }
     if args.first().is_some_and(|arg| arg == "--framework-builtin") {
         return builtin(&args[1..]);
+    }
+    if let Some(status) = codex::turn(&args) {
+        return status;
     }
     if let Some(status) = airship::client::provider_exec(&args) {
         return status;

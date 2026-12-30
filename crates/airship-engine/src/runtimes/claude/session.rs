@@ -244,24 +244,28 @@ pub fn ctx_tokens(records: &[Value]) -> Option<u64> {
         .find_map(|r| usage_tokens(&r["message"]["usage"], false))
 }
 
+pub(super) fn assistant_text(content: &Value) -> Option<String> {
+    if let Some(s) = content.as_str() {
+        return Some(s.into());
+    }
+    Some(
+        content
+            .as_array()?
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .map(|b| string(&b["text"]))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 pub fn last_assistant_text(records: &[Value]) -> String {
     records
         .iter()
         .rev()
         .filter(|r| r["type"] == "assistant" && r["isSidechain"] != true)
         .find_map(|r| {
-            let content = &r["message"]["content"];
-            let text = if let Some(s) = content.as_str() {
-                s.into()
-            } else {
-                content
-                    .as_array()?
-                    .iter()
-                    .filter(|b| b["type"] == "text")
-                    .map(|b| string(&b["text"]))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
+            let text = assistant_text(&r["message"]["content"])?;
             (!text.is_empty()).then_some(text)
         })
         .unwrap_or_default()

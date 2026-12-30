@@ -229,25 +229,47 @@ async fn an_idle_pending_message_reports_a_stall_at_sixty_seconds_then_recovers(
     conversation.enqueue().await?;
     conversation.tick().await?;
     let mut at = conversation.started;
-    for (advance, code, fault) in [(59, "ready", false), (1, "stalled", true)] {
-        tokio::time::advance(Duration::from_secs(advance)).await;
-        at += advance;
+    let mut after = async |seconds| -> TestResult<Value> {
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        at += seconds;
         poll_with_clock(&conversation.service, || at)
             .await
             .map_err(failure)?;
-        let shown = conversation.shown_at(at).await?;
-        let message = &shown["queue"]["messages"][0];
-        assert_eq!(message["status"], "pending", "{shown}");
-        assert_eq!(shown["queue"]["waiting"]["code"], code, "{shown}");
-        assert_eq!(shown["queue"]["waiting"]["fault"], fault, "{shown}");
-        if fault {
-            assert_eq!(message["error"]["code"], "delivery_stalled", "{shown}");
-        } else {
-            assert!(message["error"].is_null(), "{shown}");
-        }
-        assert!(!conversation.fixture.0.join("received").exists());
-    }
+        let mut shown = conversation.shown_at(at).await?;
+        let queue = shown["queue"].take();
+        assert_eq!(queue["messages"][0]["status"], "pending");
+        assert!(!conversation.fixture.0.join("buffer").exists());
+        Ok(queue)
+    };
+    let ready = after(59).await?;
+    assert_eq!(ready["waiting"]["code"], "ready");
+    assert_eq!(ready["waiting"]["fault"], false);
+    assert!(ready["messages"][0]["error"].is_null());
+
+    let stalled = after(1).await?;
+    assert_eq!(stalled["waiting"]["code"], "stalled");
+    assert_eq!(stalled["waiting"]["fault"], true);
+    let error = &stalled["messages"][0]["error"];
+    assert_eq!(error["code"], "delivery_stalled");
+    let cause = error["message"].as_str().ok_or("missing cause")?;
+    assert!(cause.contains("incomplete"));
+
+    conversation
+        .observe("private screen contents\n", true)
+        .await?;
+    let changed = after(1).await?;
+    let error = &changed["messages"][0]["error"];
+    assert_eq!(error["code"], "delivery_stalled");
+    assert_eq!(changed["waiting"]["text"], error["message"]);
+    let cause = error["message"].as_str().ok_or("missing cause")?;
+    assert!(cause.contains("input box"));
+    let hint = error["hint"].as_str().ok_or("missing hint")?;
+    assert!(hint.contains("airship peek"));
+    assert!(!error.to_string().contains("private"));
+    assert!(!error.to_string().contains(TEXT));
+    assert_eq!(after(1).await?["revision"], changed["revision"]);
     conversation.observe("❯ \n", true).await?;
+    tokio::time::advance(RETRY_FLOOR).await;
     conversation.delivered_once().await
 }
 

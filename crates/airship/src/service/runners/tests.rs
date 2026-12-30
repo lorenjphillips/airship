@@ -77,6 +77,32 @@ fn quiet_turns_expire_only_without_new_output() {
     assert!(silent.expired(0, after(120)));
 }
 #[test]
+fn stream_failure_overrides_a_clean_exit_until_completion() -> Result<(), &'static str> {
+    let mut output = execution::TurnOutput::default();
+    output.record("error", "interrupted".into());
+    output.record("tokens", String::new());
+    assert_eq!(output.exit(0), 1);
+    assert_eq!(output.exit(124), 124);
+    output.record("done", "recovered".into());
+    assert_eq!(output.exit(0), 0);
+    let runtime = airship_engine::runtimes::stub::Stub {
+        executable: "/fixture/airship".into(),
+    };
+    let line = json!({"type":"result","subtype":"error_max_turns","is_error":true,
+        "errors":["Turn limit reached"],"permission_denials":[{"tool_name":"Edit"}]});
+    let parse = |line: Value| {
+        runtime
+            .parse_exec_line(&line.to_string())
+            .ok_or("missing terminal event")
+    };
+    output.observe(parse(line)?);
+    assert_eq!(output.exit(0), 1);
+    output.observe(parse(json!({"type":"result","result":"finished",
+        "permission_denials":[{"tool_name":"Read"}]}))?);
+    assert_eq!(output.exit(0), 0);
+    Ok(())
+}
+#[test]
 fn denied_events_past_the_budget_leave_one_marker() {
     let mut denied = execution::Denied::default();
     let large = "x".repeat(200 * 1024);

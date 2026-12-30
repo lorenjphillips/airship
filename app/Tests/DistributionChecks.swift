@@ -30,7 +30,7 @@ extension NativeChecks {
         let load = try run(["otool", "-l", executable.path])
         let linked = try matches(#"(?m)^\s+sdk ([0-9]+)(?:\.[0-9]+)*$"#, in: load.out)
         try require(!linked.isEmpty && linked.allSatisfy { (Int($0) ?? 0) >= 26 }, "Linked SDK must include modern chrome")
-        for file in ["airship", "SHA256SUMS", "install.sh"] { try require(FileManager.default.fileExists(atPath: cli.appendingPathComponent(file).path), "Missing native CLI file " + file) }
+        for file in ["airship", "SHA256SUMS", "install.sh", "LICENSES.txt"] { try require(FileManager.default.fileExists(atPath: cli.appendingPathComponent(file).path), "Missing native CLI file " + file) }
         let bytes = try Data(contentsOf: cli.appendingPathComponent("airship"))
         let checksum = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let checksums = try String(contentsOf: cli.appendingPathComponent("SHA256SUMS"), encoding: .utf8)

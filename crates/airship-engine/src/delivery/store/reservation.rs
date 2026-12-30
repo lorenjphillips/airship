@@ -91,7 +91,7 @@ pub(super) fn release(db: &mut Connection, id: &str, reason: &str, now: u64) -> 
         }
         message.status = "pending".into();
         message.error = Some(
-            json!({"kind":"not_ready","code":"busy","message":reason,"hint":"No input was attempted. The same queued message will retry when the native input gate is ready.","details":{"attempt_id":attempt.id,"input_outcome":"not_attempted"}}),
+            json!({"kind":"not_ready","code":"busy","message":reason,"hint":waiting::INPUT_HINT,"details":{"attempt_id":attempt.id,"input_outcome":"not_attempted"}}),
         );
         save_queue(&tx, &mut queue, now)?;
     }

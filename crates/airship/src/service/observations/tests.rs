@@ -99,19 +99,40 @@ fn startup_hook_preserves_verified_first_input_without_inventing_transcript() {
     }
 }
 
-#[test]
-fn hook_keeps_the_last_read_draft_until_a_prompt_is_submitted() {
+#[tokio::test(start_paused = true)]
+async fn hook_keeps_the_last_read_draft_until_a_prompt_is_submitted() -> Result<(), ErrorRecord> {
     let mut data = json!({"state":"idle","complete":true,
         "observation":{"activity":"idle","session_id":"fixture","draft":"typed by a person"}});
     for event in ["Notification", "Stop", "StopFailure", "PreCompact"] {
         let observed = hook_observation(event, &data, "fixture", 1);
         assert_eq!(observed["draft"], "typed by a person", "{event}");
     }
-    data["state"] = json!("working");
-    let submitted = hook_observation("UserPromptSubmit", &data, "fixture", 1);
-    assert_eq!(submitted["draft"], "");
+    let adapter = airship_engine::runtimes::ReadAdapter::Claude;
+    let event = "UserPromptSubmit";
+    for (prompt, complete, reads, draft) in [
+        ("older prompt", true, 1, "typed by a person"),
+        ("typed by a person", false, 1, "typed by a person"),
+        ("typed by a person", true, 0, ""),
+    ] {
+        let payload = json!({"session_id":"fixture","prompt":prompt});
+        let mut submitted = adapter
+            .hook(event, &payload, "fixture", 2)
+            .ok_or_else(|| error("internal", "fixture hook rejected"))?;
+        submitted["complete"] = json!(complete);
+        submitted["observation"] = data["observation"].clone();
+        let mut captures = 0;
+        hooks::observe_hook(adapter, event, &payload, &mut submitted, "fixture", async {
+            captures += 1;
+            Ok(Some("❯ typed by a person".into()))
+        })
+        .await?;
+        let observed = &submitted["observation"];
+        assert_eq!(observed["turn_active"], true);
+        assert_eq!((captures, observed["draft"].as_str()), (reads, Some(draft)));
+    }
     data["observation"] = Value::Null;
     assert_eq!(hook_observation("Stop", &data, "fixture", 1)["draft"], "");
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]

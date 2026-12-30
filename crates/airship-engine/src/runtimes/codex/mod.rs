@@ -80,6 +80,7 @@ impl Runtime for Codex {
             kind: kind.into(),
             text,
             tokens,
+            outcome: None,
         };
         if ["thread.started", "session", "session_meta"].contains(&kind) {
             return Some(ExecEvent {

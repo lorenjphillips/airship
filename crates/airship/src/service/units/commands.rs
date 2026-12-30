@@ -49,23 +49,23 @@ pub(in crate::service) async fn dispatch_settled(
         .ok_or_else(|| error("internal", "unit context is unavailable"))?;
     if !mutation {
         let snapshot = snapshot(service).await?;
-        let active: Vec<_> = snapshot
-            .units
-            .iter()
-            .filter(|unit| unit.closed.is_none())
-            .collect();
+        let active = snapshot.units.iter().filter(|unit| unit.closed.is_none());
         let data = match invocation.command {
             CommandId::Ls => {
                 let role = text(invocation, "role");
-                let mut observed = Vec::new();
-                for unit in active.into_iter().filter(|unit| {
-                    (role.is_empty() || unit.spec.role == role)
-                        && (!flag(invocation, "dead") || unit.phase == "stopped")
-                }) {
-                    observed.push(super::super::observations::public_unit(service, unit).await?);
-                }
-                let mut data = json!({"stopped":super::super::public::count_stopped(&observed),"units":observed,"other":[]});
-                if !flag(invocation, "all") && !flag(invocation, "dead") {
+                let dead = flag(invocation, "dead");
+                let selected = active
+                    .filter(|unit| {
+                        (role.is_empty() || unit.spec.role == role)
+                            && (!dead || unit.phase == "stopped")
+                    })
+                    .map(|unit| (unit, None))
+                    .collect::<Vec<_>>();
+                let observed = public_rows(service, &Value::Null, selected.into_iter()).await?;
+                let mut data = json!({"other":[]});
+                data["stopped"] = super::super::public::count_stopped(&observed);
+                data["units"] = Value::Array(observed);
+                if !flag(invocation, "all") && !dead {
                     super::super::public::hide_stopped(&mut data);
                 }
                 data
@@ -153,7 +153,6 @@ pub(in crate::service) async fn dispatch_settled(
                     .min(1000);
                 let owner = units::lineage::unit_id(text(invocation, "owner"));
                 let open: BTreeSet<_> = active
-                    .iter()
                     .filter(|unit| unit.spec.role == "lane")
                     .map(|unit| &unit.launch_id)
                     .collect();
