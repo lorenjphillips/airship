@@ -215,7 +215,6 @@ struct ChatPane: View {
         guard let last = chat.inputs.last, last.failure != nil else { return false }
         return chat.queueProjection(unit).inputs.contains { $0.id == last.id }
     }
-
     private func restorePosition(_ proxy: ScrollViewProxy) {
         scroll.reset()
         if chat.history.browsing, let anchor = chat.history.scrollAnchor {
