@@ -1,5 +1,5 @@
 mod multiplex;
-pub use multiplex::{ChannelRequests, ChannelResponder, MultiplexedChannel};
+pub use multiplex::{ChannelRequests, ChannelResponder, MultiplexedChannel, ReservedPoll};
 
 use super::{
     ChannelAuthority, Error, Result, ServiceIdentity, TrustStore,

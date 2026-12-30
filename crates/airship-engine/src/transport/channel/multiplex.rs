@@ -2,6 +2,8 @@ use super::*;
 
 type ChannelWriter = Pin<Box<dyn AsyncWrite + Send>>;
 
+const MAX_LONG_POLLS: usize = 3;
+
 struct Sending {
     writer: ChannelWriter,
     sequence: u64,
@@ -14,6 +16,7 @@ struct MultiplexedState {
     sending: Mutex<Sending>,
     pending: StdMutex<BTreeMap<u64, mpsc::Sender<Message>>>,
     capacity: Arc<Semaphore>,
+    polls: Arc<Semaphore>,
     global_capacity: Arc<Semaphore>,
     issued: std::sync::atomic::AtomicU64,
     _permit: Option<OwnedSemaphorePermit>,
@@ -27,6 +30,24 @@ impl Drop for MultiplexedState {
 
 #[derive(Clone)]
 pub struct MultiplexedChannel(Arc<MultiplexedState>);
+
+pub struct ReservedPoll {
+    channel: MultiplexedChannel,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl ReservedPoll {
+    pub async fn forward(
+        self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+        flushed: tokio::sync::oneshot::Sender<()>,
+    ) -> Result<Message> {
+        self.channel
+            .forward_inner(request, caller, |_| async { Ok(()) }, Some(flushed))
+            .await
+    }
+}
 
 struct PendingRequest {
     state: Arc<MultiplexedState>,
@@ -87,6 +108,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
             }),
             pending: StdMutex::new(BTreeMap::new()),
             capacity: Arc::new(Semaphore::new(limit)),
+            polls: Arc::new(Semaphore::new(MAX_LONG_POLLS)),
             global_capacity: self.request_capacity.clone(),
             issued: std::sync::atomic::AtomicU64::new(self.sequence),
             _permit: self._permit.take(),
@@ -231,6 +253,10 @@ impl Drop for FrameDelivery<'_> {
 }
 
 impl MultiplexedChannel {
+    pub fn connection_id(&self) -> &str {
+        &self.0.binding.connection_id
+    }
+
     pub fn capabilities(&self) -> &[String] {
         &self.0.capabilities
     }
@@ -256,11 +282,41 @@ impl MultiplexedChannel {
         &self,
         request: ForwardRequest,
         caller: &VerifiedCaller,
-        mut accepted: F,
+        accepted: F,
     ) -> Result<Message>
     where
         F: FnMut(Message) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
+    {
+        self.forward_inner(request, caller, accepted, None).await
+    }
+
+    pub async fn reserve_poll(&self) -> Result<ReservedPoll> {
+        let _permit = guard(&self.0.authority, async {
+            self.0
+                .polls
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| Error::Capacity)
+        })
+        .await?;
+        Ok(ReservedPoll {
+            channel: self.clone(),
+            _permit,
+        })
+    }
+
+    async fn forward_inner<F, Fut>(
+        &self,
+        request: ForwardRequest,
+        caller: &VerifiedCaller,
+        mut accepted: F,
+        flushed: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<Message>
+    where
+        F: FnMut(Message) -> Fut,
+        Fut: Future<Output = Result<()>>,
     {
         self.revalidate()?;
         let _permit = self
@@ -320,6 +376,9 @@ impl MultiplexedChannel {
                 }
                 pending.written = true;
                 drop(sending);
+                if let Some(flushed) = flushed {
+                    let _ = flushed.send(());
+                }
                 loop {
                     match rx.recv().await.ok_or(Error::OutcomeUnknown)? {
                         ref response @ Message::Accepted {

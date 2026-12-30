@@ -55,6 +55,10 @@ pub(crate) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
             .await?;
             continue;
         }
+        let heartbeat = channel
+            .capabilities()
+            .iter()
+            .any(|cap| cap == airship_protocol::ipc::STATUS_HEARTBEAT);
         let (mut requests, responder) = channel.requests().map_err(io::Error::other)?;
         let capacity = Arc::new(Semaphore::new(8));
         let first_permit = capacity
@@ -120,6 +124,7 @@ pub(crate) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
                 execute_request(
                     &service,
                     &request,
+                    heartbeat,
                     &mut ReplySink::Multiplexed(&responder, &request),
                 )
                 .await
@@ -131,6 +136,7 @@ pub(crate) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
 async fn execute_request(
     service: &Arc<Service>,
     request: &transport::DelegatedCaller,
+    heartbeat: bool,
     sink: &mut ReplySink<'_>,
 ) -> io::Result<()> {
     let mut caller =
@@ -144,6 +150,7 @@ async fn execute_request(
                 &mut caller,
                 &invocation,
                 delegated.body.as_deref(),
+                heartbeat,
             )
             .await
         }

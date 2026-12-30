@@ -11,7 +11,7 @@ mod trust;
 
 pub use channel::{
     AuthenticatedChannel, ChannelPool, ChannelRequests, ChannelResponder, DelegatedCaller,
-    ForwardRequest, MultiplexedChannel, request_hash,
+    ForwardRequest, MultiplexedChannel, ReservedPoll, request_hash,
 };
 pub use identity::{ServiceIdentity, server_name};
 pub use trust::{ChannelAuthority, Enrollment, TrustStore};

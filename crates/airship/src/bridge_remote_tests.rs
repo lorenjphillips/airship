@@ -55,7 +55,7 @@ impl Fixture {
         fs::write(
             home.join("config.json"),
             serde_json::to_vec(&json!({
-                "self":"box-a","controller":"box-a","framework":"none",
+                "self":"box-a","controller":"box-a","framework":"none","tmux":{"watch":[]},
                 "hosts":{"box-a":{"ssh":"box-a"},"box-b":{"ssh":"box-b"},"box-c":{}}
             }))?,
         )?;
@@ -111,15 +111,19 @@ impl Fixture {
 }
 
 fn caller(service: &Service) -> TestResult<VerifiedCaller> {
+    local_caller(&service.host, service.uid)
+}
+
+fn local_caller(host: &str, uid: u32) -> TestResult<VerifiedCaller> {
     let process = NativeProcessInspector.inspect(std::process::id())?;
     Ok(identity::verify_local(
         PeerCredentials {
-            uid: service.uid,
+            uid,
             gid: process.gid,
             pid: Some(process.identity.pid),
         },
         &NativeProcessInspector,
-        &scope(&service.host, service.uid, &[]),
+        &scope(host, uid, &[]),
     )?)
 }
 
@@ -225,58 +229,46 @@ fn unchanged_status_repeats_exactly_and_watch_sends_a_beat() -> TestResult {
         })
 }
 
-#[test]
-fn remote_status_waits_for_change_and_keeps_changes_between_requests() -> TestResult {
+#[tokio::test]
+async fn remote_status_waits_for_change_and_keeps_changes_between_requests() -> TestResult {
     let fixture = Fixture::new("exit 255")?;
-    crate::client::runtime()
-        .map_err(|failure| failure.message)?
-        .block_on(async {
-            let service = fixture.service().await?;
-            let mut caller = caller(&service)?;
-            let invocation = Invocation {
-                command: CommandId::Status,
-                arguments: serde_json::Map::from_iter([
-                    ("watch".into(), json!(true)),
-                    ("interval".into(), json!("5")),
-                ]),
-                options: Default::default(),
-            };
-            let first = watch_hosts::changed_status(&service, &mut caller, &invocation, None)
-                .await
-                .map_err(|failure| failure.message)?;
-            let cursor = first.data["watch_cursor"].to_string();
-            let mut changes = service.writer.changes();
-            changes.borrow_and_update();
-            assert!(
-                tokio::time::timeout(Duration::from_millis(60), changes.changed())
-                    .await
-                    .is_err()
-            );
-            let started = Instant::now();
-            let write = async {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                airship_engine::notifications::request(
-                    &service.writer,
-                    airship_engine::notifications::Request::AppSeen,
-                )
-                .await
-            };
-            let waiting =
-                watch_hosts::changed_status(&service, &mut caller, &invocation, Some(&cursor));
-            let (written, pushed) = tokio::join!(write, waiting);
-            written?;
-            let pushed = pushed.map_err(|failure| failure.message)?;
-            assert!(started.elapsed() < Duration::from_secs(2));
-            assert_ne!(pushed.data["watch_cursor"], first.data["watch_cursor"]);
-            let started = Instant::now();
-            let replayed =
-                watch_hosts::changed_status(&service, &mut caller, &invocation, Some(&cursor))
-                    .await
-                    .map_err(|failure| failure.message)?;
-            assert!(started.elapsed() < Duration::from_secs(2));
-            assert_eq!(replayed.data["watch_cursor"], pushed.data["watch_cursor"]);
-            Ok(())
-        })
+    let service = fixture.service().await?;
+    let mut caller = caller(&service)?;
+    let invocation = watch_invocation("box-a");
+    let first = read_status(&service, &mut caller, &invocation, &Value::Null, true).await?;
+    let deadline = Duration::from_secs(2);
+    let pushed = {
+        let mut waiting = std::pin::pin!(read_status(
+            &service,
+            &mut caller,
+            &invocation,
+            &first,
+            true
+        ));
+        assert!(matches!(
+            race(waiting.as_mut(), std::future::ready(())).await,
+            Right(())
+        ));
+        airship_engine::notifications::request(
+            &service.writer,
+            airship_engine::notifications::Request::AppSeen,
+        )
+        .await?;
+        tokio::time::timeout(deadline, waiting).await??
+    };
+    assert_eq!(pushed["hosts"][0]["id"], "box-a");
+    assert_ne!(
+        pushed["watch_cursor"]["revision"],
+        first["watch_cursor"]["revision"]
+    );
+    let replayed = tokio::time::timeout(
+        deadline,
+        read_status(&service, &mut caller, &invocation, &first, true),
+    )
+    .await??;
+    assert_eq!(replayed["hosts"], pushed["hosts"]);
+    assert_eq!(replayed["watch_cursor"], pushed["watch_cursor"]);
+    Ok(())
 }
 
 #[test]
@@ -379,4 +371,420 @@ fn remote_lane_commands_forward_home_relative_cwd() -> TestResult {
             }
             Ok(())
         }))
+}
+
+async fn contexts(fixture: &Fixture, service: &Service) -> TestResult<(Context, Context)> {
+    let local = context(service).await.map_err(|failure| failure.message)?;
+    let peer = transport::ServiceIdentity::load(
+        &Paths::resolve(&fixture.0.join("peer"), service.uid)?,
+        local.trust.enrollment("box-b")?.endpoint,
+    )?;
+    let trust = transport::TrustStore::new(&peer);
+    trust.enroll(transport::Enrollment {
+        endpoint: local.identity.endpoint().clone(),
+        certificate: local.identity.certificate(),
+    })?;
+    Ok((
+        local,
+        Context {
+            identity: Arc::new(peer),
+            trust,
+            pool: Default::default(),
+        },
+    ))
+}
+
+async fn bridge_pair(
+    origin: &Context,
+    target: &Context,
+) -> TestResult<(
+    transport::MultiplexedChannel,
+    transport::ChannelRequests<tokio::io::DuplexStream>,
+    transport::ChannelResponder,
+)> {
+    let (near, far) = tokio::io::duplex(4096);
+    let (client, server) = tokio::join!(
+        AuthenticatedChannel::connect(
+            near,
+            &origin.identity,
+            &origin.trust,
+            &target.identity.endpoint().identity,
+            &origin.pool,
+        ),
+        AuthenticatedChannel::accept_enrolled(far, &target.identity, &target.trust, &target.pool),
+    );
+    let (requests, responder) = server?.requests()?;
+    Ok((client?.multiplex()?, requests, responder))
+}
+
+fn watch_invocation(host: &str) -> Invocation {
+    Invocation {
+        command: CommandId::Status,
+        arguments: serde_json::Map::from_iter([
+            ("watch".into(), json!(true)),
+            ("interval".into(), json!("5")),
+        ]),
+        options: serde_json::Map::from_iter([("host".into(), json!(host))]),
+    }
+}
+
+fn status_reply(id: String, host: &str, data: Value) -> Message {
+    Message::Reply {
+        id,
+        envelope: Envelope::success("status", host, data),
+        exit: 0,
+        operation_id: None,
+    }
+}
+
+async fn answer(
+    responder: &transport::ChannelResponder,
+    request: &transport::DelegatedCaller,
+    data: Value,
+) -> TestResult {
+    let id = request.request().request_key.random.clone();
+    responder
+        .respond(request, status_reply(id, "box-b", data))
+        .await?;
+    Ok(())
+}
+
+async fn event(stream: &mut UnixStream, kind: &str) -> TestResult<Value> {
+    let Message::Event {
+        entity_id,
+        event_type,
+        data,
+        ..
+    } = wire::receive(stream).await?
+    else {
+        return Err("expected status event".into());
+    };
+    assert_eq!(entity_id, "box-b");
+    assert_eq!(event_type, kind, "{data}");
+    Ok(data)
+}
+
+#[tokio::test]
+async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> TestResult {
+    let fixture = Fixture::new("exit 255")?;
+    let service = fixture.service().await?;
+    let (local, peer) = contexts(&fixture, &service).await?;
+    let (channel, mut requests, responder) = bridge_pair(&local, &peer).await?;
+    let (replace, current) = watch::channel(channel);
+    let (mut client, server) = UnixStream::pair()?;
+    let watching = watch_hosts::watch_with(
+        server,
+        service.clone(),
+        caller(&service)?,
+        "status".into(),
+        watch_invocation("box-b"),
+        move |_, _| std::future::ready(Ok(current.borrow().clone())),
+    );
+    let exercise = async {
+        let cursor = |n: u64| json!({"generation":"b","revision":n,"snapshot":n,"all":false,"no_history":false});
+        let full = |n: u64| json!({"hosts":[{"id":"box-b","units":[n]}],"watch_cursor":cursor(n)});
+        let first = requests.receive().await?;
+        let legacy = json!({"generation":"b","revision":1});
+        let mut initial = full(1);
+        initial["watch_cursor"] = legacy.clone();
+        answer(&responder, &first, initial).await?;
+        assert_eq!(event(&mut client, "host").await?["units"], json!([1]));
+        let held = requests.receive().await?;
+        assert_eq!(held.request().body, Some(legacy.to_string()));
+        let refresh = Message::Subscribe {
+            id: "status".into(),
+            view: json!({"command":"status","refresh":true}),
+            cursor: None,
+        };
+        for _ in 0..3 {
+            wire::send(&mut client, refresh.clone()).await?;
+        }
+        let forced = requests.receive().await?;
+        assert_eq!(forced.request().body.as_deref(), Some("null"));
+        answer(&responder, &forced, full(3)).await?;
+        assert_eq!(event(&mut client, "host").await?["units"], json!([3]));
+        let next = requests.receive().await?;
+        assert_eq!(next.request().body, Some(cursor(3).to_string()));
+        answer(&responder, &held, full(2)).await?;
+        answer(
+            &responder,
+            &next,
+            json!({"watch_cursor":cursor(3),"unchanged":true}),
+        )
+        .await?;
+        assert!(event(&mut client, "host_beat").await?.is_null());
+
+        tokio::time::pause();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), requests.receive())
+                .await
+                .is_err()
+        );
+        tokio::time::resume();
+        wire::send(&mut client, refresh).await?;
+        let poll = tokio::time::timeout(Duration::from_secs(1), requests.receive()).await??;
+        assert_eq!(poll.request().body.as_deref(), Some("null"));
+        let (new, mut incoming, reply) = bridge_pair(&local, &peer).await?;
+        replace.send_replace(new);
+        answer(&responder, &poll, full(3)).await?;
+        event(&mut client, "host").await?;
+        let reconnected = incoming.receive().await?;
+        assert_eq!(reconnected.request().body.as_deref(), Some("null"));
+        answer(&reply, &reconnected, full(3)).await?;
+        assert_eq!(event(&mut client, "host").await?["units"], json!([3]));
+        let invalid = incoming.receive().await?;
+        answer(
+            &reply,
+            &invalid,
+            json!({"watch_cursor":cursor(4),"unchanged":true}),
+        )
+        .await?;
+        event(&mut client, "host_error").await?;
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    match tokio::time::timeout(Duration::from_secs(4), race(watching, exercise)).await? {
+        Left(result) => Err(format!("watch ended early: {result:?}").into()),
+        Right(result) => result,
+    }
+}
+
+fn reply_bytes(data: &Value) -> TestResult<usize> {
+    use airship_protocol::ipc::{ChannelMessage, ChannelRecord, encode_authenticated};
+    let record = ChannelRecord::new(ChannelMessage::DelegatedReply {
+        sequence: "2".into(),
+        response: Box::new(status_reply("a".repeat(32), "box-a", data.clone())),
+    });
+    Ok(encode_authenticated(&record)?.len())
+}
+
+async fn read_status(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    previous: &Value,
+    heartbeat: bool,
+) -> TestResult<Value> {
+    let body = previous["watch_cursor"].to_string();
+    Ok(
+        watch_hosts::changed_status(service, caller, invocation, Some(&body), heartbeat)
+            .await
+            .map_err(|failure| failure.message)?
+            .data,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_status_idle_bytes_and_snapshot_fallbacks() -> TestResult {
+    let fixture = Fixture::new("exit 255")?;
+    let service = fixture.service().await?;
+    let mut caller = caller(&service)?;
+    let mut invocation = watch_invocation("box-a");
+    let full = read_status(&service, &mut caller, &invocation, &Value::Null, true).await?;
+    assert_eq!(full["hosts"][0]["id"], "box-a");
+    let start = tokio::time::Instant::now();
+    let beat = read_status(&service, &mut caller, &invocation, &full, true).await?;
+    assert!(start.elapsed() >= Duration::from_secs(5));
+    assert_eq!(beat["unchanged"], true);
+    assert_eq!(beat["watch_cursor"], full["watch_cursor"]);
+    assert!(beat.get("hosts").is_none());
+
+    let legacy = read_status(&service, &mut caller, &invocation, &Value::Null, false).await?;
+    let start = tokio::time::Instant::now();
+    let idle = read_status(&service, &mut caller, &invocation, &legacy, false).await?;
+    assert!(start.elapsed() >= Duration::from_secs(5));
+    assert_eq!(idle["hosts"], full["hosts"]);
+    assert_eq!(
+        idle["watch_cursor"],
+        json!({
+            "generation": service.generation, "revision":full["watch_cursor"]["revision"]
+        })
+    );
+    let (before, after, snapshot) = (
+        reply_bytes(&idle)?,
+        reply_bytes(&beat)?,
+        reply_bytes(&full)?,
+    );
+    println!(
+        "remote status bridge reply bytes before TLS  legacy_idle={before} heartbeat={after} snapshot={snapshot} saved={}",
+        before.saturating_sub(after)
+    );
+    assert!(after < before);
+    let refreshed = read_status(&service, &mut caller, &invocation, &Value::Null, true).await?;
+    assert_eq!(refreshed["hosts"], full["hosts"]);
+
+    invocation
+        .arguments
+        .insert("no_history".into(), json!(true));
+    let shaped = read_status(&service, &mut caller, &invocation, &beat, true).await?;
+    assert_eq!(shaped["hosts"][0]["history_count"], 0);
+    invocation.options.insert("client".into(), json!("app"));
+    let maintained = read_status(&service, &mut caller, &invocation, &shaped, true).await?;
+    assert_eq!(maintained["hosts"][0]["id"], "box-a");
+    assert_ne!(
+        maintained["watch_cursor"]["revision"],
+        shaped["watch_cursor"]["revision"]
+    );
+
+    invocation.options.remove("client");
+    tokio::time::advance(Duration::from_secs(31)).await;
+    let expired = read_status(&service, &mut caller, &invocation, &maintained, true).await?;
+    assert_eq!(expired["hosts"][0]["id"], "box-a");
+    assert_eq!(
+        expired["watch_cursor"]["revision"],
+        maintained["watch_cursor"]["revision"]
+    );
+    let older = read_status(&service, &mut caller, &invocation, &maintained, true).await?;
+    assert_eq!(older["hosts"], expired["hosts"]);
+    let mut restarted = expired.clone();
+    restarted["watch_cursor"]["generation"] = json!("earlier");
+    let snapshot = read_status(&service, &mut caller, &invocation, &restarted, true).await?;
+    assert_eq!(snapshot["hosts"], expired["hosts"]);
+    Ok(())
+}
+
+fn status_request(body: String) -> TestResult<ForwardRequest> {
+    let key = airship_engine::operations::RequestKey::generate(now())?;
+    Ok(ForwardRequest {
+        invocation: watch_invocation("box-a"),
+        request_key: airship_protocol::ipc::RequestKey {
+            random: key.random,
+            issued_at: key.issued_at,
+        },
+        scope: TargetScope {
+            host: "box-a".into(),
+            unit: None,
+        },
+        body: Some(body),
+        remaining: Duration::from_secs(8),
+        policy_revision: 0,
+    })
+}
+
+async fn interrupt(
+    service: &Service,
+    channel: &transport::MultiplexedChannel,
+    body: String,
+) -> TestResult<bool> {
+    let (tx, mut refresh) = watch::channel(0);
+    let (slot, _) = tokio::join!(biased;
+        watch_hosts::reserve(channel, &mut refresh),
+        async { tx.send_replace(1) },
+    );
+    let Some(slot) = slot? else { return Ok(false) };
+    let caller = local_caller("box-b", service.uid)?;
+    let request = status_request(body)?;
+    let reply = watch_hosts::poll(&service.jobs, slot, request, caller, &mut refresh).await?;
+    assert!(reply.is_none());
+    Ok(true)
+}
+
+#[tokio::test]
+async fn interrupted_polls_leave_inbound_room_for_refresh_and_commands() -> TestResult {
+    let fixture = Fixture::new("exit 255")?;
+    let service = fixture.service().await?;
+    let (local, peer) = contexts(&fixture, &service).await?;
+    let (client, server) = UnixStream::pair()?;
+    let exercise = async {
+        let channel = AuthenticatedChannel::connect(
+            client,
+            &peer.identity,
+            &peer.trust,
+            &local.identity.endpoint().identity,
+            &peer.pool,
+        )
+        .await?
+        .multiplex()?;
+        let caller = local_caller("box-b", service.uid)?;
+        let mut cursor = Value::Null;
+        let mut interrupted = 0;
+        let attempts = 12;
+        for _ in 0..=attempts {
+            if !cursor.is_null() && interrupt(&service, &channel, cursor.to_string()).await? {
+                interrupted += 1;
+            }
+            let request = status_request("null".into())?;
+            let Message::Reply { envelope, .. } = channel.forward(request, &caller).await? else {
+                return Err("expected refreshed status".into());
+            };
+            assert_eq!(envelope.data["hosts"][0]["id"], "box-a");
+            cursor = envelope.data["watch_cursor"].clone();
+        }
+        assert!((2..attempts).contains(&interrupted));
+        let mut other = status_request("null".into())?;
+        other.body = None;
+        other.invocation.command = CommandId::Ls;
+        other.invocation.arguments.clear();
+        assert!(matches!(
+            channel.forward(other, &caller).await?,
+            Message::Reply { exit: 0, .. }
+        ));
+        airship_engine::notifications::request(
+            &service.writer,
+            airship_engine::notifications::Request::AppSeen,
+        )
+        .await?;
+        service.jobs.drain().await;
+        assert!(interrupt(&service, &channel, cursor.to_string()).await?);
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    let serving = inbound(server, service.clone());
+    match tokio::time::timeout(Duration::from_secs(4), race(exercise, serving)).await? {
+        Left(result) => result,
+        Right(result) => Err(format!("inbound ended early: {result:?}").into()),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_polls_without_replies_release_capacity_at_deadline() -> TestResult {
+    let fixture = Fixture::new("exit 255")?;
+    let service = fixture.service().await?;
+    let (local, peer) = contexts(&fixture, &service).await?;
+    let (channel, mut requests, _responder) = bridge_pair(&peer, &local).await?;
+    let start = tokio::time::Instant::now();
+    for _ in 0..8 {
+        if !interrupt(&service, &channel, "{}".into()).await? {
+            break;
+        }
+        requests.receive().await?;
+    }
+    tokio::time::timeout(Duration::from_secs(9), channel.reserve_poll()).await??;
+    assert!(start.elapsed() >= Duration::from_secs(8));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_status_revalidates_delegation_after_waiting() -> TestResult {
+    let fixture = Fixture::new("exit 255")?;
+    let service = fixture.service().await?;
+    let (local, peer) = contexts(&fixture, &service).await?;
+    let (channel, mut requests, _responder) = bridge_pair(&peer, &local).await?;
+    let invocation = watch_invocation("box-a");
+    let mut operator = caller(&service)?;
+    let full = read_status(&service, &mut operator, &invocation, &Value::Null, true).await?;
+    let body = " ".repeat(8192) + &full["watch_cursor"].to_string();
+    let (sent, received) = tokio::join!(
+        interrupt(&service, &channel, body),
+        tokio::time::timeout(Duration::from_secs(2), requests.receive()),
+    );
+    assert!(sent?);
+    let admitted = received??;
+    let mut delegated = identity::verify_delegate(&admitted, &Restrictions::default())?;
+    let mut waiting = std::pin::pin!(watch_hosts::changed_status(
+        &service,
+        &mut delegated,
+        &invocation,
+        admitted.request().body.as_deref(),
+        true,
+    ));
+    assert!(matches!(
+        race(waiting.as_mut(), std::future::ready(())).await,
+        Right(())
+    ));
+    local.trust.revoke(&peer.identity.endpoint().identity)?;
+    let failure = waiting
+        .await
+        .err()
+        .ok_or("revoked caller received status")?;
+    assert_eq!(failure.code, "caller_unverified");
+    Ok(())
 }

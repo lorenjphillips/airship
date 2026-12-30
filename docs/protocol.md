@@ -163,9 +163,9 @@ line with `ok` is final and always last.
 - `type` ∈ `phase log check host host_beat host_error unit waiting transcript transcript_reset`.
 - Move `phase` ∈ `preflight reserve quiesce freeze snapshot transfer prepare fence start verify go release finalize`.
 - `status --watch` never ends on its own. Per host it sends `host` (a full `status.hosts[]`
-  object, only when something changed), `host_beat` (nothing changed) or `host_error`
-  (`{code, message, hint}`). Writing a line `refresh` to its stdin forces a full frame from
-  every host; EOF on stdin is ignored. A watcher that reads too slowly or stops reading is
+  object on first read, change, refresh or reconnect), `host_beat` (nothing changed) or
+  `host_error` (`{code, message, hint}`). Writing a line `refresh` to its stdin forces a full
+  frame from every host. EOF on stdin is ignored. A watcher that reads too slowly or stops reading is
   disconnected from the service; the CLI reconnects and prints a full `host` frame, never the frames
   it missed. A connection lost before its first frame ends the watch with `service_unavailable`.
 
@@ -1468,6 +1468,21 @@ Reliability rules:
   host is still away after 2 seconds, the others go ahead.
 - Each status watcher has its own bounded queue. On overflow the service drops the queue, sends
   `resync_required` and closes the subscription without slowing other watchers.
+- A remote status refresh interrupts the wait for the previous reply once its request frame
+  has been flushed. Concurrent refreshes share a full read. The bridge discards late replies
+  by sequence number. Interrupted polls keep their channel and pool permits until the
+  reply arrives or the original deadline expires. At most three long polls share each
+  eight-slot channel, leaving room for full reads and commands. A refresh also interrupts
+  the wait for a poll slot.
+- Bridges that negotiate `status-heartbeat-v1` may answer an idle status poll with
+  `{watch_cursor, unchanged:true}`. Both ends keep the last full host row. The service
+  revalidates the caller and runs normal status maintenance before checking the cursor.
+  A heartbeat requires the same service generation, writer revision, view and cached
+  snapshot, which expires after 30 seconds. A change, cache rebuild, explicit refresh,
+  error recovery or new connection requires a full reply. Older peers exchange full
+  replies and keep the original `{generation, revision}` cursor. A late build cannot
+  replace a snapshot whose build started later. After an early unchanged reply the
+  watcher waits out the poll interval (at most five seconds) unless refreshed.
 
 Queue messages may include `control_receipt` with `kind="clear"`, authenticated next `session_id` and next `conversation_revision`. Such a delivered row acknowledges its original accepted conversation-control operation while retaining its original `session_id` and `conversation_revision`; it has no `native_event_id`. Clients acknowledge that local control input without creating a transcript user event or applying it to another conversation's draft. Ordinary message receipts continue to identify native user events.
 
