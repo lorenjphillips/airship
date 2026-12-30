@@ -601,15 +601,7 @@ fn deferred(
     observation.activity = "unknown".into();
     observation.reason = "observation discovery continuation".into();
     observation.turn_active = None;
-    adapter.delivery_screen(frame, &mut observation, now() as i64);
-    if let Some(blocked) = &observation.blocked {
-        observation.activity = "needs_you".into();
-        observation.reason = blocked.text.clone();
-        observation.turn_active = Some(false);
-    } else if observation.turn_active == Some(true) {
-        observation.activity = "working".into();
-        observation.reason.clear();
-    }
+    adapter.observe_screen(frame, &mut observation, now() as i64);
     airship_engine::runtimes::ReadTurn {
         title: None,
         first_input_ready: false,

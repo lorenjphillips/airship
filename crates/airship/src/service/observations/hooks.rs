@@ -35,6 +35,55 @@ pub(super) fn hook_observation(event: &str, data: &Value, session: &str, at: u64
     json!({"activity":activity,"reason":"","session_id":session,"since":at,"turn_active":activity=="working","transcript":data["transcript"],"ctx_tokens":observations::context_tokens(data),"last_message":data["last_message"].as_str().unwrap_or_default(),"blocked":null,"draft":draft})
 }
 
+pub(super) async fn observe_hook(
+    adapter: airship_engine::runtimes::ReadAdapter,
+    event: &str,
+    payload: &Value,
+    data: &mut Value,
+    session: &str,
+    screen: impl Future<Output = Result<Option<String>, ErrorRecord>>,
+) -> Result<(), ErrorRecord> {
+    let previous = &data["observation"];
+    let submitted = event == "UserPromptSubmit"
+        && data["complete"] == true
+        && data["first_input_ready"] != true
+        && previous["session_id"] == session
+        && previous["blocked"].is_null()
+        && matches!(
+            previous["activity"].as_str(),
+            Some("idle" | "asked" | "working")
+        )
+        && payload["prompt"].as_str().is_some_and(|prompt| {
+            !prompt.is_empty() && (previous["draft"] == "" || previous["draft"] == prompt)
+        });
+    data["observation"] = hook_observation(event, data, session, now());
+    if submitted || data["state"] == "ended" {
+        return Ok(());
+    }
+    if let Some(frame) = screen.await?
+        && let Ok(mut observed) = serde_json::from_value::<airship_engine::runtimes::Observation>(
+            data["observation"].clone(),
+        )
+    {
+        adapter.observe_screen(&frame, &mut observed, now() as i64);
+        if data["first_input_ready"] == true && !adapter.first_input_ready(&frame, &observed) {
+            data["first_input_ready"] = json!(false);
+            if observed.activity == "idle" {
+                observed.activity = "unknown".into();
+                observed.reason = "Waiting for verified input readiness".into();
+                observed.turn_active = None;
+            }
+        }
+        data["observation"] =
+            serde_json::to_value(observed).map_err(|e| error("internal", e.to_string()))?;
+    } else if data["first_input_ready"] == true {
+        data["first_input_ready"] = json!(false);
+        data["observation"]["activity"] = json!("unknown");
+        data["observation"]["reason"] = json!("Input screen unavailable");
+    }
+    Ok(())
+}
+
 pub async fn hook(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -195,42 +244,26 @@ pub async fn hook(
         {
             projection.data["first_input_ready"] = json!(false);
         }
-        projection.data["observation"] = hook_observation(event, &projection.data, session, now());
-    }
-    if event != "StatusLine" && projection.data["state"] != "ended" {
-        let server = super::super::session_cmds::server(service, &unit).await?;
-        if let Some(pane) = unit.pane.clone()
-            && let Ok(frame) = server
+        let screen = async {
+            let Some(pane) = unit.pane.clone() else {
+                return Ok(None);
+            };
+            let server = super::super::session_cmds::server(service, &unit).await?;
+            Ok(server
                 .read()
                 .on_blocking_pool(move |server| server.capture_screen(&pane, true))
                 .await
-            && let Ok(mut observed) = serde_json::from_value::<airship_engine::runtimes::Observation>(
-                projection.data["observation"].clone(),
-            )
-        {
-            adapter.delivery_screen(&frame, &mut observed, now() as i64);
-            if projection.data["first_input_ready"] == true
-                && !adapter.first_input_ready(&frame, &observed)
-            {
-                projection.data["first_input_ready"] = json!(false);
-                if observed.activity == "idle" {
-                    observed.activity = "unknown".into();
-                    observed.reason = "Waiting for verified input readiness".into();
-                    observed.turn_active = None;
-                }
-            }
-            if let Some(blocked) = &observed.blocked {
-                observed.activity = "needs_you".into();
-                observed.reason = blocked.text.clone();
-                observed.turn_active = Some(false);
-            }
-            projection.data["observation"] =
-                serde_json::to_value(observed).map_err(|e| error("internal", e.to_string()))?;
-        } else if projection.data["first_input_ready"] == true {
-            projection.data["first_input_ready"] = json!(false);
-            projection.data["observation"]["activity"] = json!("unknown");
-            projection.data["observation"]["reason"] = json!("Input screen unavailable");
-        }
+                .ok())
+        };
+        observe_hook(
+            *adapter,
+            event,
+            payload,
+            &mut projection.data,
+            session,
+            screen,
+        )
+        .await?;
     }
     if event == "StopFailure" {
         projection.data["notification_event"] =
