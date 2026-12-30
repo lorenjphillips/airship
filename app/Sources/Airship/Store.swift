@@ -89,8 +89,8 @@ enum ConnectionPhase: String {
     @ObservationIgnored var inventoryWatch = InventoryWatch()
     private var ensuredService = false
     @ObservationIgnored var lastSeen: [String: Date] = [:] { didSet { refreshStale() } }
-    private var frameTimes: [String: Double] = [:]
-    var feedUp = false { didSet { refreshStale() } }
+    @ObservationIgnored private(set) var reports = HostReports()
+    var feedUp = false { didSet { if !feedUp { reports = HostReports() }; refreshStale() } }
     private(set) var active = true
     @ObservationIgnored var healthTime = Date() { didSet { refreshStale() } }
     private(set) var feedInterval = 5 { didSet { refreshStale() } }
@@ -185,7 +185,11 @@ enum ConnectionPhase: String {
     @ObservationIgnored var fileUploads: [String: Int] = [:]
     var fileDropHover: String?
     var explorerOpen: Bool
-    var cli: any CLIRunner
+    private var client: any CLIRunner
+    var cli: any CLIRunner {
+        get { client }
+        set { client = feedsEnabled && !mock ? HostCommands(newValue, store: self) : newValue }
+    }
     var machineApprovals: Set<String> = []
     private var answeringDialogs: Set<String> = []
     private var clearedDialogs: [String: String] = [:]
@@ -219,11 +223,12 @@ enum ConnectionPhase: String {
         mock = env["AIRSHIP_MOCK"] == "1"
         explorerOpen = env["AIRSHIP_EXPLORER"] == "1" || (!mock && UserDefaults.standard.bool(forKey: "explorerOpen"))
         fixtures = mock ? Fixtures.directory(env: env) : nil
-        cli = runner ?? (mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey))))
+        client = runner ?? (mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey))))
         answers = AnswerQueue(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("queued-answers.json"))
         launchCatalog = LaunchCatalog(cache: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("launch-options.json"))
         notifier = Notifier(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("notified.json"), enabled: !mock && runner == nil, preferences: mock || runner != nil ? nil : preferences)
         snapshots = SnapshotCache(directory: mock ? nil : snapshotDirectory ?? (runner != nil ? nil : AirshipPaths.support.appendingPathComponent("Snapshots", isDirectory: true)))
+        cli = client
         reconnects.reconnect = { [weak self] host in if let self, self.isAnswering(host) { self.reloadHistory(host) } }
         frameTable.onChange = { [weak self] _ in self?.refreshStale(); self?.rebuildRows() }
         restoreSnapshot(); connectNotifications()
@@ -266,11 +271,6 @@ enum ConnectionPhase: String {
         return ordered.compactMap(\.id) + frames.keys.filter { id in !ordered.contains { $0.id == id } }.sorted()
     }
     func label(_ host: String) -> String { HostNames.display(host, inventory: inventory.first { $0.id == host }?.label, frame: frames[host]?.label, fresh: !isStale(host)) }
-    func isStale(_ host: String, now: Date? = nil) -> Bool {
-        guard let now else { return frames[host] == nil || staleHosts.contains(host) }
-        return stale(host, now: now)
-    }
-    private func stale(_ host: String, now: Date) -> Bool { !feedUp || frames[host] == nil || frames[host]?.reachable == false || frames[host]?.error != nil || now.timeIntervalSince(lastSeen[host] ?? .distantPast) >= Double(feedInterval * 2) }
     private func refreshStale() {
         let next = Set(frames.keys.filter { stale($0, now: healthTime) })
         if next != staleHosts { staleHosts = next }
@@ -321,7 +321,7 @@ enum ConnectionPhase: String {
                 return
             }
             connection = frames.isEmpty ? .connecting : .reconnecting
-            feed?.restart()
+            restartFeed()
             await loadSupporting(id)
             return
         }
@@ -338,6 +338,13 @@ enum ConnectionPhase: String {
     }
     private func stopFeed() { feed?.stop(); feed = nil; feedUp = false }
 
+    private func restartFeed() { reports = HostReports(); refreshStale(); feed?.restart() }
+
+    func feedLaunched(interval: Int) {
+        reports = HostReports()
+        if feedInterval == interval { refreshStale() } else { feedInterval = interval }
+    }
+
     private func startFeed(_ id: UUID) {
         guard feedsEnabled else { return }
         let f = Feed(path: mock ? nil : cli.path, fixtures: fixtures, onLine: { [weak self] line in
@@ -345,7 +352,7 @@ enum ConnectionPhase: String {
         }, onState: { [weak self] up in
             guard let self, self.launchID == id else { return }; self.feedState(up)
         }, onInterval: { [weak self] interval in
-            guard let self, self.launchID == id else { return }; self.feedInterval = interval
+            guard let self, self.launchID == id else { return }; self.feedLaunched(interval: interval)
         })
         feed = f
         f.start(interval: 5)
@@ -354,7 +361,7 @@ enum ConnectionPhase: String {
     func preparePreviewFeed() -> Bool {
         guard mock, ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1", let fixtures,
               let text = try? String(contentsOf: fixtures.appendingPathComponent("status.jsonl"), encoding: .utf8) else { return false }
-        feed?.stop(); feed = nil; launchID = UUID(); frameTimes = [:]
+        stopFeed(); launchID = UUID()
         for raw in text.split(separator: "\n") {
             guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8)),
                   let data = try? JSONEncoder().encode(Fixtures.relativize(value)) else { return false }
@@ -378,7 +385,6 @@ enum ConnectionPhase: String {
             }
         } else {
             laneDetails.invalidate()
-            frameTimes.removeAll()
             feedFailures += 1
             if let connectionFailure, !CLIArgs.connectionFailure(connectionFailure) || connectionFailure.error?.details?["retryable"]?.bool == false { connection = .failed }
             else { connection = feedFailures >= 4 ? .offline : frames.isEmpty ? .connecting : .reconnecting }
@@ -395,13 +401,13 @@ enum ConnectionPhase: String {
     func recoverConnection(_ host: String? = nil) {
         guard !recovering else { return }
         recovering = true
-        let id = launchID
+        let id = launchID, generation = reports.generation
         Task {
             defer { recovering = false }
             guard launchID == id else { return }
             if let host, host != localConnectionHost {
                 let result = await cli.run(["status", "--all"], host: host)
-                guard launchID == id else { return }
+                guard launchID == id, generation == reports.generation, feedUp else { return }
                 if result.succeeded, let snapshot = result.data(as: StatusData.self) {
                     for status in snapshot.hosts ?? [] where status.id == host { apply(.host(id: host, status: status, ts: snapshot.ts)) }
                 } else if !result.succeeded { show(result, args: ["status"], host: host) }
@@ -416,13 +422,6 @@ enum ConnectionPhase: String {
         if host == localConnectionHost { connectionFailure = nil }
     }
 
-    func canMutate(_ host: String) -> Bool {
-        guard active else { return false }
-        let host = host == "local" ? localConnectionHost : host
-        if mock || !feedsEnabled { return frames[host]?.reachable != false }
-        return connection == .connected && !isStale(host)
-    }
-
     @discardableResult func reloadInventory(report: Bool = true) async -> Envelope {
         let id = launchID
         let reading = UUID(); readGenerations["inventory"] = reading; inventoryWatch.readAt = Date()
@@ -430,12 +429,12 @@ enum ConnectionPhase: String {
         guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return e }
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
             let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
-            for id in removed { inventoryWatch.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); historyPages.remove(id); snapshots.remove(host: id) }
+            for id in removed { inventoryWatch.forget(id); reports.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); historyPages.remove(id); snapshots.remove(host: id) }
             let changed = inventoryLive && Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
             if inventory != hosts { inventory = hosts; snapshots.save(inventory: hosts) }
             inventoryLive = true
             localHost = hosts.first(where: \.isLocal)?.id ?? localHost
-            if changed { feed?.restart() }
+            if changed { restartFeed() }
             for id in hosts.compactMap(\.id) where lastSeen[id] == nil { lastSeen[id] = Date() }
             if changed, launchCatalog.requested { refreshLaunchCatalog(force: true) }
         } else if !e.succeeded, report { show(e, args: ["host", "ls"]) }
@@ -475,14 +474,14 @@ enum ConnectionPhase: String {
     func apply(_ line: FeedLine) {
         switch line {
         case .host(let id, let status, let timestamp):
-            if status.reachable == false, status.units == nil {
-                var error = status.error ?? BriefError(code: "unreachable", message: "Machine unreachable")
-                error.reachable = false
+            if status.units == nil, status.reachable == false || feedsEnabled && !mock {
+                let offline = status.reachable == false
+                var error = status.error ?? BriefError(code: offline ? "unreachable" : "incomplete_status", message: offline ? "Machine unreachable" : "Status omitted the unit list")
+                error.reachable = !offline
                 apply(.hostError(id: id, error: error, ts: timestamp))
                 return
             }
-            if let timestamp, let newest = frameTimes[id], timestamp < newest { return }
-            if let timestamp { frameTimes[id] = timestamp }
+            guard reports.accept(id, timestamp: timestamp, healthy: status.reachable != false && status.error == nil && status.units != nil) else { return }
             let reconnected = frames[id]?.reachable == false || frames[id]?.error != nil
             var visible = status
             visible.history = pagedHistory(id, recent: status.history)
@@ -551,12 +550,11 @@ enum ConnectionPhase: String {
             }
             Task { await retryAnswers() }
         case .beat(let id, _):
-            lastSeen[id] = Date()
+            if reports.confirmed.contains(id) { lastSeen[id] = Date() }
             if inventoryLive, !mock, inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             Task { await retryAnswers() }
         case .hostError(let id, let error, let timestamp):
-            if let timestamp, let newest = frameTimes[id], timestamp < newest { return }
-            if let timestamp { frameTimes[id] = timestamp }
+            guard reports.accept(id, timestamp: timestamp, healthy: false) else { return }
             if frames[id] == nil { frames[id] = HostStatus(id: id) }
             frames[id]?.reachable = error.reachable ?? error.answered; frames[id]?.error = error
             if lastSeen[id] == nil { lastSeen[id] = Date() }
@@ -565,7 +563,7 @@ enum ConnectionPhase: String {
                 chat.close(); chat.ended = true
             }
         case .resync:
-            frameTimes.removeAll()
+            reports = HostReports()
             lastSeen.removeAll()
         case .final(let e):
             if let snapshot = e.data(as: StatusData.self) {
@@ -693,7 +691,7 @@ enum ConnectionPhase: String {
     }
 
     func answer(_ decision: Decision, host: String, text: String? = nil, accept: Bool = false) async {
-        guard let id = decision.id, !decision.isDeliveryUnknown else { return }
+        guard canMutate(host), let id = decision.id, !decision.isDeliveryUnknown else { return }
         if decision.action?.kind == "host.add", accept || text == decision.recommendation {
             let result = await approveMachine(decision)
             if !result.succeeded { show(result, args: ["host", "approve", id, "--operator"]) }
@@ -713,10 +711,11 @@ enum ConnectionPhase: String {
     }
     func retryAnswers() async {
         for item in answers.items where !retrying.contains(item.id) {
-            if decisions.contains(where: { $0.1.id == item.id && $0.1.isDeliveryUnknown }) {
-                answers.remove(item.id, matching: item); continue
+            if let (host, _) = decisions.first(where: { $0.1.id == item.id && $0.1.isDeliveryUnknown }) {
+                if canMutate(host) { answers.remove(item.id, matching: item) }
+                continue
             }
-            guard answers.items.contains(item), let (host, _) = decisions.first(where: { $0.1.id == item.id && !$0.1.isMoving }) else { continue }
+            guard answers.items.contains(item), let (host, _) = decisions.first(where: { $0.1.id == item.id && !$0.1.isMoving && canMutate($0.0) }) else { continue }
             retrying.insert(item.id)
             let e = await action(item.argv, host: host)
             if e.succeeded || ["decision_delivery_unknown", "already_answered", "operation_outcome_unknown", "terminal_delivery_unknown"].contains(e.code ?? "") { answers.remove(item.id, matching: item) }
@@ -731,10 +730,11 @@ enum ConnectionPhase: String {
     }
     func wake() {
         laneDetails.invalidate()
+        restartFeed()
         notifier.settle(); updateHealth()
         releaseBackgroundTerminals()
         resumeAfterWake = true
-        if feed == nil { recoverConnection() } else { feed?.restart() }
+        if feed == nil { recoverConnection() }
     }
     func visibility(_ visible: Bool, locked: Bool = false) {
         chatVisible = visible && !locked
@@ -743,5 +743,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { reconnects.cancel(); viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { reconnects.cancel(); viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); stopFeed(); notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
 }

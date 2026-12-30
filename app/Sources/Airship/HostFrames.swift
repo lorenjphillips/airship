@@ -57,3 +57,47 @@ import Observation
         for host in other.keys { self[host] = other.rows[host]?.status }
     }
 }
+
+struct HostReports {
+    let generation = UUID()
+    private var timestamps: [String: Double] = [:]
+    private(set) var confirmed: Set<String> = []
+
+    mutating func accept(_ host: String, timestamp: Double?, healthy: Bool) -> Bool {
+        if let timestamp {
+            if let newest = timestamps[host], timestamp < newest { return false }
+            timestamps[host] = timestamp
+        }
+        if healthy { confirmed.insert(host) } else { confirmed.remove(host) }
+        return true
+    }
+
+    mutating func forget(_ host: String) {
+        timestamps[host] = nil
+        confirmed.remove(host)
+    }
+}
+
+extension AirshipStore {
+    func isStale(_ host: String, now: Date? = nil) -> Bool {
+        guard let now else { return frames[host] == nil || staleHosts.contains(host) }
+        return stale(host, now: now)
+    }
+
+    func stale(_ host: String, now: Date) -> Bool {
+        guard feedUp, let frame = frames[host], frame.reachable != false, frame.error == nil,
+              mock || !feedsEnabled || reports.confirmed.contains(host) else { return true }
+        return now.timeIntervalSince(lastSeen[host] ?? .distantPast) >= Double(feedInterval * 2)
+    }
+
+    func mutationBlock(_ host: String) -> String? {
+        canMutate(host) ? nil : "Waiting for a status report from " + host
+    }
+
+    func canMutate(_ host: String) -> Bool {
+        guard active else { return false }
+        let host = host == "local" ? localConnectionHost : host
+        if mock || !feedsEnabled { return frames[host]?.reachable != false }
+        return connection == .connected && !isStale(host)
+    }
+}
