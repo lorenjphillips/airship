@@ -80,6 +80,7 @@ enum ConnectionPhase: String {
         _ = unitKeys
         return unitRows[host + "|" + name]?.unit
     }
+    @ObservationIgnored let startup = StartupCache()
     @ObservationIgnored let snapshots: SnapshotCache
     @ObservationIgnored var historyUnits: [String: Set<String>] = [:]
     @ObservationIgnored var historyPages = HistoryPages()
@@ -189,7 +190,7 @@ enum ConnectionPhase: String {
     private var client: any CLIRunner
     var cli: any CLIRunner {
         get { client }
-        set { client = feedsEnabled && !mock ? HostCommands(newValue, store: self) : newValue }
+        set { cancelRestoration(); client = feedsEnabled && !mock ? HostCommands(newValue, store: self) : newValue }
     }
     var machineApprovals: Set<String> = []
     private var answeringDialogs: Set<String> = []
@@ -212,10 +213,11 @@ enum ConnectionPhase: String {
     @ObservationIgnored private var resumeAfterWake = false
     @ObservationIgnored let reconnects = ReconnectQueue()
 
-    init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard, feedsEnabled: Bool? = nil, snapshotDirectory: URL? = nil) {
+    init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard, feedsEnabled: Bool? = nil, snapshotDirectory: URL? = nil, cacheReader: @escaping CacheReader = { try? Data(contentsOf: $0) }) {
+        let preview = (env["AIRSHIP_PREVIEW"] ?? ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"]) == "1"
         viewer = ViewerStore(preferences: env["AIRSHIP_MOCK"] == "1" || env["AIRSHIP_PREVIEW"] == "1" || runner != nil ? nil : preferences)
         sessionPreferences = preferences
-        durableModes = env["AIRSHIP_MOCK"] != "1" && (env["AIRSHIP_PREVIEW"] ?? ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"]) != "1"
+        durableModes = env["AIRSHIP_MOCK"] != "1" && !preview
             && (runner == nil || preferences !== UserDefaults.standard)
         if durableModes, let saved = preferences.dictionary(forKey: Self.terminalModesKey) as? [String: Bool] { terminalModes = saved }
         movesEnabled = env["AIRSHIP_MOVES"] == "1" || (env["AIRSHIP_MOCK"] != "1" && runner == nil && preferences.bool(forKey: "movesEnabled"))
@@ -226,27 +228,17 @@ enum ConnectionPhase: String {
         fixtures = mock ? Fixtures.directory(env: env) : nil
         client = runner ?? (mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey))))
         answers = AnswerQueue(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("queued-answers.json"))
-        launchCatalog = LaunchCatalog(cache: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("launch-options.json"))
+        let support = mock || preview || runner != nil || snapshotDirectory != nil ? nil : AirshipPaths.support
+        launchCatalog = LaunchCatalog(cache: support?.appendingPathComponent("launch-options.json"), read: cacheReader)
         notifier = Notifier(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("notified.json"), enabled: !mock && runner == nil, preferences: mock || runner != nil ? nil : preferences)
-        snapshots = SnapshotCache(directory: mock ? nil : snapshotDirectory ?? (runner != nil ? nil : AirshipPaths.support.appendingPathComponent("Snapshots", isDirectory: true)))
-        cli = client
+        snapshots = SnapshotCache(directory: mock ? nil : snapshotDirectory ?? support?.appendingPathComponent("Snapshots", isDirectory: true))
+        if self.feedsEnabled && !mock { client = HostCommands(client, store: self) }
         reconnects.reconnect = { [weak self] host in if let self, self.isAnswering(host) { self.reloadHistory(host) } }
         frameTable.onChange = { [weak self] _ in self?.refreshStale(); self?.rebuildRows() }
-        restoreSnapshot(); connectNotifications()
+        restoreSnapshot(read: cacheReader); connectNotifications()
     }
 
-    private func restoreSnapshot() {
-        let cached = snapshots.load()
-        guard !cached.inventory.isEmpty else { return }
-        inventory = cached.inventory
-        localHost = cached.inventory.first(where: \.isLocal)?.id
-        for (host, saved) in cached.hosts {
-            lastSeen[host] = Date(timeIntervalSince1970: saved.saved)
-            frameTable[host] = saved.status
-        }
-    }
-
-    private func rebuildRows() {
+    func rebuildRows() {
         let order = hosts
         let nextUnits = order.flatMap { h in (frameTable[h]?.units ?? []).map { (h, $0) } }
         if !nextUnits.elementsEqual(units, by: { $0.0 == $1.0 && $0.1 == $1.1 }) { units = nextUnits }
@@ -280,6 +272,8 @@ enum ConnectionPhase: String {
     var allHostsEmpty: Bool { !hosts.isEmpty && units.isEmpty && hosts.allSatisfy { frames[$0] != nil } }
 
     func launch() async {
+        if startup.launched { cancelRestoration() }
+        startup.launched = true
         active = true
         let id = UUID(); launchID = id
         stopFeed()
@@ -339,9 +333,10 @@ enum ConnectionPhase: String {
     }
     private func stopFeed() { feed?.stop(); feed = nil; feedUp = false }
 
-    private func restartFeed() { reports = HostReports(); refreshStale(); feed?.restart() }
+    private func restartFeed() { cancelRestoration(); reports = HostReports(); refreshStale(); feed?.restart() }
 
     func feedLaunched(interval: Int) {
+        noteFeedStart()
         reports = HostReports()
         if feedInterval == interval { refreshStale() } else { feedInterval = interval }
     }
@@ -375,6 +370,7 @@ enum ConnectionPhase: String {
 
     func feedState(_ up: Bool) {
         let recovered = up && !feedUp
+        if (!up && feedUp) || (recovered && feedFailures > 0) { cancelRestoration() }
         if feedUp != up { feedUp = up }
         if up {
             if feedFailures != 0 { feedFailures = 0 }
@@ -428,12 +424,13 @@ enum ConnectionPhase: String {
         let e = await cli.run(["host", "ls"])
         guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return e }
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
-            let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
+            let removed = reconcileCache(with: hosts)
             for id in removed { inventoryWatch.forget(id); reports.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); historyPages.remove(id); snapshots.remove(host: id) }
             let changed = Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
             if inventory != hosts { inventory = hosts; snapshots.save(inventory: hosts) }
+            else if !inventoryLive && startup.restoration != nil { snapshots.save(inventory: hosts) }
             let wasLive = inventoryLive; inventoryLive = true
-            localHost = hosts.first(where: \.isLocal)?.id ?? localHost
+            localHost = hosts.first(where: \.isLocal)?.id
             if wasLive && changed { restartFeed() }
             for id in hosts.compactMap(\.id) where lastSeen[id] == nil { lastSeen[id] = Date() }
             if changed || !wasLive, launchCatalog.requested { refreshLaunchCatalog(force: true) }
@@ -522,6 +519,7 @@ enum ConnectionPhase: String {
                 }
             }
             let changed = frames[id] != visible
+            startup.cachedHosts.remove(id)
             frames[id] = visible; lastSeen[id] = Date()
             if let target = terminal, target.host == id { chat.activateHistory(target, store: self) }
             if changed, visible.reachable != false, visible.error == nil { snapshots.save(host: id, status: visible) }
@@ -550,6 +548,7 @@ enum ConnectionPhase: String {
             }
             Task { await retryAnswers() }
         case .beat(let id, _):
+            startup.noteBeat(id)
             if reports.confirmed.contains(id) { lastSeen[id] = Date() }
             if inventoryLive, !mock, inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             Task { await retryAnswers() }
@@ -563,6 +562,7 @@ enum ConnectionPhase: String {
                 chat.close(); chat.ended = true
             }
         case .resync:
+            cancelRestoration()
             reports = HostReports()
             lastSeen.removeAll()
         case .final(let e):
@@ -742,5 +742,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { reconnects.cancel(); viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); stopFeed(); notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { cancelRestoration(); reconnects.cancel(); viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); stopFeed(); notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
 }

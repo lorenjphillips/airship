@@ -41,6 +41,11 @@ import Observation
         }
     }
 
+    func insertCached(_ snapshots: [String: HostSnapshot]) {
+        for (host, saved) in snapshots where rows[host] == nil { rows[host] = HostFrame(saved.status) }
+        keys = rows.keys.sorted()
+    }
+
     var isEmpty: Bool { keys.isEmpty }
     var values: [HostStatus] { keys.compactMap { rows[$0]?.status } }
 
@@ -86,7 +91,7 @@ extension AirshipStore {
 
     func stale(_ host: String, now: Date) -> Bool {
         guard feedUp, let frame = frames[host], frame.reachable != false, frame.error == nil,
-              mock || !feedsEnabled || reports.confirmed.contains(host) else { return true }
+              !startup.cachedHosts.contains(host), mock || !feedsEnabled || reports.confirmed.contains(host) else { return true }
         return now.timeIntervalSince(lastSeen[host] ?? .distantPast) >= Double(feedInterval * 2)
     }
 
@@ -99,7 +104,7 @@ extension AirshipStore {
     func canMutate(_ host: String) -> Bool {
         guard active else { return false }
         let host = host == "local" ? localConnectionHost : host
-        if mock || !feedsEnabled { return frames[host]?.reachable != false }
+        if mock || !feedsEnabled { return !startup.cachedHosts.contains(host) && frames[host]?.reachable != false }
         return connection == .connected && !isStale(host)
     }
 }

@@ -585,3 +585,28 @@ unverified; the captures and rendering measurements use SDK 15.5.
 
 `Tests/check.sh harnesses` includes four status and watch compatibility cases with
 absent, null, present and unknown title metadata.
+
+## Cold-start cache restoration (P08)
+
+The Mac store starts independent background reads for the launch catalog and
+the inventory with its host files. Window creation and live reads can proceed
+while either read is outstanding. The store publishes eligible host rows in one
+main-actor pass. Their saved dates are display information. Only a live host
+frame can confirm a cached row, even when the live contents are identical.
+
+The first launch shares the reads started at initialization. A later launch,
+feed restart, resync, CLI replacement, wake or shutdown invalidates pending
+restoration. A live inventory, including an empty one, takes precedence over
+disk. A removed and re-added ID cannot reclaim its old rows during that read.
+Cached frames must match the host ID and the inventory's local or SSH destination.
+Live reports, errors and beats take precedence for their respective hosts.
+The catalog respects the live host list and yields to a refresh, account read
+or explicit edit even if the new result is empty. Mock stores skip disk caches.
+An explicit snapshot directory isolates host reads from the default app caches.
+
+`AppDataHarness` holds the final host file while startup and a live report
+complete, then checks the combined rows and mutation eligibility. Its launch
+timings separate store initialization from elapsed time to cached rows.
+`LaunchHarness` holds the catalog during an inventory change and a live refresh.
+These are synthetic ordering checks. First-window presentation needs a separate
+display measurement. No runtime timings were collected in the parse-only pass.

@@ -69,6 +69,31 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
     func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { .success() }
 }
 
+final class HeldCacheRead: Sendable {
+    private let file: String
+    private let started = AsyncStream<Void>.makeStream()
+    private let resume = DispatchSemaphore(value: 0)
+
+    init(_ file: String) { self.file = file }
+
+    func read(_ url: URL) -> Data? {
+        precondition(!Thread.isMainThread, "Startup file reads must be off the main thread")
+        let data = try? Data(contentsOf: url)
+        if url.lastPathComponent == file {
+            started.continuation.yield(())
+            started.continuation.finish()
+            precondition(resume.wait(timeout: .now() + 10) == .success, "Main actor did not release the cache reader")
+        }
+        return data
+    }
+
+    func wait() async {
+        for await _ in started.stream { return }
+    }
+
+    func release() { resume.signal() }
+}
+
 @main struct AppDataHarness {
     @MainActor static var checks = 0
     @MainActor static func check(_ value: @autoclosure () -> Bool, _ label: String = "", line: Int = #line) { precondition(value(), "AppDataHarness line \(line) " + label); checks += 1 }
@@ -132,6 +157,9 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(loaded.hosts["box-a"]?.saved == 100)
         check(loaded.hosts["box/b"]?.status.label == "Second")
         check(loaded.hosts["gone"] == nil, "Hosts outside the inventory are not restored")
+        cache.save(host: "box/b", status: HostStatus(id: "box-a")); cache.flush()
+        check(cache.load().hosts["box/b"] == nil, "A file for a different machine cannot supply this host's rows")
+        cache.save(host: "box/b", status: HostStatus(id: "box/b")); cache.flush()
         cache.remove(host: "box/b"); cache.flush()
         check(SnapshotCache(directory: dir.appendingPathComponent("Snapshots")).load().hosts["box/b"] == nil)
         let settled = cache.writes
@@ -168,6 +196,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         first.apply(.hostError(id: "box-b", error: BriefError(code: "unreachable", message: "offline"), ts: 2))
         first.shutdown()
         let second = AirshipStore(env: [:], runner: runner, feedsEnabled: true, snapshotDirectory: dir)
+        await second.settleRestoration()
         check(second.hosts == ["box-a", "box-b"])
         check(second.units.map(\.1.name) == ["worker", "remote"])
         check(second.localHost == "box-a")
@@ -205,6 +234,88 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         mock.apply(.host(id: "studio", status: HostStatus(id: "studio", reachable: true), ts: 1))
         mock.shutdown()
         check(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("mock").path), "Mock mode writes no durable state")
+    }
+
+    @MainActor static func testStartupWhileCacheReadIsHeld() async throws {
+        let dir = try scratch(); defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = SnapshotCache(directory: dir)
+        let ids = ["box-b", "gone", "box-a", "moved", "silent", "error", "box-c"]
+        cache.save(inventory: ids.map { InventoryHost(id: $0, local: $0 == "box-a") })
+        for id in ids {
+            cache.save(host: id, status: HostStatus(id: id, reachable: true, units: [Unit(name: "old-" + id)]))
+        }
+        cache.flush()
+        let gate = HeldCacheRead(SnapshotCache.fileName("box-c"))
+        let runner = DataRunner()
+        let order = ["box-a", "box-c", "box-b", "moved", "silent", "error", "new"]
+        runner.reply("host ls", .success(.object(["hosts": .array(order.map { id in
+            .object(["id": .string(id), "local": .bool(id == "box-a"), "label": .string("live-" + id),
+                     "ssh": id == "moved" ? .string("another-box") : .null])
+        })])))
+        let store = AirshipStore(env: [:], runner: runner, snapshotDirectory: dir, cacheReader: { gate.read($0) })
+        defer { store.shutdown() }
+        await gate.wait()
+        check(store.hosts.isEmpty && store.units.isEmpty, "The window can use the store while the last file is outstanding")
+        await store.launch()
+        check(store.hosts == order && store.cliVersion == Schema.minCLI, "Supporting reads complete independently of disk")
+        store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [Unit(name: "live")]), ts: nil))
+        store.apply(.hostError(id: "error", error: BriefError(code: "unreachable", message: "offline"), ts: nil))
+        store.apply(.beat(id: "silent", ts: nil))
+        check(store.units.map(\.1.name) == ["live"])
+        gate.release()
+        await store.settleRestoration()
+        check(store.hosts == order && store.inventory.first?.label == "live-box-a" && store.localHost == "box-a")
+        check(store.units.map(\.1.name) == ["live", "old-box-c", "old-box-b"], "Only untouched hosts join the live rows, in current inventory order")
+        check(store.frames["error"]?.error?.code == "unreachable" && store.frames["silent"] == nil)
+        check(store.frames["gone"] == nil && store.frames["moved"] == nil && store.frames["new"] == nil)
+        check(store.isStale("box-b", now: Date()) && !store.canMutate("box-b") && !store.isStale("box-a"))
+        runner.reply("host ls", .success(.object(["hosts": .array([
+            .object(["id": .string("box-a"), "local": .bool(true)]),
+            .object(["id": .string("box-b"), "ssh": .string("another-box")])
+        ])])))
+        await store.reloadInventory()
+        check(store.units.map(\.1.name) == ["live"] && store.frames["box-b"] == nil && store.frames["box-c"] == nil,
+              "A removed machine and a reassigned name lose their cached rows")
+    }
+
+    @MainActor static func testObsoleteStartupReads() async throws {
+        let dir = try scratch(); defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = SnapshotCache(directory: dir)
+        for transition in ["empty", "readded", "relaunch", "disconnect", "restart", "resync", "runner", "shutdown"] {
+            cache.save(inventory: [InventoryHost(id: "box-b")])
+            cache.save(host: "box-b", status: HostStatus(id: "box-b", units: [Unit(name: "old")]))
+            cache.flush()
+            let gate = HeldCacheRead(SnapshotCache.fileName("box-b"))
+            let runner = DataRunner()
+            let store = AirshipStore(env: [:], runner: runner, snapshotDirectory: dir, cacheReader: { gate.read($0) })
+            await gate.wait()
+            let pending = store.startup.restoration
+            switch transition {
+            case "empty", "readded":
+                runner.reply("host ls", .success(.object(["hosts": .array([])])))
+                await store.reloadInventory()
+                if transition == "readded" {
+                    runner.reply("host ls", .success(.object(["hosts": .array([.object(["id": .string("box-b")])])])))
+                    await store.reloadInventory()
+                }
+            case "relaunch": await store.launch(); await store.launch()
+            case "disconnect": store.feedState(true); store.feedState(false); store.feedState(true)
+            case "restart": store.feedLaunched(interval: 5); store.feedLaunched(interval: 5)
+            case "resync": store.apply(.resync)
+            case "runner": store.cli = DataRunner()
+            default: store.shutdown()
+            }
+            gate.release()
+            await pending?.value
+            check(store.frames.isEmpty && store.units.isEmpty, "Obsolete cache result after " + transition)
+            if transition == "empty" { check(store.hosts.isEmpty) }
+            if transition != "shutdown" { store.shutdown() }
+        }
+        let mock = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: DataRunner(), snapshotDirectory: dir,
+                                cacheReader: { _ in preconditionFailure("Mock mode read the cache") })
+        await mock.settleRestoration()
+        check(mock.hosts.isEmpty)
+        mock.shutdown()
     }
 
     @MainActor static func testLaunchReadsRunInParallelWithoutPrechecks() async {
@@ -770,10 +881,12 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         store.shutdown()
         let cachedStart = Date()
         let cached = AirshipStore(env: ["AIRSHIP_CLI": script.path], snapshotDirectory: dir.appendingPathComponent("Snapshots"))
+        let cachedInit = Date().timeIntervalSince(cachedStart)
+        await cached.settleRestoration()
         let cachedRows = Date().timeIntervalSince(cachedStart)
-        check(cached.units.count == 1 && cached.label("box-a") == "Box A" && cached.isStale("box-a"), "The last snapshot is on screen before any process starts")
+        check(cached.units.count == 1 && cached.label("box-a") == "Box A" && cached.isStale("box-a"), "The last snapshot is available without starting a process")
         cached.shutdown()
-        print(String(format: "Launch timings: cached rows %.0f ms, first live rows %.0f ms, startup reads complete %.0f ms, service recovery %.1f s", cachedRows * 1000, firstRows * 1000, complete * 1000, healed))
+        print(String(format: "Launch timings: store init %.1f ms, cached rows %.0f ms, first live rows %.0f ms, startup reads complete %.0f ms, service recovery %.1f s", cachedInit * 1000, cachedRows * 1000, firstRows * 1000, complete * 1000, healed))
     }
 
     @MainActor static func testTypingStaysInMemoryUntilThreadSwitchOrQuit() {
@@ -842,6 +955,8 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         try testSnapshotCacheRoundTripsPerHostAndMockWritesNothing()
         await testTransientReadFailuresAreRetriedWithBackoff()
         try await testStoreShowsCachedSnapshotAsStaleThenLiveData()
+        try await testStartupWhileCacheReadIsHeld()
+        try await testObsoleteStartupReads()
         await testLaunchReadsRunInParallelWithoutPrechecks()
         await testUnavailableServiceIsEnsuredOnceThenReadsRepeat()
         testUnreachableHostKeepsLastRowsAndRecovers()
