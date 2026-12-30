@@ -85,7 +85,7 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             }
             let view = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
             assert_eq!(view.units.len(), 24);
-            let (listed, history) = units::public_view(&service, view).await.map_err(|e| io::Error::other(e.message))?;
+            let (listed, history) = units::public_view(&service, &Value::Null, view).await.map_err(|e| io::Error::other(e.message))?;
             assert!(history.len() <= 20);
             let first = first.ok_or("missing first unit")?;
             let shared = observations::public_unit(&service, &first).await.map_err(|e| io::Error::other(e.message))?;
@@ -103,10 +103,10 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             let mut one_shot = empty_host("fixture-host", vec![], false);
-            delivery::status_units(&service, &mut one_shot, None).await.map_err(|e| io::Error::other(e.message))?;
+            delivery::status_units(&service, &mut one_shot, None, &Value::Null).await.map_err(|e| io::Error::other(e.message))?;
             assert_eq!(one_shot["units"], json!(listed));
             let mut host = empty_host("fixture-host", vec![], false);
-            delivery::status_units(&service, &mut host, Some(snapshot)).await.map_err(|e| io::Error::other(e.message))?;
+            delivery::status_units(&service, &mut host, Some(snapshot), &Value::Null).await.map_err(|e| io::Error::other(e.message))?;
             assert_eq!(host["units"], one_shot["units"]);
             let mut frame = crate::client::complete_status_snapshot("fixture-host", &mut host).map_err(|e| io::Error::other(e.message))?;
             assert_eq!(frame["units"].as_array().map(Vec::len), Some(24));
@@ -682,3 +682,9 @@ fn an_omitted_queue_still_changes_the_frame_when_its_revision_moves()
     assert_eq!(again, delivering);
     Ok(())
 }
+
+tokio::task_local! {
+    pub(super) static FRAMEWORK_READS: std::cell::Cell<usize>;
+}
+
+mod frameworks;

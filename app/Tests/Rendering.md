@@ -43,6 +43,38 @@ separate their costs. Idle CPU and footprint use the same `LiveMetrics` function
 the live check, after a quiet period, over three seconds. Run timing comparisons
 without concurrent builds.
 
+## Terminal visibility, clipboard and reconnects (UI47, UI48, UI50)
+
+The Mac client sends visibility changes to `AppTerminalView.setSurfaceVisible`
+in libghostty-spm 1.6.20260922. A detached, hidden, covered or minimized view
+keeps its session. Ghostty stops drawing and requests a display tick on reveal.
+Window focus controls clipboard routing independently. Only the terminal that
+is first responder in the event's key window handles Command-C and Command-V.
+The monitor passes through events during marked-text composition.
+
+The retry clock starts when the attach ends. Backoff and the two-second feed
+recheck share one deadline. A current, live and settled unit matching the same
+process needs no recheck. A replacement launch gets its own startup gate.
+The minimum age and startup dialog limits apply even to manual reconnects.
+
+| Same ready process | Previous scheduled wait | New scheduled wait |
+| --- | ---: | ---: |
+| First retry | 2.3 s | 0.3 s |
+| Second retry | 4 s | 2 s |
+| Third retry | 8 s | 6 s |
+| Manual reconnect | 2 s | 0 s |
+
+These are policy intervals excluding scheduling, process launch and drawing.
+`TerminalGateHarness` checks the boundaries with a fixed clock. Its synthetic
+window cases cover visibility transitions and shortcut routing
+among a main terminal, two detached shells and a settings field.
+
+GPU submissions and first-frame freshness still need a display run. With an
+in-memory session emitting numbered lines, count the terminal's Metal submissions
+while fully covered and minimized after in-flight frames drain. Stop output
+before revealing the window and check the first displayed frame for the final
+line without sending another input event.
+
 ## Reproduced failures
 
 On the original implementation, pause the injected directory scanner, then apply a

@@ -125,7 +125,7 @@ struct DecisionCard: View {
                                 failure = result.succeeded ? nil : result
                                 busy = false
                             }
-                        }
+                        }.disabled(!store.canMutate(host))
                         if let unit = decision.asker?.unit {
                             AButton("Open Terminal", kind: .link, size: .sm, help: "Check whether the answer arrived") {
                                 ShellState.shared.activate(RowID.unit(host: host, name: unit).key, store, focusTerminal: true)
@@ -139,11 +139,13 @@ struct DecisionCard: View {
                     VStack(alignment: .leading, spacing: 6) {
                         if recommended {
                             AChoiceRow(label: recommendedLabel, key: current ? "⌘⏎" : nil, primary: !AChoiceRow.isDestructive(recommendedLabel), destructive: AChoiceRow.isDestructive(recommendedLabel), focus: $focusedChoice, focusValue: 0) { answer(accept: true) }
-                                .modifier(DefaultChord(enabled: current, key: .return, modifiers: .command))
+                                .disabled(!store.canMutate(host))
+                                .modifier(DefaultChord(enabled: current && store.canMutate(host), key: .return, modifiers: .command))
                                 .help((decision.recommendation ?? "Accept recommendation") + (decision.isMoving ? " · queues until the move finishes" : "") + "  ⌘⏎")
                         }
                         ForEach(Array(alternatives.prefix(9).enumerated()), id: \.offset) { i, option in
                             AChoiceRow(label: option, number: i + 1, primary: !recommended && i == 0 && !AChoiceRow.isDestructive(option), destructive: AChoiceRow.isDestructive(option), focus: $focusedChoice, focusValue: i + (recommended ? 1 : 0)) { answer(text: option) }
+                                .disabled(!store.canMutate(host))
                                 .help("Answer “\(option)”" + (current ? "  \(i + 1)" : ""))
                         }
                         if !replyOpen {
@@ -155,7 +157,7 @@ struct DecisionCard: View {
                 HStack(spacing: 8) {
                     AField(text: $text, placeholder: decision.isMoving ? "Answer after the move…" : "Answer…", autofocus: true, onSubmit: { answer(text: text) })
                     if !text.isEmpty {
-                        Button(decision.isMoving ? "Queue" : "Send") { answer(text: text) }.buttonStyle(.airship()).help("Send this answer  ⏎")
+                        Button(decision.isMoving ? "Queue" : "Send") { answer(text: text) }.buttonStyle(.airship()).disabled(!store.canMutate(host)).help("Send this answer  ⏎")
                     }
                 }
                 }
@@ -212,9 +214,10 @@ struct DecisionCard: View {
     }
 
     private func answer(text: String? = nil, accept: Bool = false) {
-        guard !decision.isDeliveryUnknown, accept || text?.isEmpty == false, !busy else { return }
+        guard store.canMutate(host), !decision.isDeliveryUnknown, accept || text?.isEmpty == false, !busy else { return }
         busy = true
         Task {
+            guard store.canMutate(host) else { busy = false; return }
             if decision.action?.kind == "host.add", accept || text == decision.recommendation {
                 let result = await store.approveMachine(decision)
                 failure = result.succeeded ? nil : result
@@ -340,7 +343,7 @@ struct DialogCard: View {
                 AChoiceRow(label: option, number: index + 1, primary: index == primary && !AChoiceRow.isDestructive(option), destructive: AChoiceRow.isDestructive(option), focus: $focusedOption, focusValue: index) { choose(index + 1) }
                     .id(index)
             }
-        }.padding(3)
+        }.padding(3).disabled(!store.canMutate(host))
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -363,7 +366,7 @@ struct DialogCard: View {
         focusedOption = selected
     }
     private func choose(_ n: Int) {
-        guard !busy, (1...max(1, options.count)).contains(n), n <= options.count else { return }
+        guard store.canMutate(host), !busy, (1...max(1, options.count)).contains(n), n <= options.count else { return }
         busy = true
         Task { await store.chooseDialog(host: host, target: target, blocked: blocked, choice: n, adoptFirst: adoptFirst); busy = false }
     }

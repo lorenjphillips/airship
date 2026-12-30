@@ -270,24 +270,6 @@ pub(crate) fn bound_status(data: &mut Value) -> Result<(), ErrorRecord> {
     Ok(())
 }
 
-pub(super) fn host_status(status: &Status, brief: bool) -> Value {
-    empty_host(
-        &status.host_identity,
-        status
-            .decisions
-            .iter()
-            .filter(|decision| {
-                matches!(
-                    decision.status.as_str(),
-                    "open" | "moving" | "delivery_unknown"
-                )
-            })
-            .map(public_decision)
-            .collect(),
-        brief,
-    )
-}
-
 pub fn now() -> u64 {
     SystemClock.now()
 }

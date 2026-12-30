@@ -195,9 +195,9 @@ import Observation
             ?? (draftTarget == target.id ? draftSession : nil) ?? ""
     }
 
-    func close() { composerCommands.cancelHandoff(); interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
+    func close(waitForDrafts: Bool = true) { composerCommands.cancelHandoff(); interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(wait: waitForDrafts); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
     func invalidateProjection() {
-        close(); timeline.invalidate(retaining: contextSession == nil); transcriptSession = nil; currentProjection = nil
+        close(waitForDrafts: false); timeline.invalidate(retaining: contextSession == nil); transcriptSession = nil; currentProjection = nil
         find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil
         unavailable = nil; unavailableReason = nil; failure = nil
     }
@@ -212,7 +212,7 @@ import Observation
         let resetRecovery = restarting || currentProjection != projection
         if resetRecovery || changedSession { automaticResets = 0 }
         if !restarting, failure?.error?.details?["resync"]?.bool == true { return }
-        close()
+        close(waitForDrafts: false)
         if currentProjection != projection || changedSession { find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
         currentTarget = target.id; currentProjection = projection
         guard store.sessionSurfaceVisible else { return }

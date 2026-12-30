@@ -296,6 +296,13 @@ pub(in crate::service) async fn seal_clear(
 }
 
 pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
+    poll_with_clock(service, now).await
+}
+
+async fn poll_with_clock(
+    service: &Service,
+    wall_time: impl Fn() -> u64,
+) -> Result<(), ErrorRecord> {
     let Some(context) = &service.units else {
         return Ok(());
     };
@@ -320,24 +327,24 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             continue;
         }
         flush_channel(service, unit, "tick").await?;
-        report_stall(service, unit).await?;
+        report_stall(service, unit, wall_time()).await?;
     }
     Ok(())
 }
 
-async fn report_stall(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+async fn report_stall(service: &Service, unit: &Unit, at: u64) -> Result<(), ErrorRecord> {
     let queue = queue(service, &unit.id).await?;
     let stalled = |message: &&delivery::Message| {
         let error = message.error.as_ref();
         message.status == "pending"
-            && now() >= message.created_at + delivery::STALLED
+            && at >= message.created_at.saturating_add(delivery::STALLED)
             && error.is_none_or(|error| error["code"] != delivery::STALLED_CODE)
     };
     let next = queue.next_message(unit.conversation_revision);
     let Some(message) = next.filter(stalled) else {
         return Ok(());
     };
-    let shown = observations::public_unit(service, unit).await?;
+    let shown = observations::unit_with_queue_at(service, unit, at).await?;
     let waiting = &shown["queue"]["waiting"];
     if waiting["fault"] == true {
         let report = Request::MessageError {
@@ -350,6 +357,7 @@ async fn report_stall(service: &Service, unit: &Unit) -> Result<(), ErrorRecord>
     }
     Ok(())
 }
+
 pub async fn flush(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
     flush_channel(service, unit, "terminal").await
 }
@@ -523,3 +531,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
     drop(_guard);
     input(service, &unit, &projection, &attempt).await
 }
+
+#[cfg(test)]
+#[path = "reconciliation_tests.rs"]
+mod tests;

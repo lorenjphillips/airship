@@ -9,7 +9,6 @@ struct TerminalStartGate<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @State private var gate: TerminalGate
     @State private var seenProcess: String
-    @State private var seenGeneration: Int
     @State private var opened: String?
     @State private var tick = 0
 
@@ -21,19 +20,19 @@ struct TerminalStartGate<Content: View>: View {
         self.content = content
         _gate = State(initialValue: TerminalGate(shown: Date().timeIntervalSince1970))
         _seenProcess = State(initialValue: attachment.process)
-        _seenGeneration = State(initialValue: generation)
     }
 
     private var identity: String { attachment.process + "|" + String(generation) }
 
     private func observed(_ now: Double) -> TerminalGate {
-        gate.observing(process: attachment.process, generation: generation, seenProcess: seenProcess, seenGeneration: seenGeneration, now: now)
+        gate.observing(process: attachment.process, seenProcess: seenProcess, now: now)
     }
 
     private func state(_ now: Double) -> TerminalGate.State {
         if bypass || opened == identity { return .attach }
         let dialog = unit?.blocked.map { !$0.terminalOnly && $0.fingerprint != nil && $0.options?.isEmpty == false } ?? false
-        return observed(now).state(started: unit?.started, activity: unit?.activity, dialog: dialog, now: now)
+        let pending = store.terminalReconnects[attachment.key]?.retry?.pending(for: attachment.process) == true
+        return observed(now).state(started: unit?.started, activity: unit?.activity, dialog: dialog, reconnecting: pending, now: now)
     }
 
     var body: some View {
@@ -49,10 +48,9 @@ struct TerminalStartGate<Content: View>: View {
                 .accessibilityElement(children: .combine)
             }
         }
-        .onChange(of: identity) {
+        .onChange(of: attachment.process) {
             gate = observed(Date().timeIntervalSince1970)
             seenProcess = attachment.process
-            seenGeneration = generation
         }
         .task(id: identity + "|" + String(state == .attach)) {
             if state == .attach {
