@@ -7,7 +7,7 @@ struct HostSnapshot: Codable {
 
 struct HistoryList: Codable { var records: [HistoryEntry]? }
 
-struct CachedSnapshot {
+struct CachedSnapshot: Sendable {
     var inventory: [InventoryHost] = []
     var hosts: [String: HostSnapshot] = [:]
 }
@@ -35,16 +35,20 @@ final class SnapshotCache: @unchecked Sendable {
         "host-" + Data(host.utf8).map { String(format: "%02x", $0) }.joined() + ".json"
     }
 
-    func load() -> CachedSnapshot {
+    var enabled: Bool { directory != nil }
+
+    func load(read: CacheReader = { try? Data(contentsOf: $0) }) -> CachedSnapshot {
         var snapshot = CachedSnapshot()
         guard let directory else { return snapshot }
         let decoder = JSONDecoder()
-        guard let data = try? Data(contentsOf: directory.appendingPathComponent("inventory.json")),
+        guard let data = read(directory.appendingPathComponent("inventory.json")),
               let inventory = try? decoder.decode([InventoryHost].self, from: data) else { return snapshot }
         snapshot.inventory = inventory
         for host in inventory.compactMap(\.id) {
-            guard let data = try? Data(contentsOf: directory.appendingPathComponent(Self.fileName(host))),
-                  let saved = try? decoder.decode(HostSnapshot.self, from: data) else { continue }
+            if Task.isCancelled { break }
+            guard let data = read(directory.appendingPathComponent(Self.fileName(host))),
+                  let saved = try? decoder.decode(HostSnapshot.self, from: data),
+                  saved.status.id == nil || saved.status.id == host else { continue }
             snapshot.hosts[host] = saved
         }
         return snapshot

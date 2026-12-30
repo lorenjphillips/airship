@@ -161,6 +161,12 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
     var accounts: [String: [RuntimeAccount]] = [:]
     var last: LaunchTarget?
 
+    mutating func restrict(to members: Set<String>) {
+        hosts.removeAll { !members.contains($0.host ?? "") }
+        projects.removeAll { !members.contains($0.host ?? "") }
+        accounts = accounts.filter { members.contains($0.key) }
+    }
+
     mutating func merge(hosts fresh: [LaunchHost]) {
         var merged: [LaunchHost] = []
         var seen = Set<String>()
@@ -212,6 +218,9 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
     @ObservationIgnored private(set) var requested = false
     private(set) var revision = 0
     @ObservationIgnored private let cache: URL?
+    @ObservationIgnored private var restoration: Task<Void, Never>?
+    @ObservationIgnored private var cacheScope: Set<String>?
+    @ObservationIgnored private var usingCache = false
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var pendingRefresh: RefreshRequest?
     @ObservationIgnored private var accountReads: [String: (started: Date, task: Task<Envelope, Never>)] = [:]
@@ -219,18 +228,50 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
     @ObservationIgnored private var accountsChangedAt = Date.distantPast
     @ObservationIgnored private var indexCache: (revision: Int, labels: [String: String], index: ProjectIndex)?
 
-    init(cache: URL?) {
+    init(cache: URL?, read: @escaping CacheReader = { try? Data(contentsOf: $0) }) {
         self.cache = cache
-        guard let cache, let data = try? Data(contentsOf: cache),
-              let saved = try? JSONDecoder().decode(LaunchSnapshot.self, from: data) else { return }
-        snapshot = saved
-        revision = 1
+        guard let cache else { return }
+        usingCache = true
+        restoration = StartupCache.read({
+            read(cache).flatMap { try? JSONDecoder().decode(LaunchSnapshot.self, from: $0) }
+        }) { [weak self] saved in
+            guard let self else { return }
+            guard let saved else { cancelRestoration(); return }
+            installCached(saved)
+        }
+    }
+
+    func settleRestoration() async { await restoration?.value }
+
+    func cancelRestoration() {
+        guard usingCache else { return }
+        restoration?.cancel()
+        usingCache = false
+        cacheScope = nil
+    }
+
+    func restrictCache(to ids: Set<String>) {
+        guard usingCache else { return }
+        cacheScope = cacheScope?.intersection(ids) ?? ids
+        installCached(snapshot)
+    }
+
+    private func installCached(_ saved: LaunchSnapshot) {
+        var next = saved
+        if let cacheScope {
+            next.restrict(to: cacheScope)
+            if let last = next.last, !cacheScope.contains(last.host) { next.last = nil }
+        }
+        guard next != snapshot else { return }
+        snapshot = next
+        revision += 1
     }
 
     var hosts: [LaunchHost] { snapshot.hosts }
     var projects: [ProjectEntry] { snapshot.projects }
 
     func replace(_ next: LaunchSnapshot, persist: Bool = true) {
+        cancelRestoration()
         guard next != snapshot else { return }
         let projectsChanged = next.projects != snapshot.projects
         snapshot = next
@@ -261,6 +302,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
             if running.started >= since { return result }
         }
         guard !Task.isCancelled else { return nil }
+        cancelRestoration()
         let started = Date()
         let read = Task { [weak self] in
             let result = await runner.run(["accounts", "ls"], host: host, timeout: 8)
@@ -285,6 +327,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
             return
         }
         if let loadedAt, !force, Date().timeIntervalSince(loadedAt) < 20 { return }
+        cancelRestoration()
         requested = true
         refreshing = true
         task = Task { [weak self] in
@@ -307,9 +350,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
         let members = request.members
         if let members {
             var next = snapshot
-            next.hosts.removeAll { !members.contains($0.host ?? "") }
-            next.projects.removeAll { !members.contains($0.host ?? "") }
-            next.accounts = next.accounts.filter { members.contains($0.key) }
+            next.restrict(to: members)
             accountsReadAt = accountsReadAt.filter { members.contains($0.key) }
             replace(next)
         }
@@ -402,7 +443,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
         accountReads = [:]
     }
 
-    private func stop() { task?.cancel(); task = nil; pendingRefresh = nil; refreshing = false }
+    private func stop() { cancelRestoration(); task?.cancel(); task = nil; pendingRefresh = nil; refreshing = false }
 
     func settle() async { await task?.value }
 
