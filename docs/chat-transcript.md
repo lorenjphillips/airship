@@ -32,6 +32,14 @@ Retained search saves bounded message digests, source flags and offsets alongsid
 
 A failed process launch or a 30-second wait without a first page ends the follower. Deliver the failure and end together so the session releases the dead reader and can reconnect while the selected unit remains live and visible. Only a read is retried. An explicit retry or a different projection gets a fresh retry budget. For automatic retries, the 20-second stability period starts at the first accepted page. Counting time spent waiting for that page would let every timeout renew the four retries.
 
+## Outstanding follow reads (P14 and P15)
+
+An empty follow page with an unchanged cursor can wait up to one second. A matching unit notification, broadcast lag or a confirmed file change triggers one fresh read within that same deadline. Recheck the caller and any helper scope, then look up the original unit by ID and use its current launch, session and projection. The normal follow reader handles cursor resets, complete records and receipts. If the deadline wins, return the initial empty page. The next request resumes from its cursor.
+
+The native watcher signals subscribers before the observation queue runs. Each waiting follower checks the file stamp at most once per 40 ms, matching the client’s minimum request interval. Bursts share a pending notification, so the last write still gets checked. No timer runs for a quiet file. The service tracks up to 1,024 subscribed paths and keeps the existing hook, observation and timeout fallbacks. Working sessions still use the 500 ms floor for observation work.
+
+A single-threaded synthetic probe used the macOS kqueue callback, subscription and wait code with a local JSONL reader. From the write that completed each line to the parsed event in the outstanding reply, 40 events measured 132 ms median and 183 ms p95. All 20 unterminated writes produced empty replies and each subsequent newline delivered the row once. Four idle waits made zero refresh reads and used 2.6 ms of process CPU over 4.30 seconds, including startup. These timings exclude service authorization, runtime parsing and bridge transport.
+
 ## Retained payload budgets
 
 Count UTF-8 bytes for event strings, including tool metadata, result text, diffs and attachment metadata. An attachment contributes only its descriptor. Charge parsed Markdown strings and split diff lines separately from their source, even if Swift shares storage. These measurements exclude collection overhead, navigation state and transient parsing allocations. They do not predict process RSS.

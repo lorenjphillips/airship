@@ -16,7 +16,7 @@ pub(super) async fn launch(
     launch_with(service, name, parent, pid, |_| {}).await
 }
 
-pub(super) async fn launch_with(
+pub(in crate::service) async fn launch_with(
     service: &Service,
     name: &str,
     parent: Option<&str>,
