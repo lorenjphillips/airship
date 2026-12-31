@@ -88,6 +88,14 @@ impl Runtime for Codex {
                 ..event("session", String::new(), None)
             });
         }
+        if kind == "item.denied" {
+            let denial = serde_json::json!({
+                "status": "denied",
+                "method": value["method"].as_str(),
+                "command": value["command"].as_str(),
+            });
+            return Some(event("denied", denial.to_string(), None));
+        }
         let item = &value["item"];
         let mut message = item["text"]
             .as_str()

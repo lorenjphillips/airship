@@ -245,7 +245,7 @@ fn a_lane_setting_reaches_the_gate_or_refuses_the_launch() -> Result<(), Box<dyn
 
 #[test]
 fn codex_lane_streams_one_turn_and_fails_closed() -> Result<(), Box<dyn std::error::Error>> {
-    use airship_engine::runtimes::{LaunchSpec, ReadAdapter, Runtime, codex::Codex};
+    use airship_engine::runtimes::{LaunchPlan, LaunchSpec, ReadAdapter, Runtime, codex::Codex};
     use std::{os::unix::fs::PermissionsExt, process::Command};
 
     let fixture = Fixture::new()?;
@@ -274,14 +274,20 @@ request
 echo '{"id":1,"result":{}}'
 request
 request
-echo '{"id":2,"result":{"approvalPolicy":"never","sandbox":{"type":"readOnly"},"thread":{"id":"11111111-2222-4333-8444-555555555555"}}}'
-request
-echo '{"id":3,"result":{"turn":{"id":"one","status":"inProgress"}}}'
+case "$line" in
+    *thread/read*) printf '%s\n' "$RECOVERY"; exit 0 ;;
+esac
+printf '%s\n' "$THREAD"
+request || exit 0
+[ "$FINISH" != lost ] || exit 0
+echo '{"method":"error","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"old","willRetry":false}}'
 echo '{"method":"item/agentMessage/delta","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"one","itemId":"answer","delta":"partial"}}'
+echo '{"id":3,"result":{"turn":{"id":"one","status":"inProgress"}}}'
+echo '{"method":"error","params":{"threadId":"different","turnId":"one","willRetry":false}}'
 echo '{"method":"turn/completed","params":{"threadId":"11111111-2222-4333-8444-555555555555","turn":{"id":"other","status":"completed"}}}'
 [ -n "$FINISH" ] || exit 0
-printf '%s\n' "$FINISH"
-if request; then exit 1; fi
+if [ "$FINISH" != cancel ]; then printf '%s\n' "$FINISH"; fi
+while request; do :; done
 "#,
     )?;
     fs::set_permissions(shim, fs::Permissions::from_mode(0o700))?;
@@ -300,38 +306,67 @@ if request; then exit 1; fi
     let finding = message("answer", Some("partial_answer"), "[MAJOR] Missing check");
     let verdict = message("end", Some("final_answer"), "VERDICT: changes-needed");
     let approval = json!({"id":4,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"one"}});
+    let permissions = json!({"id":"scope","method":"item/permissions/requestApproval","params":{"threadId":thread,"turnId":"one","permissions":{"network":{"enabled":true}}}});
     let failed = end("failed", json!({"message":"synthetic failure"}));
     let plan = runtime.launch(&spec)?;
-    let stdin = plan.stdin.as_ref().ok_or("missing prompt")?;
-    fs::write(stdin, &plan.files[stdin])?;
-    for (finish, expected) in [
-        (format!("{legacy}\n{completed}"), Some("complete")),
-        (format!("{progress}\n{completed}"), None),
-        (completed.to_string(), None),
-        (
-            format!("{finding}\n{verdict}\n{completed}"),
-            Some("[MAJOR] Missing check\nVERDICT: changes-needed"),
-        ),
-        (failed.to_string(), None),
-        (format!("{approval}\n{completed}"), None),
-        (String::new(), None),
-    ] {
-        let log = root.join("requests");
+    let log = root.join("requests");
+    let command = |plan: &LaunchPlan,
+                   response: &Value,
+                   finish: &str|
+     -> Result<Command, Box<dyn std::error::Error>> {
+        let stdin = plan.stdin.as_ref().ok_or("missing prompt")?;
+        fs::write(stdin, &plan.files[stdin])?;
         fs::write(&log, "")?;
-        let output = Command::new(&plan.argv[0])
+        let mut command = Command::new(&plan.argv[0]);
+        command
             .args(&plan.argv[1..])
             .current_dir(root)
             .env_clear()
             .envs(&plan.env)
+            .env("THREAD", response.to_string())
             .env("FINISH", finish)
-            .stdin(fs::File::open(stdin)?)
-            .output()?;
-        let requests = fs::read_to_string(log)?
-            .lines()
+            .stdin(fs::File::open(stdin)?);
+        Ok(command)
+    };
+    let frames = |text: &str| {
+        text.lines()
             .map(serde_json::from_str::<Value>)
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let fresh = json!({"id":2,"result":{"approvalPolicy":"never","sandbox":{"type":"readOnly"},"thread":{"id":thread}}});
+    let interrupted = end("interrupted", Value::Null);
+    let error = json!({"method":"error","params":{"threadId":thread,"turnId":"one","willRetry":false,"error":{"message":"failure"}}});
+    let retry =
+        json!({"method":"error","params":{"threadId":thread,"turnId":"one","willRetry":true}});
+    for (finish, status, expected) in [
+        (
+            format!("{retry}\n{legacy}\n{completed}"),
+            "completed",
+            Some("complete"),
+        ),
+        (format!("{progress}\n{completed}"), "failed", None),
+        (completed.to_string(), "failed", None),
+        (format!("{finding}\n{completed}"), "failed", None),
+        ("{".into(), "uncertain", None),
+        (
+            format!("{finding}\n{verdict}\n{completed}"),
+            "completed",
+            Some("[MAJOR] Missing check\nVERDICT: changes-needed"),
+        ),
+        (failed.to_string(), "failed", None),
+        (format!("{legacy}\n{interrupted}"), "cancelled", None),
+        (format!("{error}\n{legacy}\n{completed}"), "failed", None),
+        (format!("{approval}\n{completed}"), "denied", None),
+        (format!("{permissions}\n{completed}"), "denied", None),
+        ("lost".into(), "uncertain", None),
+    ] {
+        let output = command(&plan, &fresh, &finish)?.output()?;
+        let requests = frames(&fs::read_to_string(&log)?)?;
         assert_eq!(
-            requests.iter().map(|r| &r["method"]).collect::<Vec<_>>(),
+            requests[..4]
+                .iter()
+                .map(|r| &r["method"])
+                .collect::<Vec<_>>(),
             ["initialize", "initialized", "thread/start", "turn/start"]
         );
         assert_eq!(requests[2]["params"]["sandbox"], "read-only");
@@ -348,7 +383,26 @@ if request; then exit 1; fi
             .filter_map(|line| runtime.parse_exec_line(line))
             .collect::<Vec<_>>();
         assert_eq!(events[0].session_id.as_deref(), Some(thread));
-        assert_eq!(events[1].text, "partial");
+        if status == "denied" {
+            assert_eq!(requests.len(), 5);
+            let denial = if finish.starts_with(&permissions.to_string()) {
+                json!({"id":"scope","result":{"permissions":{}}})
+            } else {
+                json!({"id":4,"result":{"decision":"decline"}})
+            };
+            assert_eq!(requests[4], denial);
+            assert!(events.iter().any(|event| event.kind == "denied"));
+        } else {
+            assert_eq!(requests.len(), 4);
+        }
+        let rows = frames(&stdout)?;
+        let terminal = rows.last().ok_or("missing terminal")?;
+        assert_eq!(terminal["status"], status, "{stdout}");
+        assert_eq!(terminal["thread_id"], thread);
+        if finish != "lost" {
+            assert_eq!(terminal["turn_id"], "one");
+            assert_eq!(events[1].text, "partial");
+        }
         assert_eq!(output.status.success(), expected.is_some(), "{stdout}");
         let last = events.last().ok_or("missing result")?;
         if let Some(answer) = expected {
@@ -359,10 +413,138 @@ if request; then exit 1; fi
             assert!(!last.text.is_empty());
         }
     }
+    let saved = json!({"id":"one","status":"completed","items":[legacy["params"]["item"]]});
+    let other = json!({"id":"other","status":"completed","items":[verdict["params"]["item"]]});
+    for (id, turns, success) in [
+        (thread, json!([saved, other]), true),
+        (thread, json!([other]), false),
+        (thread, json!([saved, saved]), false),
+        (
+            thread,
+            json!([{"id":"one","status":"completed","items":[finding["params"]["item"]]}]),
+            false,
+        ),
+        (thread, json!([{"id":"one","status":"inProgress"}]), false),
+        ("different", json!([saved]), false),
+    ] {
+        let snapshot = json!({"id":2,"result":{"thread":{"id":id,"turns":turns}}});
+        let output = command(&plan, &fresh, "")?
+            .env("RECOVERY", snapshot.to_string())
+            .output()?;
+        let requests = frames(&fs::read_to_string(&log)?)?;
+        assert_eq!(
+            requests.iter().map(|r| &r["method"]).collect::<Vec<_>>(),
+            [
+                "initialize",
+                "initialized",
+                "thread/start",
+                "turn/start",
+                "initialize",
+                "initialized",
+                "thread/read"
+            ]
+        );
+        assert_eq!(
+            requests[6]["params"],
+            json!({"threadId":thread,"includeTurns":true})
+        );
+        let stdout = String::from_utf8(output.stdout)?;
+        let last = stdout
+            .lines()
+            .last()
+            .and_then(|line| runtime.parse_exec_line(line))
+            .ok_or("missing result")?;
+        assert_eq!(output.status.success(), success, "{stdout}");
+        if success {
+            assert_eq!(last.kind, "done");
+            assert_eq!(last.text, "complete");
+        } else {
+            assert_eq!(last.kind, "error");
+        }
+    }
+    {
+        use nix::{
+            sys::signal::{Signal, kill},
+            unistd::Pid,
+        };
+        use std::{
+            io::{BufRead, BufReader},
+            process::Stdio,
+        };
+        let mut child = command(&plan, &fresh, "cancel")?
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut lines = BufReader::new(child.stdout.take().ok_or("missing stdout")?).lines();
+        for line in lines.by_ref() {
+            if serde_json::from_str::<Value>(&line?)?["type"] == "turn.started" {
+                kill(Pid::from_raw(child.id().try_into()?), Signal::SIGTERM)?;
+                break;
+            }
+        }
+        let terminal = lines.last().ok_or("missing cancellation")??;
+        assert!(!child.wait()?.success());
+        assert_eq!(
+            serde_json::from_str::<Value>(&terminal)?["status"],
+            "cancelled"
+        );
+        let requests = frames(&fs::read_to_string(&log)?)?;
+        assert_eq!(requests.len(), 5);
+        assert_eq!(requests[4]["method"], "turn/interrupt");
+        assert_eq!(
+            requests[4]["params"],
+            json!({"threadId":thread,"turnId":"one"})
+        );
+    }
+    spec.prompt = Some("Continue the next step".into());
+    spec.resume_id = Some(thread.into());
+    spec.session_id = spec.resume_id.clone();
+    assert!(runtime.launch(&spec).is_err());
+    let resume = runtime.resume(&spec)?;
+    let mut idle = fresh.clone();
+    idle["result"]["thread"] = json!({"id":thread,"status":{"type":"idle"},"turns":[other]});
+    let finish = format!("{legacy}\n{completed}");
+    let output = command(&resume, &idle, &finish)?.output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let requests = frames(&fs::read_to_string(&log)?)?;
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[2]["method"], "thread/resume");
+    assert_eq!(requests[2]["params"]["threadId"], thread);
+    assert_eq!(requests[2]["params"]["sandbox"], "read-only");
+    assert_eq!(requests[2]["params"]["approvalPolicy"], "never");
+    assert_eq!(
+        requests[3]["params"]["input"][0]["text"],
+        json!(spec.prompt)
+    );
+    let wrong = "11111111-2222-4333-8444-666666666666";
+    for (path, replacement) in [
+        ("/result/thread/id", json!(wrong)),
+        ("/result/thread/status/type", json!("active")),
+        ("/result/thread/turns/0/status", json!("inProgress")),
+        ("/result/thread/turns", json!([])),
+        ("/result/approvalPolicy", json!("on-request")),
+        ("/result/sandbox/type", json!("dangerFullAccess")),
+    ] {
+        let mut refused = idle.clone();
+        *refused.pointer_mut(path).ok_or("fixture field missing")? = replacement;
+        assert!(
+            !command(&resume, &refused, &finish)?
+                .output()?
+                .status
+                .success()
+        );
+        assert_eq!(frames(&fs::read_to_string(&log)?)?.len(), 3);
+    }
+    spec.session_id = Some(wrong.into());
+    assert!(runtime.resume(&spec).is_err());
+    spec.session_id = None;
+    spec.resume_id = None;
     spec.env.insert("AIRSHIP_ACCESS".into(), "write".into());
     spec.permission = "auto".into();
     assert!(runtime.launch(&spec).is_err());
-    spec.permission = "ask".into();
     spec.resume_id = Some(thread.into());
     assert!(runtime.resume(&spec).is_err());
     assert!(adapter.runner_mode(&settings, true).is_err());
