@@ -661,10 +661,10 @@ mod tests {
         );
         let mut replies = Replies::new(Some(pipe), input.reply_ids);
         replies.observe(b"{\"id\":1,\"result\":{}}\n{\"id\":3,\"result\":{}}\n");
-        replies.observe(b"{\"id\":2,\"method\":\"request\"}\n{\"id\":2,\"res");
+        replies.observe(b"{\"id\":2,\"method\":\"request\",\"result\":{}}\n{\"id\":2,\"err");
         let mut byte = [0];
         assert!(matches!(reader.read(&mut byte), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
-        replies.observe(b"ult\":{\"data\":[]}}\n");
+        replies.observe(b"or\":{\"code\":-1}}\n");
         assert_eq!(reader.read(&mut byte)?, 0);
         Ok(())
     }
