@@ -10,9 +10,9 @@ fn plain_units_have_no_runtime() {
 fn discovery_never_starts_a_thread_and_keeps_native_visibility() -> Result<(), ErrorRecord> {
     let cwd = std::path::Path::new("/synthetic/project");
     let (_, requests) = discovery_request(super::super::ReadAdapter::Codex, cwd);
-    assert!(!requests.contains("thread/start"));
-    assert!(!requests.contains("turn/start"));
-    let bytes=b"{\"id\":1,\"result\":{\"userAgent\":\"synthetic/0.160.0\"}}\n{\"id\":2,\"result\":{\"data\":[{\"cwd\":\"/synthetic/project\",\"skills\":[{\"name\":\"sample-skill\",\"scope\":\"repo\",\"enabled\":true},{\"name\":\"hidden-skill\",\"enabled\":false}],\"errors\":[]}]}}\n{\"id\":3,\"result\":{\"config\":{\"features\":{\"plugins\":false}}}}\n";
+    assert!(!requests.text.contains("thread/start"));
+    assert!(!requests.text.contains("turn/start"));
+    let bytes=b"{\"id\":1,\"result\":{\"userAgent\":\"synthetic/0.160.0\"}}\n{\"id\":2,\"method\":\"request\"}\n{\"id\":2,\"result\":{\"data\":[{\"cwd\":\"/synthetic/project\",\"skills\":[{\"name\":\"sample-skill\",\"scope\":\"repo\",\"enabled\":true},{\"name\":\"hidden-skill\",\"enabled\":false}],\"errors\":[]}]}}\n{\"id\":3,\"result\":{\"config\":{\"features\":{\"plugins\":false}}}}\n";
     let data = discovery(
         super::super::ReadAdapter::Codex,
         cwd,

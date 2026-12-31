@@ -32,7 +32,7 @@ pub fn native_argv(adapter: super::super::ReadAdapter, kind: &str) -> Vec<String
         .map(String::from)
         .collect()
 }
-pub fn roster_input(adapter: super::super::ReadAdapter) -> Option<String> {
+pub fn roster_input(adapter: super::super::ReadAdapter) -> Option<crate::host::probe::ProbeInput> {
     matches!(adapter, super::super::ReadAdapter::Claude)
         .then(|| discovery_request(adapter, std::path::Path::new("/")).1)
 }
