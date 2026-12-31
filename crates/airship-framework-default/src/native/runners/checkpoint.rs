@@ -96,14 +96,12 @@ impl<H: Host> Runner<'_, H> {
             && (previous["agent"].is_object() || matches!(exec.try_exists(), Ok(false))))
         .then_some(&previous["agent"]);
         let output = self.host.turn(&argv, cwd(&self.spec));
-        let result = if recover {
-            self.recover_review(output)
-        } else {
-            self.finish_agent(review, output, before, &read(&exec)["agent"], last)
-        };
+        let result =
+            self.finish_agent(review, recover, output, before, &read(&exec)["agent"], last);
         if review
             && result.as_ref().is_err_and(|e| e != SERVICE_LOST)
             && self.state["review_turn"].is_object()
+            && self.state["review_turn"]["storage"] != true
         {
             self.record_review_turn("pending")?;
         }
@@ -118,7 +116,6 @@ impl<H: Host> Runner<'_, H> {
     fn begin_review(&mut self) -> Result<bool> {
         let again = match self.state.get("review_turn") {
             None => false,
-            Some(status) if status == "rejoin" => false,
             Some(status) if status == "retry" && self.spec["resume"] == true => true,
             _ => {
                 return Err(
@@ -131,46 +128,24 @@ impl<H: Host> Runner<'_, H> {
         Ok(again)
     }
 
-    fn recover_review(&mut self, output: Result<Output>) -> Result<Value> {
-        if output
-            .as_ref()
-            .is_ok_and(|reply| reply.code < 128 && service_lost(reply))
-        {
-            return Err(SERVICE_LOST.into());
-        }
-        let output = output?;
-        let reply: Value =
-            serde_json::from_str(&output.stdout).map_err(|_| "Missing review recovery receipt")?;
-        let result = &reply["data"];
-        if output.code != 0
-            || reply["ok"] != true
-            || result["key"] != "agent"
-            || result["exit"] != 0
-            || result["timed_out"] != false
-            || text(result, "session_id", "").is_empty()
-            || !result["denied"].is_array()
-        {
-            return Err("Cannot verify the interrupted review result".into());
-        }
-        self.completed_review(result)
-    }
-
     fn finish_agent(
         &mut self,
         review: bool,
+        recover: bool,
         output: Result<Output>,
         before: Option<&Value>,
         saved: &Value,
         last: &Path,
     ) -> Result<Value> {
+        let storage_rejoin = self.state["review_turn"]["storage"] == true;
+        if storage_rejoin {
+            self.state["review_turn"]["storage"] = json!(false);
+        }
         let output = output?;
         if !(0..128).contains(&output.code) {
             return Err(format!("airship exec interrupted (exit {})", output.code));
         }
         if service_lost(&output) {
-            if review {
-                self.record_review_turn("rejoin")?;
-            }
             return Err(SERVICE_LOST.into());
         }
         let env: Value =
@@ -181,6 +156,7 @@ impl<H: Host> Runner<'_, H> {
         if output.code != 0 || env["ok"] != true {
             let cause = text(&env["error"], "message", "agent failed").to_owned();
             if env["ok"] != false
+                || recover && !storage_rejoin
                 || !storage_failure(&env["error"])
                 || before.is_none()
                 || saved["key"] != "agent"
@@ -194,7 +170,8 @@ impl<H: Host> Runner<'_, H> {
             }
             if before == Some(saved) {
                 if review_verdict(text(saved, "last_message", "")).is_ok() {
-                    self.record_review_turn("rejoin")?;
+                    self.state["review_turn"]["storage"] = json!(true);
+                    save(&self.dir.join("runner.json"), &self.state)?;
                 }
                 return Err(cause);
             }
@@ -204,7 +181,18 @@ impl<H: Host> Runner<'_, H> {
             ));
             return Ok(agent);
         }
-        let result = if saved.is_object() && before.is_some_and(|prior| prior != saved) {
+        let result = if recover {
+            let receipt = &env["data"];
+            if receipt["key"] != "agent"
+                || receipt["exit"] != 0
+                || receipt["timed_out"] != false
+                || text(receipt, "session_id", "").is_empty()
+                || !receipt["denied"].is_array()
+            {
+                return Err("Cannot verify the interrupted review result".into());
+            }
+            receipt
+        } else if saved.is_object() && before.is_some_and(|prior| prior != saved) {
             saved
         } else {
             &env["data"]

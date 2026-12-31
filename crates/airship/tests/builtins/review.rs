@@ -117,8 +117,25 @@ fn interrupted_review_recovers_only_its_original_attempt() -> Result<(), Box<dyn
         fs::write(dir.join("prompt.md"), "Synthetic")?;
         let mut spec = json!({"unit":"lane","unit_id":"u-review","launch_id":"new","resume":true,
             "base":"HEAD","ref":"7","cwd":checkout.source,"prompt_file":dir.join("prompt.md")});
-        let checkpoint = json!({"unit_id":"u-review","steps":{},"review_turn":{"origin":"prior"}});
-        fs::write(dir.join("runner.json"), checkpoint.to_string())?;
+        if matched {
+            let mut launch = spec.clone();
+            launch["resume"] = json!(false);
+            host.turn =
+                json!({"ok":false,"error":{"details":{"reason":"interrupted"}}}).to_string();
+            for id in ["prior", "replacement"] {
+                launch["launch_id"] = json!(id);
+                assert!(runner("default.review", launch.clone(), &dir, host).is_err());
+                launch["resume"] = json!(true);
+            }
+            assert!(host.turns.last().is_some_and(|args| {
+                args.windows(2)
+                    .any(|pair| pair == ["--recover-only", "prior"])
+            }));
+        } else {
+            let checkpoint =
+                json!({"unit_id":"u-review","steps":{},"review_turn":{"origin":"prior"}});
+            fs::write(dir.join("runner.json"), checkpoint.to_string())?;
+        }
         fs::write(dir.join("exec.json"), json!({"agent":result}).to_string())?;
         host.calls.clear();
         host.turns.clear();
