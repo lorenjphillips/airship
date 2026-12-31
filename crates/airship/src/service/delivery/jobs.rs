@@ -99,31 +99,21 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
     match action {
         Action::Send { unit, .. } => {
             if let Ok(unit) = find_unit(service, &unit).await {
-                flush(service, &unit).await?;
+                if result["result"] == "queued" && result["status"] == "pending" {
+                    flush(service, &unit).await?;
+                } else if result["result"] == "unconfirmed" {
+                    reconcile(service, &unit).await?;
+                }
                 let until = tokio::time::Instant::now() + Duration::from_secs(5);
-                loop {
+                let revision = loop {
                     let queue = queue(service, &unit.id).await?;
                     let Some(message) = queue
                         .messages
                         .iter()
                         .find(|message| message.operation == operation)
                     else {
-                        break;
+                        break queue.revision;
                     };
-                    if message.status == "pending" {
-                        result["status"] = json!("pending");
-                    } else if let Some(result) = result.as_object_mut() {
-                        result.remove("status");
-                    }
-                    result["result"] = json!(match message.status.as_str() {
-                        "delivered" => "sent",
-                        "delivery_unknown" => "unconfirmed",
-                        _ => "queued",
-                    });
-                    result["revision"] = json!(queue.revision);
-                    if message.draft && message.status == "delivered" {
-                        result["result"] = json!("drafted");
-                    }
                     if message.draft
                         && message.status == "pending"
                         && tokio::time::Instant::now() < until
@@ -136,12 +126,21 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                         || message.draft
                         || tokio::time::Instant::now() >= until
                     {
-                        break;
+                        break queue.revision;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     let current = find_unit(service, &unit.id).await?;
                     observations::request_input_observation(service, &current)?;
                     reconcile(service, &current).await?;
+                };
+                let Reply::Result(saved) = request(service, Request::Job(operation.into())).await?
+                else {
+                    return Err(error("internal", "delivery job reply"));
+                };
+                result = saved["result"].clone();
+                result["revision"] = json!(revision);
+                if let Some(attachments) = job["result"].get("attachments") {
+                    result["attachments"] = attachments.clone();
                 }
             }
         }
@@ -308,10 +307,19 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
         return Err(failure);
     }
     if result["result"] == "unconfirmed" {
-        return Err(error(
-            "not_submitted",
-            "Delivery is not confirmed yet. Airship will keep checking; you can continue or dismiss the queue entry. This input will not be sent again.",
-        ));
+        let mut failure = error(
+            "operation_outcome_unknown",
+            "Delivery is unconfirmed. Check the original operation and Terminal before sending again.",
+        );
+        failure.details = json!({
+            "operation_id":operation,
+            "message_id":result["message_id"],
+            "attempt_id":result["attempt_id"],
+            "submitted_at":result["submitted_at"],
+            "delivery":"unknown",
+            "retry":false,
+        });
+        return Err(failure);
     }
     Ok(result)
 }

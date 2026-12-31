@@ -1,6 +1,73 @@
 use super::*;
 use std::{cell::Cell, rc::Rc};
 
+pub(super) fn save_send(
+    tx: &Transaction<'_>,
+    attempt: &Attempt,
+    message: &Message,
+    now: u64,
+) -> Result<()> {
+    if attempt.message.as_ref() != Some(&message.id)
+        || attempt
+            .operation
+            .as_ref()
+            .is_some_and(|id| id != &message.operation)
+    {
+        return Err(Error::RevisionChanged);
+    }
+    let (phase, outcome, result, delivery) = match message.status.as_str() {
+        "delivering" if attempt.submitted_at.is_some() => {
+            ("running", "unknown", "queued", "submitted")
+        }
+        "delivering" => ("running", "unknown", "queued", "attempting"),
+        "delivery_unknown" => ("delivery_unknown", "unknown", "unconfirmed", "unknown"),
+        "delivered" if message.draft => ("succeeded", "confirmed", "drafted", "drafted"),
+        "delivered" => ("succeeded", "confirmed", "sent", "confirmed"),
+        _ => return Err(Error::RevisionChanged),
+    };
+    let mut receipt = json!({
+        "unit":attempt.fence.unit,
+        "launch_id":attempt.fence.launch,
+        "session_id":attempt.fence.session,
+        "conversation_revision":attempt.conversation_revision,
+        "operation_id":message.operation,
+        "message_id":message.id,
+        "attempt_id":attempt.id,
+        "result":result,
+        "delivery":delivery,
+    });
+    if message.status == "delivering" {
+        receipt["reason"] = json!("delivering");
+    } else {
+        receipt["status"] = json!(message.status);
+    }
+    if let Some(at) = attempt.submitted_at {
+        receipt["submitted_at"] = json!(at);
+    }
+    if let Some(id) = &message.native_event_id {
+        receipt["native_event_id"] = json!(id);
+    }
+    if let Some(control) = &message.control_receipt {
+        receipt["control_receipt"] = json!(control);
+    }
+    if tx.execute(
+        "UPDATE operations SET phase=?1,outcome=?2,revision=revision+1,updated_at=?3,result=?4
+         WHERE id=?5 AND (json_extract(result,'$.message_id')=?6 OR kind='migration_import')",
+        params![
+            phase,
+            outcome,
+            integer(now)?,
+            receipt.to_string(),
+            message.operation,
+            message.id
+        ],
+    )? != 1
+    {
+        return Err(Error::RevisionChanged);
+    }
+    Ok(())
+}
+
 pub(crate) struct ClearBoundary<'a> {
     pub unit: &'a str,
     pub launch: &'a str,
@@ -67,7 +134,7 @@ pub(crate) fn confirm_clear(
     message.delivered_at = Some(now);
     message.session_id = attempt.fence.session.clone();
     message.control_receipt = Some(receipt.clone());
-    tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",params![integer(now)?,json!({"unit":boundary.unit,"result":"sent","operation_id":message.operation,"message_id":id,"status":"delivered","control_receipt":receipt}).to_string(),message.operation])?;
+    save_send(tx, &attempt, message, now)?;
     attempt.confirmed = true;
     attempt.receipt_closed = false;
     attempt.receipt_diagnostic = None;
@@ -415,7 +482,7 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
             message.delivered_at = Some(now);
             message.session_id = attempt.fence.session.clone();
             message.native_event_id = Some(evidence.native_id.clone());
-            tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",params![integer(now)?,json!({"unit":attempt.fence.unit,"result":"sent","operation_id":message.operation,"message_id":id,"status":"delivered"}).to_string(),message.operation])?;
+            save_send(&tx, &attempt, message, now)?;
             save_queue(&tx, &mut queue, now)?;
         }
     }

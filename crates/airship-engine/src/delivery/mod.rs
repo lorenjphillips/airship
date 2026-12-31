@@ -390,6 +390,8 @@ pub struct Attempt {
     #[serde(default)]
     pub submit_intended: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_stage: Option<InputStage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_diagnostic: Option<String>,
@@ -576,6 +578,7 @@ pub enum Request {
         reason: String,
     },
     SubmitIntent(String),
+    Submitted(String),
     HoldIntent(String),
     HoldEnded {
         attempt: String,

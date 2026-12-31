@@ -214,6 +214,12 @@ impl Conversation {
         assert!(message["native_event_id"].is_string(), "{shown}");
         assert!(message["error"].is_null(), "{shown}");
         assert!(shown["queue"]["waiting"].is_null(), "{shown}");
+        let operation = message["operation"].as_str().ok_or("missing operation")?;
+        let receipt = run_job(&self.service, operation).await.map_err(failure)?;
+        assert_eq!(receipt["delivery"], "confirmed");
+        assert_eq!(receipt["message_id"], message["id"]);
+        assert_eq!(receipt["native_event_id"], message["native_event_id"]);
+        assert_eq!(receipt["submitted_at"], self.started);
         assert_eq!(
             fs::read_to_string(self.fixture.0.join("received"))?,
             format!("{TEXT}\n")

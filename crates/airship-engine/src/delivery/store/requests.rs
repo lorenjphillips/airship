@@ -98,6 +98,7 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
         )),
         Request::InputAttempt(id) => input_attempt(db, &id),
         Request::PasteIntent(id) => reservation::paste(db, &id, now),
+        Request::Submitted(id) => reservation::submitted(db, &id, now),
         Request::InputUncertain { attempt, reason } => {
             reservation::uncertain(db, &attempt, &reason, now)
         }
@@ -293,13 +294,12 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             message.status = "delivered".into();
             message.delivered_at = Some(now);
             message.session_id = fence.session.clone();
-            let result = json!({"unit":fence.unit,"result":"drafted","operation_id":message.operation,"message_id":message.id,"status":"delivered"});
             saved.confirmed = true;
             tx.execute(
                 "UPDATE delivery_attempts SET payload=?1,confirmed=1 WHERE id=?2",
                 params![serde_json::to_string(&saved)?, attempt],
             )?;
-            tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',result=?1,revision=revision+1,updated_at=?2 WHERE id=?3", params![result.to_string(),integer(now)?,message.operation])?;
+            receipts::save_send(&tx, &saved, message, now)?;
             save_queue(&tx, &mut queue, now)?;
             event(&tx, "delivery.drafted", &attempt, 2, now)?;
             tx.commit()?;

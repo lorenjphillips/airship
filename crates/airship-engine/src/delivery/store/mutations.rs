@@ -231,7 +231,7 @@ pub(super) fn mutation(
                 draft: *draft,
             });
             save_queue(&tx, &mut queue, now)?;
-            json!({"unit":unit,"result":"queued","operation_id":operation,"message_id":id,"status":"pending","revision":queue.revision,"attachments":attachments})
+            json!({"unit":unit,"result":"queued","operation_id":operation,"message_id":id,"status":"pending","revision":queue.revision,"attachments":attachments,"delivery":"accepted"})
         }
         Action::Edit { unit, revision, .. }
         | Action::Cancel { unit, revision, .. }

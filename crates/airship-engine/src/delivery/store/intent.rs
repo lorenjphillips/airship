@@ -218,6 +218,7 @@ pub(super) fn intent_with_move(
         receipt_closed: false,
         receipt_cursor: None,
         submit_intended: false,
+        submitted_at: None,
         input_stage: reserved.then_some(InputStage::Reserved),
         receipt_diagnostic: None,
         control: intent.control,

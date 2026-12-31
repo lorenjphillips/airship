@@ -54,3 +54,96 @@ fn receipts_reject_partial_assistant_old_offset_wrong_identity_and_launch() -> R
     }
     Ok(())
 }
+
+#[test]
+fn lost_send_reply_recovers_one_correlated_receipt_after_restart() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("airship-send-{}.sqlite", random_hex(12)?));
+    let mut db = initialize_database(Connection::open(&path)?)?;
+    let mutation = Mutation {
+        authorization: authorization(),
+        generation: "generation".into(),
+        key: RequestKey::generate(1000)?,
+        action: Action::Send {
+            unit: "unit".into(),
+            launch: Some("launch".into()),
+            conversation_revision: Some(0),
+            text: "water the garden".into(),
+            attachments: vec![],
+            draft: false,
+        },
+        dry_run: false,
+        answered_by: None,
+    };
+    let replay = |db: &mut Connection| -> Result<Value> {
+        let Reply::Accepted {
+            operation, result, ..
+        } = apply(db, Request::Mutate(Box::new(mutation.clone())), 1000)?
+        else {
+            return Err(Error::NotFound);
+        };
+        assert_eq!(result["operation_id"], operation);
+        Ok(result)
+    };
+    let accepted = replay(&mut db)?;
+    assert_eq!(accepted["delivery"], "accepted");
+    let operation = accepted["operation_id"].as_str().ok_or(Error::NotFound)?;
+    let id = accepted["message_id"].as_str().ok_or(Error::NotFound)?;
+    drop(db);
+    let mut db = Connection::open(&path)?;
+    reservation::recover(&mut db, 1000)?;
+    assert_eq!(replay(&mut db)?, accepted);
+    assert!(begin(&mut db, Some(id.into()), "terminal")?.is_none());
+    apply(&mut db, Request::Arm(operation.into()), 1000)?;
+    let attempt = begin(&mut db, Some(id.into()), "terminal")?.ok_or(Error::NotFound)?;
+    let submitted = || Request::Submitted(attempt.id.clone());
+    assert!(matches!(
+        apply(&mut db, submitted(), 1000)?,
+        Reply::Updated(false)
+    ));
+    submit(&mut db, &attempt)?;
+    assert!(replay(&mut db)?["submitted_at"].is_null());
+    assert!(matches!(
+        apply(&mut db, submitted(), 1000)?,
+        Reply::Updated(true)
+    ));
+    let waiting = replay(&mut db)?;
+    assert_eq!(waiting["delivery"], "submitted");
+    assert_eq!(waiting["submitted_at"], 1000);
+    assert!(waiting["native_event_id"].is_null());
+    drop(db);
+    let mut db = Connection::open(&path)?;
+    reservation::recover(&mut db, 1001)?;
+    let unknown = replay(&mut db)?;
+    assert_eq!(unknown["delivery"], "unknown");
+    assert_eq!(unknown["submitted_at"], 1000);
+    assert_eq!(unknown["message_id"], id);
+    assert_eq!(unknown["attempt_id"], attempt.id);
+    assert_eq!(unknown["operation_id"], operation);
+    assert!(unknown["native_event_id"].is_null());
+    assert!(begin(&mut db, Some(id.into()), "terminal")?.is_none());
+    assert!(matches!(
+        apply(&mut db, Request::SubmitIntent(attempt.id.clone()), 1001)?,
+        Reply::Updated(false)
+    ));
+    assert!(confirmed(&mut db, evidence(&attempt))?);
+    drop(db);
+    let mut db = Connection::open(&path)?;
+    reservation::recover(&mut db, 1002)?;
+    let saved = replay(&mut db)?;
+    assert_eq!(saved["delivery"], "confirmed");
+    assert_eq!(saved["operation_id"], operation);
+    assert_eq!(saved["message_id"], id);
+    assert_eq!(saved["attempt_id"], attempt.id);
+    assert_eq!(saved["session_id"], "session");
+    assert_eq!(saved["native_event_id"], evidence(&attempt).native_id);
+    assert!(!confirmed(&mut db, evidence(&attempt))?);
+    assert!(matches!(
+        apply(&mut db, submitted(), 1002)?,
+        Reply::Updated(false)
+    ));
+    assert_eq!(replay(&mut db)?, saved);
+    assert_eq!(queue(&db, "unit")?.messages.len(), 1);
+    drop(db);
+    std::fs::remove_file(path)?;
+    Ok(())
+}

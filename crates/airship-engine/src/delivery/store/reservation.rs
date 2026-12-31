@@ -22,10 +22,8 @@ pub(super) fn paste(db: &mut Connection, id: &str, now: u64) -> Result<Reply> {
         message.error = None;
         if attempt.channel == "draft" {
             message.status = "delivery_unknown".into();
-            tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,message.operation])?;
-        } else {
-            tx.execute("UPDATE operations SET phase='running',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,message.operation])?;
         }
+        receipts::save_send(&tx, &attempt, message, now)?;
         save_queue(&tx, &mut queue, now)?;
     }
     for id in &attempt.decisions {
@@ -52,6 +50,44 @@ pub(super) fn paste(db: &mut Connection, id: &str, now: u64) -> Result<Reply> {
         params![serde_json::to_string(&attempt)?, id],
     )?;
     event(&tx, "delivery.paste_requested", id, 1, now)?;
+    tx.commit()?;
+    Ok(Reply::Updated(true))
+}
+
+pub(super) fn submitted(db: &mut Connection, id: &str, now: u64) -> Result<Reply> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let payload: Option<String> = tx
+        .query_row(
+            "SELECT payload FROM delivery_pending_attempts WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(payload) = payload else {
+        return Ok(Reply::Updated(false));
+    };
+    let mut attempt: Attempt = serde_json::from_str(&payload)?;
+    if !attempt.submit_intended
+        || attempt.submitted_at.is_some()
+        || !matches!(attempt.channel.as_str(), "terminal" | "tick")
+    {
+        return Ok(Reply::Updated(false));
+    }
+    let queue = queue(&tx, &attempt.fence.unit)?;
+    let Some(message) = queue.messages.iter().find(|message| {
+        Some(&message.id) == attempt.message.as_ref()
+            && Some(&message.operation) == attempt.operation.as_ref()
+            && !message.draft
+    }) else {
+        return Ok(Reply::Updated(false));
+    };
+    attempt.submitted_at = Some(now);
+    tx.execute(
+        "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+        params![serde_json::to_string(&attempt)?, id],
+    )?;
+    receipts::save_send(&tx, &attempt, message, now)?;
+    event(&tx, "delivery.submitted", id, 1, now)?;
     tx.commit()?;
     Ok(Reply::Updated(true))
 }
@@ -218,11 +254,21 @@ pub(super) fn publish_unknown(
             .as_ref()
             .is_some_and(|error| error["code"] == "operation_outcome_unknown")
     {
-        return Ok(false);
+        let stale: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id=?1 AND json_extract(result,'$.message_id')=?2
+             AND json_extract(result,'$.status')='pending' AND outcome='unknown')",
+            params![message.operation, message.id],
+            |row| row.get(0),
+        )?;
+        if stale {
+            receipts::save_send(tx, attempt, message, now)?;
+            event(tx, "delivery.receipt_recovered", &attempt.id, 1, now)?;
+        }
+        return Ok(stale);
     }
     message.status = "delivery_unknown".into();
     message.error = Some(uncertain_error(attempt, reason));
-    tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,message.operation])?;
+    receipts::save_send(tx, attempt, message, now)?;
     save_queue(tx, &mut queue, now)?;
     Ok(true)
 }

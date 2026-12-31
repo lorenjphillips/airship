@@ -132,8 +132,19 @@ fn recovery_explains_existing_uncertain_entries_once() -> Result<()> {
         Some("operation_outcome_unknown")
     );
     assert!(recovered.revision > saved.revision);
+    let message = &recovered.messages[0];
+    db.execute(
+        "UPDATE operations SET result=?1 WHERE id=?2",
+        params![json!({"unit":"unit","result":"queued","status":"pending","operation_id":message.operation,"message_id":message.id}).to_string(),message.operation],
+    )?;
     reservation::recover(&mut db, 1004)?;
     assert_eq!(queue(&db, "unit")?.revision, recovered.revision);
+    let Reply::Result(job) = apply(&mut db, Request::Job(message.operation.clone()), 1004)? else {
+        return Err(Error::NotFound);
+    };
+    assert_eq!(job["result"]["delivery"], "unknown");
+    assert_eq!(job["result"]["attempt_id"], attempt.id);
+    assert!(job["result"]["submitted_at"].is_null());
     assert!(confirmed(&mut db, evidence(&attempt))?);
     Ok(())
 }
