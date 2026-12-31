@@ -30,6 +30,49 @@ fn bordered_gate_tick_with_agent_shortcuts_and_warnings() -> Result<(), &'static
 }
 
 #[test]
+fn bordered_lane_wake_with_a_wrapped_status_title() -> Result<(), &'static str> {
+    let adapter = ReadAdapter::Codex;
+    let rule = "─".repeat(80);
+    let tick = "[airship-tick 12:00 lane-done] build done [fixture]";
+    let pane = |input: &str| {
+        format!(
+            "• Done\n{rule}\n\x1b[1m›\x1b[22m {input}\n{rule}\n  GPT-6.3-Astra high · ~/workspace/example/project/fixture-task · Drive\n  verified rollout\n  ← for agents                                       {WARNINGS}\n"
+        )
+    };
+    let idle = pane("\x1b[2mTry a task\x1b[0m");
+    assert!(empty_composer(&idle));
+    assert!(adapter.shows_input_box(&idle));
+    let frame = pane(tick);
+    let clean = adapter
+        .pasted_input_frame(&frame, tick, 80)
+        .ok_or("missing lane wake")?;
+    assert_eq!(clean, visible(&pane(""), false));
+    assert!(adapter.composer_holds_only(&frame, tick));
+    let (status, _) = frame.split_once("← for agents").ok_or("missing hint")?;
+    assert!(adapter.composer_holds_only(&format!("{status}{AGENTS}  {WARNINGS}"), tick));
+    assert!(busy(&format!(
+        "{status}← for agents · tab to queue message"
+    )));
+    for changed in [
+        pane("another draft"),
+        frame.replace("fixture-task", "short-task"),
+        frame.replace("  verified", "› verified"),
+        frame.replace("  verified", "  › verified"),
+        frame.replace(
+            "Drive\n  verified rollout",
+            "Drive home\n  tab to queue message",
+        ),
+        frame.replace("~/workspace", "invalid-dir"),
+        frame.replace("to view", "to edit"),
+        status.to_owned(),
+        format!("{frame}  another draft\n"),
+    ] {
+        assert_eq!(adapter.input_render(&changed, tick), InputRender::Mismatch);
+    }
+    Ok(())
+}
+
+#[test]
 fn bordered_composer_without_a_model_row() {
     let adapter = ReadAdapter::Codex;
     let pane = |width, input: &str, footer: &str| {
@@ -140,6 +183,7 @@ fn malformed_bordered_input_cannot_fall_back_to_a_later_prompt() {
         format!("{frame}› payload\n"),
         format!("{frame}› payload\n\n  ? for shortcuts\n"),
         format!("{}› payload\n", frame.replacen(&rule, "", 1)),
+        format!("› another draft\n{rule}\n  ? for shortcuts\n› payload\n"),
         format!("{rule}\n› another draft\n› payload\n"),
     ] {
         assert_eq!(
@@ -226,7 +270,11 @@ fn history_and_rules_above_the_composer_are_preserved() -> Result<(), &'static s
     let rule = "─".repeat(WIDTH as usize);
     let history = format!("› Previous request\n{rule}\n• Done\n› Follow up\n• Complete\n");
     for hint in [WARNINGS, "? for shortcuts", ""] {
+        let history = format!("{rule}\n  ? for shortcuts\n{history}");
         let frame = format!("{history}{}", bordered("payload", hint));
+        assert!(
+            !ReadAdapter::Codex.composer_holds_only(&frame.replace("payload", "edited"), "payload")
+        );
         let clean = ReadAdapter::Codex
             .pasted_input_frame(&frame, "payload", WIDTH)
             .ok_or("missing composer")?;
