@@ -45,6 +45,7 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         audit: Default::default(),
         authority: Default::default(),
         snapshot: Default::default(),
+        list: Default::default(),
         runtimes: Default::default(),
         read_adapters: Default::default(),
     };
