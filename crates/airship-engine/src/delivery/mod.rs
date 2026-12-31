@@ -557,6 +557,7 @@ impl FrameworkMessage {
 pub enum Request {
     Unsettled(String),
     Control(controls::Request),
+    LookupSend(Box<Mutation>),
     Mutate(Box<Mutation>),
     FrameworkSend(Box<Mutation>, FrameworkMessage),
     Queue(String),
@@ -632,6 +633,7 @@ pub enum Request {
 }
 #[derive(Clone, Debug)]
 pub enum Reply {
+    Missing,
     Accepted {
         operation: String,
         result: Value,
@@ -651,6 +653,7 @@ impl Request {
     pub(crate) fn changes_state(&self) -> bool {
         match self {
             Self::Unsettled(_)
+            | Self::LookupSend(_)
             | Self::Queue(_)
             | Self::TurnToken(_)
             | Self::Decisions
@@ -672,7 +675,9 @@ impl Request {
             Self::FrameworkSend(mutation, message) => {
                 serde_json::to_vec(&(&mutation.action, message))?.len() + 4096
             }
-            Self::Mutate(mutation) => serde_json::to_vec(&mutation.action)?.len() + 4096,
+            Self::LookupSend(mutation) | Self::Mutate(mutation) => {
+                serde_json::to_vec(&mutation.action)?.len() + 4096
+            }
             Self::Intent(intent) => {
                 serde_json::to_vec(&(&intent.native_text, &intent.attachments))?.len() + 4096
             }

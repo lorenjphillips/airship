@@ -2022,25 +2022,27 @@ fn operator_resolution_closes_unknown_without_receipt_or_input() -> Result<()> {
     )?;
     Ok(())
 }
-#[test]
-fn durable_admission_replays_key_and_refuses_payload_reuse() -> Result<()> {
-    let mut db = database()?;
-    let key = RequestKey::generate(1000)?;
-    let mutation = Mutation {
+fn send_mutation(text: &str) -> Result<Mutation> {
+    Ok(Mutation {
         authorization: authorization(),
         generation: "generation".into(),
-        key,
+        key: RequestKey::generate(1000)?,
         action: Action::Send {
             unit: "unit".into(),
             launch: None,
             conversation_revision: None,
-            text: "once".into(),
+            text: text.into(),
             attachments: vec![],
             draft: false,
         },
         dry_run: false,
         answered_by: None,
-    };
+    })
+}
+#[test]
+fn durable_admission_replays_key_and_refuses_payload_reuse() -> Result<()> {
+    let mut db = database()?;
+    let mutation = send_mutation("once")?;
     apply(&mut db, Request::Mutate(Box::new(mutation.clone())), 1000)?;
     apply(&mut db, Request::Mutate(Box::new(mutation.clone())), 1000)?;
     assert_eq!(queue(&db, "unit")?.messages.len(), 1);

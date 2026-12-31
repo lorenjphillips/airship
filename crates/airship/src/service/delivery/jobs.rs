@@ -8,18 +8,18 @@ pub(in crate::service) async fn admit(
     dry_run: bool,
     client: &str,
 ) -> DispatchResult {
-    admit_message(service, caller, action, key, dry_run, client, None).await
+    let mutation = prepare(service, caller, action, key, dry_run, client).await?;
+    admission(service, request(service, Request::Mutate(mutation)).await?)
 }
 
-pub(super) async fn admit_message(
+pub(super) async fn prepare(
     service: &Service,
     caller: &VerifiedCaller,
     action: Action,
     key: airship_protocol::ipc::RequestKey,
     dry_run: bool,
     client: &str,
-    framework: Option<delivery::FrameworkMessage>,
-) -> DispatchResult {
+) -> Result<Box<Mutation>, ErrorRecord> {
     let operator = matches!(
         action,
         Action::Answer { .. }
@@ -49,12 +49,11 @@ pub(super) async fn admit_message(
             None
         },
     };
-    let mutation = Box::new(mutation);
-    let admission = match framework {
-        Some(message) => Request::FrameworkSend(mutation, message),
-        None => Request::Mutate(mutation),
-    };
-    match request(service, admission).await? {
+    Ok(Box::new(mutation))
+}
+
+pub(super) fn admission(service: &Service, reply: Reply) -> DispatchResult {
+    match reply {
         Reply::Accepted {
             operation,
             result,
@@ -101,7 +100,7 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
             if let Ok(unit) = find_unit(service, &unit).await {
                 if result["result"] == "queued" && result["status"] == "pending" {
                     flush(service, &unit).await?;
-                } else if result["result"] == "unconfirmed" {
+                } else if result["result"] == "unconfirmed" && result["status"] != "dismissed" {
                     reconcile(service, &unit).await?;
                 }
                 let until = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -317,6 +316,7 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
             "attempt_id":result["attempt_id"],
             "submitted_at":result["submitted_at"],
             "delivery":"unknown",
+            "status":result["status"],
             "retry":false,
         });
         return Err(failure);

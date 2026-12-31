@@ -59,13 +59,12 @@ pub(super) fn input_attempt(db: &Connection, id: &str) -> Result<Reply> {
 pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
         Request::Control(request) => super::super::controls::apply(db, request, now),
+        Request::LookupSend(value) => mutations::lookup_send(db, &value),
         Request::Mutate(value) => mutation(db, *value, now, None),
         Request::FrameworkSend(value, message) => mutation(db, *value, now, Some(message)),
         Request::Job(operation) => {
-            let (action,result):(String,String)=db.query_row("SELECT j.action,o.result FROM delivery_jobs j JOIN operations o ON o.id=j.operation WHERE j.operation=?1",[operation],|row|Ok((row.get(0)?,row.get(1)?)))?;
-            Ok(Reply::Result(
-                json!({"action":serde_json::from_str::<Value>(&action)?,"result":serde_json::from_str::<Value>(&result)?}),
-            ))
+            let (action, result) = receipts::job(db, &operation)?;
+            Ok(Reply::Result(json!({"action":action,"result":result})))
         }
         Request::Queue(unit) => Ok(Reply::Queue(queue(db, &unit)?)),
         Request::Unsettled(unit) => Ok(Reply::Result(json!(

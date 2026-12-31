@@ -62,7 +62,18 @@ fn uncertain_input_allows_next_send_and_recovers_from_late_transcript() -> Resul
 #[test]
 fn dismissing_uncertain_input_stops_receipts_without_claiming_delivery() -> Result<()> {
     let mut db = database()?;
-    let attempt = native_attempt(&mut db, "uncertain garden request")?;
+    let send = Box::new(send_mutation("uncertain garden request")?);
+    let Reply::Accepted {
+        operation, result, ..
+    } = apply(&mut db, Request::Mutate(send.clone()), 1000)?
+    else {
+        return Err(Error::NotFound);
+    };
+    apply(&mut db, Request::Arm(operation), 1000)?;
+    let id = result["message_id"].as_str().ok_or(Error::NotFound)?;
+    let attempt = begin(&mut db, Some(id.into()), "terminal")?.ok_or(Error::NotFound)?;
+    submit(&mut db, &attempt)?;
+    apply(&mut db, Request::Submitted(attempt.id.clone()), 1001)?;
     expire_receipt(&mut db, &attempt)?;
     let saved = queue(&db, "unit")?;
     mutate(
@@ -83,6 +94,18 @@ fn dismissing_uncertain_input_stops_receipts_without_claiming_delivery() -> Resu
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     assert_eq!((phase.as_str(), outcome.as_str()), ("cancelled", "unknown"));
+    let Reply::Accepted {
+        result: receipt, ..
+    } = apply(&mut db, Request::LookupSend(send), 1006)?
+    else {
+        return Err(Error::NotFound);
+    };
+    assert_eq!(receipt["status"], "dismissed");
+    assert_eq!(receipt["delivery"], "unknown");
+    assert_eq!(receipt["result"], "unconfirmed");
+    assert_eq!(receipt["attempt_id"], attempt.id);
+    assert_eq!(receipt["submitted_at"], 1001);
+    assert_eq!(receipt["message_id"], saved.messages[0].id);
     assert!(matches!(
         apply(&mut db, Request::PasteIntent(attempt.id.clone()), 1002)?,
         Reply::Updated(false)

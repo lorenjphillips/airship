@@ -1,6 +1,68 @@
 use super::*;
 use std::{cell::Cell, rc::Rc};
 
+pub(super) fn job(db: &Connection, operation: &str) -> Result<(Action, Value)> {
+    let (action, result, kind, digest): (String, Option<String>, String, String) = db.query_row(
+        "SELECT j.action,o.result,o.kind,o.payload_hash FROM delivery_jobs j
+         JOIN operations o ON o.id=j.operation WHERE j.operation=?1",
+        [operation],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let action: Action = serde_json::from_str(&action)?;
+    if let Some(saved) = result
+        && !(kind == "migration_import" && saved == "{}" && matches!(action, Action::Send { .. }))
+    {
+        return Ok((action, serde_json::from_str(&saved)?));
+    }
+    let Action::Send {
+        unit,
+        attachments,
+        draft,
+        ..
+    } = &action
+    else {
+        return Err(Error::IdempotencyConflict("key_expired"));
+    };
+    let expected = match kind.as_str() {
+        "send" => serde_json::to_vec(&(1u8, &action))?,
+        "migration_import" => serde_json::to_vec(&action)?,
+        _ => return Err(Error::RevisionChanged),
+    };
+    let queue = queue(db, unit)?;
+    let mut matches = queue
+        .messages
+        .iter()
+        .filter(|message| message.operation == operation);
+    let Some(message) = matches.next() else {
+        return Err(Error::IdempotencyConflict("key_expired"));
+    };
+    if queue.unit != *unit
+        || matches.next().is_some()
+        || message.draft != *draft
+        || message.attachments != *attachments
+        || hash(&expected) != digest
+    {
+        return Err(Error::RevisionChanged);
+    }
+    let result = match message.status.as_str() {
+        "pending" | "delivering" => json!({"unit":unit,"result":"queued","operation_id":operation,
+            "message_id":message.id,"status":message.status,"revision":queue.revision,
+            "attachments":attachments,"delivery":"accepted"}),
+        "delivery_unknown" => json!({"unit":unit,"result":"unconfirmed","operation_id":operation,
+            "message_id":message.id,"status":message.status,"delivery":"unknown"}),
+        _ => return Err(Error::IdempotencyConflict("key_expired")),
+    };
+    Ok((action, result))
+}
+
+pub(super) fn owns_send(db: &Connection, attempt: &Attempt, message: &Message) -> Result<bool> {
+    let (action, receipt) = job(db, &message.operation)?;
+    Ok(
+        matches!(action, Action::Send { unit, draft, .. } if unit == attempt.fence.unit && draft == message.draft)
+            && receipt["message_id"] == message.id,
+    )
+}
+
 pub(super) fn save_send(
     tx: &Transaction<'_>,
     attempt: &Attempt,
@@ -8,6 +70,7 @@ pub(super) fn save_send(
     now: u64,
 ) -> Result<()> {
     if attempt.message.as_ref() != Some(&message.id)
+        || !owns_send(tx, attempt, message)?
         || attempt
             .operation
             .as_ref()
@@ -52,14 +115,13 @@ pub(super) fn save_send(
     }
     if tx.execute(
         "UPDATE operations SET phase=?1,outcome=?2,revision=revision+1,updated_at=?3,result=?4
-         WHERE id=?5 AND (json_extract(result,'$.message_id')=?6 OR kind='migration_import')",
+         WHERE id=?5",
         params![
             phase,
             outcome,
             integer(now)?,
             receipt.to_string(),
-            message.operation,
-            message.id
+            message.operation
         ],
     )? != 1
     {
