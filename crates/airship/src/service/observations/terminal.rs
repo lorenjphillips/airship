@@ -3,37 +3,6 @@ use airship_engine::host::tmux::{ManagedServer, Pane};
 
 const PANES_KEPT: Duration = Duration::from_secs(5);
 
-fn matches_unit(pane: &Pane, unit: &Unit) -> bool {
-    unit.pane.as_ref() == Some(&pane.id) && pane.launch == unit.launch_id && pane.unit == unit.name
-}
-
-pub(super) async fn record_exit(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
-    let mut projection = projection(service, unit).await?;
-    if !projection.data["finished"].is_null() {
-        return Ok(());
-    }
-    let server = super::super::session_cmds::server(service, unit).await?;
-    let panes = server
-        .read()
-        .on_blocking_pool(|server| server.panes())
-        .await
-        .map_err(|_| error("not_running", "runtime pane unavailable"))?;
-    let Some(pane) = panes
-        .iter()
-        .find(|pane| matches_unit(pane, unit) && pane.dead)
-    else {
-        return Ok(());
-    };
-    projection.data["exit"] = json!(pane.exit_status);
-    projection.data["finished"] = json!(now());
-    if projection.data["observation"].is_object() {
-        projection.data["observation"]["blocked"] = Value::Null;
-        projection.data["observation"]["activity"] = json!("stopped");
-        projection.data["observation"]["turn_active"] = json!(false);
-    }
-    commit_projection(service, projection, false).await
-}
-
 pub(super) struct Screen {
     pub(super) pane: Pane,
     pub(super) running: bool,
@@ -102,6 +71,7 @@ impl TerminalEvidence {
         let unavailable = || error("not_running", "runtime pane unavailable");
         let server = managed.read();
         let id = unit.pane.as_deref().ok_or_else(unavailable)?;
+        let capture = !unit.spec.framework_runner();
         let mut captured = None;
         let rows = match self.panes.as_ref().filter(|panes| {
             !fresh && panes.socket == *managed.socket() && panes.checked.elapsed() < PANES_KEPT
@@ -109,7 +79,7 @@ impl TerminalEvidence {
             Some(panes) => panes.rows.clone(),
             None => {
                 let checked = std::time::Instant::now();
-                let rows = if fresh {
+                let rows = if fresh && capture {
                     let (rows, frame) = server
                         .panes_with_screen(id, true)
                         .map_err(|_| unavailable())?;
@@ -130,7 +100,7 @@ impl TerminalEvidence {
         };
         let pane = rows
             .iter()
-            .find(|pane| matches_unit(pane, unit))
+            .find(|pane| pane.id == id && pane.launch == unit.launch_id && pane.unit == unit.name)
             .ok_or_else(unavailable)?;
         let running =
             !pane.dead && root.is_some_and(|root| managed.process_matches(pane, &root.process));
@@ -139,7 +109,9 @@ impl TerminalEvidence {
                 && running
                 && root.is_some_and(|root| screen.unchanged(pane, &root.process, now()))
         });
-        let frame = if let Some(screen) = kept {
+        let frame = if !capture {
+            String::new()
+        } else if let Some(screen) = kept {
             screen.frame.clone()
         } else {
             let frame = match captured {

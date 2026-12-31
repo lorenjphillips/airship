@@ -302,7 +302,7 @@ async fn attempt(
     }
 }
 
-pub(super) async fn present(service: &Service) -> Result<bool, ErrorRecord> {
+async fn present(service: &Service) -> Result<bool, ErrorRecord> {
     let Some(context) = service.units.as_ref() else {
         return Ok(true);
     };
@@ -444,6 +444,22 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
             else {
                 return Ok(());
             };
+            if unit.spec.framework_runner()
+                && let Some(step) = units::steps::request(
+                    &service.writer,
+                    units::steps::Request::Current {
+                        unit: unit.id.clone(),
+                    },
+                )
+                .await
+                .map_err(storage_error)?
+                && (pending.apply != "now"
+                    || step.launch_id != unit.launch_id
+                    || step.runtime != unit.spec.runtime
+                    || Some(&step.session_id) != unit.session_id.as_ref())
+            {
+                return Ok(());
+            }
             let mut begin = pending
                 .admission(
                     unit,
@@ -521,6 +537,7 @@ fn resumable(
     use std::io::Read;
     if unit.phase != "live"
         || unit.session_id.is_none()
+        || unit.spec.framework_runner() && !projection.data["finished"].is_null()
         || projection.data["complete"] != true
         || projection.data["continuation"] == true
         || projection.data["reconciliation"] == true
@@ -535,6 +552,7 @@ fn resumable(
     };
     if observation.session_id != unit.session_id
         || (apply != "now"
+            && !unit.spec.framework_runner()
             && !adapter.is_some_and(|adapter| adapter.ready(&observation, &projection.data)))
     {
         return false;

@@ -353,6 +353,10 @@ async fn bind(
         )
         .await
         .map_err(step_error)?;
+        let _ = observations::request_input_observation(service, current);
+        if let Some(context) = &service.units {
+            let _ = context.observers.transcripts.send(current.id.clone());
+        }
     }
     if step.session_id == session {
         return Ok(step.clone());
@@ -418,6 +422,7 @@ pub(super) async fn finish_execution(
         .await?
         .ok_or_else(|| error("internal", "runner step missing"))?;
     transition(service, caller, &saved, "finished", Some(result.clone())).await?;
+    let _ = observations::request_input_observation(service, unit);
     Ok(result)
 }
 pub(super) async fn exec(

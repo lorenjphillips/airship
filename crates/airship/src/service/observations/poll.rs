@@ -6,20 +6,15 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     };
     let _guard = context.gate.lock().await;
     let snapshot = units::snapshot(service).await?;
-    let mut live: Vec<_> = snapshot
+    let live: Vec<_> = snapshot
         .units
         .iter()
         .filter(|unit| {
             unit.closed.is_none()
                 && matches!(unit.phase.as_str(), "live" | "stopped" | "restart_intent")
-                && !airship_engine::units::plain::is_plain(&unit.spec)
+                && (unit.pane.is_some() || !unit.spec.framework_runner())
         })
         .collect();
-    if live.iter().any(|unit| unit.spec.framework_runner()) && !policy::present(service).await? {
-        live.retain(|unit| {
-            !unit.spec.framework_runner() || unit.phase == "stopped" && unit.pane.is_some()
-        });
-    }
     let active: BTreeSet<_> = live.iter().map(|unit| unit.launch_id.as_str()).collect();
     let mut readers = context.observers.readers.lock().await;
     readers.retain(|launch, _| active.contains(launch.as_str()));
@@ -72,14 +67,6 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .next
         .store(index + 1, std::sync::atomic::Ordering::Relaxed);
     let mut unit = live[index].clone();
-    if unit.spec.framework_runner() {
-        drop(readers);
-        if unit.phase == "stopped" && unit.pane.is_some() {
-            terminal::record_exit(service, &unit).await?;
-        }
-        context.observers.changed.notify_one();
-        return policy::apply(service, &unit).await;
-    }
     if fault::hold(&service.home, &unit.id)? {
         return Ok(());
     }
@@ -496,7 +483,17 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 projection.data["observation"]["activity"] = json!("unknown");
                 projection.data["observation"]["reason"] = json!("runtime observation unavailable");
             }
-            commit_projection(service, projection, false).await?;
+            observations::request(
+                &service.writer,
+                Request::Commit {
+                    projection: Box::new(projection),
+                    events: vec![],
+                    retain: None,
+                    reset: false,
+                },
+            )
+            .await
+            .map_err(storage_error)?;
             fault::sampled(&service.home, &unit.id, &failure)?;
             return Err(failure);
         }
@@ -713,7 +710,17 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         projection.data["reconciliation"] = json!(true);
         projection.data["diagnostic"] = json!("runtime observation commit unavailable");
         projection.data["input_unavailable"] = json!(true);
-        commit_projection(service, projection, true).await?;
+        observations::request(
+            &service.writer,
+            Request::Commit {
+                projection: Box::new(projection),
+                events: vec![],
+                retain: None,
+                reset: true,
+            },
+        )
+        .await
+        .map_err(storage_error)?;
         return Err(storage_error(failure));
     }
     drop(readers);
@@ -730,9 +737,13 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     }
     if let Ok(mut files) = context.observers.files.lock() {
         files.unseen.remove(&unit.launch_id);
+        let exited = dead && unit.phase == "stopped" && unit.spec.framework_runner();
+        if exited && !turn.continuation && !followup {
+            files.exited.insert(unit.launch_id.clone(), unit.revision);
+        }
         files.followup(
             &unit.launch_id,
-            followup || turn.continuation || turn.reconciliation,
+            followup || turn.continuation || !exited && turn.reconciliation,
             advanced,
         );
     }
