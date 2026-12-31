@@ -1,11 +1,12 @@
 use super::*;
+use crate::host::probe::ProbeInput;
 
 pub fn discovery_request(
     adapter: super::super::ReadAdapter,
     cwd: &std::path::Path,
-) -> (Vec<String>, String) {
+) -> (Vec<String>, ProbeInput) {
     let (argv, requests) = match adapter {
-        super::super::ReadAdapter::Antigravity => return (Vec::new(), String::new()),
+        super::super::ReadAdapter::Antigravity => return (Vec::new(), ProbeInput::default()),
         super::super::ReadAdapter::Claude => (
             vec![
                 "claude",
@@ -35,10 +36,16 @@ pub fn discovery_request(
     };
     (
         argv.into_iter().map(String::from).collect(),
-        requests
-            .into_iter()
-            .map(|request| format!("{request}\n"))
-            .collect(),
+        ProbeInput {
+            reply_ids: requests
+                .iter()
+                .filter_map(|request| request["id"].as_u64())
+                .collect(),
+            text: requests
+                .into_iter()
+                .map(|request| format!("{request}\n"))
+                .collect(),
+        },
     )
 }
 fn command_name(name: &str) -> bool {
@@ -357,32 +364,34 @@ pub fn discovery(
             }
         }
         super::super::ReadAdapter::Codex => {
-            let skills = messages
-                .iter()
-                .find(|message| message["id"] == 2 && message.get("error").is_none())
-                .and_then(|message| message["result"]["data"].as_array())
-                .ok_or_else(|| {
-                    crate::config::document::error("timeout", "native skill discovery failed")
-                })?;
-            let config = messages
-                .iter()
-                .find(|message| message["id"] == 3 && message.get("error").is_none())
-                .and_then(|message| message["result"].get("config"))
-                .ok_or_else(|| {
-                    crate::config::document::error(
+            let response = |id: u64, method: &str| {
+                let frame = messages
+                    .iter()
+                    .find(|message| message.get("method").is_none() && message["id"] == id);
+                if frame.is_some_and(|message| message.get("error").is_some()) {
+                    return Err(crate::config::document::error(
                         "timeout",
-                        "native configuration discovery failed",
-                    )
+                        format!("native runtime rejected {method}"),
+                    ));
+                }
+                frame
+                    .and_then(|message| message.get("result"))
+                    .ok_or_else(|| {
+                        crate::config::document::error(
+                            "timeout",
+                            format!("native discovery ended without a {method} response"),
+                        )
+                    })
+            };
+            let initialized = response(1, "initialize")?;
+            let skills = response(2, "skills/list")?["data"]
+                .as_array()
+                .ok_or_else(|| {
+                    crate::config::document::error("timeout", "invalid native skills/list response")
                 })?;
-            if !messages
-                .iter()
-                .any(|message| message["id"] == 1 && message.get("result").is_some())
-            {
-                return Err(crate::config::document::error(
-                    "timeout",
-                    "native metadata initialization failed",
-                ));
-            }
+            let config = response(3, "config/read")?.get("config").ok_or_else(|| {
+                crate::config::document::error("timeout", "invalid native config/read response")
+            })?;
             for (name, description) in [
                 ("help", "Show native commands"),
                 ("model", "Choose a model"),
@@ -476,10 +485,8 @@ pub fn discovery(
                     );
                 }
             }
-            let legacy = messages
-                .iter()
-                .find(|message| message["id"] == 1)
-                .and_then(|message| message["result"]["userAgent"].as_str())
+            let legacy = initialized["userAgent"]
+                .as_str()
                 .and_then(|agent| agent.split('/').nth(1))
                 .and_then(|version| version.strip_prefix("0."))
                 .and_then(|version| version.split_once('.').map(|(minor, _)| minor))

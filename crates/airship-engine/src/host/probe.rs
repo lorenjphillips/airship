@@ -37,10 +37,55 @@ pub struct Spec {
     #[serde(default)]
     pub read_environment: Vec<String>,
     #[serde(default)]
-    pub input: Option<String>,
+    pub input: Option<ProbeInput>,
     #[serde(default)]
     pub keep_tail: bool,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeInput {
+    pub text: String,
+    pub reply_ids: Vec<u64>,
+}
+
+struct Replies<W> {
+    pipe: Option<W>,
+    pending: Vec<u64>,
+    line: Vec<u8>,
+}
+
+impl<W> Replies<W> {
+    fn new(pipe: Option<W>, pending: Vec<u64>) -> Self {
+        Self {
+            pipe: pipe.filter(|_| !pending.is_empty()),
+            pending,
+            line: Vec::new(),
+        }
+    }
+
+    fn observe(&mut self, stdout: &[u8]) {
+        for part in stdout.split_inclusive(|byte| *byte == b'\n') {
+            if self.pipe.is_none() {
+                break;
+            }
+            self.line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                if let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&self.line)
+                    && frame.get("method").is_none()
+                    && (frame.get("result").is_some() || frame.get("error").is_some())
+                    && let Some(id) = frame["id"].as_u64()
+                {
+                    self.pending.retain(|pending| *pending != id);
+                    if self.pending.is_empty() {
+                        self.pipe = None;
+                    }
+                }
+                self.line.clear();
+            }
+        }
+    }
+}
+
 impl Spec {
     pub fn validate(&self) -> io::Result<()> {
         if (self.argv.is_empty() && self.read_environment.is_empty())
@@ -56,10 +101,12 @@ impl Spec {
                 ]
                 .contains(&key.as_str())
             })
-            || self
-                .input
-                .as_ref()
-                .is_some_and(|input| input.len() > 65536 || input.contains('\0'))
+            || self.input.as_ref().is_some_and(|input| {
+                input.text.len() > 65536
+                    || input.text.contains('\0')
+                    || input.reply_ids.len() > 64
+                    || (!input.reply_ids.is_empty() && self.keep_tail)
+            })
             || self.argv.len() > 64
             || self
                 .argv
@@ -479,16 +526,21 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
         });
     }
     drop(tx);
-    if let Some(input) = spec.input.as_ref() {
+    let mut replies = if let Some(input) = spec.input {
         if spec.terminal {
             return Err(invalid());
         }
-        if let Some(mut pipe) = stdin.take() {
-            tokio::time::timeout(Duration::from_secs(2), pipe.write_all(input.as_bytes()))
-                .await
-                .map_err(|_| invalid())??;
-        }
-    }
+        let mut pipe = stdin.take().ok_or_else(invalid)?;
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            pipe.write_all(input.text.as_bytes()),
+        )
+        .await
+        .map_err(|_| invalid())??;
+        Replies::new(Some(pipe), input.reply_ids)
+    } else {
+        Replies::new(None, Vec::new())
+    };
     let (mut reader, mut writer) = stream.into_split();
     let (input_tx, mut input_rx) = mpsc::channel(2);
     tokio::spawn(async move {
@@ -545,6 +597,7 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
                     break (None, true);
                 }
                 let event = if stdout {
+                    replies.observe(&chunk);
                     Event::Output {
                         stdout: chunk,
                         stderr: Vec::new(),
@@ -597,6 +650,25 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn discovery_keeps_stdin_open_until_the_last_reply() -> io::Result<()> {
+        use std::{io::Read, os::unix::net::UnixStream};
+        let (pipe, mut reader) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        let (_, input) = crate::runtimes::roster::discovery_request(
+            crate::runtimes::ReadAdapter::Codex,
+            Path::new("/synthetic/project"),
+        );
+        let mut replies = Replies::new(Some(pipe), input.reply_ids);
+        replies.observe(b"{\"id\":1,\"result\":{}}\n{\"id\":3,\"result\":{}}\n");
+        replies.observe(b"{\"id\":2,\"method\":\"request\"}\n{\"id\":2,\"res");
+        let mut byte = [0];
+        assert!(matches!(reader.read(&mut byte), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        replies.observe(b"ult\":{\"data\":[]}}\n");
+        assert_eq!(reader.read(&mut byte)?, 0);
+        Ok(())
+    }
+
     #[test]
     fn specs_bound_every_helper_input() {
         let mut spec = Spec {
