@@ -133,6 +133,14 @@ fn travel(fixture: &Fixture) -> Outcome<PathBuf> {
         let waits = moved["error"]["kind"] == "not_ready";
         assert!(waits && begun.elapsed().as_secs() < 30, "{moved}");
     }
+    let page = fixture
+        .run(&["transcript", "probe", "--tail", "200"])
+        .ok_or("destination transcript")?;
+    assert_eq!(page["ok"], true, "{page}");
+    assert!(
+        page["data"]["events"].to_string().contains("Review notes"),
+        "{page}"
+    );
     settled(fixture)?;
     let shown = fixture.run(&["show", "probe"]).ok_or("show")?;
     Ok(shown["data"]["spec"]["cwd"].as_str().ok_or("cwd")?.into())

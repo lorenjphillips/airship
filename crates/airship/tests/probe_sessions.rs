@@ -1,4 +1,4 @@
-use crate::support::Fixture;
+use crate::support::{Fixture, tmux::Tmux};
 use std::{
     collections::BTreeMap,
     os::unix::fs::PermissionsExt,
@@ -56,6 +56,9 @@ exec '{}' "$@"
         std::fs::write(&path, wrapper)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
         let ready = Command::new(&tmux)
+            .env("HOME", root.join("user"))
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
             .arg("-S")
             .arg(root.join("tmux.sock"))
             .args(["-f", "/dev/null", "new-session", "-d", "-s", IMPOSTOR])
@@ -233,4 +236,72 @@ fn a_restarted_service_removes_only_the_checks_it_recorded() -> Outcome {
     std::fs::remove_file(slow)?;
     fixture.serve()?;
     removed(&fixture)
+}
+
+#[test]
+fn killing_the_test_parent_reaps_only_its_fixture() -> Outcome {
+    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+    use std::{fs, os::unix::process::ExitStatusExt, path::PathBuf};
+
+    const READY: &str = "AIRSHIP_TEST_ORPHAN_READY";
+    if let Some(ready) = std::env::var_os(READY) {
+        let fixture = synthetic("orp")?.ok_or("tmux")?;
+        let session = fixture
+            .tmux(&[
+                "new-session",
+                "-d",
+                "-P",
+                "-F",
+                "#{pid} #{pane_pid}",
+                "exec sleep 30",
+            ])
+            .ok_or("tmux")?;
+        assert!(session.status.success(), "{session:?}");
+        let mut pids = vec![fixture.children[0].id() as i32];
+        for pid in std::str::from_utf8(&session.stdout)?.split_whitespace() {
+            pids.push(pid.parse()?);
+        }
+        let pending = fixture.root.join("pending");
+        fs::write(&pending, serde_json::to_vec(&(&fixture.root, pids))?)?;
+        fs::rename(pending, ready)?;
+        std::thread::park_timeout(LIMIT);
+        return Err("test parent was not killed".into());
+    }
+
+    let sibling = Tmux::new("orp")?;
+    match sibling.output(&["new-session", "-d", "exec sleep 30"]) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => assert!(result?.status.success()),
+    }
+    let ready = sibling.root.join("ready");
+    let mut child = Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "probe_sessions::killing_the_test_parent_reaps_only_its_fixture",
+        ])
+        .env(READY, &ready)
+        .env("AIRSHIP_TEST_NO_SERVICES", "1")
+        .env("HOME", &sibling.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let started = until("the disposable fixture starts", || {
+        Ok(ready.exists() || child.try_wait()?.is_some())
+    });
+    child.kill()?;
+    let status = child.wait()?;
+    started?;
+    assert_eq!(status.signal(), Some(nix::libc::SIGKILL));
+    let (root, pids): (PathBuf, [i32; 3]) = serde_json::from_slice(&fs::read(ready)?)?;
+    until(
+        "fixture directory, service, server and pane disappear",
+        || {
+            Ok(!root.exists()
+                && pids
+                    .iter()
+                    .all(|&pid| kill(Pid::from_raw(pid), None) == Err(Errno::ESRCH)))
+        },
+    )?;
+    assert!(sibling.output(&["has-session"])?.status.success());
+    Ok(())
 }

@@ -381,9 +381,9 @@ pub(in crate::service) async fn unsaved(
     lane: &Unit,
     record: bool,
 ) -> Result<Option<String>, ErrorRecord> {
-    let spec = lane.spec.clone();
+    let (home, saved) = (service.home.clone(), lane.clone());
     let kept = tokio::task::spawn_blocking(move || {
-        units::worktree::unsaved(&spec)
+        units::worktree::unsaved(&home, &saved)
             .unwrap_or_else(|failure| Some(format!("Workspace was kept: {failure}")))
     })
     .await

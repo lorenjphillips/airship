@@ -31,7 +31,7 @@ async fn ready(service: &mut Service, root: &Path) -> TestResult<(units::Unit, P
         "planner",
         None,
         child.0.id(),
-        |_| {},
+        |spec| spec["launch"]["env"]["HOME"] = json!(root),
         |unit| {
             let process = NativeProcessInspector.inspect(child.0.id())?;
             let managed = ManagedRoot {
@@ -52,13 +52,29 @@ async fn ready(service: &mut Service, root: &Path) -> TestResult<(units::Unit, P
     let saved = snapshot(service).await.map_err(failure)?;
     let owner = saved.units.first().ok_or("owner missing")?.clone();
     let tmux = root.join("terminal");
+    std::fs::write(root.join("screen"), "Ready\n❯ \n")?;
     std::fs::write(
         &tmux,
         format!(
-            "#!/bin/sh\ncat <<'SCREEN'\n{}|{}|fixture|0||planner|fixture|planner|{}|1|80|24\nairship-screen\nReady\n❯ \nSCREEN\n",
+            r#"#!/bin/sh
+cd "${{0%/*}}" || exit 1
+case " $* " in
+*" list-panes "*)
+    echo '{}|{}|fixture|0||planner|fixture|planner|{launch}|1|80|24'
+    case " $* " in
+    *" capture-pane "*) echo airship-screen; cat screen ;;
+    *" show-environment "*) echo AIRSHIP_LAUNCH={launch} ;;
+    esac ;;
+*" capture-pane "*) cat screen ;;
+*" load-buffer "*) cat > buffer ;;
+*" paste-buffer "*) printf '❯ %s\n' "$(cat buffer)" > screen ;;
+*" send-keys "*" Enter "*) cat buffer >> received; printf '❯ \n' > screen; exit 1 ;;
+*) exit 1 ;;
+esac
+"#,
             owner.pane.as_deref().ok_or("missing pane")?,
             child.0.id(),
-            owner.launch_id
+            launch = owner.launch_id
         ),
     )?;
     std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700))?;
@@ -113,6 +129,20 @@ fn remote_lane_completion_retries_after_outage_and_deduplicates_a_lost_ack() -> 
             .framework = "default".into();
         let peer = Arc::get_mut(&mut pair.peer).ok_or("shared peer")?;
         let (owner, _process) = ready(peer, &fixture.0).await?;
+        let screen = fixture.0.join("screen");
+        std::fs::write(&screen, "unknown input")?;
+        let plan = session_cmds::health(peer, false, true)
+            .await
+            .map_err(failure)?;
+        let planned: Vec<_> = plan["actions"]
+            .as_array()
+            .ok_or("missing tick actions")?
+            .iter()
+            .filter(|action| action["units"] == json!([owner.name]))
+            .map(|action| &action["check"])
+            .collect();
+        assert_eq!(planned, ["lane-done"]);
+        std::fs::write(&screen, "❯ unfinished draft\n")?;
         let parent = format!("peer:{}", owner.id);
         let lane = launch_with(&pair.origin, "lane-review", Some(&parent), 71, |spec| {
             spec["runner"]["specification"] = json!({"kind":"lane","role":"review","ref":"12"});
@@ -163,7 +193,27 @@ fn remote_lane_completion_retries_after_outage_and_deduplicates_a_lost_ack() -> 
         .await
         .map_err(failure)?;
         assert_eq!(ack["completions"], json!([[lane.id, lane.launch_id]]));
-        assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
+        delivery::poll(&pair.peer).await.map_err(failure)?;
+        let pending = queue(&pair.peer, &owner).await?.messages;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].status, "pending");
+        assert_eq!(pending[0].operation, messages[0].operation);
+        assert!(!fixture.0.join("buffer").exists());
+        assert_eq!(std::fs::read_to_string(&screen)?, "❯ unfinished draft\n");
+        std::fs::write(&screen, "Ready\n❯ \n")?;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::resume();
+        delivery::poll(&pair.peer).await.map_err(failure)?;
+        let received = fixture.0.join("received");
+        assert_eq!(std::fs::read_to_string(&received)?, messages[0].text);
+        pair = pair.restart().await?;
+        delivery::poll(&pair.peer).await.map_err(failure)?;
+        let recovered = queue(&pair.peer, &owner).await?.messages;
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].operation, messages[0].operation);
+        assert_eq!(recovered[0].status, "delivery_unknown");
+        assert_eq!(std::fs::read_to_string(received)?, messages[0].text);
         pair.peer.jobs.abort().await;
         Ok(())
     })

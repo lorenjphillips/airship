@@ -635,7 +635,30 @@ pub fn branch(spec: &Spec) -> Option<&str> {
     })
 }
 
-pub fn unsaved(spec: &Spec) -> storage::Result<Option<String>> {
+fn confirmed_push(home: &Path, unit: &Unit) -> Option<String> {
+    let intent = unit.spec.worktree.as_ref()?;
+    if !intent.disposable || intent.detach || !unit.spec.framework_runner() {
+        return None;
+    }
+    let path = home.join("units").join(&unit.name).join("runner.json");
+    let bytes = crate::runtimes::roster::read_native_file(&path).ok()?;
+    let state: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let push = &state["push_intent"];
+    if state["unit_id"] != unit.id
+        || state["steps"]["push"]["branch"] != intent.branch
+        || push["remote"] != "origin"
+        || push["ref"] != format!("refs/heads/{}", intent.branch)
+    {
+        return None;
+    }
+    push["oid"].as_str().map(String::from)
+}
+
+pub fn unsaved(home: &Path, unit: &Unit) -> storage::Result<Option<String>> {
+    unsaved_work(&unit.spec, confirmed_push(home, unit).as_deref())
+}
+
+fn unsaved_work(spec: &Spec, pushed: Option<&str>) -> storage::Result<Option<String>> {
     let plain = spec
         .runner
         .as_ref()
@@ -659,7 +682,7 @@ pub fn unsaved(spec: &Spec) -> storage::Result<Option<String>> {
     let head = git(executable, path, &["rev-parse", "HEAD"])?;
     let work = if !changed.is_empty() {
         "uncommitted changes"
-    } else if head != base && !published(executable, path, &head)? {
+    } else if !published(executable, path, &head, base, pushed)? {
         "unpushed commits"
     } else {
         return Ok(None);
@@ -670,7 +693,16 @@ pub fn unsaved(spec: &Spec) -> storage::Result<Option<String>> {
     )))
 }
 
-fn published(executable: &Path, cwd: &Path, commit: &str) -> storage::Result<bool> {
+fn published(
+    executable: &Path,
+    cwd: &Path,
+    commit: &str,
+    base: &str,
+    pushed: Option<&str>,
+) -> storage::Result<bool> {
+    if commit == base || Some(commit) == pushed {
+        return Ok(true);
+    }
     let args = [
         "for-each-ref",
         "--count=1",
@@ -681,50 +713,40 @@ fn published(executable: &Path, cwd: &Path, commit: &str) -> storage::Result<boo
     Ok(!git(executable, cwd, &args)?.is_empty())
 }
 
-pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<Option<String>> {
+pub fn cleanup(paths: &Paths, unit: &Unit) -> storage::Result<Option<String>> {
+    let spec = &unit.spec;
     let Some(intent) = spec.worktree.as_ref().filter(|intent| intent.disposable) else {
         return Ok(None);
     };
     let path = intent.path.to_str().ok_or(invalid("worktree_path"))?;
-    if fs::symlink_metadata(&intent.path).is_ok() {
+    let (executable, source) = (&intent.git, &intent.source);
+    let receipt = confirmed_push(paths.home(), unit);
+    let pushed = receipt.as_deref();
+    let present = fs::symlink_metadata(&intent.path).is_ok();
+    if present {
         prepare(paths, spec)?;
-        if let Some(kept) = unsaved(spec)? {
+        if let Some(kept) = unsaved_work(spec, pushed)? {
             return Ok(Some(kept));
         }
-        git(
-            &intent.git,
-            &intent.source,
-            &["worktree", "remove", "--", path],
-        )?;
-    } else {
-        let _ = git(
-            &intent.git,
-            &intent.source,
-            &["worktree", "remove", "--", path],
-        );
+    }
+    let removal = git(executable, source, &["worktree", "remove", "--", path]);
+    if present {
+        removal?;
     }
     if intent.detach || intent.existing_branch {
         return Ok(None);
     }
     let reference = format!("refs/heads/{}", intent.branch);
-    let Ok(tip) = git(
-        &intent.git,
-        &intent.source,
-        &["rev-parse", "--verify", &reference],
-    ) else {
+    let Ok(tip) = git(executable, source, &["rev-parse", "--verify", &reference]) else {
         return Ok(None);
     };
-    if tip != intent.base && !published(&intent.git, &intent.source, &tip)? {
+    if !published(executable, source, &tip, &intent.base, pushed)? {
         return Ok(Some(format!(
             "Branch {} was kept because it has unpushed commits.",
             intent.branch
         )));
     }
-    git(
-        &intent.git,
-        &intent.source,
-        &["update-ref", "-d", &reference, &tip],
-    )?;
+    git(executable, source, &["update-ref", "-d", &reference, &tip])?;
     Ok(None)
 }
 

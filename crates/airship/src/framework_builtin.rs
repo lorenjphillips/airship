@@ -7,22 +7,18 @@ use nix::unistd::Pid;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
-use std::io::Read;
-use std::os::unix::{
-    fs::{DirBuilderExt, OpenOptionsExt},
-    process::CommandExt,
-};
+use std::fs::{self, OpenOptions};
+use std::io::{self, PipeReader, Read};
+use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const LIMIT: u64 = 1024 * 1024;
 const TIMED_OUT: &str = "framework subprocess timed out";
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn loader<'a>(home: &'a Path, config: &Value, strict: bool) -> Loader<'a> {
     let mut loader = Loader::new(home);
@@ -215,49 +211,25 @@ pub fn dispatch_admitted(
     )
 }
 
-struct Capture(PathBuf);
-impl Capture {
-    fn new() -> Result<Self, String> {
-        let parent = std::env::temp_dir();
-        for _ in 0..100 {
-            let root = parent.join(format!(
-                "airship-framework-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::DirBuilder::new().mode(0o700).create(&root) {
-                Ok(()) => return Ok(Self(root)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.to_string()),
-            }
+fn drain(streams: &mut [(PipeReader, Vec<u8>)], bounded: bool) -> native::Result<bool> {
+    let mut progress = false;
+    for (reader, bytes) in streams {
+        let pending = rustix::io::ioctl_fionread(&*reader).map_err(|e| e.to_string())?;
+        if pending == 0 {
+            continue;
         }
-        Err("cannot allocate framework capture directory".into())
-    }
-    fn file(&self, name: &str) -> Result<File, String> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(self.0.join(name))
-            .map_err(|e| e.to_string())
-    }
-    fn read(&self, name: &str, bounded: bool) -> Result<String, String> {
-        let mut bytes = vec![];
-        let file = File::open(self.0.join(name)).map_err(|e| e.to_string())?;
-        file.take(if bounded { LIMIT + 1 } else { u64::MAX })
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bounded && bytes.len() as u64 > LIMIT {
+        if bounded && bytes.len() as u64 + pending > LIMIT {
             return Err("framework subprocess output exceeds 1 MiB".into());
         }
-        String::from_utf8(bytes).map_err(|e| e.to_string())
+        reader
+            .take(pending)
+            .read_to_end(bytes)
+            .map_err(|e| e.to_string())?;
+        progress = true;
     }
+    Ok(progress)
 }
-impl Drop for Capture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+
 struct ProcessHost {
     bin: PathBuf,
     directory: PathBuf,
@@ -273,13 +245,23 @@ impl ProcessHost {
         cwd: Option<&Path>,
         limit: Option<Duration>,
     ) -> native::Result<Output> {
-        let capture = Capture::new()?;
-        let output = (capture.file("stdout")?, capture.file("stderr")?);
-        let code = self.supervise(argv, cwd, limit, &capture, output)??;
+        let (out, stdout) = io::pipe().map_err(|e| e.to_string())?;
+        let (err, stderr) = io::pipe().map_err(|e| e.to_string())?;
+        let mut streams = [(out, Vec::new()), (err, Vec::new())];
+        let code = self
+            .supervise(
+                argv,
+                cwd,
+                limit,
+                (stdout.into(), stderr.into()),
+                &mut streams,
+            )?
+            .ok_or(TIMED_OUT)?;
+        let [(_, stdout), (_, stderr)] = streams;
         Ok(Output {
             code,
-            stdout: capture.read("stdout", self.bounded)?,
-            stderr: capture.read("stderr", self.bounded)?,
+            stdout: String::from_utf8(stdout).map_err(|e| e.to_string())?,
+            stderr: String::from_utf8(stderr).map_err(|e| e.to_string())?,
         })
     }
     fn supervise(
@@ -287,9 +269,9 @@ impl ProcessHost {
         argv: &[String],
         cwd: Option<&Path>,
         limit: Option<Duration>,
-        capture: &Capture,
-        (stdout, stderr): (File, File),
-    ) -> native::Result<Result<i32, &'static str>> {
+        (stdout, stderr): (Stdio, Stdio),
+        streams: &mut [(PipeReader, Vec<u8>)],
+    ) -> native::Result<Option<i32>> {
         if argv.is_empty() {
             return Err("empty framework command".into());
         }
@@ -299,15 +281,13 @@ impl ProcessHost {
         {
             return Err("framework deadline exceeded".into());
         }
-        let status_file = capture.0.join("status");
         let mut command = Command::new("/bin/sh");
         command
-            .args(["-c", "status=$1; shift; \"$@\" </dev/null; code=$?; printf '%s' \"$code\" > \"$status\"; read -r release", "airship-helper"])
-            .arg(&status_file)
+            .args(["-c", r#""$@"; exit $?"#, "airship-helper"])
             .args(argv)
             .env_clear()
             .envs(&self.environment)
-            .stdin(Stdio::piped())
+            .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr)
             .process_group(0);
@@ -324,31 +304,26 @@ impl ProcessHost {
         let stop_group = |signal: Signal| {
             let _ = killpg(group, signal);
         };
-        let outcome = loop {
-            let oversized = self.bounded
-                && ["stdout", "stderr"]
-                    .iter()
-                    .any(|name| fs::metadata(capture.0.join(name)).is_ok_and(|m| m.len() > LIMIT));
-            if oversized || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                break Err(if oversized {
-                    "framework subprocess output exceeds 1 MiB"
-                } else {
-                    TIMED_OUT
-                });
+        let mut last_activity = started;
+        let completed = loop {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                break Ok(false);
             }
-            if let Ok(code) = fs::read_to_string(&status_file)
-                && let Ok(code) = code.parse::<i32>()
-            {
-                break Ok(code);
+            match hooks::running(group) {
+                Ok(true) => {}
+                Ok(false) => break Ok(true),
+                Err(error) => break Err(error.to_string()),
             }
-            if matches!(hooks::running(group), Ok(false)) {
-                break fs::read_to_string(&status_file)
-                    .ok()
-                    .and_then(|code| code.parse().ok())
-                    .ok_or("framework subprocess ended without a status");
+            match drain(streams, self.bounded) {
+                Ok(true) => {
+                    last_activity = Instant::now();
+                    continue;
+                }
+                Ok(false) => {}
+                Err(error) => break Err(error),
             }
             std::thread::sleep(Duration::from_millis(
-                if started.elapsed() < Duration::from_secs(1) {
+                if last_activity.elapsed() < Duration::from_secs(1) {
                     5
                 } else {
                     100
@@ -358,8 +333,15 @@ impl ProcessHost {
         stop_group(Signal::SIGTERM);
         std::thread::sleep(Duration::from_millis(25));
         stop_group(Signal::SIGKILL);
-        let _ = child.wait();
-        Ok(outcome)
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if !completed? {
+            return Ok(None);
+        }
+        drain(streams, self.bounded)?;
+        status
+            .code()
+            .map(Some)
+            .ok_or_else(|| "framework subprocess ended without a status".into())
     }
 }
 impl Host for ProcessHost {
@@ -389,7 +371,6 @@ impl Host for ProcessHost {
         log: &Path,
         limit: Duration,
     ) -> native::Result<Option<i32>> {
-        let capture = Capture::new()?;
         let _ = fs::remove_file(log);
         let output = OpenOptions::new()
             .write(true)
@@ -398,11 +379,13 @@ impl Host for ProcessHost {
             .open(log)
             .map_err(|e| e.to_string())?;
         let shared = output.try_clone().map_err(|e| e.to_string())?;
-        match self.supervise(argv, cwd, Some(limit), &capture, (output, shared))? {
-            Ok(code) => Ok(Some(code)),
-            Err(TIMED_OUT) => Ok(None),
-            Err(failure) => Err(failure.into()),
-        }
+        self.supervise(
+            argv,
+            cwd,
+            Some(limit),
+            (output.into(), shared.into()),
+            &mut [],
+        )
     }
     fn airship_bin(&self) -> &Path {
         &self.bin
@@ -551,6 +534,28 @@ fn failure(code: &str, message: impl Into<String>) -> Failure {
 }
 
 #[cfg(test)]
+struct Capture(PathBuf);
+#[cfg(test)]
+impl Capture {
+    fn new() -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let name = airship_engine::units::new_launch_id().map_err(|e| e.to_string())?;
+        let path = std::env::temp_dir().join(name);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|e| e.to_string())?;
+        Ok(Self(path))
+    }
+}
+#[cfg(test)]
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -560,13 +565,21 @@ mod tests {
             bin: PathBuf::from("/fixture/airship"),
             directory: std::env::temp_dir(),
             environment: BTreeMap::new(),
-            deadline: None,
+            deadline: Some(Instant::now() + Duration::from_secs(10)),
             bounded: false,
             warnings: vec![],
         };
         let argv = |script: &str| ["/bin/sh", "-c", script].map(String::from);
-        let output = host.turn(&argv("printf done; exit 3"), None)?;
+        let large =
+            argv("/bin/dd if=/dev/zero bs=65536 count=17 >&2 2>/dev/null; printf done; exit 3");
+        let output = host.turn(&large, None)?;
         assert_eq!((output.code, output.stdout.as_str()), (3, "done"));
+        assert_eq!(output.stderr.len(), 17 * 65536);
+        host.bounded = true;
+        assert_eq!(
+            host.turn(&large, None).err().as_deref(),
+            Some("framework subprocess output exceeds 1 MiB")
+        );
         let lost = host.turn(&argv("kill -KILL $PPID"), None);
         assert_eq!(
             lost.err().as_deref(),

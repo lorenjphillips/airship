@@ -28,10 +28,12 @@ enum ChatScrollRegion: Equatable {
 }
 
 struct ChatExtent: Equatable {
-    var height: CGFloat
-    var short: Bool
+    let region: ChatScrollRegion
+    let height: CGFloat
+    let short: Bool
 
     init(measuring geometry: ScrollGeometry) {
+        region = ChatScrollRegion(geometry)
         height = geometry.contentSize.height
         short = height - geometry.visibleRect.maxY > 12
     }
@@ -45,18 +47,20 @@ final class ChatScroll {
     private var aiming: Task<Void, Never>?
     private static let corrections = 30, detours = [8, 2, 1, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
     var extent: ChatExtent?
-    var visibleRows: Int?
+    var hasVisibleRows = false
 
     @MainActor private func aim(toBottom: Bool, detour: @escaping @MainActor (Int) -> Void,
                                 reveal: (@MainActor () -> Bool)? = nil, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
-        var height = extent?.height
         aiming = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            var height = self?.extent?.height
+            scroll(toBottom)
             var detours = 0, away = false, returned = false
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                 guard let self else { return }
-                let blank = self.visibleRows == 0, short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
+                let blank = !self.hasVisibleRows, short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
                 if blank, detours < Self.detours.count {
                     detours += 1
                     away = true
@@ -73,7 +77,6 @@ final class ChatScroll {
             }
             if away { scroll(true) }
         }
-        scroll(false)
     }
 
     @MainActor func show(_ id: String, in history: ChatHistory, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
@@ -127,7 +130,7 @@ final class ChatScroll {
     func reset() {
         aiming?.cancel()
         region = .unavailable
-        visibleRows = nil
+        hasVisibleRows = false
         extent = nil
         pendingTop = false
         interacting = false

@@ -215,7 +215,8 @@ pub(super) async fn serve(
     let expected = patience.map_or(SLOW, |patience| patience + SLOW);
     let _entry = (!turn).then(|| service.connections.enter(command, expected));
     let started = AtomicBool::new(false);
-    let read = crate::client::safe_read(&incoming.invocation);
+    let read = incoming.invocation.command == CommandId::Transcript
+        || crate::client::safe_read(&incoming.invocation);
     let control = admission.control();
     let id = incoming.id.clone();
     let limit = match incoming.timeout_ms {
