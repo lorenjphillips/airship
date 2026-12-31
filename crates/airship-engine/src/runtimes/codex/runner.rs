@@ -14,9 +14,15 @@ use std::{
 const SETTING: &str = "launch.codex_app_server";
 
 impl Step {
+    pub fn can_recover_turn(&self, launch: &str) -> bool {
+        !launch.is_empty()
+            && session::valid_id(&self.session_id)
+            && matches!(&self.runner, Some(RunnerLaunch::AppServer { origin, .. }) if origin == launch)
+    }
+
     pub fn prepare_move(&mut self) {
         let execution = self.execution.take();
-        if let Some(RunnerLaunch::AppServer { recovery_turn }) = &mut self.runner
+        if let Some(RunnerLaunch::AppServer { recovery_turn, .. }) = &mut self.runner
             && recovery_turn.is_none()
             && let Some(execution) = execution
         {
@@ -32,10 +38,11 @@ impl RunnerLaunch {
         }
         match &step.runner {
             Some(Self::AppServer {
+                origin,
                 recovery_turn: None,
             }) => {
-                matches!(next, Some(Self::AppServer { recovery_turn: Some(id) })
-                    if valid_turn_id(id) && session::valid_id(&step.session_id)
+                matches!(next, Some(Self::AppServer { origin: prior, recovery_turn: Some(id) })
+                    if origin == prior && valid_turn_id(id) && session::valid_id(&step.session_id)
                         && step.execution.as_ref().is_some_and(|e| e.dispatching))
             }
             Some(prior) => Some(prior) == next,
@@ -94,7 +101,7 @@ impl ReadAdapter {
         input.recovery_turn = None;
         input.mode = match &launch {
             RunnerLaunch::Exec => "exec",
-            RunnerLaunch::AppServer { recovery_turn } => {
+            RunnerLaunch::AppServer { recovery_turn, .. } => {
                 if let Some(id) = recovery_turn {
                     input.recovery_turn = Some(id.clone());
                     input.resume_id = Some(step.session_id.clone());
@@ -134,19 +141,25 @@ async fn select<F: Future<Output = Option<Vec<u8>>>>(
         {
             return Err(uncertain());
         }
-        let turn = match &step.runner {
+        let (origin, turn) = match &step.runner {
             Some(RunnerLaunch::Exec) if input.resume_id.is_some() => return Ok(RunnerLaunch::Exec),
             Some(RunnerLaunch::AppServer {
+                origin,
                 recovery_turn: Some(id),
-            }) if valid_turn_id(id) => id.clone(),
+            }) if valid_turn_id(id) => (origin, id.clone()),
             Some(RunnerLaunch::AppServer {
+                origin,
                 recovery_turn: None,
-            }) => previous
-                .and_then(|e| acknowledged(e, thread))
-                .ok_or_else(uncertain)?,
+            }) => (
+                origin,
+                previous
+                    .and_then(|e| acknowledged(e, thread))
+                    .ok_or_else(uncertain)?,
+            ),
             _ => return Err(uncertain()),
         };
         return Ok(RunnerLaunch::AppServer {
+            origin: origin.clone(),
             recovery_turn: Some(turn),
         });
     }
@@ -154,6 +167,7 @@ async fn select<F: Future<Output = Option<Vec<u8>>>>(
         return match &step.runner {
             Some(RunnerLaunch::AppServer {
                 recovery_turn: Some(_),
+                ..
             }) => Err(uncertain()),
             Some(launch) if previous.is_some() => Ok(launch.clone()),
             _ => Err(uncertain()),
@@ -163,6 +177,7 @@ async fn select<F: Future<Output = Option<Vec<u8>>>>(
         || automatic && !again && input.env.contains_key("AIRSHIP_BIN") && supported(probe).await
     {
         return Ok(RunnerLaunch::AppServer {
+            origin: step.launch_id.clone(),
             recovery_turn: None,
         });
     }
@@ -223,9 +238,11 @@ impl ServerStream {
         match runner {
             Some(RunnerLaunch::AppServer {
                 recovery_turn: None,
+                ..
             }) => Self::Thread(thread.into()),
             Some(RunnerLaunch::AppServer {
                 recovery_turn: Some(id),
+                ..
             }) if session::valid_id(thread) && valid_turn_id(id) => {
                 Self::Active(thread.into(), id.clone())
             }

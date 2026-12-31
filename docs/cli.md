@@ -1705,6 +1705,7 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 | `--effort` | false | effort level |
 | `--last-message` | false | write the final message here |
 | `--again` | false | re-run a finished key |
+| `--recover-only` | false | recover a structured turn from this launch without resubmitting |
 
 ## hook
 

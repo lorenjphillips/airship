@@ -103,3 +103,66 @@ fn legacy_invalid_verdict_can_be_replaced_only_before_posting()
     }
     Ok(())
 }
+
+#[test]
+fn interrupted_review_recovers_only_its_original_attempt() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut checkout = Checkout::new()?;
+    let host = &mut checkout.host;
+    let result = json!({"key":"agent","session_id":"verified","exit":0,"timed_out":false,
+        "last_message":"VERDICT: ready","denied":[]});
+    for matched in [false, true] {
+        let dir = host.root.join(if matched { "matching" } else { "stale" });
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("prompt.md"), "Synthetic")?;
+        let mut spec = json!({"unit":"lane","unit_id":"u-review","launch_id":"new","resume":true,
+            "base":"HEAD","ref":"7","cwd":checkout.source,"prompt_file":dir.join("prompt.md")});
+        if matched {
+            let mut launch = spec.clone();
+            launch["resume"] = json!(false);
+            host.turn =
+                json!({"ok":false,"error":{"details":{"reason":"interrupted"}}}).to_string();
+            for id in ["prior", "replacement"] {
+                launch["launch_id"] = json!(id);
+                assert!(runner("default.review", launch.clone(), &dir, host).is_err());
+                launch["resume"] = json!(true);
+            }
+            assert!(host.turns.last().is_some_and(|args| {
+                args.windows(2)
+                    .any(|pair| pair == ["--recover-only", "prior"])
+            }));
+        } else {
+            let checkpoint =
+                json!({"unit_id":"u-review","steps":{},"review_turn":{"origin":"prior"}});
+            fs::write(dir.join("runner.json"), checkpoint.to_string())?;
+        }
+        fs::write(dir.join("exec.json"), json!({"agent":result}).to_string())?;
+        host.calls.clear();
+        host.turns.clear();
+        host.turn = if matched {
+            json!({"ok":true,"data":result})
+        } else {
+            json!({"ok":false,"error":{"code":"store_busy"}})
+        }
+        .to_string();
+        let first = runner("default.review", spec.clone(), &dir, host)?;
+        assert_eq!(first["status"] == "done", matched, "{first}");
+        spec["launch_id"] = json!("later");
+        let later = runner("default.review", spec, &dir, host)?;
+        assert_eq!(later["status"] == "done", matched, "{later}");
+        assert_eq!(host.turns.len(), 1);
+        assert!(
+            host.turns[0]
+                .windows(2)
+                .any(|pair| pair == ["--recover-only", "prior"])
+        );
+        assert!(!host.turns[0].contains(&"--again".into()));
+        let posts = host
+            .calls
+            .iter()
+            .filter(|call| call[0] == "gh" && matches!(call[2].as_str(), "comment" | "review"))
+            .count();
+        assert_eq!(posts, usize::from(matched));
+    }
+    Ok(())
+}
