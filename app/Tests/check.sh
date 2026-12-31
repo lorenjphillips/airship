@@ -4,11 +4,40 @@ app=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/airship-client-check.XXXXXXXX")
 work=$(CDPATH= cd -- "$work" && pwd -P)
 tag=${work##*.}
+retain_evidence() (
+  rm -rf "$work/build" "$work/checks-$tag"
+  mkdir "$work/.failed"
+  echo "Check evidence retained at $work" >&2
+  cd -P -- "${work%/*}"
+  find -E . -maxdepth 1 -type d -regex './airship-client-check\.[a-zA-Z0-9]{8}' ! -name "${work##*/}" -user "$(id -u)" |
+  while IFS= read -r dir; do
+    [ -d "$dir/.failed" ] || continue
+    stat -f '%Fm %N' "$dir/.failed"
+  done | sort -rn | tail -n +3 | while read -r _ marker; do
+    rm -rf "${marker%/.failed}"
+  done
+)
+cleanup() {
+  status=$?
+  if [ -n "${replacement:-}" ]; then
+    find "$replacement" -maxdepth 1 -type d -name "NSIRD_*-${tag}_*" -exec rm -rf {} + 2>/dev/null || true
+  fi
+  if [ -n "${AIRSHIP_CHECK_ARTIFACTS:-}" ] && [ -d "$work/viewer-shots" ]; then
+    mkdir -p "$AIRSHIP_CHECK_ARTIFACTS" && cp -R "$work/viewer-shots/." "$AIRSHIP_CHECK_ARTIFACTS/" || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    rm -rf "$work"
+  else
+    retain_evidence
+  fi
+  exit "$status"
+}
+replacement=
+trap cleanup EXIT
 seed=${AIRSHIP_SWIFTPM_SEED:-}
 for candidate in "$HOME"/Library/Caches/*.swiftpm; do [ -n "$seed" ] || [ ! -d "$candidate/repositories" ] || seed=$candidate; done
 usertemp=$(CDPATH= cd -- "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" && pwd -P)
 replacement=$(CDPATH= cd -- "$usertemp/TemporaryItems" && pwd -P)
-trap 'status=$?; find "$replacement" -maxdepth 1 -type d -name "NSIRD_*-${tag}_*" -exec rm -rf {} + 2>/dev/null || true; if [ -n "${AIRSHIP_CHECK_ARTIFACTS:-}" ] && [ -d "$work/viewer-shots" ]; then mkdir -p "$AIRSHIP_CHECK_ARTIFACTS"; cp -R "$work/viewer-shots/." "$AIRSHIP_CHECK_ARTIFACTS/"; fi; if [ "$status" -eq 0 ]; then rm -rf "$work"; else echo "Check evidence retained at $work" >&2; fi' EXIT
 mkdir -p "$work/home" "$work/airship" "$work/tmp" "$app/.build/checks"
 shared=$(CDPATH= cd -- "$app/.build/checks" && pwd -P)
 mkdir -p "$shared/cache"
