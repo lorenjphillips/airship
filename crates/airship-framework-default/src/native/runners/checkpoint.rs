@@ -66,12 +66,56 @@ impl<H: Host> Runner<'_, H> {
         Ok(())
     }
 
+    pub(super) fn run_turn(
+        &mut self,
+        mut argv: Vec<String>,
+        review: bool,
+        last: &Path,
+    ) -> Result<Value> {
+        let exec = self.dir.join("exec.json");
+        let previous = read(&exec);
+        let origin = self.state["review_turn"]["origin"]
+            .as_str()
+            .filter(|s| review && self.spec["resume"] == true && !s.is_empty());
+        let recover = origin.is_some();
+        let again = if let Some(origin) = origin {
+            argv.extend(["--recover-only".into(), origin.into()]);
+            false
+        } else if review {
+            self.begin_review()?
+        } else {
+            self.spec["resume"] == true
+                && previous["agent"]["exit"]
+                    .as_i64()
+                    .is_some_and(|exit| exit != 0)
+        };
+        if again {
+            argv.push("--again".into());
+        }
+        let before = (review
+            && (previous["agent"].is_object() || matches!(exec.try_exists(), Ok(false))))
+        .then_some(&previous["agent"]);
+        let output = self.host.turn(&argv, cwd(&self.spec));
+        let result = if recover {
+            self.recover_review(output)
+        } else {
+            self.finish_agent(review, output, before, &read(&exec)["agent"], last)
+        };
+        if review
+            && result.as_ref().is_err_and(|e| e != SERVICE_LOST)
+            && self.state["review_turn"].is_object()
+        {
+            self.record_review_turn("pending")?;
+        }
+        result
+    }
+
     fn record_review_turn(&mut self, status: &str) -> Result<()> {
         self.state["review_turn"] = json!(status);
         save(&self.dir.join("runner.json"), &self.state)
     }
 
-    pub(super) fn begin_review(&mut self) -> Result<bool> {
+    fn begin_review(&mut self) -> Result<bool> {
         let again = match self.state.get("review_turn") {
             None => false,
             Some(status) if status == "rejoin" => false,
@@ -82,11 +126,36 @@ impl<H: Host> Runner<'_, H> {
                 );
             }
         };
-        self.record_review_turn("pending")?;
+        self.state["review_turn"] = json!({"origin": self.spec["launch_id"]});
+        save(&self.dir.join("runner.json"), &self.state)?;
         Ok(again)
     }
 
-    pub(super) fn finish_agent(
+    fn recover_review(&mut self, output: Result<Output>) -> Result<Value> {
+        if output
+            .as_ref()
+            .is_ok_and(|reply| reply.code < 128 && service_lost(reply))
+        {
+            return Err(SERVICE_LOST.into());
+        }
+        let output = output?;
+        let reply: Value =
+            serde_json::from_str(&output.stdout).map_err(|_| "Missing review recovery receipt")?;
+        let result = &reply["data"];
+        if output.code != 0
+            || reply["ok"] != true
+            || result["key"] != "agent"
+            || result["exit"] != 0
+            || result["timed_out"] != false
+            || text(result, "session_id", "").is_empty()
+            || !result["denied"].is_array()
+        {
+            return Err("Cannot verify the interrupted review result".into());
+        }
+        self.completed_review(result)
+    }
+
+    fn finish_agent(
         &mut self,
         review: bool,
         output: Result<Output>,

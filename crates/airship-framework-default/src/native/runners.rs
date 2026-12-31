@@ -344,25 +344,7 @@ impl<H: Host> Runner<'_, H> {
             "--json",
         ]
         .map(String::from);
-        let mut argv = argv.to_vec();
-        let exec = self.dir.join("exec.json");
-        let previous = read(&exec);
-        let again = if review {
-            self.begin_review()?
-        } else {
-            self.spec["resume"] == true
-                && previous["agent"]["exit"]
-                    .as_i64()
-                    .is_some_and(|exit| exit != 0)
-        };
-        if again {
-            argv.push("--again".into());
-        }
-        let before = (review
-            && (previous["agent"].is_object() || matches!(exec.try_exists(), Ok(false))))
-        .then_some(&previous["agent"]);
-        let output = self.host.turn(&argv, cwd(&self.spec));
-        self.finish_agent(review, output, before, &read(&exec)["agent"], &last)
+        self.run_turn(argv.to_vec(), review, &last)
     }
     fn agent_runner(&mut self, role: &str) -> Result<Value> {
         let reference = self.spec["ref"]
