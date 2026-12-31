@@ -188,7 +188,7 @@ async fn input_from(
                     airship_engine::runtimes::InputRender::Ready(clean) => { frame = clean; rendered = true; }
                     airship_engine::runtimes::InputRender::Pending(clean) => { frame = clean; }
                     airship_engine::runtimes::InputRender::Mismatch => {
-                        return Ok(RenderProbe::Mismatch(adapter.input_render_key(&frame)));
+                        return Ok(RenderProbe::Mismatch(adapter.input_render_mismatch(&frame, &proof.text)));
                     }
                 }
                 adapter.delivery_screen(&frame, &mut observed, now() as i64);

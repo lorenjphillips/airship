@@ -204,7 +204,7 @@ enum RenderProbe {
     Ready,
     ObservationPending,
     Pending(String),
-    Mismatch(String),
+    Mismatch(([u8; 32], Option<[usize; 3]>)),
 }
 
 fn wait_for_paste_render(
@@ -221,7 +221,7 @@ fn wait_for_paste_render_paced(
     mut check: impl FnMut() -> Result<RenderProbe, ErrorRecord>,
 ) -> Result<(), ErrorRecord> {
     let until = clock() + limit;
-    let mut mismatch: Option<(String, std::time::Instant)> = None;
+    let mut mismatch: Option<([u8; 32], std::time::Instant)> = None;
     loop {
         let probe = check()?;
         let now = clock();
@@ -236,18 +236,22 @@ fn wait_for_paste_render_paced(
                 mismatch = None;
                 reason
             }
-            RenderProbe::Mismatch(text) => {
+            RenderProbe::Mismatch((key, counts)) => {
                 if let Some((prior, since)) = &mismatch
-                    && prior == &text
+                    && prior == &key
                     && now.duration_since(*since) >= std::time::Duration::from_millis(300)
                 {
-                    return Err(error(
-                        "not_submitted",
-                        "Composer text mismatch persisted across captures",
-                    ));
+                    let reason = "Composer text mismatch persisted across captures";
+                    let message = match counts {
+                        Some([expected, actual, first_diff]) => format!(
+                            "{reason} (expected_chars={expected}, actual_chars={actual}, first_diff_index={first_diff})"
+                        ),
+                        None => reason.into(),
+                    };
+                    return Err(error("not_submitted", message));
                 }
-                if mismatch.as_ref().is_none_or(|(prior, _)| prior != &text) {
-                    mismatch = Some((text, now));
+                if mismatch.as_ref().is_none_or(|(prior, _)| prior != &key) {
+                    mismatch = Some((key, now));
                 }
                 "composer text mismatch has not stabilized".into()
             }

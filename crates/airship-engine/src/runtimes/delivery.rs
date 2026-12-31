@@ -146,16 +146,23 @@ impl ReadAdapter {
         }
     }
 
-    pub fn input_render_key(self, frame: &str) -> String {
+    pub fn input_render_mismatch(self, frame: &str, text: &str) -> ([u8; 32], Option<[usize; 3]>) {
         use sha2::Digest;
-        let text = self
-            .composer_input(frame)
-            .map(|composer| display_characters(&composer.text))
-            .unwrap_or_else(|| frame.to_owned());
-        sha2::Sha256::digest(text.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        let Some(composer) = self.composer_input(frame) else {
+            return (sha2::Sha256::digest(frame).into(), None);
+        };
+        let expected = display_characters(text);
+        let actual = display_characters(&composer.text);
+        let first_diff = expected
+            .chars()
+            .zip(actual.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let counts = [expected.chars().count(), actual.chars().count(), first_diff];
+        (
+            sha2::Sha256::digest(&actual).into(),
+            (expected != actual).then_some(counts),
+        )
     }
 
     pub fn input_render(self, frame: &str, text: &str) -> InputRender {
@@ -611,13 +618,14 @@ mod receipt_tests {
     fn mismatch_key_covers_the_entire_wrapped_composer() {
         for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
             let frame = "❯ unchanged first line\n  changing tail\n";
+            let key = |frame: &str| adapter.input_render_mismatch(frame, "expected").0;
             assert_ne!(
-                adapter.input_render_key(frame),
-                adapter.input_render_key(&frame.replace("changing tail", "other tail"))
+                key(frame),
+                key(&frame.replace("changing tail", "other tail"))
             );
             assert_eq!(
-                adapter.input_render_key(frame),
-                adapter.input_render_key(&frame.replace("changing tail", "changing  tail"))
+                key(frame),
+                key(&frame.replace("changing tail", "changing  tail"))
             );
         }
     }

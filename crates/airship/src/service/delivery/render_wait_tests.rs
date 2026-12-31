@@ -1,4 +1,5 @@
 use super::{ErrorRecord, RenderProbe, error, wait_for_paste_render, wait_for_paste_render_paced};
+use airship_engine::runtimes::ReadAdapter;
 use std::{
     cell::Cell,
     time::{Duration, Instant},
@@ -48,7 +49,9 @@ fn one_torn_capture_and_busy_gate_can_recover() {
         wait(&clock, Duration::from_secs(1), || {
             polls.set(polls.get() + 1);
             Ok(match polls.get() {
-                1 => RenderProbe::Mismatch("torn text".into()),
+                1 => RenderProbe::Mismatch(
+                    ReadAdapter::Claude.input_render_mismatch("❯ torn", "input"),
+                ),
                 2 => RenderProbe::Pending("busy".into()),
                 _ => RenderProbe::Ready,
             })
@@ -63,26 +66,53 @@ fn stable_edit_refuses_and_changing_mismatches_keep_the_fixed_deadline() -> Resu
     let started = Instant::now();
     let clock = Cell::new(started);
     let polls = Cell::new(0);
+    let mismatch = |frame: &str| {
+        RenderProbe::Mismatch(ReadAdapter::Claude.input_render_mismatch(frame, "é \t界 input"))
+    };
     let failure = wait(&clock, Duration::from_secs(1), || {
         polls.set(polls.get() + 1);
-        Ok(RenderProbe::Mismatch("edited text".into()))
+        Ok(mismatch("private screen\n❯ é\u{a0}界\n  edited\n"))
     })
     .err()
     .ok_or("persistent edit accepted")?;
+    assert_eq!(failure.code, "not_submitted");
     assert!(failure.message.contains("mismatch persisted"));
+    assert!(failure.message.contains("expected_chars=7"));
+    assert!(failure.message.contains("actual_chars=8"));
+    assert!(failure.message.contains("first_diff_index=2"));
+    let record = serde_json::to_string(&failure).map_err(|e| e.to_string())?;
+    for private in ["input", "edited", "private screen", "界"] {
+        assert!(!record.contains(private));
+    }
+    assert!(
+        !record
+            .as_bytes()
+            .windows(64)
+            .any(|w| w.iter().all(u8::is_ascii_hexdigit))
+    );
     assert_eq!(clock.get() - started, Duration::from_millis(300));
     assert_eq!(polls.get(), 4);
     let started = clock.get();
     polls.set(0);
     let failure = wait(&clock, Duration::from_millis(350), || {
         polls.set(polls.get() + 1);
-        Ok(RenderProbe::Mismatch(polls.get().to_string()))
+        Ok(mismatch(&format!("❯ é界 edit{}\n", polls.get())))
     })
     .err()
     .ok_or("changing mismatch accepted")?;
     assert!(failure.message.contains("deadline expired"));
+    assert!(!failure.message.contains("expected_chars"));
+    assert!(!failure.message.contains("actual_chars"));
+    assert!(!failure.message.contains("first_diff_index"));
     assert_eq!(clock.get() - started, Duration::from_millis(350));
     assert_eq!(polls.get(), 5);
+    let failure = wait(&clock, Duration::from_secs(1), || {
+        Ok(mismatch("private screen"))
+    })
+    .err()
+    .ok_or("unrecognized composer accepted")?;
+    assert!(!failure.message.contains("private screen"));
+    assert!(!failure.message.chars().any(|c| c.is_ascii_digit()));
     Ok(())
 }
 
