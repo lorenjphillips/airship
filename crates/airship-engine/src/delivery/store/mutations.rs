@@ -62,8 +62,23 @@ fn framework_message(
 }
 
 fn remove(tx: &Transaction<'_>, queue: &mut Queue, message: &Message, now: u64) -> Result<()> {
-    let uncertain = message.status == "delivery_unknown";
-    tx.execute("UPDATE operations SET phase='cancelled',outcome=?4,revision=revision+1,updated_at=?1,result=?2 WHERE id=?3", params![integer(now)?,json!({"unit":queue.unit,"result":"cancelled","operation_id":message.operation,"message_id":message.id,"status":"cancelled"}).to_string(),message.operation, if uncertain { "unknown" } else { "confirmed" }])?;
+    let (outcome, result) = if message.status == "delivery_unknown" {
+        let (_, mut receipt) = receipts::job(tx, &message.operation)?;
+        if receipt["message_id"] != message.id {
+            return Err(Error::RevisionChanged);
+        }
+        receipt["status"] = json!("dismissed");
+        receipt["result"] = json!("unconfirmed");
+        receipt["delivery"] = json!("unknown");
+        ("unknown", receipt)
+    } else {
+        (
+            "confirmed",
+            json!({"unit":queue.unit,"result":"cancelled","operation_id":message.operation,"message_id":message.id,"status":"cancelled"}),
+        )
+    };
+    tx.execute("UPDATE operations SET phase='cancelled',outcome=?4,revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",
+        params![integer(now)?,result.to_string(),message.operation,outcome])?;
     queue.messages.retain(|saved| saved.id != message.id);
     Ok(())
 }
@@ -105,12 +120,65 @@ pub(super) fn withdraw(db: &mut Connection, unit: &str, id: &str, now: u64) -> R
     Ok(Reply::Updated(true))
 }
 
+pub(super) fn lookup_send(db: &Connection, mutation: &Mutation) -> Result<Reply> {
+    if !matches!(mutation.action, Action::Send { .. }) || mutation.dry_run {
+        return Err(Error::InvalidRequest("send lookup"));
+    }
+    let digest = hash(&serde_json::to_vec(&(1u8, &mutation.action))?);
+    Ok(previous(db, mutation, &digest)?.unwrap_or(Reply::Missing))
+}
+
+fn previous(db: &Connection, mutation: &Mutation, digest: &str) -> Result<Option<Reply>> {
+    let issued =
+        integer(mutation.key.issued_at).map_err(|_| Error::IdempotencyConflict("key_expired"))?;
+    let (generation, operation, matches): (String, Option<String>, Option<bool>) = db.query_row(
+        "SELECT m.generation, o.id, o.principal_key=?2 AND o.payload_hash=?3 AND o.issued_at=?4
+         FROM meta m LEFT JOIN operations o ON o.generation=m.generation AND o.request_key=?1
+         WHERE m.singleton=1",
+        params![
+            mutation.key.random,
+            mutation.authorization.principal_key,
+            digest,
+            issued
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    if generation != mutation.generation {
+        return Err(Error::IdempotencyConflict("generation"));
+    }
+    let Some(operation) = operation else {
+        return Ok(None);
+    };
+    if matches != Some(true) {
+        return Err(Error::IdempotencyConflict("payload"));
+    }
+    let (_, result) = receipts::job(db, &operation)?;
+    if mutation.dry_run {
+        return Ok(Some(Reply::Result(
+            json!({"dry_run":true,"validated":true,"plan":result}),
+        )));
+    }
+    Ok(Some(Reply::Accepted {
+        operation,
+        result,
+        seq: db.query_row("SELECT coalesce(max(seq),0) FROM events", [], |row| {
+            unsigned(row, 0)
+        })?,
+    }))
+}
+
 pub(super) fn mutation(
     db: &mut Connection,
     mutation: Mutation,
     now: u64,
     framework: Option<FrameworkMessage>,
 ) -> Result<Reply> {
+    let canonical = serde_json::to_vec(&(1u8, &mutation.action))?;
+    let digest = hash(&canonical);
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(reply) = previous(&tx, &mutation, &digest)? {
+        return Ok(reply);
+    }
     let Mutation {
         authorization,
         generation,
@@ -119,31 +187,12 @@ pub(super) fn mutation(
         dry_run,
         answered_by,
     } = mutation;
-    let canonical = serde_json::to_vec(&(1u8, &action))?;
-    let digest = hash(&canonical);
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (current, policy, floor): (String, u64, u64) = tx.query_row(
-        "SELECT generation,policy_revision,clock_floor FROM meta WHERE singleton=1",
+    let (policy, floor) = tx.query_row(
+        "SELECT policy_revision,clock_floor FROM meta WHERE singleton=1",
         [],
-        |row| Ok((row.get(0)?, unsigned(row, 1)?, unsigned(row, 2)?)),
+        |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
     )?;
     let now = now.max(floor);
-    if generation != current {
-        return Err(Error::IdempotencyConflict("generation"));
-    }
-    let previous: Option<(String,String,String,String)> = tx.query_row("SELECT id,principal_key,payload_hash,result FROM operations WHERE generation=?1 AND request_key=?2",params![generation,key.random],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
-    if let Some((operation, principal, saved, result)) = previous {
-        if principal != authorization.principal_key || saved != digest {
-            return Err(Error::IdempotencyConflict("payload"));
-        }
-        return Ok(Reply::Accepted {
-            operation,
-            result: serde_json::from_str(&result)?,
-            seq: tx.query_row("SELECT coalesce(max(seq),0) FROM events", [], |row| {
-                unsigned(row, 0)
-            })?,
-        });
-    }
     key.validate(now)?;
     if authorization.policy_revision != policy {
         return Err(Error::RevisionChanged);
@@ -231,7 +280,7 @@ pub(super) fn mutation(
                 draft: *draft,
             });
             save_queue(&tx, &mut queue, now)?;
-            json!({"unit":unit,"result":"queued","operation_id":operation,"message_id":id,"status":"pending","revision":queue.revision,"attachments":attachments})
+            json!({"unit":unit,"result":"queued","operation_id":operation,"message_id":id,"status":"pending","revision":queue.revision,"attachments":attachments,"delivery":"accepted"})
         }
         Action::Edit { unit, revision, .. }
         | Action::Cancel { unit, revision, .. }

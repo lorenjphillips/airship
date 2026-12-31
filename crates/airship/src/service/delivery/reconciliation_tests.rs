@@ -1,7 +1,7 @@
 use super::*;
 use crate::service::units::{
     completion_tests::begin,
-    start_tests::{Fixture, TestResult, failure, service_at},
+    start_tests::{Fixture, TestResult, failure, request_key, service_at},
 };
 use airship_engine::{
     host::tmux::{Client, Hosting, Socket},
@@ -27,7 +27,7 @@ case " $* " in
     esac ;;
 *" capture-pane "*) cat screen ;;
 *" load-buffer "*) cat > buffer ;;
-*" paste-buffer "*) printf '❯ %s\n' "$(cat buffer)" > screen ;;
+*" paste-buffer "*) echo paste >> pastes; printf '❯ %s\n' "$(cat buffer)" > screen ;;
 *" send-keys "*)
     for key; do :; done
     [ "$key" = Enter ] && cmp -s buffer expected || exit 1
@@ -48,7 +48,7 @@ impl Clock for Fixed {
 }
 
 struct Conversation {
-    service: Service,
+    service: Arc<Service>,
     fixture: Fixture,
     unit: Unit,
     started: u64,
@@ -113,7 +113,7 @@ impl Conversation {
         .await?;
         let unit = find_unit(&service, &unit.id).await.map_err(failure)?;
         Ok(Self {
-            service,
+            service: Arc::new(service),
             fixture,
             unit,
             started,
@@ -214,12 +214,110 @@ impl Conversation {
         assert!(message["native_event_id"].is_string(), "{shown}");
         assert!(message["error"].is_null(), "{shown}");
         assert!(shown["queue"]["waiting"].is_null(), "{shown}");
+        let operation = message["operation"].as_str().ok_or("missing operation")?;
+        let receipt = run_job(&self.service, operation).await.map_err(failure)?;
+        assert_eq!(receipt["delivery"], "confirmed");
+        assert_eq!(receipt["message_id"], message["id"]);
+        assert_eq!(receipt["native_event_id"], message["native_event_id"]);
+        assert_eq!(receipt["submitted_at"], self.started);
         assert_eq!(
             fs::read_to_string(self.fixture.0.join("received"))?,
             format!("{TEXT}\n")
         );
         Ok(())
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnected_send_recovers_only_after_the_same_request_is_acknowledged() -> TestResult {
+    for draft in [false, true] {
+        let conversation = Conversation::new().await?;
+        conversation.observe("❯ \n", true).await?;
+        let service = &conversation.service;
+        let root = &conversation.fixture.0;
+        let process = NativeProcessInspector.inspect(std::process::id())?;
+        let invocation = Invocation {
+            command: CommandId::Send,
+            arguments: serde_json::Map::from_iter([
+                ("target".into(), json!(conversation.unit.name)),
+                ("text".into(), json!(TEXT)),
+                ("draft".into(), json!(draft)),
+            ]),
+            options: Default::default(),
+        };
+        let key = request_key()?;
+        let send = async |invocation: &Invocation| {
+            let mut caller = identity::verify_local(
+                PeerCredentials {
+                    uid: service.uid,
+                    gid: process.gid,
+                    pid: Some(process.identity.pid),
+                },
+                &NativeProcessInspector,
+                &scope(&service.host, service.uid, &service.current_roots().await?),
+            )
+            .map_err(|failure| error(failure.code(), failure.to_string()))?;
+            crate::service::dispatch(service, &mut caller, invocation, Some(key.clone()), None)
+                .await
+        };
+        let first = send(&invocation).await.map_err(failure)?;
+        let operation = first.data["operation_id"].clone();
+        let message = first.data["message_id"].clone();
+        let (mut server, client) = UnixStream::pair()?;
+        drop(client);
+        assert!(
+            finish(
+                service,
+                Ok(first),
+                "lost".into(),
+                "send",
+                &mut ReplySink::Local(&mut server)
+            )
+            .await
+            .is_err()
+        );
+        conversation.tick().await?;
+        assert!(!root.join("buffer").exists());
+        let mut changed = invocation.clone();
+        changed.arguments.insert("text".into(), json!("different"));
+        let conflict = send(&changed).await.err().ok_or("changed send accepted")?;
+        assert_eq!(conflict.code, "idempotency_conflict", "{conflict:?}");
+        for retry in 0..2 {
+            let reply = send(&invocation).await.map_err(failure)?;
+            if retry == 0 {
+                assert!(!root.join("buffer").exists());
+            }
+            let (mut server, mut client) = UnixStream::pair()?;
+            finish(
+                service,
+                Ok(reply),
+                "retry".into(),
+                "send",
+                &mut ReplySink::Local(&mut server),
+            )
+            .await?;
+            let Message::Accepted { operation_id, .. } = wire::receive(&mut client).await? else {
+                return Err("missing acceptance".into());
+            };
+            assert_eq!(operation_id.as_str(), operation);
+            let Message::Reply { envelope, .. } = wire::receive(&mut client).await? else {
+                return Err("missing receipt".into());
+            };
+            assert!(envelope.ok, "{envelope:?}");
+            assert_eq!(envelope.data["message_id"], message);
+            assert_eq!(
+                envelope.data["delivery"],
+                if draft { "drafted" } else { "confirmed" }
+            );
+        }
+        assert_eq!(fs::read_to_string(root.join("pastes"))?.lines().count(), 1);
+        if draft {
+            assert!(!root.join("received").exists());
+        } else {
+            conversation.delivered_once().await?;
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]

@@ -280,6 +280,10 @@ async fn input_from(
                     Ok(storage::DbReply::Delivery(Reply::Updated(true))) => Ok(()),
                     _ => Err(refused("Submit intent refused changed input ownership")),
                 })).map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native Enter outcome is unknown")))?;
+                if proof.message.is_some() {
+                    writer.submit_blocking(storage::DbRequest::Delivery(Request::Submitted(proof.id.clone())))
+                        .map_err(storage_error)?;
+                }
             }
             return Ok(held);
         }

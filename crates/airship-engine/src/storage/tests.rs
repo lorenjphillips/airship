@@ -569,45 +569,43 @@ fn results_compact_at_seven_days_and_unknowns_survive() -> TestResult {
         "UPDATE operations SET phase='delivery_unknown',outcome='unknown' WHERE id=?1",
         [&unknown.operation_id],
     )?;
-    fixture.clock.set(fixture.clock.now() + 7 * 86400 + 1);
+    use crate::delivery::{Action, Mutation, Reply, Request, store};
+    database.connection.execute("INSERT INTO units VALUES('unit','sample','host-test','{}','launch',NULL,NULL,'stopped',NULL,1,1,NULL,'start')", [])?;
+    let now = fixture.clock.now();
+    let send = Request::Mutate(Box::new(Mutation {
+        authorization: authorization(),
+        generation,
+        key: RequestKey::generate(now)?,
+        action: Action::Send {
+            unit: "unit".into(),
+            launch: None,
+            conversation_revision: None,
+            text: "still pending".into(),
+            attachments: vec![],
+            draft: false,
+        },
+        dry_run: false,
+        answered_by: None,
+    }));
+    let Reply::Accepted {
+        operation, result, ..
+    } = store::apply(&mut database.connection, send, now)?
+    else {
+        return Err("send admission".into());
+    };
+    let lookup = |db: &Database, id: &str| lookup_operation(&db.connection, &authorization(), id);
+    fixture.clock.set(now + 7 * 86400 + 1);
     database.maintain()?;
-    assert!(
-        lookup_operation(
-            &database.connection,
-            &authorization(),
-            &receipt.operation_id
-        )?
-        .result
-        .is_none()
-    );
-    assert!(
-        lookup_operation(
-            &database.connection,
-            &authorization(),
-            &unknown.operation_id
-        )?
-        .result
-        .is_some()
-    );
+    assert!(lookup(&database, &receipt.operation_id)?.result.is_none());
+    assert!(lookup(&database, &unknown.operation_id)?.result.is_some());
     fixture.clock.set(fixture.clock.now() + 86400 + 1);
     database.maintain()?;
-    assert!(matches!(
-        lookup_operation(
-            &database.connection,
-            &authorization(),
-            &receipt.operation_id
-        ),
-        Err(Error::NotFound)
-    ));
-    assert_eq!(
-        lookup_operation(
-            &database.connection,
-            &authorization(),
-            &unknown.operation_id
-        )?
-        .phase,
-        "delivery_unknown"
-    );
+    let expired = lookup(&database, &receipt.operation_id);
+    assert!(matches!(expired, Err(Error::NotFound)));
+    let saved = lookup(&database, &unknown.operation_id)?;
+    assert_eq!(saved.phase, "delivery_unknown");
+    let pending = lookup(&database, &operation)?;
+    assert_eq!(pending.result, Some(result.to_string()));
     Ok(())
 }
 
