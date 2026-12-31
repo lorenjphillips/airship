@@ -190,9 +190,6 @@ pub(in crate::service) async fn receive(
         || state.refresh.is_some()
         || !airship_engine::tick::framework::applies(&check["applies_to"], role, &owner.spec.role)
         || state.framework_sent_at != 0 && now() < state.framework_sent_at.saturating_add(min_gap)
-        || !delivery::gate(service, owner)
-            .await
-            .is_ok_and(|(reason, _)| reason.is_empty())
     {
         return Ok((json!({"completions":acknowledged}), None));
     }
@@ -201,36 +198,18 @@ pub(in crate::service) async fn receive(
     let Some(message) = airship_engine::tick::framework::message(&body, &time, "lane-done") else {
         return Ok((json!({"completions":acknowledged}), None));
     };
-    let mut admitted = None;
-    let mut caller = service_caller(service)?;
-    let mut send = send_invocation(owner, &message, false);
-    send.arguments
-        .insert("launch_id".into(), json!(owner.launch_id));
-    send.arguments.insert(
-        "conversation_revision".into(),
-        json!(owner.conversation_revision.to_string()),
-    );
-    let key = RequestKey::generate(now()).map_err(storage_error)?;
-    let result = delivery::dispatch_with_framework(
-        service,
-        &mut caller,
-        &send,
-        Some(airship_protocol::ipc::RequestKey {
-            random: key.random,
-            issued_at: key.issued_at,
-        }),
-        Some(airship_engine::delivery::FrameworkMessage {
-            check: "lane-done".into(),
-            min_gap,
-            completions: receipts.clone(),
-            nudge: None,
-            finding: None,
-        }),
-    )
-    .await;
-    if let Ok((_, Some(mut receipt))) = result {
-        receipt.delivery_async = true;
-        admitted = Some(receipt);
+    let send = airship_engine::delivery::FrameworkMessage {
+        check: "lane-done".into(),
+        min_gap,
+        completions: receipts.clone(),
+        nudge: None,
+        finding: None,
+    };
+    let admitted = super::framework_jobs::send_framework(service, owner, &message, send)
+        .await
+        .ok()
+        .and_then(|(_, receipt)| receipt);
+    if admitted.is_some() {
         acknowledged.extend(
             receipts
                 .into_iter()

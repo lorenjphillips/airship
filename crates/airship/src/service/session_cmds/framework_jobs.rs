@@ -447,10 +447,10 @@ pub(super) async fn framework_pass(
             continue;
         }
         last_sent[&unit.name] = json!(state.framework_sent_at);
+        candidates.push(unit);
         if let Ok((reason, projection)) = delivery::gate(service, unit).await
             && reason.is_empty()
         {
-            candidates.push(unit);
             submitted.push((unit, projection.data["submitted_at"].as_u64()));
             let mut public = engine_units::public_unit(unit);
             let observed = &projection.data["observation"];
@@ -496,7 +496,7 @@ pub(super) async fn framework_pass(
                     || !sent.contains(&unit.id)
                         && (last == 0 || now() >= last.saturating_add(min_gap))
             })
-            .filter(|unit| applies(check, unit))
+            .filter(|unit| applies(check, unit) && (completion || ready.contains_key(&unit.id)))
             .collect::<Vec<_>>();
         if dry_run {
             actions.push(json!({"step":"framework","check":id,"result":"planned","units":applicable.iter().map(|unit|&unit.name).collect::<Vec<_>>()}));
@@ -640,9 +640,10 @@ pub(super) async fn framework_pass(
             let Some(message) = airship_engine::tick::framework::message(text, &time, id) else {
                 continue;
             };
-            if !delivery::gate(service, unit)
-                .await
-                .is_ok_and(|(reason, _)| reason.is_empty())
+            if !completion
+                && !delivery::gate(service, unit)
+                    .await
+                    .is_ok_and(|(reason, _)| reason.is_empty())
             {
                 continue;
             }
@@ -654,20 +655,6 @@ pub(super) async fn framework_pass(
             if completion && completions.is_empty() {
                 continue;
             }
-            let mut caller = service_caller(service)?;
-            let key = RequestKey::generate(now()).map_err(storage_error)?;
-            let mut invocation = send_invocation(unit, &message, false);
-            invocation
-                .arguments
-                .insert("launch_id".into(), json!(unit.launch_id));
-            invocation.arguments.insert(
-                "conversation_revision".into(),
-                json!(unit.conversation_revision.to_string()),
-            );
-            let request = airship_protocol::ipc::RequestKey {
-                random: key.random,
-                issued_at: key.issued_at,
-            };
             let nudge: Option<engine_units::lane::Nudge> =
                 serde_json::from_value(action["nudge"].clone()).ok();
             let finding = if native::timed_check(id) && action["seen"].is_object() {
@@ -694,15 +681,7 @@ pub(super) async fn framework_pass(
                 nudge,
                 finding,
             };
-            let delivery = delivery::dispatch_with_framework(
-                service,
-                &mut caller,
-                &invocation,
-                Some(request),
-                Some(send),
-            )
-            .await;
-            match delivery {
+            match send_framework(service, unit, &message, send).await {
                 Ok((_, Some(receipt))) => {
                     sent.insert(unit.id.clone());
                     last_sent[&unit.name] = json!(now());
@@ -728,6 +707,30 @@ pub(super) async fn framework_pass(
         collect_status(service).await?;
     }
     Ok(())
+}
+
+pub(super) async fn send_framework(
+    service: &Service,
+    unit: &Unit,
+    text: &str,
+    send: airship_engine::delivery::FrameworkMessage,
+) -> DispatchResult {
+    let mut caller = service_caller(service)?;
+    let key = RequestKey::generate(now()).map_err(storage_error)?;
+    let mut invocation = send_invocation(unit, text, !send.completions.is_empty());
+    invocation
+        .arguments
+        .insert("launch_id".into(), json!(unit.launch_id));
+    invocation.arguments.insert(
+        "conversation_revision".into(),
+        json!(unit.conversation_revision.to_string()),
+    );
+    let request = airship_protocol::ipc::RequestKey {
+        random: key.random,
+        issued_at: key.issued_at,
+    };
+    delivery::dispatch_with_framework(service, &mut caller, &invocation, Some(request), Some(send))
+        .await
 }
 
 pub(super) async fn message_time(service: &Service) -> String {
