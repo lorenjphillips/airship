@@ -203,21 +203,22 @@ pub struct TokenUsage {
     retained_bytes: usize,
 }
 
+pub(super) fn has_tokens(usage: &Value) -> bool {
+    [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .any(|key| usage.get(*key).is_some())
+}
+
 impl TokenUsage {
     pub fn consume(&mut self, record: &Value) {
-        if record["type"] != "assistant" {
-            return;
-        }
+        const KEY_BUDGET: usize = 1024 * 1024;
         let message = &record["message"];
-        if ![
-            "input_tokens",
-            "output_tokens",
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
-        ]
-        .iter()
-        .any(|key| message["usage"].get(*key).is_some())
-        {
+        if record["type"] != "assistant" || !has_tokens(&message["usage"]) {
             return;
         }
         let Some(total) = session::usage_tokens(&message["usage"], true) else {
@@ -228,14 +229,15 @@ impl TokenUsage {
             .or_else(|| record.get("uuid"))
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if id.is_empty() {
+        let request = string(&record["requestId"]);
+        if id.is_empty() || request.len() + id.len() > KEY_BUDGET {
             return;
         }
-        let key = (string(&record["requestId"]).into(), id.into());
+        let key = (request.into(), id.into());
         if !self.messages.contains_key(&key) {
             self.retained_bytes += key.0.len() + key.1.len();
             self.order.push_back(key.clone());
-            while self.order.len() > 1024 || self.retained_bytes > 1024 * 1024 {
+            while self.order.len() > 1024 || self.retained_bytes > KEY_BUDGET {
                 let Some(oldest) = self.order.pop_front() else {
                     break;
                 };

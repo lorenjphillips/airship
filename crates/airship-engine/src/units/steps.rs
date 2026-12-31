@@ -3,6 +3,8 @@ use crate::operations::RunnerStep;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use storage::{Error, Result, db, unsigned};
 
+pub const RESULT_LIMIT: usize = 1024 * 1024;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Step {
     pub revision: u64,
@@ -638,7 +640,7 @@ pub(super) fn apply(
                     | ("running", "finished")
             ) || (phase == "finished") != result.is_some()
                 || phase == "finished" && saved.execution.as_ref().is_some_and(|e| !e.stopped)
-                || serde_json::to_vec(&result)?.len() > 1024 * 1024
+                || serde_json::to_vec(&result)?.len() > RESULT_LIMIT
             {
                 return Err(Error::InvalidRequest("runner_transition"));
             }
