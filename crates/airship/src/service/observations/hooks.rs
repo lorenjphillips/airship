@@ -104,6 +104,7 @@ pub async fn hook(
         &unit.id == unit_id
             && &unit.launch_id == launch_id
             && unit.closed.is_none()
+            && !unit.spec.framework_runner()
             && matches!(
                 unit.phase.as_str(),
                 "live" | "stop_intent" | "restart_intent"
@@ -297,17 +298,7 @@ pub async fn hook(
             .retrying
             .lock()
             .is_ok_and(|retrying| retrying.contains(&unit.launch_id));
-    observations::request(
-        &service.writer,
-        Request::Commit {
-            projection: Box::new(projection),
-            events: vec![],
-            retain: None,
-            reset: session_changed,
-        },
-    )
-    .await
-    .map_err(storage_error)?;
+    commit_projection(service, projection, session_changed).await?;
     let _ = context.observers.transcripts.send(unit.id.clone());
     if let Ok(mut files) = context.observers.files.lock() {
         if screen_attention {
@@ -327,17 +318,7 @@ pub async fn hook(
         projection.data["complete"] = json!(false);
         projection.data["observation"]["activity"] = json!("working");
         projection.data["observation"]["turn_active"] = json!(true);
-        observations::request(
-            &service.writer,
-            Request::Commit {
-                projection: Box::new(projection),
-                events: vec![],
-                retain: None,
-                reset: false,
-            },
-        )
-        .await
-        .map_err(storage_error)?;
+        commit_projection(service, projection, false).await?;
     }
     Ok((response, None))
 }

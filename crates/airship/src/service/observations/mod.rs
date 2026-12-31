@@ -669,6 +669,25 @@ pub(super) fn request_input_observation(service: &Service, unit: &Unit) -> Resul
     Ok(())
 }
 
+async fn commit_projection(
+    service: &Service,
+    projection: Projection,
+    reset: bool,
+) -> Result<(), ErrorRecord> {
+    observations::request(
+        &service.writer,
+        Request::Commit {
+            projection: Box::new(projection),
+            events: vec![],
+            retain: None,
+            reset,
+        },
+    )
+    .await
+    .map_err(storage_error)?;
+    Ok(())
+}
+
 pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, ErrorRecord> {
     match observations::request(&service.writer, Request::Read(unit.id.clone()))
         .await
@@ -733,8 +752,7 @@ pub(super) async fn observed_unit(service: &Service, unit: &Unit) -> Result<Valu
         .map_err(storage_error)?;
     let mut value = observations::public_unit(unit, Some(&projection), progress);
     super::titles::decorate(service, &unit.id, &mut value).await?;
-    if projection.fence.launch == unit.launch_id
-        && projection.fence.session == unit.session_id
+    if progress.is_none()
         && value["blocked"].is_null()
         && matches!(
             value["activity"].as_str(),

@@ -160,6 +160,7 @@ pub async fn progress(
 }
 
 fn show_progress(unit: &crate::units::Unit, progress: Progress, value: &mut Value) {
+    value["turn_active"] = serde_json::json!(false);
     let failed = unit
         .spec
         .runner
@@ -168,7 +169,6 @@ fn show_progress(unit: &crate::units::Unit, progress: Progress, value: &mut Valu
     if failed || matches!(unit.phase.as_str(), "stopped" | "closed") {
         return;
     }
-    value["turn_active"] = serde_json::json!(false);
     if !value["finished"].is_null() {
         value["activity"] = serde_json::json!("stopped");
     } else if unit.phase == "launch_intent" {
@@ -199,40 +199,34 @@ pub fn public_unit(
     if let Some(projection) = projection.filter(|projection| {
         projection.fence.launch == unit.launch_id && projection.fence.session == unit.session_id
     }) {
-        if let Some(fields) = projection.data["observation"].as_object() {
-            for field in [
-                "activity",
-                "reason",
-                "since",
-                "blocked",
-                "last_message",
-                "transcript",
-                "model_seen",
-                "turn_active",
-            ] {
-                let screen = ["activity", "reason", "blocked", "turn_active"].contains(&field);
-                if screen && progress.is_some() {
-                    continue;
-                }
-                if let Some(observed) = fields.get(field) {
+        let mut copy = |source: &Value, fields: &[&str]| {
+            for &field in fields {
+                if let Some(observed) = source.get(field) {
                     value[field] = observed.clone();
                 }
             }
+        };
+        let observed = &projection.data["observation"];
+        if progress.is_none() {
+            copy(
+                observed,
+                &["activity", "reason", "since", "blocked", "turn_active"],
+            );
+            copy(&projection.data, &["turn_id"]);
         }
+        copy(observed, &["last_message", "transcript", "model_seen"]);
+        copy(
+            &projection.data,
+            &[
+                "exit",
+                "finished",
+                "ctx_window",
+                "window_source",
+                "ctx_limit",
+                "ctx_limit_source",
+            ],
+        );
         value["ctx_tokens"] = context_tokens(&projection.data).map_or(Value::Null, Value::from);
-        for field in [
-            "turn_id",
-            "exit",
-            "finished",
-            "ctx_window",
-            "window_source",
-            "ctx_limit",
-            "ctx_limit_source",
-        ] {
-            if let Some(observed) = projection.data.get(field) {
-                value[field] = observed.clone();
-            }
-        }
         if let Some(limit) = unit
             .spec
             .inputs
@@ -245,8 +239,7 @@ pub fn public_unit(
     }
     if let Some(progress) = progress {
         show_progress(unit, progress, &mut value);
-    }
-    if !matches!(
+    } else if !matches!(
         value["activity"].as_str(),
         Some("stopped" | "done" | "failed" | "refreshing" | "moving")
     ) && matches!(

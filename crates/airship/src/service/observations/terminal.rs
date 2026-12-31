@@ -3,6 +3,37 @@ use airship_engine::host::tmux::{ManagedServer, Pane};
 
 const PANES_KEPT: Duration = Duration::from_secs(5);
 
+fn matches_unit(pane: &Pane, unit: &Unit) -> bool {
+    unit.pane.as_ref() == Some(&pane.id) && pane.launch == unit.launch_id && pane.unit == unit.name
+}
+
+pub(super) async fn record_exit(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    let mut projection = projection(service, unit).await?;
+    if !projection.data["finished"].is_null() {
+        return Ok(());
+    }
+    let server = super::super::session_cmds::server(service, unit).await?;
+    let panes = server
+        .read()
+        .on_blocking_pool(|server| server.panes())
+        .await
+        .map_err(|_| error("not_running", "runtime pane unavailable"))?;
+    let Some(pane) = panes
+        .iter()
+        .find(|pane| matches_unit(pane, unit) && pane.dead)
+    else {
+        return Ok(());
+    };
+    projection.data["exit"] = json!(pane.exit_status);
+    projection.data["finished"] = json!(now());
+    if projection.data["observation"].is_object() {
+        projection.data["observation"]["blocked"] = Value::Null;
+        projection.data["observation"]["activity"] = json!("stopped");
+        projection.data["observation"]["turn_active"] = json!(false);
+    }
+    commit_projection(service, projection, false).await
+}
+
 pub(super) struct Screen {
     pub(super) pane: Pane,
     pub(super) running: bool,
@@ -99,7 +130,7 @@ impl TerminalEvidence {
         };
         let pane = rows
             .iter()
-            .find(|pane| pane.id == id && pane.launch == unit.launch_id && pane.unit == unit.name)
+            .find(|pane| matches_unit(pane, unit))
             .ok_or_else(unavailable)?;
         let running =
             !pane.dead && root.is_some_and(|root| managed.process_matches(pane, &root.process));

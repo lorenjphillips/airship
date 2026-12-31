@@ -302,7 +302,7 @@ async fn attempt(
     }
 }
 
-async fn present(service: &Service) -> Result<bool, ErrorRecord> {
+pub(super) async fn present(service: &Service) -> Result<bool, ErrorRecord> {
     let Some(context) = service.units.as_ref() else {
         return Ok(true);
     };
