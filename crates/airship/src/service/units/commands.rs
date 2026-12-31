@@ -48,10 +48,14 @@ pub(in crate::service) async fn dispatch_settled(
         .as_ref()
         .ok_or_else(|| error("internal", "unit context is unavailable"))?;
     if !mutation {
+        let before = service.writer.completed_revision();
         let snapshot = snapshot(service).await?;
         let active = snapshot.units.iter().filter(|unit| unit.closed.is_none());
         let data = match invocation.command {
             CommandId::Ls => {
+                let revision = before
+                    .filter(|saved| service.writer.completed_revision() == Some(*saved))
+                    .map(|saved| saved.all);
                 let role = text(invocation, "role");
                 let dead = flag(invocation, "dead");
                 let selected = active
@@ -59,9 +63,12 @@ pub(in crate::service) async fn dispatch_settled(
                         (role.is_empty() || unit.spec.role == role)
                             && (!dead || unit.phase == "stopped")
                     })
-                    .map(|unit| (unit, None))
                     .collect::<Vec<_>>();
-                let observed = public_rows(service, &Value::Null, selected.into_iter()).await?;
+                let rows = list::rows(service, context, &selected, revision).await?;
+                let rows = rows
+                    .into_iter()
+                    .map(|(unit, value)| (unit, Row::List(value)));
+                let observed = public_rows(service, &Value::Null, rows).await?;
                 let mut data = json!({"other":[]});
                 data["stopped"] = super::super::public::count_stopped(&observed);
                 data["units"] = Value::Array(observed);

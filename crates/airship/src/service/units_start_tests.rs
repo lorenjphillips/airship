@@ -218,6 +218,7 @@ pub(in crate::service) async fn service_at(
         audit: Default::default(),
         authority: Default::default(),
         snapshot: Default::default(),
+        list: Default::default(),
         runtimes: BTreeMap::from([(
             "stub".into(),
             Arc::new(airship_engine::runtimes::stub::Stub {

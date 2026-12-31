@@ -68,6 +68,11 @@ fn a_turn_in_flight_never_blocks_a_rename() -> Outcome {
     assert_eq!(renamed["ok"], true, "{renamed}");
     let working = wait(&fixture, "working", |row| row["activity"] == "working")?;
     assert_eq!(working["title"], "Named while delivering");
+    let listed = || -> Outcome<Value> {
+        let reply = fixture.run(&["ls"]).ok_or("ls")?;
+        Ok(reply["data"]["units"][0]["title"].clone())
+    };
+    assert_eq!(listed()?, working["title"]);
     let renamed = title(&fixture, &working, &["Named mid turn"], session)?;
     assert_eq!(renamed["data"]["unit"]["title_edit_supported"], true);
     assert_eq!(
@@ -76,12 +81,14 @@ fn a_turn_in_flight_never_blocks_a_rename() -> Outcome {
     );
     let row = unit(&fixture);
     assert_eq!(row["title"], "Named mid turn");
+    assert_eq!(listed()?, row["title"]);
     let cleared = title(&fixture, &row, &["--clear"], session)?;
     assert_eq!(cleared["data"]["unit"]["title_edit_supported"], true);
     assert_eq!(
         cleared["data"]["unit"]["title_source"], "runtime",
         "{cleared}"
     );
+    assert_eq!(listed()?, cleared["data"]["unit"]["title"]);
     let delivered = wait(&fixture, "turn end", |row| row["activity"] == "idle")?;
     assert_eq!(delivered["queue"]["messages"][0]["status"], "delivered");
     Ok(())
