@@ -57,6 +57,8 @@ pub struct LaunchSpec {
     pub prompt: Option<String>,
     pub session_id: Option<String>,
     pub resume_id: Option<String>,
+    #[serde(skip)]
+    pub recovery_turn: Option<String>,
     pub skills_dir: Option<String>,
     pub extra_dirs: Vec<String>,
     pub env: BTreeMap<String, String>,
@@ -82,6 +84,13 @@ impl LaunchSpec {
             }
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum RunnerLaunch {
+    Exec,
+    AppServer { recovery_turn: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

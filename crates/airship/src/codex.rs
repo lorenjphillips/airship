@@ -1,5 +1,5 @@
 use airship_engine::{
-    runtimes::codex::{denied_status, launch::APP_SERVER_TURN, session},
+    runtimes::codex::{denied_status, launch::APP_SERVER_TURN, session, valid_turn_id},
     units::step_exec::Tail,
 };
 use airship_protocol::ipc::bulk::TEXT_LIMIT;
@@ -74,7 +74,7 @@ impl Turn {
 }
 
 fn turn_id(id: Option<&str>) -> io::Result<&str> {
-    id.filter(|id| !id.trim().is_empty() && id.len() <= 256)
+    id.filter(|id| valid_turn_id(id))
         .ok_or_else(|| io::Error::other("missing or invalid turn id"))
 }
 
@@ -83,7 +83,7 @@ async fn run(args: &[String], turn: &mut Turn) -> io::Result<()> {
         .split_first()
         .ok_or_else(|| io::Error::other("missing thread settings"))?;
     let params: Value = serde_json::from_str(params)?;
-    let recovery = std::env::var_os("AIRSHIP_RECOVERY_TURN");
+    let recovery = params.get("recoverTurn");
     if params.get("threadId").is_some() || recovery.is_some() {
         turn.failure_status = "uncertain";
         let thread = params["threadId"]
@@ -92,7 +92,7 @@ async fn run(args: &[String], turn: &mut Turn) -> io::Result<()> {
             .ok_or_else(|| io::Error::other("invalid resume id"))?;
         turn.thread = Some(thread.into());
         if recovery.is_some() || params.get("continueAfter").is_none() {
-            turn.id = Some(turn_id(recovery.as_ref().and_then(|id| id.to_str()))?.into());
+            turn.id = Some(turn_id(recovery.and_then(Value::as_str))?.into());
         }
     }
     let mut terminate = signal(SignalKind::terminate())?;

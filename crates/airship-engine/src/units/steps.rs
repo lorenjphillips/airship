@@ -598,6 +598,9 @@ pub(super) fn apply(
                     transaction.commit()?;
                     return Ok(Some(saved));
                 }
+                if !crate::runtimes::RunnerLaunch::can_retry(&saved) {
+                    return Err(Error::Refused);
+                }
                 step.revision = saved.revision.checked_add(1).ok_or(Error::StoreBusy)?;
             } else {
                 step.revision = 1;
@@ -725,6 +728,7 @@ pub(super) fn apply(
             if let Some(prior) = &saved.execution
                 && !prior.stopped
                 && (prior.id != execution.id
+                    || prior.runner != execution.runner
                     || prior.directory != execution.directory
                     || prior.window != execution.window
                     || prior

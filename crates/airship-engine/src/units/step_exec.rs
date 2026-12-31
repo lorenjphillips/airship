@@ -8,7 +8,7 @@ use crate::{
         tmux::{self, StopMember},
     },
     identity::{ManagedRoot, Restrictions},
-    runtimes::LaunchPlan,
+    runtimes::{LaunchPlan, RunnerLaunch},
     storage::{self, LaunchRoot},
 };
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,8 @@ pub struct Member {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Execution {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<RunnerLaunch>,
     pub directory: PathBuf,
     pub window: String,
     pub pane: Option<String>,
@@ -43,6 +45,10 @@ pub struct Execution {
 impl Execution {
     pub fn pending(&self) -> bool {
         !self.stopped && !self.dispatching
+    }
+
+    pub fn recovering(&self) -> bool {
+        self.runner.as_ref().is_some_and(RunnerLaunch::recovering)
     }
 }
 fn failure(value: impl std::fmt::Display) -> storage::Error {
@@ -138,6 +144,7 @@ pub fn stage(
     unit: &Unit,
     step: &Step,
     mut plan: LaunchPlan,
+    runner: Option<RunnerLaunch>,
 ) -> storage::Result<Step> {
     if step
         .execution
@@ -254,6 +261,7 @@ pub fn stage(
         step,
         Execution {
             id: id.clone(),
+            runner,
             window: format!("step-{id}"),
             directory: directory_path,
             pane: None,
@@ -673,6 +681,7 @@ mod tests {
             result: None,
             execution: Some(Execution {
                 id: "one".into(),
+                runner: None,
                 directory: directory.into(),
                 window: "step-one".into(),
                 pane: None,

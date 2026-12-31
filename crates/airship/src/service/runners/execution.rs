@@ -148,14 +148,9 @@ fn launch_input(
     unit: &Unit,
     framework: &Framework,
     invocation: &Invocation,
-    adapter: airship_engine::runtimes::ReadAdapter,
+    runner: &engine_units::Runner,
     resumed: bool,
 ) -> Result<airship_engine::runtimes::LaunchSpec, ErrorRecord> {
-    let runner = unit
-        .spec
-        .runner
-        .as_ref()
-        .ok_or_else(|| error("exec_outside_runner", "unit has no runner"))?;
     let role = runner.specification["role"].as_str().unwrap_or_default();
     let policy = &framework.document["roles"][role]["permissions"]["allow"];
     let allowed = policy["access"].as_str().unwrap_or("read");
@@ -164,10 +159,6 @@ fn launch_input(
         return Err(error("role_refused", "exec access exceeds the runner role"));
     }
     let mut input = unit.spec.launch.clone();
-    input.mode = adapter
-        .runner_mode(&runner.specification["settings"], flag(invocation, "again"))
-        .map_err(launch_error)?
-        .into();
     input.session_id = None;
     input.resume_id = None;
     input.unit = unit.name.clone();
@@ -401,6 +392,7 @@ pub(super) async fn stage(
     unit: &Unit,
     step: &Step,
     plan: LaunchPlan,
+    runner: Option<airship_engine::runtimes::RunnerLaunch>,
 ) -> Result<Step, ErrorRecord> {
     runtime_cmds::released(service, &step.runtime).await?;
     let launcher = service
@@ -412,7 +404,7 @@ pub(super) async fn stage(
     let unit = unit.clone();
     let step = step.clone();
     tokio::task::spawn_blocking(move || {
-        let staged = step_exec::stage(&launcher, &unit, &step, plan)?;
+        let staged = step_exec::stage(&launcher, &unit, &step, plan, runner)?;
         step_exec::spawn(&launcher, &unit, &staged)
     })
     .await
@@ -508,10 +500,22 @@ pub(super) async fn exec(
                 || step
                     .execution
                     .as_ref()
-                    .is_some_and(|execution| execution.dispatching))
+                    .is_some_and(|execution| execution.dispatching || execution.recovering()))
     });
     let adapter = runtime.read_adapter();
-    let mut input = launch_input(service, unit, &framework, invocation, adapter, resumed)?;
+    let runner = unit
+        .spec
+        .runner
+        .as_ref()
+        .ok_or_else(|| error("exec_outside_runner", "unit has no runner"))?;
+    let settings = &runner.specification["settings"];
+    let again = flag(invocation, "again");
+    if again {
+        adapter
+            .check_runner_retry(settings, saved.as_ref())
+            .map_err(launch_error)?;
+    }
+    let mut input = launch_input(service, unit, &framework, invocation, runner, resumed)?;
     input.provider = if let Some(id) = &provider {
         let config = airship_engine::config::document::Document::load(&service.home)?.resolved(
             Some(&service.host),
@@ -562,7 +566,7 @@ pub(super) async fn exec(
                 runtime: runtime_name,
                 provider,
                 session,
-                again: flag(invocation, "again"),
+                again,
             },
         )
         .await?
@@ -621,6 +625,22 @@ pub(super) async fn exec(
             .as_ref()
             .is_none_or(|execution| execution.stopped || execution.pending())
     {
+        let launch = adapter
+            .prepare_runner(&mut input, settings, again, &step, |argv| async move {
+                runtime_cmds::probe_argv(
+                    service,
+                    argv,
+                    adapter,
+                    "runner",
+                    Some(Path::new(&unit.spec.cwd)),
+                )
+                .await
+                .ok()
+                .filter(|output| output.exit == Some(0))
+                .map(|output| output.stdout)
+            })
+            .await
+            .map_err(launch_error)?;
         let configured = units::ConfiguredRuntime {
             runtime: runtime.clone(),
             limits: serde_json::to_value(&unit.spec.inputs)
@@ -632,7 +652,7 @@ pub(super) async fn exec(
             configured.launch(&input)
         }
         .map_err(|failure| error(&failure.code, failure.message))?;
-        stage(service, unit, &step, plan).await?;
+        stage(service, unit, &step, plan, Some(launch)).await?;
     }
     let mut shutdown = service.stop.subscribe();
     let mut tail = step_exec::Tail::default();

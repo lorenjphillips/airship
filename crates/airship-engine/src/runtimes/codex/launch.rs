@@ -6,22 +6,7 @@ use crate::runtimes::{AdapterError, LaunchPlan, LaunchSpec, ReadAdapter};
 use serde_json::{Value, json};
 
 pub const APP_SERVER_TURN: &str = "_codex-app-server-turn";
-const APP_SERVER: &str = "app-server";
-
-impl ReadAdapter {
-    pub fn runner_mode(self, settings: &Value, again: bool) -> Result<&'static str, AdapterError> {
-        if matches!(self, Self::Codex) && settings["launch.codex_app_server"] == true {
-            if again {
-                return Err(error(
-                    "unsupported",
-                    "Codex App Server cannot replay a runner step",
-                ));
-            }
-            return Ok(APP_SERVER);
-        }
-        Ok("exec")
-    }
-}
+pub(super) const APP_SERVER: &str = "app-server";
 
 #[derive(Clone, Debug, Default)]
 pub struct Context {
@@ -66,7 +51,9 @@ impl Codex {
         resuming: bool,
     ) -> Result<LaunchPlan, AdapterError> {
         let server = spec.mode == APP_SERVER;
-        if server
+        if spec.recovery_turn.as_deref().is_some_and(|id| {
+            !server || !resuming || spec.session_id.is_none() || !super::valid_turn_id(id)
+        }) || server
             && (resuming != spec.resume_id.is_some()
                 || spec.session_id.is_some() && spec.session_id != spec.resume_id)
         {
@@ -95,6 +82,10 @@ impl Codex {
             notes: Vec::new(),
             secret_env: BTreeMap::new(),
         };
+        if server {
+            plan.env.remove("AIRSHIP_RECOVERY_TURN");
+            plan.env.remove("AIRSHIP_CONTINUE_AFTER_TURN");
+        }
         let exec = spec.mode == "exec";
         let file = |name| {
             Path::new(&spec.unit_dir)
@@ -281,7 +272,9 @@ impl Codex {
                     .ok_or_else(|| error("invalid_value", "resume requires an exact session id"))?,
             );
         }
-        if server || exec && !resuming {
+        if spec.recovery_turn.is_some() {
+            plan.stdin = Some("/dev/null".into());
+        } else if server || exec && !resuming {
             if exec {
                 plan.argv.push("-".into());
             }
@@ -304,6 +297,7 @@ impl Codex {
 fn app_server_argv(spec: &LaunchSpec) -> Result<Vec<String>, AdapterError> {
     let access = spec.env.get("AIRSHIP_ACCESS").map(String::as_str);
     let sandbox = match (access, spec.permission.as_str()) {
+        _ if spec.recovery_turn.is_some() => "read-only",
         (Some("read"), _) => "read-only",
         (Some("write"), "ask") => "workspace-write",
         (Some("write"), "unattended") => "danger-full-access",
@@ -323,7 +317,9 @@ fn app_server_argv(spec: &LaunchSpec) -> Result<Vec<String>, AdapterError> {
         json!({"cwd":spec.cwd,"model":spec.model,"sandbox":sandbox,"approvalPolicy":"never"});
     if let Some(id) = &spec.resume_id {
         params["threadId"] = json!(id);
-        if spec.session_id.is_none()
+        if let Some(turn) = &spec.recovery_turn {
+            params["recoverTurn"] = json!(turn);
+        } else if spec.session_id.is_none()
             && let Some(after) = spec.env.get("AIRSHIP_CONTINUE_AFTER_TURN")
         {
             params["continueAfter"] = json!(after);
