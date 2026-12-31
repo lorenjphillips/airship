@@ -28,41 +28,36 @@ pub(super) fn agent(
     saved: &Value,
     last: &Path,
 ) -> Result<Value> {
-    let mut recover = |cause: String| {
-        if before.is_none_or(|prior| prior == saved)
+    let output = output?;
+    if service_lost(&output) {
+        return Err(SERVICE_LOST.into());
+    }
+    if !(0..128).contains(&output.code) {
+        return Err(format!("airship exec interrupted (exit {})", output.code));
+    }
+    let env: Value =
+        serde_json::from_str(&output.stdout).map_err(|_| "airship exec did not return JSON")?;
+    if output.code != 0 || !truth(&env["ok"]) {
+        let cause = text(&env["error"], "message", "agent failed").to_owned();
+        if env["ok"] != false
+            || !matches!(
+                env["error"]["code"].as_str(),
+                Some("internal" | "store_busy")
+            )
+            || before.is_none_or(|prior| prior == saved)
             || saved["key"] != "agent"
             || saved["exit"] != 0
             || saved["timed_out"] != false
             || text(saved, "session_id", "").is_empty()
-            || text(saved, "last_message", "").trim().is_empty()
             || !saved["denied"].is_array()
         {
             return Err(cause);
         }
+        review_verdict(text(saved, "last_message", ""))?;
         host.warning(&format!(
             "Recovered completed review after airship exec failed: {cause}"
         ));
-        Ok(json!({"text":saved["last_message"],"denied":saved["denied"]}))
-    };
-    let output = match output {
-        Ok(output) => output,
-        Err(cause) => return recover(cause),
-    };
-    if service_lost(&output) {
-        return Err(SERVICE_LOST.into());
-    }
-    let Ok(env) = serde_json::from_str::<Value>(&output.stdout) else {
-        return recover("airship exec did not return JSON".into());
-    };
-    if output.code != 0 || !truth(&env["ok"]) {
-        let cause = text(&env["error"], "message", "agent failed").to_owned();
-        if matches!(
-            env["error"]["code"].as_str(),
-            Some("internal" | "store_busy")
-        ) {
-            return recover(cause);
-        }
-        return Err(cause);
+        return Ok(json!({"text":saved["last_message"],"denied":saved["denied"]}));
     }
     let exit = [saved, &env["data"]]
         .into_iter()

@@ -408,6 +408,7 @@ esac"#;
 struct Commands {
     root: std::path::PathBuf,
     turn: String,
+    turn_status: Option<Result<i32, String>>,
     projection: Option<serde_json::Value>,
     warnings: Vec<String>,
     pull: String,
@@ -508,11 +509,15 @@ impl airship_framework_default::native::Host for Commands {
             .and_then(|_| std::fs::write(path, agent["last_message"].as_str().unwrap_or_default()))
             .map_err(|e| e.to_string())?;
         }
-        Ok(airship_framework_default::native::Output {
-            code: i32::from(
+        let code = match self.turn_status.take() {
+            Some(status) => status?,
+            None => i32::from(
                 serde_json::from_str::<serde_json::Value>(&self.turn)
                     .is_ok_and(|v| v["ok"] == false),
             ),
+        };
+        Ok(airship_framework_default::native::Output {
+            code,
             stdout: self.turn.clone(),
             stderr: String::new(),
         })
@@ -549,6 +554,7 @@ impl Checkout {
             host: Commands {
                 root,
                 turn: String::new(),
+                turn_status: None,
                 projection: None,
                 warnings: vec![],
                 pull: r#"{"number":7,"title":"Synthetic","headRefName":"topic"}"#.into(),
@@ -1002,9 +1008,12 @@ fn published_text_hides_local_paths_and_passes_the_commit_hook()
             "base":main,"branch":"topic","ref":"7","cwd":lane,"settings":{"review.post_as":post_as},
             "prompt_file":unit.join("prompt.md")});
         let report = unit.join("report.md").display().to_string();
-        let message = format!(
+        let mut message = format!(
             "{plain}\nChanged {path}/src/lib.rs:4, forbidden.\nFull notes: [report]({report})"
         );
+        if role == "review" {
+            message.push_str("\nVERDICT: ready");
+        }
         checkout.host.turn =
             serde_json::json!({"ok":true,"data":{"last_message":message}}).to_string();
         checkout.host.calls.clear();
@@ -1090,7 +1099,7 @@ fn moved_review_screens_source_paths_and_never_replays_an_uncertain_post()
     if let Some(bundle) = std::env::var_os("AIRSHIP_TEST_REVIEW_BUNDLE") {
         fs::write(unit.join("prompt.md"), "Synthetic")?;
         checkout.host.turn = json!({"ok":true,"data":{"last_message":
-            "See [report](/fixture//demo/units/report.md) and `/state/sample/My Files/private/log.txt`."}}).to_string();
+            "See [report](/fixture//demo/units/report.md) and `/state/sample/My Files/private/log.txt`.\nVERDICT: ready"}}).to_string();
         checkout.host.pull = json!({"number":7,"isCrossRepository":true}).to_string();
         let hooks = source.join("hooks");
         fs::create_dir(&hooks)?;
@@ -1275,17 +1284,47 @@ fn restart_retries_failed_turns_and_preserves_completed_reviews()
     spec["unit_id"] = json!("u-review");
     spec["resume"] = json!(false);
     let cause = "Storage IO failure (synthetic read)";
-    checkout.host.turn =
-        json!({"ok":false,"error":{"code":"internal","message":cause}}).to_string();
+    let storage = json!({"ok":false,"error":{"code":"internal","message":cause}}).to_string();
+    let ready = "VERDICT: ready";
     let mut agent = json!({"key":"agent","session_id":"old","exit":0,"timed_out":false,
-        "last_message":"VERDICT: ready","denied":[]});
+        "last_message":ready,"denied":[]});
+    let success = r#"{"ok":true}"#;
+    checkout.host.calls.clear();
+    checkout.host.warnings.clear();
+    for (name, status, stdout, message) in [
+        ("terminated", Ok(143), "", ready),
+        ("interrupted", Ok(130), storage.as_str(), ready),
+        ("cancelled", Err("cancelled".into()), "", ready),
+        ("no-reply", Ok(1), "", ready),
+        ("partial", Ok(0), success, "[MAJOR] Missing check"),
+        ("invalid", Ok(0), success, "VERDICT: ready-ish"),
+        ("inline", Ok(0), success, "Example VERDICT: ready"),
+        ("unfinished", Ok(1), &storage, "VERDICT: ready\nChecking"),
+    ] {
+        let dir = checkout.host.root.join(name);
+        std::fs::create_dir(&dir)?;
+        let mut projected = agent.clone();
+        projected["last_message"] = json!(message);
+        checkout.host.projection = Some(projected);
+        checkout.host.turn_status = Some(status);
+        checkout.host.turn = stdout.into();
+        let result = runner("default.review", spec.clone(), &dir, &mut checkout.host)?;
+        assert_eq!(result["status"], "failed", "{name}: {result}");
+        assert!(
+            !checkout.host.calls.iter().any(|call| {
+                call[0] == "gh" && matches!(call[2].as_str(), "comment" | "review")
+            })
+        );
+    }
+    assert!(checkout.host.warnings.is_empty());
+    checkout.host.turn = storage;
     std::fs::write(review.join("exec.json"), json!({"agent":agent}).to_string())?;
-    std::fs::write(review.join("last-message.md"), "VERDICT: ready")?;
+    std::fs::write(review.join("last-message.md"), ready)?;
     let stale = runner("default.review", spec.clone(), &review, &mut checkout.host)?;
     assert_eq!(stale["status"], "failed");
     assert_eq!(stale["summary"], cause);
 
-    let message = "[MAJOR] Missing check\nVERDICT: changes-needed";
+    let message = "[MAJOR] Missing check\nVERDICT: changes-needed\n\n";
     agent["session_id"] = json!("new");
     agent["last_message"] = json!(message);
     agent["denied"] = json!(["synthetic denial"]);

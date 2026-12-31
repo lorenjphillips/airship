@@ -12,6 +12,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use summary::{headline, runtime_error};
 
+fn review_verdict(message: &str) -> Result<&'static str> {
+    match message.trim_end().lines().next_back().map(str::trim) {
+        Some("VERDICT: ready") => Ok("ready"),
+        Some("VERDICT: changes-needed") => Ok("changes-needed"),
+        _ => Err("Review must end with VERDICT: ready or VERDICT: changes-needed".into()),
+    }
+}
+
 fn read(path: &Path) -> Value {
     fs::read(path)
         .ok()
@@ -385,6 +393,7 @@ impl<H: Host> Runner<'_, H> {
         let message = text(&agent, "text", "").to_owned();
         let denied = agent.get("denied").cloned().unwrap_or(json!([]));
         if role == "review" {
+            let verdict = review_verdict(&message)?;
             let body = format!("{message}\n\n{}", self.footer());
             let op = if self.spec["settings"]["review.post_as"] == "review" {
                 "pr-review"
@@ -407,7 +416,7 @@ impl<H: Host> Runner<'_, H> {
                 parts.join(" · ")
             };
             return Ok(
-                json!({"status":"done","summary":summary,"chips":[{"text":summary,"tone":if counts["BLOCKER"].as_u64().unwrap_or(0) > 0 || counts["MAJOR"].as_u64().unwrap_or(0) > 0 {"warn"} else {"ok"}}],"denied":denied,"data":{"counts":counts,"verdict":if message.contains("VERDICT: changes-needed") {"changes-needed"} else {"ready"}}}),
+                json!({"status":"done","summary":summary,"chips":[{"text":summary,"tone":if counts["BLOCKER"].as_u64().unwrap_or(0) > 0 || counts["MAJOR"].as_u64().unwrap_or(0) > 0 {"warn"} else {"ok"}}],"denied":denied,"data":{"counts":counts,"verdict":verdict}}),
             );
         }
         let range = format!("{}...HEAD", text(&self.spec, "base", "HEAD~1"));
