@@ -96,6 +96,15 @@ impl Fixture {
                 "permission":"ask","allow":[],"extra_dirs":[],"env":{}}
         }))?)
     }
+    fn unit(&self, spec: &Spec) -> Result<Unit> {
+        Ok(serde_json::from_value(json!({
+            "id":"u-fixture","name":spec.launch.unit,"host":"local","spec":spec,
+            "launch_id":"launch","phase":"stopped","revision":1,"started":1,"operation_id":"close"
+        }))?)
+    }
+    fn cleanup(&self, spec: &Spec) -> Result<Option<String>> {
+        Ok(cleanup(&self.paths, &self.unit(spec)?)?)
+    }
     fn private_refs(&self) -> Result<String> {
         self.run(&self.source, &["for-each-ref", "refs/airship"])
     }
@@ -176,13 +185,13 @@ fn closed_review_is_removed_so_the_same_lane_can_run_again() -> Result {
     for _ in 0..2 {
         let spec = fixture.spec(fixture.plan("review-27", &fixture.request(true))?)?;
         prepare(&fixture.paths, &spec)?;
-        assert_eq!(cleanup(&fixture.paths, &spec)?, None);
+        assert_eq!(fixture.cleanup(&spec)?, None);
         assert!(!Path::new(&spec.cwd).exists());
     }
     let spec = fixture.spec(fixture.plan("review-27", &fixture.request(true))?)?;
     prepare(&fixture.paths, &spec)?;
     fs::write(Path::new(&spec.cwd).join("notes.txt"), b"draft")?;
-    assert!(cleanup(&fixture.paths, &spec)?.is_some());
+    assert!(fixture.cleanup(&spec)?.is_some());
     assert!(Path::new(&spec.cwd).join("notes.txt").exists());
     assert!(refused(
         fixture.plan("review-27", &fixture.request(true)),
@@ -196,7 +205,7 @@ fn closed_resolve_keeps_only_branches_with_unpushed_commits() -> Result {
     let fixture = Fixture::new()?;
     let spec = fixture.spec(fixture.plan("resolve-27", &fixture.request(false))?)?;
     prepare(&fixture.paths, &spec)?;
-    assert_eq!(cleanup(&fixture.paths, &spec)?, None);
+    assert_eq!(fixture.cleanup(&spec)?, None);
     assert!(
         fixture
             .run(&fixture.source, &["branch", "--list", "topic"])?
@@ -204,18 +213,60 @@ fn closed_resolve_keeps_only_branches_with_unpushed_commits() -> Result {
     );
     let spec = fixture.spec(fixture.plan("resolve-27", &fixture.request(false))?)?;
     prepare(&fixture.paths, &spec)?;
-    let local = fixture.commit_in(Path::new(&spec.cwd), "local work")?;
-    fs::remove_dir_all(&spec.cwd)?;
-    prepare(&fixture.paths, &spec)?;
-    assert_eq!(
-        fixture.run(Path::new(&spec.cwd), &["rev-parse", "HEAD"])?,
-        local
-    );
-    assert!(cleanup(&fixture.paths, &spec)?.is_some_and(|kept| kept.contains("unpushed")));
-    assert!(Path::new(&spec.cwd).exists());
+    let mut lane = fixture.unit(&spec)?;
+    lane.spec.runner = Some(serde_json::from_value(json!({
+        "argv":["runner"],"directory":"","specification":{"branch":"topic"}
+    }))?);
+    let cwd = Path::new(&spec.cwd);
+    let file = cwd.join("work");
+    fs::write(&file, "local")?;
+    fixture.run(cwd, &["add", "work"])?;
+    let local = fixture.commit_in(cwd, "local work")?;
+    let dir = fixture.paths.home().join("units").join(&lane.name);
+    fs::create_dir_all(&dir)?;
+    let checkpoint = dir.join("runner.json");
+    let mut state = json!({"unit_id":lane.id,"steps":{},
+        "push_intent":{"remote":"origin","ref":"refs/heads/topic","oid":local}});
+    fs::write(&checkpoint, state.to_string())?;
+    assert!(cleanup(&fixture.paths, &lane)?.is_some());
+    assert_eq!(fs::read_to_string(&file)?, "local");
     assert_eq!(
         fixture.run(&fixture.source, &["rev-parse", "topic"])?,
         local
+    );
+
+    fixture.run(cwd, &["push", "origin", "topic"])?;
+    fixture.run(&fixture.remote, &["merge", "--squash", "topic"])?;
+    fixture.commit_in(&fixture.remote, "squashed")?;
+    fixture.run(&fixture.remote, &["branch", "-D", "topic"])?;
+    fixture.run(&fixture.source, &["fetch", "--prune", "origin"])?;
+    let check = || unsaved(fixture.paths.home(), &lane);
+    state["steps"]["push"] = json!({"branch":"topic"});
+    state["unit_id"] = json!("previous");
+    fs::write(&checkpoint, state.to_string())?;
+    assert!(check()?.is_some());
+    state["unit_id"] = json!(lane.id);
+    fs::write(&checkpoint, state.to_string())?;
+    fs::write(&file, "modified")?;
+    assert!(cleanup(&fixture.paths, &lane)?.is_some());
+    assert_eq!(fs::read_to_string(&file)?, "modified");
+    fixture.run(cwd, &["add", "work"])?;
+    let later = fixture.commit_in(cwd, "later")?;
+    assert!(check()?.is_some());
+    assert!(cleanup(&fixture.paths, &lane)?.is_some());
+    assert!(cwd.exists());
+    fs::remove_dir_all(cwd)?;
+    assert!(cleanup(&fixture.paths, &lane)?.is_some());
+    prepare(&fixture.paths, &lane.spec)?;
+    assert_eq!(fixture.run(cwd, &["rev-parse", "HEAD"])?, later);
+    fixture.run(cwd, &["reset", "--hard", &local])?;
+    assert_eq!(check()?, None);
+    assert_eq!(cleanup(&fixture.paths, &lane)?, None);
+    assert!(!cwd.exists());
+    assert!(
+        fixture
+            .run(&fixture.source, &["branch", "--list", "topic"])?
+            .is_empty()
     );
     Ok(())
 }
@@ -234,7 +285,7 @@ fn resolve_refuses_checked_out_and_diverged_branches_during_planning() -> Result
         fixture.plan("resolve-other", &fixture.request(false)),
         "worktree_branch_checked_out"
     ));
-    assert_eq!(cleanup(&fixture.paths, &spec)?, None);
+    assert_eq!(fixture.cleanup(&spec)?, None);
     fixture.run(&fixture.source, &["checkout", "-b", "topic"])?;
     assert!(refused(
         fixture.plan("resolve-27", &fixture.request(false)),
@@ -243,7 +294,7 @@ fn resolve_refuses_checked_out_and_diverged_branches_during_planning() -> Result
     fixture.run(&fixture.source, &["checkout", "main"])?;
     let spec = fixture.spec(fixture.plan("resolve-27", &fixture.request(false))?)?;
     prepare(&fixture.paths, &spec)?;
-    assert_eq!(cleanup(&fixture.paths, &spec)?, None);
+    assert_eq!(fixture.cleanup(&spec)?, None);
     assert!(
         !fixture
             .run(&fixture.source, &["branch", "--list", "topic"])?
@@ -386,8 +437,8 @@ fn role_workspaces_start_on_fresh_default_and_reuse_only_free_branches() -> Resu
         "worktree_branch_checked_out"
     ));
     let local = fixture.commit_in(Path::new(&first.cwd), "local work")?;
-    assert!(cleanup(&fixture.paths, &first)?.is_some());
-    assert_eq!(cleanup(&fixture.paths, &second)?, None);
+    assert!(fixture.cleanup(&first)?.is_some());
+    assert_eq!(fixture.cleanup(&second)?, None);
     assert!(Path::new(&first.cwd).exists() && !Path::new(&second.cwd).exists());
     fixture.run(&fixture.source, &["worktree", "remove", &first.cwd])?;
     assert!(
@@ -408,7 +459,7 @@ fn role_workspaces_start_on_fresh_default_and_reuse_only_free_branches() -> Resu
         fixture.run(Path::new(&reused.cwd), &["rev-parse", "HEAD"])?,
         local
     );
-    assert_eq!(cleanup(&fixture.paths, &reused)?, None);
+    assert_eq!(fixture.cleanup(&reused)?, None);
     assert_eq!(
         fixture.run(&fixture.source, &["rev-parse", "airship/build-a"])?,
         local

@@ -301,7 +301,7 @@ impl Launcher {
         self.mark(unit, "launch_unknown", Some(diagnostic))
     }
     fn closed(&self, unit: &Unit) -> storage::Result<()> {
-        let kept = super::super::worktree::cleanup(&self.paths, &unit.spec)
+        let kept = super::super::worktree::cleanup(&self.paths, unit)
             .unwrap_or_else(|failure| Some(format!("Workspace was kept: {failure}")));
         self.mark(unit, "closed", kept)
     }
