@@ -90,7 +90,11 @@ impl LaunchSpec {
 #[serde(tag = "mode", rename_all = "kebab-case")]
 pub enum RunnerLaunch {
     Exec,
-    AppServer { recovery_turn: Option<String> },
+    AppServer {
+        #[serde(default)]
+        origin: String,
+        recovery_turn: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

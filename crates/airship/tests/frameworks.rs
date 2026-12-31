@@ -253,8 +253,8 @@ async fn codex_lane_streams_one_turn_and_fails_closed() -> Result<(), Box<dyn st
     let root = &fixture.0;
     let framework = loader(root).load("default", &Value::Null)?;
     let settings = json!(framework.setting_values(&json!({"launch.codex_app_server":true}))?);
-    let defaults = json!(framework.values);
-    let automatic = json!(framework.setting_values(&json!({"launch.codex_app_server":null}))?);
+    let automatic = json!(framework.values);
+    let disabled = json!(framework.setting_values(&json!({"launch.codex_app_server":false}))?);
     let adapter = ReadAdapter::Codex;
     let runtime = Codex::default();
     let mut spec: LaunchSpec = serde_json::from_value(json!({
@@ -283,7 +283,7 @@ async fn codex_lane_streams_one_turn_and_fails_closed() -> Result<(), Box<dyn st
     };
     let no_probe = |_| std::future::ready(None);
     for (values, access, provider, again) in [
-        (&defaults, "read", false, false),
+        (&disabled, "read", false, false),
         (&automatic, "write", false, false),
         (&automatic, "read", true, false),
         (&automatic, "read", false, true),
@@ -553,12 +553,12 @@ while request; do :; done
     unsuccessful.runner = None;
     assert!(
         adapter
-            .check_runner_retry(&defaults, Some(&unsuccessful))
+            .check_runner_retry(&disabled, Some(&unsuccessful))
             .is_err()
     );
     let mut missing = saved_step.clone();
     missing.runner = None;
-    for values in [&defaults, &automatic, &settings] {
+    for values in [&disabled, &automatic, &settings] {
         assert!(
             adapter
                 .prepare_runner(&mut resumed, values, false, &missing, probe)
@@ -604,7 +604,7 @@ while request; do :; done
     fs::write(root.join("stdout"), "")?;
     let mut remote = spec.clone();
     adapter
-        .prepare_runner(&mut remote, &defaults, false, &moved, probe)
+        .prepare_runner(&mut remote, &disabled, false, &moved, probe)
         .await?;
     assert_eq!(runtime.resume(&remote)?, restart);
     saved_step.runner = Some(recovery);

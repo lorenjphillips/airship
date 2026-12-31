@@ -484,6 +484,18 @@ pub(super) async fn exec(
         return Err(error("invalid_value", "reserved runner completion key"));
     }
     let saved = read(service, unit, key).await?;
+    let origin = option(invocation, "recover_only");
+    if let Some(launch) = origin
+        && (flag(invocation, "again")
+            || !saved
+                .as_ref()
+                .is_some_and(|step| step.can_recover_turn(launch)))
+    {
+        return Err(error(
+            "busy",
+            "Cannot verify the original structured runner attempt",
+        ));
+    }
     if let Some(saved) = &saved
         && saved.phase == "finished"
         && !flag(invocation, "again")
@@ -665,6 +677,9 @@ pub(super) async fn exec(
             })
             .await
             .map_err(launch_error)?;
+        if origin.is_some() && input.recovery_turn.is_none() {
+            return Err(error("busy", "Recovery cannot start a new turn"));
+        }
         let configured = units::ConfiguredRuntime {
             runtime: runtime.clone(),
             limits: serde_json::to_value(&unit.spec.inputs)
@@ -697,7 +712,9 @@ pub(super) async fn exec(
         let saved = read(service, unit, key)
             .await?
             .ok_or_else(|| error("busy", "runner step disappeared"))?;
-        if saved.launch_id != unit.launch_id {
+        if saved.launch_id != unit.launch_id
+            || origin.is_some_and(|launch| !saved.can_recover_turn(launch))
+        {
             return Err(error("exec_outside_runner", "runner launch changed"));
         }
         step = saved;

@@ -167,6 +167,21 @@ async fn a_bound_step_without_evidence_stays_unfinished_on_repeated_exec()
         })
         .await?;
     let caller = local(service.uid, &service.host, &unit.id, &unit.launch_id)?;
+    let mut recovery = command(CommandId::Exec, false);
+    recovery
+        .arguments
+        .insert("recover_only".into(), json!("prior"));
+    let refusal = exec(&service, &caller, &recovery, &unit)
+        .await
+        .err()
+        .ok_or("recovery created an attempt")?;
+    assert_eq!(refusal.code, "busy");
+    assert!(
+        read(&service, &unit, "agent")
+            .await
+            .map_err(failure)?
+            .is_none()
+    );
     let mut step = begin(
         &service,
         &caller,
@@ -224,7 +239,12 @@ fn ended_server_output_requires_the_recorded_thread_and_turn() -> units::start_t
         } else {
             format!("{start}\n{turn}\n")
         };
-        step.runner = Some(RunnerLaunch::AppServer { recovery_turn });
+        step.runner = Some(RunnerLaunch::AppServer {
+            origin: "prior".into(),
+            recovery_turn,
+        });
+        assert!(step.can_recover_turn("prior"));
+        assert!(!step.can_recover_turn("restart"));
         for (field, value) in [
             ("turn_id", json!("first")),
             ("turn_id", json!("other")),

@@ -141,6 +141,7 @@ fn returning_runner_cannot_retry_a_failed_server_turn_as_exec() -> Result<()> {
     step.revision += 1;
     step.result = Some(json!({"exit":1}));
     step.runner = Some(RunnerLaunch::AppServer {
+        origin: step.launch_id.clone(),
         recovery_turn: Some("failed".into()),
     });
     step.prepare_move();
