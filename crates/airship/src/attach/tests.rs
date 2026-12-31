@@ -1,3 +1,6 @@
+#[path = "../../tests/support/tmux.rs"]
+mod tmux;
+
 use super::*;
 use std::os::unix::net::UnixStream;
 
@@ -113,20 +116,9 @@ fn app_attach_enables_mouse_and_hides_status_until_the_last_client_leaves()
 #[test]
 fn app_mouse_is_scoped_to_one_session_and_restores_its_override()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("as-mouse-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
-    let socket = root.join("s");
+    let server = tmux::Tmux::new("mouse")?;
     let tmux = |args: &[&str]| -> io::Result<String> {
-        let output = Command::new("tmux")
-            .arg("-S")
-            .arg(&socket)
-            .args(["-f", "/dev/null"])
-            .args(args)
-            .env("HOME", &root)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .stdin(std::process::Stdio::null())
-            .output()?;
+        let output = server.output(args)?;
         if !output.status.success() {
             return Err(io::Error::other(
                 String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -136,13 +128,12 @@ fn app_mouse_is_scoped_to_one_session_and_restores_its_override()
     };
     match tmux(&["new-session", "-d", "-s", "chosen", "sleep 30"]) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            std::fs::remove_dir(&root)?;
             return Ok(());
         }
         result => result?,
     };
     tmux(&["new-session", "-d", "-s", "other", "sleep 30"])?;
-    let metadata = json!({"socket":{"path":socket},"target":"chosen:0"});
+    let metadata = json!({"socket":{"path":server.socket()},"target":"chosen:0"});
     let plan = plan(&metadata, false, None, None, true).map_err(|e| e.message)?;
     let argv: Vec<String> = serde_json::from_value(plan["argv"].clone())?;
     let setup: Vec<_> = argv[3..argv.len() - 4].iter().map(String::as_str).collect();
@@ -168,8 +159,6 @@ fn app_mouse_is_scoped_to_one_session_and_restores_its_override()
             ""
         );
     }
-    tmux(&["kill-server"])?;
-    std::fs::remove_dir_all(root)?;
     Ok(())
 }
 

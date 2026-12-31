@@ -1,15 +1,25 @@
+pub mod tmux;
+
 use serde_json::Value;
 use std::{
-    path::PathBuf,
+    os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
 pub struct Fixture {
-    pub root: PathBuf,
+    server: tmux::Tmux,
     pub children: Vec<Child>,
     tick: &'static str,
     environment: Vec<(String, String)>,
+}
+
+impl std::ops::Deref for Fixture {
+    type Target = tmux::Tmux;
+
+    fn deref(&self) -> &Self::Target {
+        &self.server
+    }
 }
 
 impl Fixture {
@@ -22,12 +32,11 @@ impl Fixture {
         tick: &'static str,
         prepare: impl FnOnce(&std::path::Path) -> std::io::Result<Vec<(String, String)>>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("as-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("work"))?;
-        let environment = prepare(&root)?;
+        let server = tmux::Tmux::new(label)?;
+        std::fs::create_dir(server.root.join("work"))?;
+        let environment = prepare(&server.root)?;
         let mut fixture = Self {
-            root,
+            server,
             children: Vec::new(),
             tick,
             environment,
@@ -56,13 +65,10 @@ impl Fixture {
         Ok(())
     }
 
-    pub fn socket(&self) -> PathBuf {
-        self.root.join("tmux.sock")
-    }
-
     pub fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_airship"));
         command
+            .process_group(self.group())
             .env("AIRSHIP_HOME", self.root.join("home"))
             .env("AIRSHIP_TMUX_SOCKET", self.socket())
             .env("AIRSHIP_TEST_NO_SERVICES", "1")
@@ -96,23 +102,15 @@ impl Fixture {
     }
 
     pub fn tmux(&self, arguments: &[&str]) -> Option<std::process::Output> {
-        Command::new("tmux")
-            .arg("-S")
-            .arg(self.socket())
-            .args(arguments)
-            .stdin(Stdio::null())
-            .output()
-            .ok()
+        self.server.output(arguments).ok()
     }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = self.tmux(&["kill-server"]);
         for child in &mut self.children {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
