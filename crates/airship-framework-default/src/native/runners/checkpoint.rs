@@ -21,43 +21,159 @@ pub(super) fn load(dir: &Path, spec: &Value) -> Result<Value> {
     Ok(fresh)
 }
 
-pub(super) fn agent(
-    host: &mut impl Host,
-    output: Result<Output>,
-    before: Option<&Value>,
-    saved: &Value,
-    last: &Path,
-) -> Result<Value> {
-    let output = output?;
-    if service_lost(&output) {
-        return Err(SERVICE_LOST.into());
-    }
-    if !(0..128).contains(&output.code) {
-        return Err(format!("airship exec interrupted (exit {})", output.code));
-    }
-    let env: Value =
-        serde_json::from_str(&output.stdout).map_err(|_| "airship exec did not return JSON")?;
-    if output.code != 0 || !truth(&env["ok"]) {
-        let cause = text(&env["error"], "message", "agent failed").to_owned();
-        if env["ok"] != false
-            || !matches!(
-                env["error"]["code"].as_str(),
-                Some("internal" | "store_busy")
-            )
-            || before.is_none_or(|prior| prior == saved)
-            || saved["key"] != "agent"
-            || saved["exit"] != 0
-            || saved["timed_out"] != false
-            || text(saved, "session_id", "").is_empty()
-            || !saved["denied"].is_array()
-        {
-            return Err(cause);
+fn storage_failure(error: &Value) -> bool {
+    match error["code"].as_str() {
+        Some("store_busy") => true,
+        Some("internal") => {
+            let message = text(error, "message", "");
+            matches!(
+                message,
+                "Storage database failure" | "Storage serialization failure"
+            ) || ["Storage IO failure (", "Storage database failure ("]
+                .iter()
+                .any(|prefix| {
+                    message
+                        .strip_prefix(prefix)
+                        .and_then(|cause| cause.strip_suffix(')'))
+                        .is_some_and(|cause| !cause.is_empty() && !cause.contains(['(', ')', '\n']))
+                })
         }
-        review_verdict(text(saved, "last_message", ""))?;
-        host.warning(&format!(
-            "Recovered completed review after airship exec failed: {cause}"
-        ));
-        return Ok(json!({"text":saved["last_message"],"denied":saved["denied"]}));
+        _ => false,
+    }
+}
+
+impl<H: Host> Runner<'_, H> {
+    pub(super) fn check_review_checkpoint(&mut self) -> Result<()> {
+        let steps = &self.state["steps"];
+        if let Some(agent) = steps.get("agent") {
+            let message = agent["text"].as_str().ok_or("Invalid review checkpoint")?;
+            if review_verdict(message).is_ok() {
+                return Ok(());
+            }
+        }
+        if self.state.get("pending_delivery").is_some() || steps.get("post").is_some() {
+            return Err(
+                "Review delivery already attempted. Inspect the forge outcome before recovery."
+                    .into(),
+            );
+        }
+        if self.state.get("review_turn").is_none()
+            && let Some(steps) = self.state["steps"].as_object_mut()
+            && steps.remove("agent").is_some()
+        {
+            self.state["review_turn"] = json!("retry");
+        }
+        Ok(())
+    }
+
+    fn record_review_turn(&mut self, status: &str) -> Result<()> {
+        self.state["review_turn"] = json!(status);
+        save(&self.dir.join("runner.json"), &self.state)
+    }
+
+    pub(super) fn begin_review(&mut self) -> Result<bool> {
+        let again = match self.state.get("review_turn") {
+            None => false,
+            Some(status) if status == "rejoin" => false,
+            Some(status) if status == "retry" && self.spec["resume"] == true => true,
+            _ => {
+                return Err(
+                    "Review turn is uncertain. Inspect the execution before recovery.".into(),
+                );
+            }
+        };
+        self.record_review_turn("pending")?;
+        Ok(again)
+    }
+
+    pub(super) fn finish_agent(
+        &mut self,
+        review: bool,
+        output: Result<Output>,
+        before: Option<&Value>,
+        saved: &Value,
+        last: &Path,
+    ) -> Result<Value> {
+        let output = output?;
+        if !(0..128).contains(&output.code) {
+            return Err(format!("airship exec interrupted (exit {})", output.code));
+        }
+        if service_lost(&output) {
+            if review {
+                self.record_review_turn("rejoin")?;
+            }
+            return Err(SERVICE_LOST.into());
+        }
+        let env: Value =
+            serde_json::from_str(&output.stdout).map_err(|_| "airship exec did not return JSON")?;
+        if !review {
+            return agent_result(output.code, &env, saved, last);
+        }
+        if output.code != 0 || env["ok"] != true {
+            let cause = text(&env["error"], "message", "agent failed").to_owned();
+            if env["ok"] != false
+                || !storage_failure(&env["error"])
+                || before.is_none()
+                || saved["key"] != "agent"
+                || saved["exit"] != 0
+                || saved["timed_out"] != false
+                || text(saved, "session_id", "").is_empty()
+                || !saved["last_message"].is_string()
+                || !saved["denied"].is_array()
+            {
+                return Err(cause);
+            }
+            if before == Some(saved) {
+                if review_verdict(text(saved, "last_message", "")).is_ok() {
+                    self.record_review_turn("rejoin")?;
+                }
+                return Err(cause);
+            }
+            let agent = self.completed_review(saved)?;
+            self.host.warning(&format!(
+                "Recovered completed review after airship exec failed: {cause}"
+            ));
+            return Ok(agent);
+        }
+        let result = if saved.is_object() && before.is_some_and(|prior| prior != saved) {
+            saved
+        } else {
+            &env["data"]
+        };
+        self.completed_review(result)
+    }
+
+    fn completed_review(&mut self, result: &Value) -> Result<Value> {
+        let message = text(result, "last_message", "");
+        if let Some(exit) = result.get("exit") {
+            let exit = exit.as_i64().ok_or("Invalid review exit status")?;
+            if exit != 0 {
+                if (1..128).contains(&exit) {
+                    self.record_review_turn("retry")?;
+                }
+                return Err(runtime_error(exit, message));
+            }
+        } else if !result["last_message"].is_string() {
+            return Err("Review turn did not return a result".into());
+        }
+        if result["timed_out"] == true {
+            return Err("Review turn timed out".into());
+        }
+        if let Err(error) = review_verdict(message) {
+            self.record_review_turn("retry")?;
+            return Err(error);
+        }
+        if let Some(state) = self.state.as_object_mut() {
+            state.remove("review_turn");
+        }
+        let denied = result.get("denied").cloned().unwrap_or(json!([]));
+        Ok(json!({"text":message,"denied":denied}))
+    }
+}
+
+fn agent_result(code: i32, env: &Value, saved: &Value, last: &Path) -> Result<Value> {
+    if code != 0 || !truth(&env["ok"]) {
+        return Err(text(&env["error"], "message", "agent failed").into());
     }
     let exit = [saved, &env["data"]]
         .into_iter()

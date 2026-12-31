@@ -347,18 +347,22 @@ impl<H: Host> Runner<'_, H> {
         let mut argv = argv.to_vec();
         let exec = self.dir.join("exec.json");
         let previous = read(&exec);
-        if self.spec["resume"] == true
-            && previous["agent"]["exit"]
-                .as_i64()
-                .is_some_and(|exit| exit != 0)
-        {
+        let again = if review {
+            self.begin_review()?
+        } else {
+            self.spec["resume"] == true
+                && previous["agent"]["exit"]
+                    .as_i64()
+                    .is_some_and(|exit| exit != 0)
+        };
+        if again {
             argv.push("--again".into());
         }
         let before = (review
             && (previous["agent"].is_object() || matches!(exec.try_exists(), Ok(false))))
         .then_some(&previous["agent"]);
         let output = self.host.turn(&argv, cwd(&self.spec));
-        checkpoint::agent(self.host, output, before, &read(&exec)["agent"], &last)
+        self.finish_agent(review, output, before, &read(&exec)["agent"], &last)
     }
     fn agent_runner(&mut self, role: &str) -> Result<Value> {
         let reference = self.spec["ref"]
@@ -384,6 +388,9 @@ impl<H: Host> Runner<'_, H> {
             Ok(metadata)
         })?;
         let title = text(&metadata, "title", &reference).to_owned();
+        if role == "review" {
+            self.check_review_checkpoint()?;
+        }
         let agent = match self.step("agent", |r| r.agent(role == "review", &metadata)) {
             Err(failure) if role != "review" && failure != SERVICE_LOST => {
                 return Err(self.keep_work(&title, &reference, role, failure));

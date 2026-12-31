@@ -2,6 +2,9 @@ use airship::framework_builtin::invocation;
 use airship_engine::framework::EntryPoint;
 use std::path::{Path, PathBuf};
 
+#[path = "builtins/review.rs"]
+mod review;
+
 #[test]
 fn native_invocations_are_executable_owned() -> Result<(), Box<dyn std::error::Error>> {
     for mode in airship_framework_default::NATIVE_MODES {
@@ -1289,9 +1292,11 @@ fn restart_retries_failed_turns_and_preserves_completed_reviews()
     let mut agent = json!({"key":"agent","session_id":"old","exit":0,"timed_out":false,
         "last_message":ready,"denied":[]});
     let success = r#"{"ok":true}"#;
+    let internal = r#"{"ok":false,"error":{"code":"internal","message":"runner step missing"}}"#;
     checkout.host.calls.clear();
     checkout.host.warnings.clear();
     for (name, status, stdout, message) in [
+        ("unrelated", Ok(1), internal, ready),
         ("terminated", Ok(143), "", ready),
         ("interrupted", Ok(130), storage.as_str(), ready),
         ("cancelled", Err("cancelled".into()), "", ready),
@@ -1310,6 +1315,14 @@ fn restart_retries_failed_turns_and_preserves_completed_reviews()
         checkout.host.turn = stdout.into();
         let result = runner("default.review", spec.clone(), &dir, &mut checkout.host)?;
         assert_eq!(result["status"], "failed", "{name}: {result}");
+        if message == ready {
+            let turns = checkout.host.turns.len();
+            let mut resume = spec.clone();
+            resume["resume"] = json!(true);
+            let result = runner("default.review", resume, &dir, &mut checkout.host)?;
+            assert_eq!(result["status"], "failed", "{name}: {result}");
+            assert_eq!(checkout.host.turns.len(), turns, "{name}");
+        }
         assert!(
             !checkout.host.calls.iter().any(|call| {
                 call[0] == "gh" && matches!(call[2].as_str(), "comment" | "review")
