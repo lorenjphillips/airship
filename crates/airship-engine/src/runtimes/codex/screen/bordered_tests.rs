@@ -36,7 +36,7 @@ fn bordered_lane_wake_with_a_wrapped_status_title() -> Result<(), &'static str> 
     let tick = "[airship-tick 12:00 lane-done] build done [fixture]";
     let pane = |input: &str| {
         format!(
-            "• Done\n{rule}\n\x1b[1m›\x1b[22m {input}\n{rule}\n  GPT-6.3-Astra high · ~/workspace/example/project/fixture-task · Drive\n  verified rollout\n  ← for agents                                       {WARNINGS}\n"
+            "• Done\n{rule}\n\x1b[1m›\x1b[22m {input}\n{rule}\n  fixture-model high · ~/workspace/example/project/fixture-task · Drive\n  verified rollout\n  ← for agents                                       {WARNINGS}\n"
         )
     };
     let idle = pane("\x1b[2mTry a task\x1b[0m");

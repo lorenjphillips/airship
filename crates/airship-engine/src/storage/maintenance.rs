@@ -243,7 +243,18 @@ impl Database {
             if removed > 0 {
                 transaction.execute("UPDATE meta SET oldest_retained_seq=coalesce((SELECT min(seq) FROM events),(SELECT seq FROM sqlite_sequence WHERE name='events'),0) WHERE singleton=1", [])?;
             }
-            let compacted = transaction.execute("UPDATE operations SET result=NULL,payload=NULL WHERE id IN (SELECT id FROM operations WHERE phase IN ('succeeded','failed','cancelled') AND outcome!='unknown' AND updated_at<?1 AND result IS NOT NULL LIMIT 1000)", [db(now.saturating_sub(7 * 86400))?])?;
+            let compacted = transaction.execute(
+                "UPDATE operations SET result=NULL,payload=NULL WHERE id IN (
+                   SELECT id FROM operations WHERE phase IN ('succeeded','failed','cancelled')
+                   AND outcome!='unknown' AND updated_at<?1 AND result IS NOT NULL
+                   AND NOT EXISTS (
+                     SELECT 1 FROM delivery_jobs j JOIN delivery_queues q ON q.unit=json_extract(j.action,'$.unit')
+                     JOIN json_each(q.payload,'$.messages') m
+                     WHERE j.operation=operations.id AND json_extract(m.value,'$.operation')=operations.id
+                     AND json_extract(m.value,'$.status') IN ('pending','delivering','delivery_unknown')
+                   ) LIMIT 1000)",
+                [db(now.saturating_sub(7 * 86400))?],
+            )?;
             let referenced = operation_references(&transaction)?;
             let deleted = transaction.execute(&format!("DELETE FROM operations WHERE id IN (SELECT id FROM operations WHERE phase IN ('succeeded','failed','cancelled') AND outcome!='unknown' AND updated_at<?1{referenced} LIMIT 1000)"), [db(now.saturating_sub(8 * 86400))?])?;
             transaction.commit()?;

@@ -14,6 +14,7 @@ pub use jobs::run_job;
 use jobs::runnable;
 use jobs::unused_native_session;
 pub(super) mod lanes;
+mod list;
 mod reconciliation;
 pub(super) mod settle;
 pub use reconciliation::reconcile;
@@ -51,6 +52,7 @@ pub struct Context {
     audit: Arc<std::sync::Mutex<super::audit::Stable>>,
     pub(super) authority: tokio::sync::Mutex<Option<(u64, Vec<ManagedRoot>)>>,
     snapshot: tokio::sync::Mutex<Option<(u64, Arc<Snapshot>)>>,
+    list: RwLock<list::Cache>,
     pub runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>>,
     pub read_adapters: BTreeMap<String, airship_engine::runtimes::ReadAdapter>,
 }
@@ -285,6 +287,7 @@ pub fn initialize(
         audit: Default::default(),
         authority: Default::default(),
         snapshot: Default::default(),
+        list: Default::default(),
         runtimes,
         read_adapters: BTreeMap::from([
             (
@@ -389,7 +392,7 @@ pub(super) async fn public_view(
     let rows = view
         .units
         .iter_mut()
-        .map(|row| (&row.unit, Some(row.value.take())));
+        .map(|row| (&row.unit, Row::Status(row.value.take())));
     Ok((
         public_rows(service, host_framework, rows).await?,
         view.history,
@@ -404,17 +407,22 @@ pub(super) async fn public_shared_view(
     let rows = view
         .units
         .iter()
-        .map(|row| (&row.unit, Some(row.value.clone())));
+        .map(|row| (&row.unit, Row::Status(row.value.clone())));
     Ok((
         public_rows(service, host_framework, rows).await?,
         view.history.clone(),
     ))
 }
 
+enum Row {
+    Status(Value),
+    List(Value),
+}
+
 async fn public_rows<'a>(
     service: &Service,
     host_framework: &Value,
-    rows: impl ExactSizeIterator<Item = (&'a units::Unit, Option<Value>)> + Send,
+    rows: impl ExactSizeIterator<Item = (&'a units::Unit, Row)> + Send,
 ) -> Result<Vec<Value>, ErrorRecord> {
     if rows.len() == 0 {
         return Ok(Vec::new());
@@ -435,13 +443,12 @@ async fn public_rows<'a>(
     for (unit, prepared) in rows {
         has_lanes |= unit.spec.role == "lane";
         let at = now();
-        let mut value = if let Some(mut value) = prepared {
-            super::lane_run::decorate(service, unit, &mut value)?;
-            value
-        } else {
-            let mut value = super::observations::observed_unit(service, unit).await?;
-            airship_engine::delivery::omit_delivered(&mut value);
-            value
+        let mut value = match prepared {
+            Row::Status(mut value) => {
+                super::lane_run::decorate(service, unit, &mut value)?;
+                value
+            }
+            Row::List(value) => value,
         };
         super::moves::decorate_records(unit, &mut value, &records);
         frameworks.add(service, host_framework, unit, values.len());

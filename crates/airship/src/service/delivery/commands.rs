@@ -345,6 +345,7 @@ pub async fn dispatch(
             .input_control(text(invocation, "text"))
             .map_err(|failure| error(&failure.code, failure.message))?;
     }
+    let mut control = None;
     let action = match invocation.command {
         CommandId::Send => {
             if let Principal::Unit { unit_id, .. } = caller.principal() {
@@ -372,17 +373,9 @@ pub async fn dispatch(
             }
             let text = text(invocation, "text").to_owned();
             delivery::forbid_forgery(&text).map_err(storage_error)?;
-            let control = adapter(service, unit)?
+            control = adapter(service, unit)?
                 .input_control(&text)
                 .map_err(|failure| error(&failure.code, failure.message))?;
-            if control.is_some()
-                && source(&observations::projection(service, unit).await?).is_none()
-            {
-                return Err(error(
-                    "busy",
-                    "Clear cannot yet be verified without a native transcript; no control input was accepted",
-                ));
-            }
             let paths = strings(invocation, "attach");
             let ranges = strings(invocation, "attach_range");
             let descriptors = strings(invocation, "attachment");
@@ -439,37 +432,6 @@ pub async fn dispatch(
             )
             .await
             .map_err(|_| error("internal", "attachment inspection failed"))??;
-            if !flag(invocation, "queue") {
-                let during_turn =
-                    !flag(invocation, "draft") && adapter(service, unit)?.takes_during_turn(&text);
-                let reason = match live_gate(service, unit).await {
-                    Ok(gate) if during_turn && gate.open_during_turn() => String::new(),
-                    Ok(gate) => gate.reason,
-                    Err(failure)
-                        if matches!(failure.code.as_str(), "not_running" | "busy" | "starting") =>
-                    {
-                        failure.code
-                    }
-                    Err(failure) => return Err(failure),
-                };
-                if reason == "unit_moving" {
-                    return Err(error("unit_moving", "unit is leased by a move"));
-                }
-                let pending = decisions(service).await?.iter().any(|decision| {
-                decision.status == "answered"
-                    && !decision.delivered
-                    && matches!(&decision.input.asker,Asker::Unit{unit:asker} if asker==&unit.id)
-            }) || queue(service, &unit.id)
-                .await?
-                .next_message(unit.conversation_revision)
-                .is_some();
-                if !reason.is_empty() || pending {
-                    return Err(error(
-                        if pending { "busy" } else { &reason },
-                        "input gate closed",
-                    ));
-                }
-            }
             if flag(invocation, "draft") && flag(invocation, "queue") {
                 return Err(error("bad_args", "draft cannot be queued"));
             }
@@ -721,7 +683,7 @@ pub async fn dispatch(
     {
         return settings::approve(service, caller, &proposal, key, invocation).await;
     }
-    let (result, mut receipt) = jobs::admit_message(
+    let mutation = jobs::prepare(
         service,
         caller,
         action,
@@ -732,9 +694,60 @@ pub async fn dispatch(
             .get("client")
             .and_then(Value::as_str)
             .unwrap_or("cli"),
-        framework,
     )
     .await?;
+    if let Action::Send { text, draft, .. } = &mutation.action {
+        let unit = unit
+            .as_ref()
+            .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
+        if !dry_run && framework.is_none() && !flag(invocation, "queue") {
+            let previous = request(service, Request::LookupSend(mutation.clone())).await?;
+            if !matches!(previous, Reply::Missing) {
+                return jobs::admission(service, previous);
+            }
+        }
+        if control.is_some() && source(&observations::projection(service, unit).await?).is_none() {
+            return Err(error(
+                "busy",
+                "Clear cannot yet be verified without a native transcript; no control input was accepted",
+            ));
+        }
+        if !flag(invocation, "queue") {
+            let during_turn = !*draft && adapter(service, unit)?.takes_during_turn(text);
+            let reason = match live_gate(service, unit).await {
+                Ok(gate) if during_turn && gate.open_during_turn() => String::new(),
+                Ok(gate) => gate.reason,
+                Err(failure)
+                    if matches!(failure.code.as_str(), "not_running" | "busy" | "starting") =>
+                {
+                    failure.code
+                }
+                Err(failure) => return Err(failure),
+            };
+            if reason == "unit_moving" {
+                return Err(error("unit_moving", "unit is leased by a move"));
+            }
+            let pending = decisions(service).await?.iter().any(|decision| {
+                decision.status == "answered"
+                    && !decision.delivered
+                    && matches!(&decision.input.asker,Asker::Unit{unit:asker} if asker==&unit.id)
+            }) || queue(service, &unit.id)
+                .await?
+                .next_message(unit.conversation_revision)
+                .is_some();
+            if !reason.is_empty() || pending {
+                return Err(error(
+                    if pending { "busy" } else { &reason },
+                    "input gate closed",
+                ));
+            }
+        }
+    }
+    let admission = match framework {
+        Some(message) => Request::FrameworkSend(mutation, message),
+        None => Request::Mutate(mutation),
+    };
+    let (result, mut receipt) = jobs::admission(service, request(service, admission).await?)?;
     if invocation.command == CommandId::Send
         && flag(invocation, "queue")
         && result["result"] == "queued"

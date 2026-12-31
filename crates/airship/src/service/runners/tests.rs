@@ -77,10 +77,8 @@ fn quiet_turns_expire_only_without_new_output() {
     assert!(silent.expired(0, after(120)));
 }
 #[test]
-fn structured_turns_require_completion_even_on_a_clean_exit() -> Result<(), &'static str> {
-    use airship_engine::runtimes::{
-        RuntimeRead, antigravity::Antigravity, codex::Codex, stub::Stub,
-    };
+fn structured_turns_require_completion_even_on_a_clean_exit() {
+    use airship_engine::runtimes::{antigravity::Antigravity, codex::Codex, stub::Stub};
 
     let codex = Codex::default();
     let claude = Stub {
@@ -88,7 +86,7 @@ fn structured_turns_require_completion_even_on_a_clean_exit() -> Result<(), &'st
     };
     for (runtime, partial, failure, usage, completion) in [
         (
-            &codex as &dyn Runtime,
+            &codex as &(dyn Runtime + Sync),
             r#"{"type":"item.completed","item":{"type":"agent_message","text":"partial review"}}"#,
             r#"{"type":"error","message":"interrupted"}"#,
             r#"{"type":"token_count","info":{"last_token_usage":{"input_tokens":42}}}"#,
@@ -96,35 +94,78 @@ fn structured_turns_require_completion_even_on_a_clean_exit() -> Result<(), &'st
         ),
         (
             &claude,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"partial review"}]}}"#,
-            r#"{"type":"result","subtype":"error_max_turns","is_error":true,"permission_denials":[{"tool_name":"Edit"}]}"#,
-            r#"{"type":"usage","usage":{"input_tokens":42}}"#,
-            r#"{"type":"result","result":"finished","permission_denials":[{"tool_name":"Read"}]}"#,
+            r#"{"type":"assistant","session_id":"s","message":{"content":[{"type":"text","text":"partial review"}]}}"#,
+            r#"{"type":"result","session_id":"s","subtype":"error_max_turns","is_error":true,"permission_denials":[{"tool_name":"Edit"}]}"#,
+            r#"{"type":"usage","session_id":"s","usage":{"input_tokens":42}}"#,
+            r#"{"type":"result","session_id":"s","subtype":"success","is_error":false,"result":"finished","permission_denials":[{"tool_name":"Read"}]}"#,
         ),
     ] {
-        let parse = |line| runtime.parse_exec_line(line).ok_or("missing stream event");
-        let mut output = execution::TurnOutput::new(runtime.read_adapter());
-        output.observe(parse(partial)?);
-        assert_eq!(output.exit(0), 1, "{partial}");
-        assert_eq!(output.exit(124), 124);
-        output.observe(parse(failure)?);
-        output.observe(parse(usage)?);
-        assert_eq!(output.exit(0), 1);
-        output.observe(parse(completion)?);
-        assert_eq!(output.exit(0), 0);
-        assert!(matches!(output.message(), "partial review" | "finished"));
-        assert_eq!(output.exit(7), 7);
-        output.observe(parse(failure)?);
-        assert_eq!(output.exit(0), 1);
+        let mut output = execution::TurnOutput::new(runtime, "s");
+        output.observe(partial);
+        assert_eq!(output.receipt(0, json!({}))["exit"], 1);
+        assert_eq!(output.receipt(124, json!({}))["exit"], 124);
+        output.observe(failure);
+        output.observe(usage);
+        assert_eq!(output.receipt(0, json!({}))["exit"], 1);
+        output.observe(completion);
+        let result = output.receipt(0, json!({}));
+        assert_eq!(result["exit"], 0);
+        assert_eq!(result["tokens"], 42);
+        assert!(matches!(
+            result["last_message"].as_str(),
+            Some("partial review" | "finished")
+        ));
+        assert_eq!(output.receipt(7, json!({}))["exit"], 7);
+        output.observe(failure);
+        assert_eq!(output.receipt(0, json!({}))["exit"], 1);
     }
 
-    let mut output = execution::TurnOutput::new(Antigravity.read_adapter());
-    output.observe(
-        Antigravity
-            .parse_exec_line("plain text")
-            .ok_or("missing text")?,
-    );
-    assert_eq!(output.exit(0), 0);
+    let mut output = execution::TurnOutput::new(&Antigravity, "");
+    output.observe("plain text");
+    assert_eq!(output.receipt(0, json!({}))["exit"], 0);
+
+    let done = r#"{"type":"result","session_id":"s","subtype":"success","is_error":false,"result":"finished"}"#;
+    let mut output = execution::TurnOutput::new(&claude, "s");
+    for count in [4, 12] {
+        let usage = json!({"type":"assistant","session_id":"s",
+            "message":{"usage":{"input_tokens":count,"output_tokens":3}}});
+        output.observe(&usage.to_string());
+    }
+    output.observe(done);
+    assert_eq!(output.receipt(0, json!({}))["tokens"], 15);
+    for invalid in [
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"finished"}"#,
+        r#"{"type":"result","session_id":"other","subtype":"success","is_error":false,"result":"finished"}"#,
+        r#"{"type":"assistant","session_id":"s","message":{"content":[]}}"#,
+        "malformed",
+    ] {
+        let mut output = execution::TurnOutput::new(&claude, "s");
+        assert_eq!(output.observe(done).as_deref(), Some("s"));
+        output.observe(invalid);
+        assert_eq!(output.receipt(0, json!({}))["exit"], 1);
+    }
+}
+#[test]
+fn escaped_results_fit_the_transition_and_never_succeed_when_truncated() -> serde_json::Result<()> {
+    let runtime = airship_engine::runtimes::stub::Stub {
+        executable: "/fixture/airship".into(),
+    };
+    let mut output = execution::TurnOutput::new(&runtime, "s");
+    let line = json!({"type":"result","session_id":"s","subtype":"success","is_error":false,
+        "result":"\"".repeat(440 * 1024),"permission_denials":[{"tool_input":"x".repeat(180 * 1024)}],
+        "usage":{"input_tokens":23,"output_tokens":7}});
+    output.observe(&line.to_string());
+    for (status, expected) in [(0, 1), (7, 7)] {
+        let result = output.receipt(
+            status,
+            json!({"key":"agent","session_id":"s","timed_out":false,"resumed":false}),
+        );
+        assert!(serde_json::to_vec(&result)?.len() <= 1024 * 1024);
+        assert_eq!(result["exit"], expected);
+        assert_eq!(result["tokens"], 30);
+        assert_eq!(result["truncated"], true);
+        assert!(!result["denied"][0].is_null());
+    }
     Ok(())
 }
 #[test]
