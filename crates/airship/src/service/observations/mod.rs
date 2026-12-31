@@ -116,6 +116,7 @@ struct FileWatches {
     registration_dirty: bool,
     wanted: BTreeSet<PathBuf>,
     checked: BTreeMap<String, tokio::time::Instant>,
+    exited: BTreeMap<String, u64>,
     transcripts: BTreeMap<String, PathBuf>,
     stamps: BTreeMap<String, FileStamp>,
     dirty: BTreeSet<String>,
@@ -231,6 +232,7 @@ impl FileWatches {
             registration_dirty: true,
             wanted: BTreeSet::new(),
             checked: BTreeMap::new(),
+            exited: BTreeMap::new(),
             transcripts: BTreeMap::new(),
             stamps: BTreeMap::new(),
             dirty: BTreeSet::new(),
@@ -261,6 +263,7 @@ impl FileWatches {
             self.active = units.iter().map(|unit| unit.launch_id.clone()).collect();
             self.checked
                 .retain(|launch, _| self.active.contains(launch));
+            self.exited.retain(|launch, _| self.active.contains(launch));
             let previous = self.transcripts.len();
             self.transcripts
                 .retain(|launch, _| self.active.contains(launch));
@@ -375,6 +378,9 @@ impl FileWatches {
             .or_else(|| {
                 order().find(|index| {
                     let unit = units[*index];
+                    if self.exited.get(&unit.launch_id) == Some(&unit.revision) {
+                        return false;
+                    }
                     let transcript = transcripts.get(&unit.launch_id);
                     let watched = transcript
                         .and_then(|path| watch_root(path))
@@ -390,6 +396,7 @@ impl FileWatches {
                 })
             })?;
         self.retry.remove(&units[index].launch_id);
+        self.exited.remove(&units[index].launch_id);
         self.fresh = self.dirty.remove(&units[index].launch_id)
             || self.urgent(&units[index].launch_id)
             || pending == Some(&units[index].launch_id);

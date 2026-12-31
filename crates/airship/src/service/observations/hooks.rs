@@ -245,6 +245,9 @@ pub async fn hook(
             projection.data["first_input_ready"] = json!(false);
         }
         let screen = async {
+            if unit.spec.framework_runner() {
+                return Ok(None);
+            }
             let Some(pane) = unit.pane.clone() else {
                 return Ok(None);
             };

@@ -71,6 +71,7 @@ impl TerminalEvidence {
         let unavailable = || error("not_running", "runtime pane unavailable");
         let server = managed.read();
         let id = unit.pane.as_deref().ok_or_else(unavailable)?;
+        let capture = !unit.spec.framework_runner();
         let mut captured = None;
         let rows = match self.panes.as_ref().filter(|panes| {
             !fresh && panes.socket == *managed.socket() && panes.checked.elapsed() < PANES_KEPT
@@ -78,7 +79,7 @@ impl TerminalEvidence {
             Some(panes) => panes.rows.clone(),
             None => {
                 let checked = std::time::Instant::now();
-                let rows = if fresh {
+                let rows = if fresh && capture {
                     let (rows, frame) = server
                         .panes_with_screen(id, true)
                         .map_err(|_| unavailable())?;
@@ -108,7 +109,9 @@ impl TerminalEvidence {
                 && running
                 && root.is_some_and(|root| screen.unchanged(pane, &root.process, now()))
         });
-        let frame = if let Some(screen) = kept {
+        let frame = if !capture {
+            String::new()
+        } else if let Some(screen) = kept {
             screen.frame.clone()
         } else {
             let frame = match captured {

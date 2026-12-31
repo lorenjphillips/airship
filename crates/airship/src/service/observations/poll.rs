@@ -12,6 +12,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .filter(|unit| {
             unit.closed.is_none()
                 && matches!(unit.phase.as_str(), "live" | "stopped" | "restart_intent")
+                && (unit.pane.is_some() || !unit.spec.framework_runner())
         })
         .collect();
     let active: BTreeSet<_> = live.iter().map(|unit| unit.launch_id.as_str()).collect();
@@ -23,9 +24,6 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .lock()
         .map_err(|_| error("internal", "inspection retry state unavailable"))?
         .retain(|launch| active.contains(launch.as_str()));
-    if live.is_empty() {
-        return Ok(());
-    }
     let pending = context
         .observers
         .discovery
@@ -43,8 +41,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let start = context
         .observers
         .next
-        .load(std::sync::atomic::Ordering::Relaxed)
-        % live.len();
+        .load(std::sync::atomic::Ordering::Relaxed);
     let (selected, fresh, idle) = {
         let mut files = context
             .observers
@@ -740,9 +737,13 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     }
     if let Ok(mut files) = context.observers.files.lock() {
         files.unseen.remove(&unit.launch_id);
+        let exited = dead && unit.phase == "stopped" && unit.spec.framework_runner();
+        if exited && !turn.continuation && !followup {
+            files.exited.insert(unit.launch_id.clone(), unit.revision);
+        }
         files.followup(
             &unit.launch_id,
-            followup || turn.continuation || turn.reconciliation,
+            followup || turn.continuation || !exited && turn.reconciliation,
             advanced,
         );
     }
