@@ -15,6 +15,8 @@ pub(crate) const ENDPOINT: super::providers::EndpointSpec = super::providers::En
 
 pub(crate) mod composer;
 pub mod launch;
+mod runner;
+pub use runner::ServerStream;
 pub mod screen;
 pub mod session;
 pub mod transcript;
@@ -153,6 +155,10 @@ impl Runtime for Codex {
         }
         None
     }
+}
+
+pub fn valid_turn_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
 
 pub fn denied_status(status: &Value) -> bool {

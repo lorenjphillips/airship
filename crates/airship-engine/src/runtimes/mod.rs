@@ -57,6 +57,8 @@ pub struct LaunchSpec {
     pub prompt: Option<String>,
     pub session_id: Option<String>,
     pub resume_id: Option<String>,
+    #[serde(skip)]
+    pub recovery_turn: Option<String>,
     pub skills_dir: Option<String>,
     pub extra_dirs: Vec<String>,
     pub env: BTreeMap<String, String>,
@@ -82,6 +84,13 @@ impl LaunchSpec {
             }
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum RunnerLaunch {
+    Exec,
+    AppServer { recovery_turn: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -146,6 +155,10 @@ pub struct ExecEvent {
 
 pub enum ExecStream<'a> {
     Claude(claude::exec::Stream),
+    AppServer {
+        runtime: &'a (dyn Runtime + Sync),
+        stream: codex::ServerStream,
+    },
     Lines {
         runtime: &'a (dyn Runtime + Sync),
         complete: bool,
@@ -154,9 +167,17 @@ pub enum ExecStream<'a> {
 }
 
 impl<'a> ExecStream<'a> {
-    pub fn new(runtime: &'a (dyn Runtime + Sync), session_id: &str) -> Self {
+    pub fn new(
+        runtime: &'a (dyn Runtime + Sync),
+        session_id: &str,
+        runner: Option<&RunnerLaunch>,
+    ) -> Self {
         match runtime.read_adapter() {
             ReadAdapter::Claude => Self::Claude(claude::exec::Stream::new(session_id)),
+            ReadAdapter::Codex if !matches!(runner, Some(RunnerLaunch::Exec)) => Self::AppServer {
+                runtime,
+                stream: codex::ServerStream::new(session_id, runner),
+            },
             adapter => Self::Lines {
                 runtime,
                 complete: matches!(adapter, ReadAdapter::Antigravity),
@@ -168,6 +189,10 @@ impl<'a> ExecStream<'a> {
     pub fn observe(&mut self, line: &str) -> Result<Option<ExecEvent>, AdapterError> {
         match self {
             Self::Claude(stream) => Ok(stream.observe(line)?.map(|frame| frame.event)),
+            Self::AppServer { runtime, stream } => {
+                stream.observe(line)?;
+                Ok(runtime.parse_exec_line(line))
+            }
             Self::Lines {
                 runtime,
                 complete,
@@ -189,6 +214,9 @@ impl<'a> ExecStream<'a> {
 
     pub fn finish(&self, exit: i32) -> (i32, Option<u64>) {
         let (complete, tokens) = match self {
+            Self::AppServer { stream, .. } => {
+                (matches!(stream, codex::ServerStream::Completed), None)
+            }
             Self::Claude(stream) => (
                 stream.finish(exit) == claude::exec::Terminal::Completed,
                 stream.turn_tokens(),

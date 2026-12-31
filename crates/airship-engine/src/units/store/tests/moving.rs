@@ -123,6 +123,43 @@ fn move_import_preserves_revision_and_consumption_without_local_binding() -> Res
 }
 
 #[test]
+fn returning_runner_cannot_retry_a_failed_server_turn_as_exec() -> Result<()> {
+    use crate::{runtimes::RunnerLaunch, units::steps};
+    let (mut source_db, unit) = established()?;
+    let source = create_source(&mut source_db, &unit)?;
+    let mut destination = source.clone();
+    destination.role = moves::Role::Destination;
+    let mut db = database()?;
+    let tx = db.transaction()?;
+    move_hooks::import_move(&tx, &source, &destination, 1005)?;
+    let mut step: steps::Step = serde_json::from_value(json!({
+        "unit_id":unit.id, "launch_id":unit.launch_id, "key":"agent", "runtime":"codex",
+        "session_id":"11111111-2222-4333-8444-555555555555", "revision":1,
+        "phase":"finished", "result":{"exit":0}, "runner":{"mode":"exec"}
+    }))?;
+    move_hooks::import_carry(&tx, &source, &[step.clone()], &[], 1005)?;
+    step.revision += 1;
+    step.result = Some(json!({"exit":1}));
+    step.runner = Some(RunnerLaunch::AppServer {
+        recovery_turn: Some("failed".into()),
+    });
+    step.prepare_move();
+    move_hooks::import_carry(&tx, &source, &[step], &[], 1006)?;
+    tx.commit()?;
+    let saved = steps::apply(
+        &mut db,
+        steps::Request::Read {
+            unit: unit.id,
+            key: "agent".into(),
+        },
+        1007,
+    )?
+    .ok_or(Error::NotFound)?;
+    assert!(!RunnerLaunch::can_retry(&saved));
+    Ok(())
+}
+
+#[test]
 fn exact_move_launch_preserves_conversation_facts() -> Result<()> {
     let (mut db, unit) = established()?;
     let record = create_source(&mut db, &unit)?;

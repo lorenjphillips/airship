@@ -25,7 +25,7 @@
     "launch.codex_app_server": {
       "type": "bool",
       "default": false,
-      "description": "Run fresh headless Codex turns through the local App Server. Resume and retry are unsupported."
+      "description": "Use codex exec by default. Set true to require the local App Server over stdio for fresh headless Codex turns. Recovery reads only the exact saved turn."
     },
     "launch.lean": {
       "type": "bool",

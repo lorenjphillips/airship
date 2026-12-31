@@ -418,14 +418,15 @@ pub(super) async fn effect(
                 .freeze
                 .clone()
                 .ok_or_else(|| error("preflight_failed", "freeze proof missing"))?;
-            let Reply::Carry { steps, decisions } =
-                moves::request(&service.writer, Request::Carry { id: id.clone() })
-                    .await
-                    .map_err(failure)?
+            let Reply::Carry {
+                mut steps,
+                decisions,
+            } = moves::request(&service.writer, Request::Carry { id: id.clone() })
+                .await
+                .map_err(failure)?
             else {
                 return Err(error("internal", "move carry data missing"));
             };
-            let carry = json!({"steps":steps,"decisions":decisions});
             let handoff = if source.spec["strategy"] == "handoff" {
                 let path = Path::new(
                     source.spec["handoff_path"]
@@ -451,6 +452,10 @@ pub(super) async fn effect(
                     .map_err(|failure| error("internal", failure.to_string()))?;
                 moves::session::directory(&home, relative).map_err(adapter_error)?;
                 launcher.stop(&saved).map_err(storage_error)?;
+                for step in &mut steps {
+                    step.prepare_move();
+                }
+                let carry = json!({"steps":steps,"decisions":decisions});
                 moves::session::quiescent(&reference).map_err(adapter_error)?;
                 let manifest = if bundle.join("workspace.json").exists() {
                     moves::workspace::load(&bundle).map_err(adapter_error)?

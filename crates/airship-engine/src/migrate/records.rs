@@ -313,6 +313,7 @@ fn stopped(
             prompt,
             session_id: Some(session.clone()),
             resume_id: Some(session.clone()),
+            recovery_turn: None,
             skills_dir: None,
             extra_dirs: vec![],
             env: BTreeMap::new(),

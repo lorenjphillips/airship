@@ -225,6 +225,7 @@ fn resolve_input(
             prompt: None,
             session_id: None,
             resume_id: None,
+            recovery_turn: None,
             skills_dir: None,
             extra_dirs: Vec::new(),
             env,

@@ -243,26 +243,101 @@ fn a_lane_setting_reaches_the_gate_or_refuses_the_launch() -> Result<(), Box<dyn
     Ok(())
 }
 
-#[test]
-fn codex_lane_streams_one_turn_and_fails_closed() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::test]
+async fn codex_lane_streams_one_turn_and_fails_closed() -> Result<(), Box<dyn std::error::Error>> {
     use airship_engine::runtimes::{LaunchPlan, LaunchSpec, ReadAdapter, Runtime, codex::Codex};
+    use airship_engine::units::{step_exec::Execution, steps::Step};
     use std::{os::unix::fs::PermissionsExt, process::Command};
 
     let fixture = Fixture::new()?;
     let root = &fixture.0;
     let framework = loader(root).load("default", &Value::Null)?;
     let settings = json!(framework.setting_values(&json!({"launch.codex_app_server":true}))?);
+    let defaults = json!(framework.values);
+    let automatic = json!(framework.setting_values(&json!({"launch.codex_app_server":null}))?);
     let adapter = ReadAdapter::Codex;
     let runtime = Codex::default();
     let mut spec: LaunchSpec = serde_json::from_value(json!({
         "unit":"probe","unit_dir":root,"cwd":root,"permission":"unattended",
-        "mode":adapter.runner_mode(&json!(framework.values), false)?,"allow":[],"extra_dirs":[],
+        "mode":"exec","allow":[],"extra_dirs":[],
         "model":"fixture-model","prompt":"A \"quoted\"\nrequest",
         "env":{"AIRSHIP_BIN":env!("CARGO_BIN_EXE_airship"),"AIRSHIP_ACCESS":"read",
                "HOME":root,"CODEX_HOME":root.join("runtime"),"PATH":root,"AIRSHIP_TEST_NO_SERVICES":"1"}
     }))?;
-    assert_eq!(&runtime.launch(&spec)?.argv[..2], ["codex", "exec"]);
-    spec.mode = adapter.runner_mode(&settings, false)?.into();
+    let mut step: Step = serde_json::from_value(json!({
+        "unit_id":"fixture","launch_id":"restart","key":"agent","runtime":"codex",
+        "session_id":"","revision":1,"phase":"running"
+    }))?;
+    const VERSION: &str = "codex-cli 0.177.3";
+    const HELP: &str = "      --listen <URL>
+          Transport endpoint URL. Supported values: `stdio://` (default),
+          `ws://IP:PORT`
+
+          [default: stdio://]";
+    let probe = |argv: Vec<String>| async move {
+        match argv.join(" ").as_str() {
+            "codex --version" => Some(VERSION.as_bytes().to_vec()),
+            "codex app-server --help" => Some(HELP.as_bytes().to_vec()),
+            _ => None,
+        }
+    };
+    let no_probe = |_| std::future::ready(None);
+    for (values, access, provider, again) in [
+        (&defaults, "read", false, false),
+        (&automatic, "write", false, false),
+        (&automatic, "read", true, false),
+        (&automatic, "read", false, true),
+    ] {
+        let mut other = spec.clone();
+        other.env.insert("AIRSHIP_ACCESS".into(), access.into());
+        other.provider = provider.then(|| json!({
+            "id":"fixture","name":"Fixture","wire_api":"responses","base_url":"https://fixture.invalid/v1"
+        }));
+        adapter
+            .prepare_runner(&mut other, values, again, &step, probe)
+            .await?;
+        assert_eq!(&runtime.launch(&other)?.argv[..2], ["codex", "exec"]);
+    }
+    for (version, help) in [
+        ("codex-cli 0.177.2", HELP),
+        ("wrapper 0.177.3\ncodex-cli 0.177.2", HELP),
+        ("codex-cli 0.177.3\ncodex-cli 0.177.2", HELP),
+        (VERSION, "--listen <URL>\n--other [default: stdio://]"),
+        (
+            VERSION,
+            "--listen <URL>\nTransport endpoint URL. Supported values: `stdio://` (default),\n--other\n[default: stdio://]",
+        ),
+    ] {
+        adapter
+            .prepare_runner(&mut spec, &automatic, false, &step, |argv| async move {
+                Some(
+                    if argv.ends_with(&["--version".into()]) {
+                        version
+                    } else {
+                        help
+                    }
+                    .as_bytes()
+                    .to_vec(),
+                )
+            })
+            .await?;
+        assert_eq!(&runtime.launch(&spec)?.argv[..2], ["codex", "exec"]);
+    }
+    let fallback = adapter
+        .prepare_runner(&mut spec, &automatic, false, &step, no_probe)
+        .await?;
+    let args = runtime.launch(&spec)?.argv;
+    assert_eq!(&args[..2], ["codex", "exec"]);
+    assert!(args.iter().any(|arg| arg == r#"sandbox_mode="read-only""#));
+    assert!(args.iter().any(|arg| arg == r#"approval_policy="never""#));
+    let launch = adapter
+        .prepare_runner(&mut spec, &automatic, false, &step, probe)
+        .await?;
+    let mut opt_in = spec.clone();
+    adapter
+        .prepare_runner(&mut opt_in, &settings, false, &step, no_probe)
+        .await?;
+    assert_eq!(runtime.launch(&opt_in)?, runtime.launch(&spec)?);
     let shim = root.join("codex");
     fs::write(
         &shim,
@@ -317,7 +392,9 @@ while request; do :; done
                    finish: &str|
      -> Result<Command, Box<dyn std::error::Error>> {
         let stdin = plan.stdin.as_ref().ok_or("missing prompt")?;
-        fs::write(stdin, &plan.files[stdin])?;
+        if let Some(prompt) = plan.files.get(stdin) {
+            fs::write(stdin, prompt)?;
+        }
         fs::write(&log, "")?;
         let mut command = Command::new(&plan.argv[0]);
         command
@@ -325,6 +402,8 @@ while request; do :; done
             .current_dir(root)
             .env_clear()
             .envs(&plan.env)
+            .env("AIRSHIP_RECOVERY_TURN", "other")
+            .env("AIRSHIP_CONTINUE_AFTER_TURN", "other")
             .env("THREAD", response.to_string())
             .env("FINISH", finish)
             .stdin(fs::File::open(stdin)?);
@@ -382,6 +461,10 @@ while request; do :; done
             json!(spec.prompt)
         );
         let stdout = String::from_utf8(output.stdout)?;
+        if status == "completed" {
+            let receipts = stdout.split_inclusive('\n').take(2).collect::<String>();
+            fs::write(root.join("stdout"), receipts)?;
+        }
         let events = stdout
             .lines()
             .filter_map(|line| runtime.parse_exec_line(line))
@@ -428,20 +511,111 @@ while request; do :; done
     spec.resume_id = Some(thread.into());
     spec.session_id = spec.resume_id.clone();
     assert!(runtime.launch(&spec).is_err());
-    let mut restart = runtime.resume(&spec)?;
+    let missing = runtime.resume(&spec)?;
     let mut idle = fresh.clone();
     idle["result"]["thread"] = json!({"id":thread,"status":{"type":"idle"},"turns":[other]});
     let finish = format!("{legacy}\n{completed}");
-    let output = command(&restart, &idle, &finish)?.output()?;
+    let output = command(&missing, &idle, &finish)?.output()?;
     assert!(!output.status.success());
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout)?["status"],
         "uncertain"
     );
     assert!(fs::read(&log)?.is_empty());
-    restart
-        .env
-        .insert("AIRSHIP_RECOVERY_TURN".into(), "one".into());
+    step.session_id = thread.into();
+    step.runner = Some(fallback);
+    step.execution = Some(Execution {
+        id: "a".repeat(32),
+        directory: root.clone(),
+        dispatching: true,
+        stopped: true,
+        ..Default::default()
+    });
+    let mut resumed = spec.clone();
+    adapter
+        .prepare_runner(&mut resumed, &automatic, false, &step, probe)
+        .await?;
+    assert_eq!(
+        &runtime.resume(&resumed)?.argv[..3],
+        ["codex", "exec", "resume"]
+    );
+    step.runner = Some(launch);
+    let mut saved_step: Step = serde_json::from_slice(&serde_json::to_vec(&step)?)?;
+    let mut unsuccessful = saved_step.clone();
+    unsuccessful.phase = "finished".into();
+    unsuccessful.result = Some(json!({"exit":1}));
+    unsuccessful.prepare_move();
+    assert!(
+        adapter
+            .check_runner_retry(&automatic, Some(&unsuccessful))
+            .is_err()
+    );
+    unsuccessful.runner = None;
+    assert!(
+        adapter
+            .check_runner_retry(&defaults, Some(&unsuccessful))
+            .is_err()
+    );
+    let mut missing = saved_step.clone();
+    missing.runner = None;
+    for values in [&defaults, &automatic, &settings] {
+        assert!(
+            adapter
+                .prepare_runner(&mut resumed, values, false, &missing, probe)
+                .await
+                .is_err()
+        );
+    }
+    missing.execution = None;
+    resumed.resume_id = None;
+    assert!(
+        adapter
+            .prepare_runner(&mut resumed, &automatic, false, &missing, probe)
+            .await
+            .is_err()
+    );
+    resumed = spec.clone();
+    let receipts = fs::read_to_string(root.join("stdout"))?;
+    for bad in [
+        String::new(),
+        receipts.trim_end().to_owned(),
+        receipts.replace("one", &"x".repeat(257)),
+        receipts.replace(thread, "11111111-2222-4333-8444-666666666666"),
+        receipts.replace("turn.started", "turn.failed"),
+        format!("{}{receipts}", " ".repeat(4096)),
+    ] {
+        fs::write(root.join("stdout"), bad)?;
+        assert!(
+            adapter
+                .prepare_runner(&mut resumed, &automatic, false, &saved_step, probe)
+                .await
+                .is_err()
+        );
+    }
+    fs::write(root.join("stdout"), receipts)?;
+    let recovery = adapter
+        .prepare_runner(&mut resumed, &automatic, false, &saved_step, no_probe)
+        .await?;
+    let restart = runtime.resume(&resumed)?;
+    assert_eq!(restart.stdin.as_deref(), Some("/dev/null"));
+    let mut moved = saved_step.clone();
+    moved.prepare_move();
+    let moved: Step = serde_json::from_slice(&serde_json::to_vec(&moved)?)?;
+    fs::write(root.join("stdout"), "")?;
+    let mut remote = spec.clone();
+    adapter
+        .prepare_runner(&mut remote, &defaults, false, &moved, probe)
+        .await?;
+    assert_eq!(runtime.resume(&remote)?, restart);
+    saved_step.runner = Some(recovery);
+    let reader = saved_step.execution.as_mut().ok_or("missing execution")?;
+    reader.directory = root.join("reader");
+    let saved_step: Step = serde_json::from_slice(&serde_json::to_vec(&saved_step)?)?;
+    let mut repeated = spec.clone();
+    adapter
+        .prepare_runner(&mut repeated, &automatic, false, &saved_step, no_probe)
+        .await?;
+    assert_eq!(runtime.resume(&repeated)?, restart);
     let active = json!([{"id":"one","status":"inProgress"}]);
     for (restarting, before_eof, id, turns, status) in [
         (true, None, thread, json!([saved, other]), "completed"),
@@ -592,6 +766,6 @@ while request; do :; done
     assert!(runtime.launch(&spec).is_err());
     spec.resume_id = Some(thread.into());
     assert!(runtime.resume(&spec).is_err());
-    assert!(adapter.runner_mode(&settings, true).is_err());
+    assert!(adapter.check_runner_retry(&settings, None).is_err());
     Ok(())
 }

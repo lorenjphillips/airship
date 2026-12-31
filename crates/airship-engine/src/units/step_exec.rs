@@ -8,7 +8,7 @@ use crate::{
         tmux::{self, StopMember},
     },
     identity::{ManagedRoot, Restrictions},
-    runtimes::LaunchPlan,
+    runtimes::{LaunchPlan, RunnerLaunch},
     storage::{self, LaunchRoot},
 };
 use serde::{Deserialize, Serialize};
@@ -78,6 +78,7 @@ fn save(
             key: step.key.clone(),
             revision: step.revision,
             evidence_only,
+            runner: step.runner.clone(),
             execution: Box::new(execution),
         },
     )?
@@ -136,15 +137,16 @@ fn directory(path: &Path, uid: u32) -> storage::Result<()> {
 pub fn stage(
     launcher: &Launcher,
     unit: &Unit,
-    step: &Step,
+    mut step: Step,
     mut plan: LaunchPlan,
+    runner: Option<RunnerLaunch>,
 ) -> storage::Result<Step> {
     if step
         .execution
         .as_ref()
         .is_some_and(|execution| !execution.stopped)
     {
-        return Ok(step.clone());
+        return Ok(step);
     }
     if step.unit_id != unit.id
         || step.launch_id != unit.launch_id
@@ -249,9 +251,10 @@ pub fn stage(
         quote(&directory_path.join("exit").display().to_string())
     );
     durable(&directory_path.join("run.sh"), script.as_bytes())?;
+    step.runner = runner;
     save(
         launcher,
-        step,
+        &step,
         Execution {
             id: id.clone(),
             window: format!("step-{id}"),
@@ -671,6 +674,7 @@ mod tests {
             provider: None,
             phase: "running".into(),
             result: None,
+            runner: None,
             execution: Some(Execution {
                 id: "one".into(),
                 directory: directory.into(),

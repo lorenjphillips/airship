@@ -599,6 +599,7 @@ pub(super) fn resolve(
                 prompt,
                 session_id,
                 resume_id: option(invocation, "resume"),
+                recovery_turn: None,
                 skills_dir: None,
                 extra_dirs: Vec::new(),
                 env: environment,

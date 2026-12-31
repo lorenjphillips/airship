@@ -718,6 +718,7 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
     };
     let intent = Step {
         policy_revision: 0,
+        runner: None,
         execution: None,
         revision: 0,
         unit_id: unit.id.clone(),
@@ -1201,6 +1202,7 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
         provider: None,
         phase: "intent".into(),
         result: None,
+        runner: None,
         execution: None,
     };
     let pending = steps::apply(
@@ -1264,18 +1266,22 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
         window: format!("step-{}", "a".repeat(32)),
         ..Default::default()
     };
-    let claim = |revision| steps::Request::Execution {
+    let claim = |revision, dispatching| steps::Request::Execution {
+        runner: None,
         evidence_only: false,
         unit: unit.id.clone(),
         launch: unit.launch_id.clone(),
         key: "agent".into(),
         revision,
-        execution: Box::new(execution.clone()),
+        execution: Box::new(super::super::step_exec::Execution {
+            dispatching,
+            ..execution.clone()
+        }),
     };
     let claimed =
-        steps::apply(&mut connection, claim(bound.revision), 1006)?.ok_or(Error::Closed)?;
+        steps::apply(&mut connection, claim(bound.revision, false), 1006)?.ok_or(Error::Closed)?;
     assert!(matches!(
-        steps::apply(&mut connection, claim(bound.revision), 1007),
+        steps::apply(&mut connection, claim(bound.revision, false), 1007),
         Err(Error::RevisionChanged)
     ));
     let held = steps::apply(
@@ -1289,21 +1295,8 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
     )?
     .ok_or(Error::Closed)?;
     assert_eq!(held.session_id, "native-session");
-    let mut dispatch = execution.clone();
-    dispatch.dispatching = true;
     assert!(matches!(
-        steps::apply(
-            &mut connection,
-            steps::Request::Execution {
-                evidence_only: false,
-                unit: unit.id.clone(),
-                launch: unit.launch_id.clone(),
-                key: "agent".into(),
-                revision: claimed.revision,
-                execution: Box::new(dispatch)
-            },
-            1008
-        ),
+        steps::apply(&mut connection, claim(claimed.revision, true), 1008),
         Err(Error::InvalidRequest("unit_moving"))
     ));
     let receipt = steps::apply(
@@ -1379,6 +1372,7 @@ fn verification_snapshot_includes_only_current_live_step_roots() -> Result<()> {
         provider: None,
         phase: "running".into(),
         result: None,
+        runner: None,
         execution: Some(super::super::step_exec::Execution {
             id: "fixture".into(),
             directory: "/fixture/step".into(),

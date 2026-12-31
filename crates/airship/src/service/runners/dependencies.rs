@@ -89,7 +89,14 @@ pub(super) async fn dependency(
         .as_ref()
         .is_none_or(|execution| execution.stopped || execution.pending())
     {
-        stage(service, unit, &step, command_plan(unit, directory, argv)?).await?;
+        stage(
+            service,
+            unit,
+            &step,
+            command_plan(unit, directory, argv)?,
+            None,
+        )
+        .await?;
     }
     let until = tokio::time::Instant::now() + dependency_limit(unit.spec.runner.as_ref());
     let mut shutdown = service.stop.subscribe();
