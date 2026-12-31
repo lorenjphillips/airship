@@ -1067,6 +1067,27 @@ import Foundation
             check(moveRunner.calls.last?.prefix(2) == ["move", "box-a:" + moveOriginal.unit_id!], "Final Move dispatch retains the same original immutable source")
             moveRunner.movePending?.resume(returning: .success()); moveRunner.movePending = nil
             _ = await finalMove.value
+            let moved = LiveUnit(host: moveRequest.destination, name: draggedSource.name)
+            let config = LiveConfig(env: ["AIRSHIP_LIVE_CHECK": root.appendingPathComponent("move-report.json").path])!
+            let live = LiveCheck(store: moveStore, config: config)
+            func readMoved(_ reply: Envelope) async throws -> [TranscriptEvent]? {
+                let read = Task { await live.transcript(moved) }
+                try await until("Destination transcript read", { moveRunner.transcriptPending != nil })
+                check(moveRunner.callHosts.last == "box-b" && moveRunner.calls.last == ["transcript", "move-owner", "--tail", "200"], "Read the moved thread on its destination")
+                moveRunner.transcriptPending?.resume(returning: reply); moveRunner.transcriptPending = nil
+                return await read.value
+            }
+            let empty = JSONValue.object(["session_id": .string(moveRunner.session), "events": .array([])])
+            var refused = Envelope.local("read_refused", "Destination refused the read")
+            refused.data = empty
+            let failed = try await readMoved(refused)
+            check(failed == nil && live.report.steps.last?.detail.contains("read_refused") == true, "A failed read keeps its diagnostic even with a decodable page")
+            let missing = try await readMoved(.success(.object(["reason": .string("transcript_missing"), "events": .array([])])))
+            check(missing == nil && live.report.steps.last?.ok == false, "An unavailable transcript cannot pass as empty")
+            let blank = try await readMoved(.success(empty))
+            check(blank == [] && live.report.steps.last?.ok == true, "An empty destination transcript is a successful read")
+            let restored = try await readMoved(.success(.object(["events": .array([.object(["id": .string("prior-reply")])])])))
+            check(restored?.map(\.id) == ["prior-reply"] && live.report.steps.first?.ok == false, "A later read returns history without erasing the initial failure")
             moveStore.shutdown()
 
             let actionRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)

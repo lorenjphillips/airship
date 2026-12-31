@@ -95,7 +95,7 @@ extension LiveCheck {
             let loaded = await chatLoaded(unit)
             let elapsed = (now - start) * 1000
             let shown = store.chat.history.items.map(\.event)
-            let expected = Array(await transcript(unit).suffix(ChatHistory.limit))
+            guard let expected = await transcript(unit)?.suffix(ChatHistory.limit) else { continue }
             var problems: [String] = []
             if loaded == nil { problems.append("did not load: " + (store.chat.failure?.error?.message ?? store.chat.unavailable ?? "timeout")) }
             if shown.map(\.id) != expected.map(\.id) { problems.append("row ids differ (\(shown.count) shown, \(expected.count) from the CLI)") }

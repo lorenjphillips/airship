@@ -31,7 +31,7 @@ extension LiveCheck {
         guard let file = makeFile(word) else { record(name, ok: false, detail: "could not write the test file"); return }
         select(unit, terminal: true)
         guard await firstBytes(unit) != nil else { record(name, ok: false, detail: "terminal did not attach"); return }
-        let before = await transcript(unit, tail: 20).filter { $0.kind == "user" }.last?.id
+        guard let before = await transcript(unit, tail: 20) else { return }
         let start = now
         guard drop(file) else { record(name, ok: false, detail: "drop was refused by the forwarder"); return }
         let leaf = file.lastPathComponent
@@ -40,12 +40,17 @@ extension LiveCheck {
         await pause(2)
         let lines = await peek(unit)
         let row = lines.last { $0.contains(leaf) } ?? ""
-        let after = await transcript(unit, tail: 20).filter { $0.kind == "user" }.last?.id
+        let after = await transcript(unit, tail: 20)
         let activity = self.unit(unit)?.activity ?? "?"
         var problems: [String] = []
         if shown == nil { problems.append("path never reached the Ghostty surface") }
         if row.isEmpty { problems.append("path is not in the pane") }
-        if after != before || activity == "working" { problems.append("the drop was submitted (activity \(activity))") }
+        if let after {
+            func lastUser(_ events: [TranscriptEvent]) -> String? { events.last { $0.kind == "user" }?.id }
+            if lastUser(after) != lastUser(before) || activity == "working" { problems.append("the drop was submitted (activity \(activity))") }
+        } else {
+            problems.append("could not verify whether the drop was submitted")
+        }
         if unit.host != local, row.contains(file.deletingLastPathComponent().path) { problems.append("the local path was pasted on a remote thread") }
         if let transfer = store.fileTransfers[unit.id], transfer.failed { problems.append(transfer.message) }
         record(name, ok: problems.isEmpty, ms: elapsed, budget: unit.host == local ? 1500 : 6000,

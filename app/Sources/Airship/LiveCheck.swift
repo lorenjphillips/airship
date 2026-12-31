@@ -186,12 +186,16 @@ struct LiveConfig {
         return (result.data?["lines"]?.array ?? []).compactMap(\.string)
     }
 
-    func transcript(_ unit: LiveUnit, tail: Int = 200) async -> [TranscriptEvent] {
+    func transcript(_ unit: LiveUnit, tail: Int = 200) async -> [TranscriptEvent]? {
         let result = await store.cli.run(["transcript", unit.name, "--tail", String(tail)], host: unit.host)
-        guard let events = result.data(as: TranscriptPage.self)?.events else {
-            record("transcript.read." + unit.label, ok: false, detail: result.error?.message ?? "no transcript in the reply")
-            return []
+        let name = "transcript.read." + unit.label
+        let page = result.succeeded ? result.data(as: TranscriptPage.self) : nil
+        guard let events = page?.events, page?.reason == nil else {
+            let detail = [result.code, result.error?.message, result.error?.hint, page?.reason].compactMap { $0 }.joined(separator: " · ")
+            record(name, ok: false, detail: detail.isEmpty ? "no transcript in the reply" : detail)
+            return nil
         }
+        record(name, ok: true, detail: events.count == 1 ? "1 event" : "\(events.count) events")
         return events
     }
 
