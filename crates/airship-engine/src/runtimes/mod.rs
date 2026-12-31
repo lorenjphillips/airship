@@ -318,6 +318,10 @@ pub enum ReadAdapter {
 impl ReadAdapter {
     pub const ALL: [Self; 3] = [Self::Antigravity, Self::Claude, Self::Codex];
 
+    pub fn requires_exec_completion(self) -> bool {
+        matches!(self, Self::Claude | Self::Codex)
+    }
+
     pub fn refresh_mode(self) -> &'static str {
         match self {
             Self::Antigravity => "unsupported",

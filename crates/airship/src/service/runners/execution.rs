@@ -58,14 +58,23 @@ impl Denied {
     }
 }
 
-#[derive(Default)]
 pub(super) struct TurnOutput {
     last: String,
-    failed: bool,
+    diagnostic: Option<String>,
+    complete: bool,
     denied: Denied,
 }
 
 impl TurnOutput {
+    pub(super) fn new(adapter: airship_engine::runtimes::ReadAdapter) -> Self {
+        Self {
+            last: String::new(),
+            diagnostic: None,
+            complete: !adapter.requires_exec_completion(),
+            denied: Denied::default(),
+        }
+    }
+
     pub(super) fn observe(&mut self, event: airship_engine::runtimes::ExecEvent) {
         self.record(&event.kind, event.text);
         if let Some((kind, text)) = event.outcome {
@@ -73,11 +82,18 @@ impl TurnOutput {
         }
     }
 
-    pub(super) fn record(&mut self, kind: &str, text: String) {
+    fn record(&mut self, kind: &str, text: String) {
         match kind {
             "denied" => return self.denied.push(&text),
-            "error" => self.failed = true,
-            "done" => self.failed = false,
+            "error" => {
+                self.complete = false;
+                self.diagnostic = Some(text);
+                return;
+            }
+            "done" => {
+                self.complete = true;
+                self.diagnostic = None;
+            }
             "message" => (),
             _ => return,
         }
@@ -87,11 +103,15 @@ impl TurnOutput {
     }
 
     pub(super) fn exit(&self, status: i32) -> i32 {
-        if status == 0 && self.failed {
+        if status == 0 && !self.complete {
             1
         } else {
             status
         }
+    }
+
+    pub(super) fn message(&self) -> &str {
+        self.diagnostic.as_deref().unwrap_or(&self.last)
     }
 }
 
@@ -485,14 +505,8 @@ pub(super) async fn exec(
                     .as_ref()
                     .is_some_and(|execution| execution.dispatching))
     });
-    let mut input = launch_input(
-        service,
-        unit,
-        &framework,
-        invocation,
-        runtime.read_adapter(),
-        resumed,
-    )?;
+    let adapter = runtime.read_adapter();
+    let mut input = launch_input(service, unit, &framework, invocation, adapter, resumed)?;
     input.provider = if let Some(id) = &provider {
         let config = airship_engine::config::document::Document::load(&service.home)?.resolved(
             Some(&service.host),
@@ -502,7 +516,7 @@ pub(super) async fn exec(
         let selected = airship_engine::runtimes::providers::configured(&config)?
             .remove(id)
             .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
-        airship_engine::runtimes::providers::require_support(runtime.read_adapter(), &selected)?;
+        airship_engine::runtimes::providers::require_support(adapter, &selected)?;
         airship_engine::runtimes::providers::ensure_key(&context.launcher.paths, id)
             .map_err(|failure| error(&failure.code, failure.message))?;
         Some(
@@ -617,7 +631,7 @@ pub(super) async fn exec(
     }
     let mut shutdown = service.stop.subscribe();
     let mut tail = step_exec::Tail::default();
-    let mut output = TurnOutput::default();
+    let mut output = TurnOutput::new(adapter);
     let mut current = String::new();
     let mut quiet = Quiet::new(tokio::time::Instant::now());
     let mut bound = unit.session_id.is_some();
@@ -647,7 +661,7 @@ pub(super) async fn exec(
         }
         if execution.id != current {
             current.clone_from(&execution.id);
-            output = TurnOutput::default();
+            output = TurnOutput::new(adapter);
             quiet = Quiet::new(tokio::time::Instant::now());
         }
         let exit = step_exec::exit(&step).map_err(step_error)?;
@@ -679,11 +693,11 @@ pub(super) async fn exec(
         let silent =
             exit.is_none() && quiet.expired(step_exec::written(&step), tokio::time::Instant::now());
         if silent {
-            output.last = format!(
+            output.diagnostic = Some(format!(
                 "The runtime wrote nothing for {} minutes, so the turn was stopped. {}",
                 QUIET_CEILING.as_secs() / 60,
-                output.last
-            );
+                output.message()
+            ));
         }
         if let Some(exit) = exit.or(silent.then_some(124)) {
             if step.session_id.is_empty() && !silent {
@@ -692,7 +706,7 @@ pub(super) async fn exec(
                     "runtime ended before native session evidence; the pending key remains fenced",
                 ));
             }
-            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":output.exit(exit),"last_message":output.last.trim_end(),"denied":output.denied.events(),"timed_out":silent,"resumed":resumed});
+            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":output.exit(exit),"last_message":output.message().trim_end(),"denied":output.denied.events(),"timed_out":silent,"resumed":resumed});
             let result = finish_execution(service, caller, unit, &step, result).await?;
             project(
                 service,

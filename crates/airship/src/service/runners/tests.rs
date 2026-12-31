@@ -77,28 +77,53 @@ fn quiet_turns_expire_only_without_new_output() {
     assert!(silent.expired(0, after(120)));
 }
 #[test]
-fn stream_failure_overrides_a_clean_exit_until_completion() -> Result<(), &'static str> {
-    let mut output = execution::TurnOutput::default();
-    output.record("error", "interrupted".into());
-    output.record("tokens", String::new());
-    assert_eq!(output.exit(0), 1);
-    assert_eq!(output.exit(124), 124);
-    output.record("done", "recovered".into());
-    assert_eq!(output.exit(0), 0);
-    let runtime = airship_engine::runtimes::stub::Stub {
+fn structured_turns_require_completion_even_on_a_clean_exit() -> Result<(), &'static str> {
+    use airship_engine::runtimes::{
+        RuntimeRead, antigravity::Antigravity, codex::Codex, stub::Stub,
+    };
+
+    let codex = Codex::default();
+    let claude = Stub {
         executable: "/fixture/airship".into(),
     };
-    let line = json!({"type":"result","subtype":"error_max_turns","is_error":true,
-        "errors":["Turn limit reached"],"permission_denials":[{"tool_name":"Edit"}]});
-    let parse = |line: Value| {
-        runtime
-            .parse_exec_line(&line.to_string())
-            .ok_or("missing terminal event")
-    };
-    output.observe(parse(line)?);
-    assert_eq!(output.exit(0), 1);
-    output.observe(parse(json!({"type":"result","result":"finished",
-        "permission_denials":[{"tool_name":"Read"}]}))?);
+    for (runtime, partial, failure, usage, completion) in [
+        (
+            &codex as &dyn Runtime,
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"partial review"}}"#,
+            r#"{"type":"error","message":"interrupted"}"#,
+            r#"{"type":"token_count","info":{"last_token_usage":{"input_tokens":42}}}"#,
+            r#"{"type":"turn.completed"}"#,
+        ),
+        (
+            &claude,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"partial review"}]}}"#,
+            r#"{"type":"result","subtype":"error_max_turns","is_error":true,"permission_denials":[{"tool_name":"Edit"}]}"#,
+            r#"{"type":"usage","usage":{"input_tokens":42}}"#,
+            r#"{"type":"result","result":"finished","permission_denials":[{"tool_name":"Read"}]}"#,
+        ),
+    ] {
+        let parse = |line| runtime.parse_exec_line(line).ok_or("missing stream event");
+        let mut output = execution::TurnOutput::new(runtime.read_adapter());
+        output.observe(parse(partial)?);
+        assert_eq!(output.exit(0), 1, "{partial}");
+        assert_eq!(output.exit(124), 124);
+        output.observe(parse(failure)?);
+        output.observe(parse(usage)?);
+        assert_eq!(output.exit(0), 1);
+        output.observe(parse(completion)?);
+        assert_eq!(output.exit(0), 0);
+        assert!(matches!(output.message(), "partial review" | "finished"));
+        assert_eq!(output.exit(7), 7);
+        output.observe(parse(failure)?);
+        assert_eq!(output.exit(0), 1);
+    }
+
+    let mut output = execution::TurnOutput::new(Antigravity.read_adapter());
+    output.observe(
+        Antigravity
+            .parse_exec_line("plain text")
+            .ok_or("missing text")?,
+    );
     assert_eq!(output.exit(0), 0);
     Ok(())
 }

@@ -23,6 +23,7 @@ echo turn >> '{root}/turns'
 printf '%s\n' '{{"type":"thread.started","thread_id":"11111111-2222-4333-8444-555555555555"}}'
 {turn}
 printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":"SUMMARY: synthetic turn"}}}}'
+printf '%s\n' '{{"type":"turn.completed"}}'
 "#,
             env!("CARGO_BIN_EXE_airship"),
             root = root.display(),
