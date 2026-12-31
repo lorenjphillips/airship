@@ -66,10 +66,13 @@ impl Codex {
         resuming: bool,
     ) -> Result<LaunchPlan, AdapterError> {
         let server = spec.mode == APP_SERVER;
-        if server && (resuming || spec.resume_id.is_some() || spec.session_id.is_some()) {
+        if server
+            && (resuming != spec.resume_id.is_some()
+                || spec.session_id.is_some() && spec.session_id != spec.resume_id)
+        {
             return Err(error(
-                "unsupported",
-                "Codex App Server requires a fresh turn",
+                "invalid_value",
+                "Codex App Server requires an exact matching resume id",
             ));
         }
         if !["tui", "exec", APP_SERVER].contains(&spec.mode.as_str()) {
@@ -263,7 +266,7 @@ impl Codex {
             plan.notes
                 .push("auto unsupported for exec resume: ask".into());
         }
-        if resuming {
+        if resuming && !server {
             if !exec {
                 config(
                     &mut plan.argv,
@@ -316,10 +319,28 @@ fn app_server_argv(spec: &LaunchSpec) -> Result<Vec<String>, AdapterError> {
         .env
         .get("AIRSHIP_BIN")
         .ok_or_else(|| error("invalid_value", "runner executable missing"))?;
-    let params =
+    let mut params =
         json!({"cwd":spec.cwd,"model":spec.model,"sandbox":sandbox,"approvalPolicy":"never"});
+    if let Some(id) = &spec.resume_id {
+        params["threadId"] = json!(id);
+        if spec.session_id.is_none()
+            && let Some(after) = spec.env.get("AIRSHIP_CONTINUE_AFTER_TURN")
+        {
+            params["continueAfter"] = json!(after);
+        }
+    }
+    if sandbox == "workspace-write" {
+        params["allowedRoots"] = json!(spec.extra_dirs);
+    }
     let mut argv = vec![bin.clone(), APP_SERVER_TURN.into(), params.to_string()];
-    if sandbox == "workspace-write" && !spec.extra_dirs.is_empty() {
+    if sandbox == "workspace-write" {
+        for key in ["exclude_slash_tmp", "exclude_tmpdir_env_var"] {
+            config(
+                &mut argv,
+                &format!("sandbox_workspace_write.{key}"),
+                json!(true),
+            );
+        }
         config(
             &mut argv,
             "sandbox_workspace_write.writable_roots",
