@@ -414,7 +414,7 @@ impl Tui {
             } else {
                 vec![
                     json!({"type":"assistant","session_id":self.session,"message":{"content":[{"type":"text","text":last}],"usage":{"input_tokens":self.state["tokens"]}}}),
-                    json!({"type":"result","session_id":self.session,"result":last,"usage":{"input_tokens":self.state["tokens"]}}),
+                    json!({"type":"result","session_id":self.session,"subtype":"success","is_error":false,"result":last,"usage":{"input_tokens":self.state["tokens"]}}),
                 ]
             };
             for event in events {

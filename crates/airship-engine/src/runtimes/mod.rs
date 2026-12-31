@@ -144,6 +144,63 @@ pub struct ExecEvent {
     pub outcome: Option<(&'static str, String)>,
 }
 
+pub enum ExecStream<'a> {
+    Claude(claude::exec::Stream),
+    Lines {
+        runtime: &'a (dyn Runtime + Sync),
+        complete: bool,
+        tokens: Option<u64>,
+    },
+}
+
+impl<'a> ExecStream<'a> {
+    pub fn new(runtime: &'a (dyn Runtime + Sync), session_id: &str) -> Self {
+        match runtime.read_adapter() {
+            ReadAdapter::Claude => Self::Claude(claude::exec::Stream::new(session_id)),
+            adapter => Self::Lines {
+                runtime,
+                complete: matches!(adapter, ReadAdapter::Antigravity),
+                tokens: None,
+            },
+        }
+    }
+
+    pub fn observe(&mut self, line: &str) -> Result<Option<ExecEvent>, AdapterError> {
+        match self {
+            Self::Claude(stream) => Ok(stream.observe(line)?.map(|frame| frame.event)),
+            Self::Lines {
+                runtime,
+                complete,
+                tokens,
+            } => {
+                let event = runtime.parse_exec_line(line);
+                if let Some(event) = &event {
+                    *tokens = event.tokens.or(*tokens);
+                    match event.kind.as_str() {
+                        "error" => *complete = false,
+                        "done" => *complete = true,
+                        _ => (),
+                    }
+                }
+                Ok(event)
+            }
+        }
+    }
+
+    pub fn finish(&self, exit: i32) -> (i32, Option<u64>) {
+        let (complete, tokens) = match self {
+            Self::Claude(stream) => (
+                stream.finish(exit) == claude::exec::Terminal::Completed,
+                stream.turn_tokens(),
+            ),
+            Self::Lines {
+                complete, tokens, ..
+            } => (*complete, *tokens),
+        };
+        (if exit == 0 && !complete { 1 } else { exit }, tokens)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptEvent {
     pub id: String,
@@ -317,10 +374,6 @@ pub enum ReadAdapter {
 
 impl ReadAdapter {
     pub const ALL: [Self; 3] = [Self::Antigravity, Self::Claude, Self::Codex];
-
-    pub fn requires_exec_completion(self) -> bool {
-        matches!(self, Self::Claude | Self::Codex)
-    }
 
     pub fn refresh_mode(self) -> &'static str {
         match self {

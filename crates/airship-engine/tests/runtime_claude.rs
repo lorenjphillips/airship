@@ -324,9 +324,8 @@ fn claude_stream_requires_the_current_turn_to_finish() -> Result {
     stream.observe(&init)?;
     let frame = stream.observe(&mixed)?.ok_or("missing message")?;
     assert_eq!(frame.event.text, "checking");
-    assert_eq!(frame.message_id.as_deref(), Some("msg-1"));
     assert_eq!(frame.event.tokens, Some(9));
-    assert_eq!(frame.usage.ok_or("missing usage")?.output, Some(5));
+    assert_eq!(stream.turn_tokens(), Some(14));
     assert_eq!(frame.tools.len(), 2);
     stream.observe(&mixed)?;
     assert_eq!(stream.turn_tokens(), Some(14));
@@ -378,20 +377,17 @@ fn claude_stream_requires_the_current_turn_to_finish() -> Result {
     assert_eq!(cancelled.turn_tokens(), Some(14));
     assert_eq!(cancelled.finish(0), Terminal::Cancelled);
 
-    let mut interrupted = Stream::new(session);
-    interrupted.observe(&mixed)?;
-    assert_eq!(
-        interrupted.request_cancel(),
-        Some(nix::sys::signal::Signal::SIGINT)
-    );
-    assert!(interrupted.request_cancel().is_none());
-    let late = interrupted.observe(&done)?.ok_or("missing late result")?;
-    assert_eq!(late.event.kind, "error");
-    assert_eq!(interrupted.finish(0), Terminal::Cancelled);
-
+    let failed =
+        json!({"type":"result","session_id":session,"subtype":"error_max_turns","is_error":true})
+            .to_string();
+    let limited = json!({"type":"assistant","session_id":session,"error":"rate_limit"}).to_string();
     for (lines, exit, expected) in [
         (vec![&init, &mixed, &results], 0, Terminal::Incomplete),
         (vec![&done, &mixed], 0, Terminal::Incomplete),
+        (vec![&limited], 0, Terminal::Failed),
+        (vec![&done, &aborted], 0, Terminal::Completed),
+        (vec![&failed, &aborted], 0, Terminal::Failed),
+        (vec![&mixed], 130, Terminal::Cancelled),
         (vec![&mixed], 143, Terminal::Cancelled),
         (vec![&done], 1, Terminal::Failed),
     ] {
@@ -542,6 +538,12 @@ fn claude_derived_effort_and_usage() -> Result {
     tokens.consume(&record);
     assert_eq!(tokens.tokens(), Some(20));
     record["message"]["usage"]["output_tokens"] = json!(7);
+    tokens.consume(&record);
+    assert_eq!(tokens.tokens(), Some(22));
+    for id in ["a", "b"] {
+        tokens.consume(&json!({"type":"assistant","requestId":id,
+            "message":{"id":"x".repeat(1024 * 1024),"usage":{"input_tokens":10}}}));
+    }
     tokens.consume(&record);
     assert_eq!(tokens.tokens(), Some(22));
     record["message"]["usage"]["output_tokens"] = json!(-1);

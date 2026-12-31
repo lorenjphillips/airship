@@ -1,6 +1,5 @@
 use super::{error, json_spaced, session, string, text, usage};
-use crate::runtimes::{AdapterError, ExecEvent, sessions::TokenSplit};
-use nix::sys::signal::Signal;
+use crate::runtimes::{AdapterError, ExecEvent};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -30,44 +29,34 @@ pub struct Tool {
 
 pub struct Frame {
     pub event: ExecEvent,
-    pub parent_tool_use_id: Option<String>,
     pub tools: Vec<Tool>,
-    pub message_id: Option<String>,
-    pub usage: Option<TokenSplit>,
     pub terminal: Option<Terminal>,
+    total: Option<u64>,
 }
 
-pub struct Stream<'a> {
-    session_id: &'a str,
+pub struct Stream {
+    session_id: String,
     terminal: Terminal,
     invalid: bool,
-    cancel_requested: bool,
     messages: usage::TokenUsage,
+    last_tokens: Option<u64>,
     result_tokens: Option<u64>,
 }
 
-impl<'a> Stream<'a> {
-    pub fn new(session_id: &'a str) -> Self {
+impl Stream {
+    pub fn new(session_id: &str) -> Self {
         Self {
-            session_id,
+            session_id: session_id.into(),
             terminal: Terminal::Incomplete,
             invalid: !session::valid_id(session_id),
-            cancel_requested: false,
             messages: usage::TokenUsage::default(),
+            last_tokens: None,
             result_tokens: None,
         }
     }
 
-    pub fn request_cancel(&mut self) -> Option<Signal> {
-        if self.cancel_requested || self.terminal == Terminal::Cancelled {
-            return None;
-        }
-        self.cancel_requested = true;
-        Some(Signal::SIGINT)
-    }
-
     pub fn observe(&mut self, line: &str) -> Result<Option<Frame>, AdapterError> {
-        if self.terminal == Terminal::Cancelled || line.trim().is_empty() {
+        if self.invalid || self.terminal == Terminal::Cancelled || line.trim().is_empty() {
             return Ok(None);
         }
         let observed = self.record(line);
@@ -83,41 +72,49 @@ impl<'a> Stream<'a> {
         let kind = value["type"]
             .as_str()
             .ok_or_else(|| error("invalid_value", "Missing Claude stream record type"))?;
-        let frame = parse(&value, self.cancel_requested);
+        let frame = parse(&value);
         let bound = frame.is_some() || value.get("session_id").is_some();
-        if self.invalid || bound && value["session_id"] != self.session_id {
+        if bound && value["session_id"] != self.session_id {
             return Err(error("invalid_value", "Claude stream session mismatch"));
         }
-        if let Some(status) = frame.as_ref().and_then(|f| f.terminal) {
-            if status == Terminal::Completed && value["subtype"] != "success" {
-                return Err(error("invalid_value", "Missing Claude result subtype"));
+        let terminal = frame.as_ref().and_then(|f| f.terminal);
+        if terminal == Some(Terminal::Completed) && value["subtype"] != "success" {
+            return Err(error("invalid_value", "Missing Claude result subtype"));
+        }
+        if terminal == Some(Terminal::Cancelled) && self.terminal != Terminal::Incomplete {
+            return Ok(None);
+        }
+        if value["parent_tool_use_id"].is_null() && value["isReplay"] != true {
+            let total = frame.as_ref().and_then(|f| f.total);
+            if kind == "assistant" || kind == "system" && value["subtype"] == "init" {
+                if self.terminal != Terminal::Incomplete {
+                    self.terminal = Terminal::Incomplete;
+                    self.messages = usage::TokenUsage::default();
+                    self.last_tokens = None;
+                    self.result_tokens = None;
+                }
+                self.messages.consume(&value);
+                self.last_tokens = total.or(self.last_tokens);
+            } else if matches!(kind, "usage" | "result" | "error") {
+                self.result_tokens = total.or(self.result_tokens);
             }
+        }
+        if let Some(status) = terminal {
             self.terminal = status;
-            self.result_tokens = total_tokens(&value["usage"]);
-        } else if value["parent_tool_use_id"].is_null()
-            && value["isReplay"] != true
-            && (kind == "assistant" || kind == "system" && value["subtype"] == "init")
-        {
-            if self.terminal != Terminal::Incomplete {
-                self.terminal = Terminal::Incomplete;
-                self.messages = usage::TokenUsage::default();
-                self.result_tokens = None;
-            }
-            self.messages.consume(&value);
         }
         Ok(frame)
     }
 
     pub fn turn_tokens(&self) -> Option<u64> {
-        self.result_tokens.or_else(|| self.messages.tokens())
+        self.result_tokens
+            .or_else(|| self.messages.tokens())
+            .or(self.last_tokens)
     }
 
-    pub fn finish(self, exit: i32) -> Terminal {
+    pub fn finish(&self, exit: i32) -> Terminal {
         match exit {
             130 | 143 => Terminal::Cancelled,
-            _ if self.cancel_requested || self.terminal == Terminal::Cancelled => {
-                Terminal::Cancelled
-            }
+            _ if self.terminal == Terminal::Cancelled => Terminal::Cancelled,
             _ if self.invalid => Terminal::Failed,
             0 => self.terminal,
             _ => Terminal::Failed,
@@ -168,13 +165,10 @@ fn failure(value: &Value) -> String {
     .into()
 }
 
-fn result(value: &Value, cancel_requested: bool) -> (Terminal, String) {
+fn result(value: &Value) -> (Terminal, String) {
     let terminal = value.get("terminal_reason").map_or("completed", string);
     if matches!(terminal, "aborted_streaming" | "aborted_tools") {
         return (Terminal::Cancelled, terminal.into());
-    }
-    if cancel_requested {
-        return (Terminal::Cancelled, "Claude turn cancelled".into());
     }
     if !value["error"].is_null() {
         return (Terminal::Failed, failure(value));
@@ -218,7 +212,7 @@ fn result(value: &Value, cancel_requested: bool) -> (Terminal, String) {
     (Terminal::Failed, reason.into())
 }
 
-fn parse(value: &Value, cancel_requested: bool) -> Option<Frame> {
+fn parse(value: &Value) -> Option<Frame> {
     let kind = string(&value["type"]);
     let parent = value["parent_tool_use_id"].as_str();
     let message = &value["message"];
@@ -229,7 +223,7 @@ fn parse(value: &Value, cancel_requested: bool) -> Option<Frame> {
     let (kind, body) = match kind {
         "system" if value["subtype"] == "init" => ("session", String::new()),
         "result" if parent.is_none() => {
-            let (status, body) = result(value, cancel_requested);
+            let (status, body) = result(value);
             terminal = Some(status);
             (
                 if status == Terminal::Completed {
@@ -266,6 +260,7 @@ fn parse(value: &Value, cancel_requested: bool) -> Option<Frame> {
                 .flatten()
                 .unwrap_or_default();
             if assistant && parent.is_none() && !value["error"].is_null() {
+                terminal = Some(Terminal::Failed);
                 ("error", failure(value))
             } else if !body.trim().is_empty() {
                 ("message", body)
@@ -287,31 +282,23 @@ fn parse(value: &Value, cancel_requested: bool) -> Option<Frame> {
         } else {
             (kind, body, None)
         };
-    let mut split = total_tokens(usage).map(|total| usage::split(usage, total));
-    if let Some(split) = &mut split
-        && value["type"] != "assistant"
-    {
-        split.requests = None;
-        split.cold_requests = None;
-    }
+    let total = total_tokens(usage);
     Some(Frame {
         event: ExecEvent {
             session_id: value["session_id"].as_str().map(String::from),
             kind: kind.into(),
             text: body,
-            tokens: split.and_then(|_| session::usage_tokens(usage, false)),
+            tokens: total.and_then(|_| session::usage_tokens(usage, false)),
             outcome,
         },
-        parent_tool_use_id: parent.map(String::from),
         tools,
-        message_id: message["id"].as_str().map(String::from),
-        usage: split,
         terminal,
+        total,
     })
 }
 
 pub(super) fn parse_line(line: &str) -> Option<ExecEvent> {
-    let mut frame = parse(&serde_json::from_str(line).ok()?, false)?;
+    let mut frame = parse(&serde_json::from_str(line).ok()?)?;
     if frame.event.kind == "tool" && !frame.tools.is_empty() {
         frame.event.text = serde_json::to_string(&frame.tools).ok()?;
     }

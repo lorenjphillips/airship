@@ -1,7 +1,9 @@
 use super::*;
+use airship_engine::runtimes::ExecStream;
 
 const HEADLESS: &str = "You are running one headless turn for a framework runner. Complete the requested work within the configured access and command permissions. Return the result to the runner.";
 const DENIED_BYTES: usize = 256 * 1024;
+const DENIED_TRUNCATED: &str = "More denied actions were not recorded.";
 const POLL_CEILING: Duration = Duration::from_secs(1);
 const QUIET_CEILING: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -46,8 +48,7 @@ impl Denied {
         }
         if text.len() > self.budget {
             self.full = true;
-            self.events
-                .push("More denied actions were not recorded.".into());
+            self.events.push(DENIED_TRUNCATED.into());
             return;
         }
         self.budget -= text.len();
@@ -58,42 +59,46 @@ impl Denied {
     }
 }
 
-pub(super) struct TurnOutput {
+pub(super) struct TurnOutput<'a> {
+    stream: ExecStream<'a>,
     last: String,
     diagnostic: Option<String>,
-    complete: bool,
     denied: Denied,
 }
 
-impl TurnOutput {
-    pub(super) fn new(adapter: airship_engine::runtimes::ReadAdapter) -> Self {
+impl<'a> TurnOutput<'a> {
+    pub(super) fn new(runtime: &'a (dyn Runtime + Sync), session: &str) -> Self {
         Self {
+            stream: ExecStream::new(runtime, session),
             last: String::new(),
             diagnostic: None,
-            complete: !adapter.requires_exec_completion(),
             denied: Denied::default(),
         }
     }
 
-    pub(super) fn observe(&mut self, event: airship_engine::runtimes::ExecEvent) {
+    pub(super) fn observe(&mut self, line: &str) -> Option<String> {
+        let event = match self.stream.observe(line) {
+            Ok(event) => event?,
+            Err(failure) => {
+                self.diagnostic = Some(failure.message);
+                return None;
+            }
+        };
         self.record(&event.kind, event.text);
         if let Some((kind, text)) = event.outcome {
             self.record(kind, text);
         }
+        event.session_id
     }
 
     fn record(&mut self, kind: &str, text: String) {
         match kind {
             "denied" => return self.denied.push(&text),
             "error" => {
-                self.complete = false;
                 self.diagnostic = Some(text);
                 return;
             }
-            "done" => {
-                self.complete = true;
-                self.diagnostic = None;
-            }
+            "done" => self.diagnostic = None,
             "message" => (),
             _ => return,
         }
@@ -102,15 +107,38 @@ impl TurnOutput {
         }
     }
 
-    pub(super) fn exit(&self, status: i32) -> i32 {
-        if status == 0 && !self.complete {
-            1
-        } else {
-            status
+    pub(super) fn receipt(&self, status: i32, mut result: Value) -> Value {
+        let (exit, tokens) = self.stream.finish(status);
+        result["exit"] = json!(exit);
+        if let Some(tokens) = tokens {
+            result["tokens"] = json!(tokens);
         }
+        result["denied"] = json!(self.denied.events());
+        let message = self.message().trim_end();
+        let fits = |value: &Value| {
+            serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= steps::RESULT_LIMIT)
+        };
+        if !self.denied.full && message.len() <= steps::RESULT_LIMIT {
+            result["last_message"] = json!(message);
+            if fits(&result) {
+                return result;
+            }
+        }
+        result["truncated"] = json!(true);
+        if exit == 0 {
+            result["exit"] = json!(1);
+        }
+        let prefix = &message[..message.floor_char_boundary(4096)];
+        result["last_message"] = json!(format!(
+            "Runner output truncated at the recording limit.\n{prefix}"
+        ));
+        if !fits(&result) {
+            result["denied"] = json!([DENIED_TRUNCATED]);
+        }
+        result
     }
 
-    pub(super) fn message(&self) -> &str {
+    fn message(&self) -> &str {
         self.diagnostic.as_deref().unwrap_or(&self.last)
     }
 }
@@ -631,7 +659,7 @@ pub(super) async fn exec(
     }
     let mut shutdown = service.stop.subscribe();
     let mut tail = step_exec::Tail::default();
-    let mut output = TurnOutput::new(adapter);
+    let mut turn = None;
     let mut current = String::new();
     let mut quiet = Quiet::new(tokio::time::Instant::now());
     let mut bound = unit.session_id.is_some();
@@ -661,17 +689,16 @@ pub(super) async fn exec(
         }
         if execution.id != current {
             current.clone_from(&execution.id);
-            output = TurnOutput::new(adapter);
+            turn = None;
             quiet = Quiet::new(tokio::time::Instant::now());
         }
+        let output =
+            turn.get_or_insert_with(|| TurnOutput::new(runtime.as_ref(), &step.session_id));
         let exit = step_exec::exit(&step).map_err(step_error)?;
         loop {
             let (lines, more) = tail.lines(&step, exit.is_some()).map_err(step_error)?;
-            for mut event in lines
-                .iter()
-                .filter_map(|line| runtime.parse_exec_line(line))
-            {
-                if let Some(session) = event.session_id.take() {
+            for line in lines {
+                if let Some(session) = output.observe(&line) {
                     if !step.session_id.is_empty() && step.session_id != session {
                         return Err(error(
                             "exec_outside_runner",
@@ -683,7 +710,6 @@ pub(super) async fn exec(
                         bound = true;
                     }
                 }
-                output.observe(event);
             }
             if !more {
                 break;
@@ -706,7 +732,11 @@ pub(super) async fn exec(
                     "runtime ended before native session evidence; the pending key remains fenced",
                 ));
             }
-            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":output.exit(exit),"last_message":output.message().trim_end(),"denied":output.denied.events(),"timed_out":silent,"resumed":resumed});
+            let result = output.receipt(
+                exit,
+                json!({"key":key,"runtime":step.runtime,
+                "session_id":step.session_id,"timed_out":silent,"resumed":resumed}),
+            );
             let result = finish_execution(service, caller, unit, &step, result).await?;
             project(
                 service,
