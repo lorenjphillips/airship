@@ -10,27 +10,63 @@ pub(super) struct Cache {
     rows: BTreeMap<String, Value>,
 }
 
-impl Cache {
-    fn remember(&mut self, revision: u64, id: &str, value: &Value) {
-        if self.revision > revision {
-            return;
+struct Budget(usize);
+
+impl std::io::Write for Budget {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let count = self.0.min(buf.len());
+        self.0 -= count;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn remember(cache: &RwLock<Cache>, revision: u64, rows: &[(&units::Unit, Value)]) {
+    let Ok(saved) = cache.read() else {
+        return;
+    };
+    let current = saved.revision == revision;
+    if saved.revision > revision || (current && saved.bytes == MAX_BYTES) {
+        return;
+    }
+    let before = (saved.revision, saved.bytes);
+    let mut budget = Budget(if current {
+        MAX_BYTES - saved.bytes
+    } else {
+        MAX_BYTES
+    });
+    let missing = rows
+        .iter()
+        .filter(|(unit, value)| {
+            (!current || !saved.rows.contains_key(&unit.id))
+                && !units::plain::is_plain(&unit.spec)
+                && value["blocked"]["kind"] != "limit"
+        })
+        .collect::<Vec<_>>();
+    drop(saved);
+    if missing.is_empty() {
+        return;
+    }
+    let mut additions = Vec::new();
+    for (unit, value) in missing {
+        if budget.0 == 0 || serde_json::to_writer(&mut budget, value).is_err() {
+            budget.0 = 0;
+            break;
         }
-        if self.revision != revision {
-            *self = Self {
-                revision,
-                ..Self::default()
-            };
+        additions.push((unit.id.clone(), value.clone()));
+    }
+    if let Ok(mut saved) = cache.write()
+        && (saved.revision, saved.bytes) == before
+    {
+        if !current {
+            saved.rows.clear();
+            saved.revision = revision;
         }
-        if self.rows.contains_key(id) || self.bytes >= MAX_BYTES {
-            return;
-        }
-        let Ok(encoded) = serde_json::to_vec(value) else {
-            return;
-        };
-        if encoded.len() <= MAX_BYTES - self.bytes {
-            self.bytes += encoded.len();
-            self.rows.insert(id.to_owned(), value.clone());
-        }
+        saved.bytes = MAX_BYTES - budget.0;
+        saved.rows.extend(additions);
     }
 }
 
@@ -72,13 +108,8 @@ pub(super) async fn rows<'a>(
             .writer
             .completed_revision()
             .is_some_and(|current| current.all == revision)
-        && let Ok(mut saved) = context.list.write()
     {
-        for (unit, value) in &rows {
-            if !units::plain::is_plain(&unit.spec) && value["blocked"]["kind"] != "limit" {
-                saved.remember(revision, &unit.id, value);
-            }
-        }
+        remember(&context.list, revision, &rows);
     }
     Ok(rows)
 }

@@ -266,20 +266,6 @@ fn cached_cli_reads() -> Result<(), Box<dyn std::error::Error>> {
     start_idle(&fixture, &names)?;
     println!("service startup {startup:?}, {count} idle agents");
 
-    if let Some(python) = std::env::var_os("AIRSHIP_PROFILE_PYTHON") {
-        let command = fixture.command();
-        let status = Command::new(python)
-            .arg("tests/support/profile_reads.py")
-            .arg(command.get_program())
-            .arg(fixture.children[0].id().to_string())
-            .args(&names)
-            .envs(command.get_envs().filter_map(|(k, v)| Some((k, v?))))
-            .stdin(Stdio::null())
-            .status()?;
-        assert!(status.success(), "read profile failed");
-        return Ok(());
-    }
-
     let read = |args: &[&str], samples: &mut Vec<Duration>| {
         let start = Instant::now();
         let reply = fixture.run(args).ok_or("missing read reply")?;
