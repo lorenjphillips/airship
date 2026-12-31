@@ -1,4 +1,6 @@
 use super::*;
+use airship_protocol::catalog;
+use tokio::{sync::SemaphorePermit, time};
 
 type ChannelWriter = Pin<Box<dyn AsyncWrite + Send>>;
 
@@ -15,9 +17,10 @@ struct MultiplexedState {
     binding: ChannelBinding,
     sending: Mutex<Sending>,
     pending: StdMutex<BTreeMap<u64, mpsc::Sender<Message>>>,
-    capacity: Arc<Semaphore>,
+    capacity: Semaphore,
     polls: Arc<Semaphore>,
     global_capacity: Arc<Semaphore>,
+    bulk_waiters: Option<Arc<Semaphore>>,
     issued: std::sync::atomic::AtomicU64,
     _permit: Option<OwnedSemaphorePermit>,
 }
@@ -79,15 +82,19 @@ pub struct ChannelResponder {
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S> {
     pub fn multiplex(self) -> Result<MultiplexedChannel> {
-        self.multiplex_bounded(8)
+        self.multiplex_bounded(8, None)
     }
 
-    pub(crate) fn multiplex_bulk(mut self, pool: &ChannelPool) -> Result<MultiplexedChannel> {
+    pub fn multiplex_bulk(mut self, pool: &ChannelPool) -> Result<MultiplexedChannel> {
         self.request_capacity = pool.bulk_requests.clone();
-        self.multiplex_bounded(1)
+        self.multiplex_bounded(1, Some(pool.bulk_waiters.clone()))
     }
 
-    fn multiplex_bounded(mut self, limit: usize) -> Result<MultiplexedChannel> {
+    fn multiplex_bounded(
+        mut self,
+        limit: usize,
+        bulk_waiters: Option<Arc<Semaphore>>,
+    ) -> Result<MultiplexedChannel> {
         if !self.outbound
             || !self
                 .capabilities
@@ -107,9 +114,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
                 sequence: self.sequence,
             }),
             pending: StdMutex::new(BTreeMap::new()),
-            capacity: Arc::new(Semaphore::new(limit)),
+            capacity: Semaphore::new(limit),
             polls: Arc::new(Semaphore::new(MAX_LONG_POLLS)),
             global_capacity: self.request_capacity.clone(),
+            bulk_waiters,
             issued: std::sync::atomic::AtomicU64::new(self.sequence),
             _permit: self._permit.take(),
         });
@@ -307,6 +315,38 @@ impl MultiplexedChannel {
         })
     }
 
+    async fn reserve_request(
+        &self,
+        invocation: &Invocation,
+        expires: time::Instant,
+    ) -> Result<(SemaphorePermit<'_>, SemaphorePermit<'_>)> {
+        let state = &self.0;
+        let local = &state.capacity;
+        let global = &state.global_capacity;
+        if let Ok(peer) = local.try_acquire()
+            && let Ok(pool) = global.try_acquire()
+        {
+            return Ok((peer, pool));
+        }
+        let waiters = state.bulk_waiters.as_ref().ok_or(Error::Capacity)?;
+        if !catalog::find(invocation.command.wire())
+            .is_some_and(|spec| spec.effect_for(&invocation.arguments) == catalog::Effect::Read)
+        {
+            return Err(Error::Capacity);
+        }
+        let _waiting = waiters.try_acquire().map_err(|_| Error::Capacity)?;
+        time::timeout_at(
+            expires,
+            guard(&state.authority, async {
+                let peer = local.acquire().await.map_err(|_| Error::Capacity)?;
+                let pool = global.acquire().await.map_err(|_| Error::Capacity)?;
+                Ok((peer, pool))
+            }),
+        )
+        .await
+        .map_err(|_| Error::Capacity)?
+    }
+
     async fn forward_inner<F, Fut>(
         &self,
         request: ForwardRequest,
@@ -319,34 +359,25 @@ impl MultiplexedChannel {
         Fut: Future<Output = Result<()>>,
     {
         self.revalidate()?;
-        let _permit = self
-            .0
-            .capacity
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Capacity)?;
-        let _global = self
-            .0
-            .global_capacity
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Capacity)?;
         let timeout = request.remaining;
         if timeout.is_zero() || timeout > response_limit(&request.invocation)? {
             return Err(Error::Deadline);
         }
-        let expires = Instant::now().checked_add(timeout).ok_or(Error::Deadline)?;
+        let expires = time::Instant::now()
+            .checked_add(timeout)
+            .ok_or(Error::Deadline)?;
+        let _permits = self.reserve_request(&request.invocation, expires).await?;
         let id = request.request_key.random.clone();
         let command = request.invocation.command.wire();
         let host = &self.0.binding.destination.identity.host;
-        tokio::time::timeout(
-            timeout,
+        time::timeout_at(
+            expires,
             guard(&self.0.authority, async {
                 let (tx, mut rx) = mpsc::channel(4);
                 let mut sending = self.0.sending.lock().await;
                 let sequence = sending.sequence.checked_add(1).ok_or(Error::Replay)?;
                 let mut request = request;
-                request.remaining = expires.saturating_duration_since(Instant::now());
+                request.remaining = expires.saturating_duration_since(time::Instant::now());
                 let delegated = prepare_request(&self.0.binding, sequence, request, caller)?;
                 self.0
                     .pending

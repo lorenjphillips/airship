@@ -397,6 +397,7 @@ async fn contexts(fixture: &Fixture, service: &Service) -> TestResult<(Context, 
 async fn bridge_pair(
     origin: &Context,
     target: &Context,
+    bulk: bool,
 ) -> TestResult<(
     transport::MultiplexedChannel,
     transport::ChannelRequests<tokio::io::DuplexStream>,
@@ -414,7 +415,12 @@ async fn bridge_pair(
         AuthenticatedChannel::accept_enrolled(far, &target.identity, &target.trust, &target.pool),
     );
     let (requests, responder) = server?.requests()?;
-    Ok((client?.multiplex()?, requests, responder))
+    let channel = if bulk {
+        client?.multiplex_bulk(&origin.pool)?
+    } else {
+        client?.multiplex()?
+    };
+    Ok((channel, requests, responder))
 }
 
 fn watch_invocation(host: &str) -> Invocation {
@@ -428,10 +434,10 @@ fn watch_invocation(host: &str) -> Invocation {
     }
 }
 
-fn status_reply(id: String, host: &str, data: Value) -> Message {
+fn peer_reply(id: String, command: &str, host: &str, data: Value) -> Message {
     Message::Reply {
         id,
-        envelope: Envelope::success("status", host, data),
+        envelope: Envelope::success(command, host, data),
         exit: 0,
         operation_id: None,
     }
@@ -442,10 +448,14 @@ async fn answer(
     request: &transport::DelegatedCaller,
     data: Value,
 ) -> TestResult {
-    let id = request.request().request_key.random.clone();
-    responder
-        .respond(request, status_reply(id, "box-b", data))
-        .await?;
+    let delegated = request.request();
+    let reply = peer_reply(
+        delegated.request_key.random.clone(),
+        delegated.invocation.command.wire(),
+        &delegated.scope.host,
+        data,
+    );
+    responder.respond(request, reply).await?;
     Ok(())
 }
 
@@ -469,7 +479,7 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
     let fixture = Fixture::new("exit 255")?;
     let service = fixture.service().await?;
     let (local, peer) = contexts(&fixture, &service).await?;
-    let (channel, mut requests, responder) = bridge_pair(&local, &peer).await?;
+    let (channel, mut requests, responder) = bridge_pair(&local, &peer, false).await?;
     let (replace, current) = watch::channel(channel);
     let (mut client, server) = UnixStream::pair()?;
     let watching = watch_hosts::watch_with(
@@ -524,7 +534,7 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
         wire::send(&mut client, refresh).await?;
         let poll = tokio::time::timeout(Duration::from_secs(1), requests.receive()).await??;
         assert_eq!(poll.request().body.as_deref(), Some("null"));
-        let (new, mut incoming, reply) = bridge_pair(&local, &peer).await?;
+        let (new, mut incoming, reply) = bridge_pair(&local, &peer, false).await?;
         replace.send_replace(new);
         answer(&responder, &poll, full(3)).await?;
         event(&mut client, "host").await?;
@@ -552,7 +562,7 @@ fn reply_bytes(data: &Value) -> TestResult<usize> {
     use airship_protocol::ipc::{ChannelMessage, ChannelRecord, encode_authenticated};
     let record = ChannelRecord::new(ChannelMessage::DelegatedReply {
         sequence: "2".into(),
-        response: Box::new(status_reply("a".repeat(32), "box-a", data.clone())),
+        response: Box::new(peer_reply("a".repeat(32), "status", "box-a", data.clone())),
     });
     Ok(encode_authenticated(&record)?.len())
 }
@@ -642,10 +652,10 @@ async fn remote_status_idle_bytes_and_snapshot_fallbacks() -> TestResult {
     Ok(())
 }
 
-fn status_request(body: String) -> TestResult<ForwardRequest> {
+fn peer_request(invocation: Invocation, body: Option<String>) -> TestResult<ForwardRequest> {
     let key = airship_engine::operations::RequestKey::generate(now())?;
     Ok(ForwardRequest {
-        invocation: watch_invocation("box-a"),
+        invocation,
         request_key: airship_protocol::ipc::RequestKey {
             random: key.random,
             issued_at: key.issued_at,
@@ -654,10 +664,82 @@ fn status_request(body: String) -> TestResult<ForwardRequest> {
             host: "box-a".into(),
             unit: None,
         },
-        body: Some(body),
+        body,
         remaining: Duration::from_secs(8),
         policy_revision: 0,
     })
+}
+
+fn status_request(body: String) -> TestResult<ForwardRequest> {
+    peer_request(watch_invocation("box-a"), Some(body))
+}
+
+#[tokio::test(start_paused = true)]
+async fn bulk_reads_take_turns_with_follow_and_release_cancelled_requests() -> TestResult {
+    use tokio::time::timeout;
+    let fixture = Fixture::new("exit 255")?;
+    let service = fixture.service().await?;
+    let (local, peer) = contexts(&fixture, &service).await?;
+    let (channel, mut requests, responder) = bridge_pair(&peer, &local, true).await?;
+    let caller = local_caller("box-b", service.uid)?;
+    let read = async |command, arguments: Value| -> TestResult {
+        let invocation = Invocation {
+            command,
+            arguments: serde_json::from_value(arguments.clone())?,
+            options: Default::default(),
+        };
+        let reply = channel
+            .forward(peer_request(invocation, None)?, &caller)
+            .await?;
+        assert!(
+            matches!(reply, Message::Reply { envelope, .. } if envelope.data == arguments["target"])
+        );
+        Ok(())
+    };
+    let follow = async {
+        for _ in 0..2 {
+            read(
+                CommandId::Transcript,
+                json!({"target":"live","follow":true,"after":"cursor"}),
+            )
+            .await?;
+        }
+        TestResult::Ok(())
+    };
+    let peek = read(CommandId::Peek, json!({"target":"screen"}));
+    let switch = async {
+        let old = read(CommandId::Transcript, json!({"target":"old","follow":true}));
+        assert!(timeout(Duration::from_secs(2), old).await.is_err());
+        TestResult::Ok(())
+    };
+    let page = read(
+        CommandId::Transcript,
+        json!({"target":"saved","before":"cursor","session":"older","tail":100}),
+    );
+    let serve = async {
+        let first = requests.receive().await?;
+        for _ in 0..20 {
+            let cancelled = read(CommandId::Peek, json!({"target":"cancelled"}));
+            assert!(timeout(Duration::from_millis(50), cancelled).await.is_err());
+        }
+        answer(&responder, &first, json!("live")).await?;
+        let screen = requests.receive().await?;
+        assert_eq!(screen.request().invocation.command, CommandId::Peek);
+        assert!(screen.request().remaining_ms <= 7000);
+        answer(&responder, &screen, json!("screen")).await?;
+        let held = requests.receive().await?;
+        let history = requests.receive().await?;
+        answer(&responder, &held, json!("late")).await?;
+        answer(&responder, &history, json!("saved")).await?;
+        let next = requests.receive().await?;
+        answer(&responder, &next, json!("live")).await?;
+        TestResult::Ok(())
+    };
+    timeout(Duration::from_secs(4), async {
+        tokio::try_join!(biased; follow, peek, switch, page, serve)
+    })
+    .await??;
+    Ok(())
 }
 
 async fn interrupt(
@@ -739,7 +821,7 @@ async fn interrupted_polls_without_replies_release_capacity_at_deadline() -> Tes
     let fixture = Fixture::new("exit 255")?;
     let service = fixture.service().await?;
     let (local, peer) = contexts(&fixture, &service).await?;
-    let (channel, mut requests, _responder) = bridge_pair(&peer, &local).await?;
+    let (channel, mut requests, _responder) = bridge_pair(&peer, &local, false).await?;
     let start = tokio::time::Instant::now();
     for _ in 0..8 {
         if !interrupt(&service, &channel, "{}".into()).await? {
@@ -757,7 +839,7 @@ async fn remote_status_revalidates_delegation_after_waiting() -> TestResult {
     let fixture = Fixture::new("exit 255")?;
     let service = fixture.service().await?;
     let (local, peer) = contexts(&fixture, &service).await?;
-    let (channel, mut requests, _responder) = bridge_pair(&peer, &local).await?;
+    let (channel, mut requests, _responder) = bridge_pair(&peer, &local, false).await?;
     let invocation = watch_invocation("box-a");
     let mut operator = caller(&service)?;
     let full = read_status(&service, &mut operator, &invocation, &Value::Null, true).await?;

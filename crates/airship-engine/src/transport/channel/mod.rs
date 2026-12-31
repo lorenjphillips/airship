@@ -31,6 +31,7 @@ pub struct ChannelPool {
     pub(crate) peers: Arc<super::ssh::PeerBridges>,
     control_requests: Arc<Semaphore>,
     bulk_requests: Arc<Semaphore>,
+    bulk_waiters: Arc<Semaphore>,
 }
 
 impl Default for ChannelPool {
@@ -45,6 +46,7 @@ impl ChannelPool {
             peers: Arc::default(),
             control_requests: Arc::new(Semaphore::new(32)),
             bulk_requests: Arc::new(Semaphore::new(2)),
+            bulk_waiters: Arc::new(Semaphore::new(16)),
         }
     }
     fn reserve(&self) -> Result<OwnedSemaphorePermit> {
