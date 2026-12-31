@@ -121,25 +121,31 @@ struct ChatPane: View {
                     .frame(maxWidth: .infinity)
                     .id(Self.transcriptID)
                 }
-                .frame(minHeight: 0, maxHeight: .infinity)
+                .frame(minHeight: transcriptFloor, maxHeight: .infinity)
                 .clipped()
                 .padding(.top, 1)
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
-                    if chat.history.browsing, let first = ids.first { chat.history.scrollAnchor = first }
+                .id(ObjectIdentifier(chat.history))
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { [history = chat.history] ids in
+                    if history.browsing, let first = ids.first { history.scrollAnchor = first }
                 }
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.000_001) { ids in scroll.visibleRows = ids.count }
-                .onAppear { restorePosition(proxy) }
-                .onDisappear { disclosure.cancel() }
-                .onChange(of: ObjectIdentifier(chat.history)) { _, _ in restorePosition(proxy) }
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.000_001) { ids in scroll.hasVisibleRows = !ids.isEmpty }
+                .onChange(of: ObjectIdentifier(chat.history), initial: true) { [anchor = chat.history.scrollAnchor] _, _ in
+                    scroll.reset()
+                    disclosure.cancel()
+                    if chat.history.browsing, let anchor { show(anchor, proxy) }
+                    else { follow(proxy) }
+                }
+                .onDisappear { scroll.reset(); disclosure.cancel() }
                 .onScrollPhaseChange { _, phase, context in
                     scroll.phase(phase, at: ChatScrollRegion(context.geometry), history: chat.history, context: chat.contextSession != nil, page: { page(proxy) })
                 }
-                .onScrollGeometryChange(for: ChatScrollRegion.self) { ChatScrollRegion($0) } action: { _, region in
-                    scroll.moved(to: region, history: chat.history, page: { page(proxy) })
+                .onScrollGeometryChange(for: ChatExtent.self) { ChatExtent(measuring: $0) } action: { _, extent in
+                    scroll.extent = extent
+                    scroll.moved(to: extent.region, history: chat.history, page: { page(proxy) })
                 }
-                .onScrollGeometryChange(for: ChatExtent.self) { ChatExtent(measuring: $0) } action: { _, extent in scroll.extent = extent }
-                .onScrollGeometryChange(for: CGSize.self) { $0.containerSize } action: { _, _ in follow(proxy) }
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                    if size.width > 0, size.height > 0 { follow(proxy) }
+                }
                 .onChange(of: queue.inputs) { _, _ in follow(proxy) }
                 .onChange(of: chat.interruptNotice) { _, _ in follow(proxy) }
                 .background {
@@ -173,10 +179,11 @@ struct ChatPane: View {
                             .padding(.bottom, 8)
                     }
                 }
-                Group {
-                    if chat.contextSession == nil && !store.canCompose(term) { readOnlyFooter.background(P.canvas) }
-                    if chat.contextSession == nil && store.canCompose(term) { dock(promptCap: promptCap, noticeLimit: max(100, viewportHeight - promptHeight - 110 - transcriptFloor - (working ? 36 : 0)), popupLimit: max(80, min(300, viewportHeight - promptHeight - 120)))
-                        .background(P.canvas) }
+                if chat.contextSession == nil {
+                    if store.canCompose(term) {
+                        dock(promptCap: promptCap, popupLimit: max(80, min(300, viewportHeight - promptHeight - 120)))
+                            .layoutPriority(1)
+                    } else { readOnlyFooter.background(P.canvas) }
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .bottom)
@@ -213,13 +220,6 @@ struct ChatPane: View {
         guard let last = chat.inputs.last, last.failure != nil else { return false }
         return chat.queueProjection(unit).inputs.contains { $0.id == last.id }
     }
-    private func restorePosition(_ proxy: ScrollViewProxy) {
-        disclosure.cancel()
-        scroll.reset()
-        if chat.history.browsing, let anchor = chat.history.scrollAnchor {
-            show(anchor, proxy)
-        } else { follow(proxy) }
-    }
     private func show(_ id: String, _ proxy: ScrollViewProxy) {
         scroll.show(id, in: chat.history, proxy)
     }
@@ -249,7 +249,7 @@ struct ChatPane: View {
     private func toggle(_ id: String) {
         disclosure.toggle(id, chat: chat, scroll: scroll)
     }
-    @ViewBuilder private func notices(limit noticeLimit: CGFloat) -> some View {
+    @ViewBuilder private var notices: some View {
         if slashRequested && !slashOpen, let failure = commands.failure {
             ErrorBlock(message: failure.error?.message ?? "Could not load commands", hint: failure.error?.hint ?? "Check the host connection and retry.", command: "airship " + Shell.join(CLIArgs.full(["unit-commands", term.target, "--refresh"], host: term.host)), retry: {
                 Task { await commands.load(term, identity: commandIdentity, store: store, refresh: true) }
@@ -336,23 +336,16 @@ struct ChatPane: View {
     }
 
     private var working: Bool { ["working", "starting", "refreshing"].contains(activity ?? "") }
-    @State private var noticeHeight: CGFloat = 260
-    private func dock(promptCap: CGFloat, noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
+    private func dock(promptCap: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             ComposerNotice(term: term)
             FileTransferFeedback(target: term)
             if !proposals.isEmpty || unit?.blocked?.kind == "limit" || chat.dialog != nil || chat.dialogFailure != nil || (chat.sendFailure != nil && !inlineFailure) || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.unavailable != nil || starting != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) { notices(limit: noticeLimit) }
-                        .padding(3)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured in
-                            if let height = ChatLayout.heightChange(from: noticeHeight, to: measured) {
-                                noticeHeight = height
-                            }
-                        }
+                let content = VStack(alignment: .leading, spacing: 12) { notices }.padding(3)
+                ViewThatFits(in: .vertical) {
+                    content
+                    ScrollView { content }
                 }
-                .frame(height: min(noticeHeight, noticeLimit))
-                .defaultScrollAnchor(.top)
             }
             if blocked != nil || (!launchGrace && ActivityPresentation.active(activity)) {
                 TurnActivityLine(activity: activity, blocked: blocked, started: store.activityForDisplay(term.host, term.target)?.turnStart)

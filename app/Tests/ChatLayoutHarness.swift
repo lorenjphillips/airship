@@ -5,7 +5,10 @@ import Synchronization
 private struct LayoutHost: View {
     let store: AirshipStore
     var body: some View {
-        Group { if let term = store.terminal { ChatPane(term: term, chat: store.chat) } }.environment(store)
+        Group {
+            if let term = store.terminal, !store.showsTerminal(term) { ChatPane(term: term, chat: store.chat) }
+            else { Color.clear }
+        }.environment(store)
     }
 }
 
@@ -69,7 +72,9 @@ private struct SplitMix: RandomNumberGenerator {
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1"], feedsEnabled: false)
         defer { store.shutdown() }
         store.inventory = [InventoryHost(id: "box-a", local: true)]
-        store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "thread-0", runtime: "codex", activity: "working", session_id: "synthetic-0", dir: NSHomeDirectory())])
+        store.frames["box-a"] = HostStatus(id: "box-a", units: (0...1).map {
+            Unit(name: "thread-\($0)", runtime: "codex", activity: "working", session_id: "synthetic-\($0)", dir: NSHomeDirectory())
+        })
         store.openTerminal("box-a", "thread-0")
         let chat = store.chat
         chat.close()
@@ -183,6 +188,34 @@ private struct SplitMix: RandomNumberGenerator {
         act(.chatEarlier)
         await expect("paging", { chat.history.items.first?.id == "early-0" }) { "earlier messages did not load" }
         await shown("paging keeps place", "row-60")
+
+        let table = "| Step | Result | Notes |\n| --- | --- | --- |\n" + String(repeating: "| Check | Complete | Synthetic result with several words |\n", count: 100)
+        let events = (0..<400).map { index in
+            index % 20 == 17 ? TranscriptEvent(id: "table-\(index)", kind: "assistant", text: table) : tool("tool-\(index)")
+        }
+        await change("open session with tables") {
+            resize(520)
+            store.openTerminal("box-a", "thread-1")
+            chat.history.replace(TranscriptPage(session_id: "synthetic-1", events: events, before: "earlier"))
+        }
+        await pinned("latest after tables")
+        guard let target = store.terminal else { preconditionFailure("No table session") }
+        await change("held queue and failed transcript page") {
+            let warning = Blocked(kind: "input_held", text: "Submit or clear the text in Terminal to resume delivery.", fingerprint: "held")
+            store.frames["box-a"]?.units?[1].activity = "needs_you"
+            store.frames["box-a"]?.units?[1].blocked = warning
+            chat.dialog = warning
+            chat.observeQueue(MessageQueue(revision: 1, messages: [QueuedMessage(id: "pending", text: "Check output", status: "delivery_unknown")]), target: target)
+            chat.failure = .local("page_failed", "Could not load the transcript page", hint: "Check the host connection and retry.")
+        }
+        await expect("transcript above both warnings", { !blank() }) { "no rows visible" }
+        await change("hide chat for terminal") { store.terminalModes[target.id] = true }
+        chat.observeQueue(MessageQueue(revision: 2), target: target)
+        store.frames["box-a"]?.units?[1].blocked = nil
+        store.frames["box-a"]?.units?[1].activity = "working"
+        await jump("reopen chat after reconciliation") { store.terminalModes[target.id] = false }
+        await change("switch away from tables") { store.openTerminal("box-a", "thread-0") }
+        await shown("restored after session switch", "row-60")
         act(.chatLatest)
         await pinned("jump to latest")
         if chat.history.browsing { failures.append("jump to latest left the transcript browsing") }
