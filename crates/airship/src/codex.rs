@@ -1,10 +1,11 @@
 use airship_engine::{
-    runtimes::codex::{launch::APP_SERVER_TURN, session},
+    runtimes::codex::{denied_status, launch::APP_SERVER_TURN, session},
     units::step_exec::Tail,
 };
 use airship_protocol::ipc::bulk::TEXT_LIMIT;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     io::{self, Read, Write},
     process::{ExitCode, Stdio},
     time::Duration,
@@ -22,7 +23,10 @@ pub fn turn(args: &[String]) -> Option<ExitCode> {
     if args.first()?.as_str() != APP_SERVER_TURN {
         return None;
     }
-    let mut turn = Turn::default();
+    let mut turn = Turn {
+        failure_status: "failed",
+        ..Turn::default()
+    };
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -46,20 +50,15 @@ fn emit(event: Value) -> io::Result<()> {
     writeln!(io::stdout().lock(), "{line}")
 }
 
+#[derive(Default)]
 struct Turn {
     thread: Option<String>,
     id: Option<String>,
     failure_status: &'static str,
-}
-
-impl Default for Turn {
-    fn default() -> Self {
-        Self {
-            thread: None,
-            id: None,
-            failure_status: "failed",
-        }
-    }
+    denied: BTreeSet<(String, String)>,
+    text: String,
+    phased: bool,
+    complete: bool,
 }
 
 impl Turn {
@@ -69,30 +68,32 @@ impl Turn {
         emit(event)
     }
 
-    fn cancelled(&mut self) -> io::Error {
-        self.failure_status = "cancelled";
-        io::Error::other("turn cancelled")
+    fn completed(&self, answer: String) -> io::Result<()> {
+        self.emit(json!({"type":"turn.completed","status":"completed","message":answer}))
     }
+}
 
-    fn matches(&self, params: &Value) -> bool {
-        self.thread
-            .as_deref()
-            .is_some_and(|id| params["threadId"] == id)
-            && self.id.as_deref().is_some_and(|id| params["turnId"] == id)
-    }
+fn turn_id(id: Option<&str>) -> io::Result<&str> {
+    id.filter(|id| !id.trim().is_empty() && id.len() <= 256)
+        .ok_or_else(|| io::Error::other("missing or invalid turn id"))
 }
 
 async fn run(args: &[String], turn: &mut Turn) -> io::Result<()> {
     let (params, config) = args
         .split_first()
         .ok_or_else(|| io::Error::other("missing thread settings"))?;
-    let params = serde_json::from_str(params)?;
-    let mut prompt = String::new();
-    io::stdin()
-        .take(TEXT_LIMIT as u64 + 1)
-        .read_to_string(&mut prompt)?;
-    if prompt.len() > TEXT_LIMIT {
-        return Err(io::Error::other("prompt exceeds runner limit"));
+    let params: Value = serde_json::from_str(params)?;
+    let recovery = std::env::var_os("AIRSHIP_RECOVERY_TURN");
+    if params.get("threadId").is_some() || recovery.is_some() {
+        turn.failure_status = "uncertain";
+        let thread = params["threadId"]
+            .as_str()
+            .filter(|id| session::valid_id(id))
+            .ok_or_else(|| io::Error::other("invalid resume id"))?;
+        turn.thread = Some(thread.into());
+        if recovery.is_some() || params.get("continueAfter").is_none() {
+            turn.id = Some(turn_id(recovery.as_ref().and_then(|id| id.to_str()))?.into());
+        }
     }
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -105,33 +106,44 @@ async fn run(args: &[String], turn: &mut Turn) -> io::Result<()> {
         }
     };
     tokio::pin!(cancel);
-    let mut server = Server::spawn(config)?;
-    let result = tokio::select! {
-        biased;
-        _ = &mut cancel => {
-            server.interrupt(turn).await;
-            Err(turn.cancelled())
-        },
-        result = server.execute(params, prompt, turn) => result,
-    };
-    let disconnected = turn.id.is_some()
-        && result
-            .as_ref()
-            .is_err_and(|e| e.kind() == io::ErrorKind::UnexpectedEof);
-    let result = server.close(result).await;
-    let answer = if disconnected {
-        let mut reader = Server::spawn(config)?;
+    if turn.id.is_none() {
+        let mut prompt = String::new();
+        io::stdin()
+            .take(TEXT_LIMIT as u64 + 1)
+            .read_to_string(&mut prompt)?;
+        if prompt.len() > TEXT_LIMIT {
+            return Err(io::Error::other("prompt exceeds runner limit"));
+        }
+        let mut server = Server::spawn(config)?;
         let result = tokio::select! {
             biased;
-            _ = &mut cancel => Err(turn.cancelled()),
-            result = timeout(Duration::from_secs(15), reader.recover(turn)) =>
-                result.unwrap_or_else(|_| Err(io::Error::other("turn recovery timed out"))),
+            _ = &mut cancel => {
+                turn.failure_status = "uncertain";
+                let error = match timeout(Duration::from_secs(2), server.interrupt(turn)).await {
+                    Ok(Ok(())) => {
+                        turn.failure_status = "cancelled";
+                        io::Error::other("turn interrupted")
+                    }
+                    Ok(Err(error)) => error,
+                    Err(_) => io::Error::other("interrupt confirmation timed out"),
+                };
+                return server.close(Err(error)).await;
+            },
+            result = server.execute(params, prompt, turn) => result,
         };
-        reader.close(result).await?
-    } else {
-        result?
+        match server.close(result).await {
+            Err(e) if turn.id.is_some() && e.kind() == io::ErrorKind::UnexpectedEof => (),
+            result => return turn.completed(result?),
+        }
+    }
+    let mut reader = Server::spawn(config)?;
+    let result = tokio::select! {
+        biased;
+        _ = &mut cancel => Err(io::Error::other("turn recovery interrupted")),
+        result = timeout(Duration::from_secs(15), reader.recover(turn)) =>
+            result.unwrap_or_else(|_| Err(io::Error::other("turn recovery timed out"))),
     };
-    turn.emit(json!({"type":"turn.completed","status":"completed","message":answer}))
+    turn.completed(reader.close(result).await?)
 }
 
 struct Server {
@@ -144,6 +156,8 @@ struct Server {
 impl Server {
     fn spawn(config: &[String]) -> io::Result<Self> {
         let mut child = Command::new("codex")
+            .env_remove("AIRSHIP_RECOVERY_TURN")
+            .env_remove("AIRSHIP_CONTINUE_AFTER_TURN")
             .args(["app-server", "--listen", "stdio://"])
             .args(config)
             .stdin(Stdio::piped())
@@ -167,7 +181,7 @@ impl Server {
         })
     }
 
-    async fn close(mut self, result: io::Result<String>) -> io::Result<String> {
+    async fn close<T>(mut self, result: io::Result<T>) -> io::Result<T> {
         drop(self.input);
         match timeout(Duration::from_secs(2), self.child.wait()).await {
             Ok(status) => {
@@ -185,16 +199,33 @@ impl Server {
         }
     }
 
-    async fn interrupt(&mut self, turn: &Turn) {
-        if let Some(id) = &turn.id {
-            let _ = timeout(
-                Duration::from_secs(1),
-                self.send(json!({
-                    "id":4,"method":"turn/interrupt","params":{"threadId":turn.thread,"turnId":id}
-                })),
-            )
-            .await;
+    async fn interrupt(&mut self, turn: &Turn) -> io::Result<()> {
+        let id = turn_id(turn.id.as_deref())?;
+        self.send(json!({
+            "id":4,"method":"turn/interrupt","params":{"threadId":turn.thread,"turnId":id}
+        }))
+        .await?;
+        let (mut acknowledged, mut interrupted) = (false, false);
+        while !acknowledged || !interrupted {
+            let frame = self.receive().await?;
+            let params = &frame["params"];
+            if frame["id"] == 4 && frame.get("method").is_none() {
+                if !frame["error"].is_null() || !frame["result"].is_object() {
+                    return Err(failure(&frame["error"]));
+                }
+                acknowledged = true;
+            } else if frame["method"] == "turn/completed"
+                && frame.get("id").is_none()
+                && params["threadId"].as_str() == turn.thread.as_deref()
+                && params["turn"]["id"] == id
+            {
+                if params["turn"]["status"] != "interrupted" || !params["turn"]["error"].is_null() {
+                    return Err(io::Error::other("turn did not confirm interruption"));
+                }
+                interrupted = true;
+            }
         }
+        Ok(())
     }
 
     async fn send(&mut self, request: Value) -> io::Result<()> {
@@ -212,11 +243,8 @@ impl Server {
         if len > Tail::LINE {
             return Err(io::Error::other("frame exceeds runner line limit"));
         }
-        if len == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
         if !bytes.ends_with(b"\n") {
-            return Err(io::Error::other("unexpected EOF before turn completion"));
+            return Err(io::ErrorKind::UnexpectedEof.into());
         }
         let frame: Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         if frame.get("method").is_some() && frame.get("id").is_some() {
@@ -293,43 +321,43 @@ impl Server {
         self.send(json!({"method":"initialized","params":{}})).await
     }
 
-    async fn start(&mut self, params: Value, prompt: String, turn: &mut Turn) -> io::Result<()> {
+    async fn start(
+        &mut self,
+        mut params: Value,
+        prompt: String,
+        turn: &mut Turn,
+    ) -> io::Result<()> {
         self.initialize(turn).await?;
-        let expected = match params["sandbox"].as_str() {
-            Some("read-only") => "readOnly",
-            Some("workspace-write") => "workspaceWrite",
-            Some("danger-full-access") => "dangerFullAccess",
-            _ => return Err(io::Error::other("invalid sandbox")),
-        };
-        let resume = match params.get("threadId") {
-            None => None,
-            Some(Value::String(id)) if session::valid_id(id) => Some(id.clone()),
-            Some(_) => return Err(io::Error::other("invalid resume id")),
-        };
-        let method = if resume.is_some() {
+        let settings = params
+            .as_object_mut()
+            .ok_or_else(|| io::Error::other("invalid settings"))?;
+        let roots = settings.remove("allowedRoots").unwrap_or_default();
+        let after = settings.remove("continueAfter").unwrap_or_default();
+        let method = if turn.thread.is_some() {
+            turn_id(after.as_str())?;
             "thread/resume"
         } else {
             "thread/start"
         };
-        let response = self.request(turn, 2, method, params).await?;
+        let response = self.request(turn, 2, method, params.clone()).await?;
         let thread = &response["thread"];
         let id = thread["id"]
             .as_str()
             .filter(|id| session::valid_id(id))
             .ok_or_else(|| io::Error::other("invalid thread id"))?;
-        if resume.as_deref().is_some_and(|expected| id != expected) {
+        let resume = turn.thread.as_deref();
+        if resume.is_some_and(|expected| id != expected) {
             return Err(io::Error::other("resumed a different thread"));
         }
         turn.thread = Some(id.into());
         turn.emit(json!({"type":"thread.started"}))?;
-        if response["approvalPolicy"] != "never" || response["sandbox"]["type"] != expected {
+        if !authorized(&params, &roots, &response) {
             return Err(io::Error::other(
                 "server did not confirm runner permissions",
             ));
         }
-        if resume.is_some() {
-            if !settled(thread) {
-                turn.failure_status = "uncertain";
+        if params.get("threadId").is_some() {
+            if !settled(thread, &after) {
                 return Err(io::Error::other("cannot continue an unsettled thread"));
             }
         } else if thread["status"]["type"] == "active"
@@ -351,10 +379,7 @@ impl Server {
             )
             .await?;
         let started = &response["turn"];
-        let turn_id = started["id"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty() && id.len() <= 256)
-            .ok_or_else(|| io::Error::other("missing turn id"))?;
+        let turn_id = turn_id(started["id"].as_str())?;
         if response.get("threadId").is_some_and(|value| value != id)
             || started.get("threadId").is_some_and(|value| value != id)
             || thread["turns"]
@@ -381,7 +406,6 @@ impl Server {
             .await
             .map_err(|_| io::Error::other("turn start timed out"))??;
         let mut pending = std::mem::take(&mut self.pending).into_iter();
-        let mut answer = Answer::default();
         loop {
             let frame = match pending.next() {
                 Some(frame) => frame,
@@ -394,19 +418,19 @@ impl Server {
             if params["threadId"].as_str() != turn.thread.as_deref() {
                 continue;
             }
+            if method == "turn/completed"
+                && frame.get("id").is_none()
+                && params["turn"]["id"].as_str() == turn.id.as_deref()
+            {
+                return turn.finish(&params["turn"]);
+            }
+            if params["turnId"].as_str() != turn.id.as_deref() {
+                continue;
+            }
             if frame.get("id").is_some() {
-                if !turn.matches(params) {
-                    continue;
-                }
                 turn.failure_status = "denied";
                 turn.emit(json!({"type":"item.denied","method":method,"command":params["command"].as_str()}))?;
                 return Err(io::Error::other("interactive server request denied"));
-            }
-            if method == "turn/completed" && params["turn"]["id"].as_str() == turn.id.as_deref() {
-                return answer.finish(turn, &params["turn"]);
-            }
-            if !turn.matches(params) {
-                continue;
             }
             match method {
                 "error" if params["willRetry"] != true => {
@@ -421,7 +445,7 @@ impl Server {
                         json!({"type":"item.updated","item":{"type":"agent_message","text":delta}}),
                     )?;
                 }
-                "item/completed" => answer.item(turn, &params["item"])?,
+                "item/completed" => turn.item(&params["item"], true)?,
                 _ => {}
             }
         }
@@ -451,31 +475,71 @@ impl Server {
         let saved = matches
             .next()
             .filter(|_| matches.next().is_none())
-            .ok_or_else(|| io::Error::other("cannot identify disconnected turn"))?;
+            .ok_or_else(|| io::Error::other("cannot identify saved turn"))?;
+        if saved.get("threadId").is_some_and(|id| *id != thread["id"]) {
+            return Err(io::Error::other("saved turn belongs to another thread"));
+        }
         if saved["status"] != "completed" || !saved["error"].is_null() {
             return Err(terminal_error(turn, saved));
         }
         if saved.get("itemsView").is_some_and(|view| view != "full") {
             return Err(io::Error::other("incomplete turn history"));
         }
-        let mut answer = Answer::default();
+        turn.text.clear();
+        turn.complete = false;
         for item in saved["items"].as_array().into_iter().flatten() {
-            if item["type"] == "agentMessage" {
-                answer.message(item)?;
-            }
+            turn.item(item, false)?;
         }
-        answer.finish(turn, saved)
+        turn.finish(saved)
     }
 }
 
-fn settled(thread: &Value) -> bool {
+fn authorized(params: &Value, roots: &Value, response: &Value) -> bool {
+    let cwd = &params["cwd"];
+    let sandbox = &response["sandbox"];
+    if !cwd.as_str().is_some_and(|path| path.starts_with('/'))
+        || response["cwd"] != *cwd
+        || response["thread"]
+            .get("cwd")
+            .is_some_and(|path| path != cwd)
+        || response["approvalPolicy"] != "never"
+    {
+        return false;
+    }
+    match params["sandbox"].as_str() {
+        Some("danger-full-access") => sandbox["type"] == "dangerFullAccess",
+        Some("read-only") => {
+            sandbox["type"] == "readOnly"
+                && sandbox["networkAccess"] == false
+                && sandbox
+                    .get("writableRoots")
+                    .is_none_or(|r| r.as_array().is_some_and(Vec::is_empty))
+        }
+        Some("workspace-write") => {
+            let allowed = roots.as_array().map(Vec::as_slice).unwrap_or_default();
+            sandbox["type"] == "workspaceWrite"
+                && sandbox["networkAccess"] == false
+                && sandbox["excludeTmpdirEnvVar"] == true
+                && sandbox["excludeSlashTmp"] == true
+                && sandbox["writableRoots"].as_array().is_some_and(|paths| {
+                    paths
+                        .iter()
+                        .all(|path| path == cwd || allowed.contains(path))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn settled(thread: &Value, after: &Value) -> bool {
     let Some(turns) = thread["turns"].as_array() else {
         return false;
     };
     thread["status"]["type"] == "idle"
-        && turns
-            .last()
-            .is_some_and(|last| last["status"] == "completed" && last["error"].is_null())
+        && turns.last().is_some_and(|last| {
+            last["id"] == *after && last["status"] == "completed" && last["error"].is_null()
+        })
+        && turns.iter().filter(|prior| prior["id"] == *after).count() == 1
         && turns.iter().all(|prior| {
             prior["id"].as_str().is_some_and(|id| !id.trim().is_empty())
                 && matches!(
@@ -485,63 +549,74 @@ fn settled(thread: &Value) -> bool {
         })
 }
 
-#[derive(Default)]
-struct Answer {
-    text: String,
-    legacy: String,
-    final_seen: bool,
-}
-
-impl Answer {
+impl Turn {
     fn message<'a>(&mut self, item: &'a Value) -> io::Result<&'a str> {
         let message = item["text"]
             .as_str()
             .ok_or_else(|| io::Error::other("missing agent message"))?;
-        self.legacy.clear();
+        if !self.phased {
+            self.text.clear();
+        }
         if matches!(
             item["phase"].as_str(),
             Some("partial_answer" | "final_answer")
         ) {
-            self.final_seen = item["phase"] == "final_answer" && !message.trim().is_empty();
+            self.phased = true;
+            self.complete = item["phase"] == "final_answer" && !message.trim().is_empty();
             append_answer(&mut self.text, message)?;
-        } else if item["phase"].is_null() {
-            append_answer(&mut self.legacy, message)?;
+        } else if !self.phased {
+            self.complete = item["phase"].is_null() && !message.trim().is_empty();
+            if self.complete {
+                append_answer(&mut self.text, message)?;
+            }
         }
         Ok(message)
     }
 
-    fn item(&mut self, turn: &Turn, item: &Value) -> io::Result<()> {
+    fn item(&mut self, item: &Value, stream: bool) -> io::Result<()> {
         match item["type"].as_str() {
             Some("agentMessage") => {
                 let message = self.message(item)?;
-                turn.emit(
-                    json!({"type":"item.completed","item":{"type":"agent_message","text":message}}),
-                )?;
+                if stream {
+                    self.emit(
+                        json!({"type":"item.completed","item":{"type":"agent_message","text":message}}),
+                    )?;
+                }
             }
-            Some("commandExecution") => {
-                turn.emit(json!({"type":"item.completed","item":{
+            Some(method @ ("commandExecution" | "fileChange"))
+                if denied_status(&item["status"]) =>
+            {
+                let id = item["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= 256)
+                    .ok_or_else(|| io::Error::other("missing denial identity"))?;
+                if self.denied.insert((method.into(), id.into())) {
+                    if self.denied.len() > 256 {
+                        return Err(io::Error::other("too many denials"));
+                    }
+                    self.emit(json!({"type":"item.denied","method":method,"command":item["command"].as_str()}))?;
+                }
+            }
+            Some("commandExecution") if stream => {
+                self.emit(json!({"type":"item.completed","item":{
                     "type":"command_execution","status":item["status"],
                     "command":item["command"],"exit_code":item["exitCode"]
                 }}))?;
-            }
-            Some("fileChange") if item["status"] == "declined" => {
-                turn.emit(json!({"type":"item.denied","method":"fileChange"}))?;
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn finish(mut self, turn: &mut Turn, completed: &Value) -> io::Result<String> {
+    fn finish(&mut self, completed: &Value) -> io::Result<String> {
         if completed["status"] != "completed" || !completed["error"].is_null() {
-            return Err(terminal_error(turn, completed));
+            return Err(terminal_error(self, completed));
         }
-        turn.failure_status = "failed";
-        if !self.final_seen && self.legacy.trim().is_empty() {
+        self.failure_status = "failed";
+        if !self.complete {
             return Err(io::Error::other("turn completed without a final answer"));
         }
-        append_answer(&mut self.text, &self.legacy)?;
-        Ok(self.text)
+        Ok(std::mem::take(&mut self.text))
     }
 }
 

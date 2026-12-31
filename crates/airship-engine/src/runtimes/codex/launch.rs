@@ -323,9 +323,24 @@ fn app_server_argv(spec: &LaunchSpec) -> Result<Vec<String>, AdapterError> {
         json!({"cwd":spec.cwd,"model":spec.model,"sandbox":sandbox,"approvalPolicy":"never"});
     if let Some(id) = &spec.resume_id {
         params["threadId"] = json!(id);
+        if spec.session_id.is_none()
+            && let Some(after) = spec.env.get("AIRSHIP_CONTINUE_AFTER_TURN")
+        {
+            params["continueAfter"] = json!(after);
+        }
+    }
+    if sandbox == "workspace-write" {
+        params["allowedRoots"] = json!(spec.extra_dirs);
     }
     let mut argv = vec![bin.clone(), APP_SERVER_TURN.into(), params.to_string()];
-    if sandbox == "workspace-write" && !spec.extra_dirs.is_empty() {
+    if sandbox == "workspace-write" {
+        for key in ["exclude_slash_tmp", "exclude_tmpdir_env_var"] {
+            config(
+                &mut argv,
+                &format!("sandbox_workspace_write.{key}"),
+                json!(true),
+            );
+        }
         config(
             &mut argv,
             "sandbox_workspace_write.writable_roots",

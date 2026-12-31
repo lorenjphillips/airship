@@ -112,10 +112,7 @@ impl Runtime for Codex {
         if kind == "item.completed"
             && item["type"] == "command_execution"
             && item["exit_code"].is_null()
-            && matches!(
-                item["status"].as_str(),
-                Some("declined" | "denied" | "rejected" | "blocked" | "not_executed")
-            )
+            && denied_status(&item["status"])
         {
             let denial = serde_json::json!({
                 "status": "denied",
@@ -156,6 +153,13 @@ impl Runtime for Codex {
         }
         None
     }
+}
+
+pub fn denied_status(status: &Value) -> bool {
+    matches!(
+        status.as_str(),
+        Some("declined" | "denied" | "rejected" | "blocked" | "not_executed")
+    )
 }
 
 fn error(code: &str, message: impl Into<String>) -> AdapterError {
