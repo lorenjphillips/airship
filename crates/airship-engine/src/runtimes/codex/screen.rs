@@ -391,6 +391,7 @@ pub(crate) fn composer_input(frame: &str) -> Option<Composer> {
     let undimmed = frame.contains('\x1b').then(|| visible(frame, true));
     let plain: Vec<_> = undimmed.as_deref().unwrap_or(&screen).lines().collect();
     if screen.contains("───") {
+        let mut saw_shortcuts = false;
         for (index, [rule, next]) in rows.array_windows().enumerate() {
             if !rule.starts_with("───") || !rule.chars().all(|c| c == '─') {
                 continue;
@@ -403,9 +404,14 @@ pub(crate) fn composer_input(frame: &str) -> Option<Composer> {
                 }
                 return composer_body(rows, plain, start, end);
             }
-            if super::composer::bordered_footer(rule, &[next]) {
+            if next.trim() == "? for shortcuts" {
+                saw_shortcuts = true;
+            } else if super::composer::bordered_footer(rule, &[next]) {
                 return None;
             }
+        }
+        if saw_shortcuts {
+            return None;
         }
     }
     let mut start = plain
@@ -546,6 +552,18 @@ pub(super) fn status_hints(lines: &[&str]) -> bool {
     remaining.next().is_none_or(|line| {
         warning_footer(line) || shortcut_footer(status_hint(line)) || queue_footer(line)
     }) && remaining.next().is_none()
+}
+
+pub(super) fn wrapped_title_footer(first: &str, rest: &[&str]) -> bool {
+    let Some((hint, tail)) = rest.split_first() else {
+        return false;
+    };
+    if let Some(warnings) = hint.trim_start().strip_prefix("← for agents  ") {
+        return warning_footer(warnings)
+            && tail.iter().all(|line| line.trim().is_empty())
+            && status_footer(first, &[]);
+    }
+    !hint.trim().is_empty() && status_footer(first, rest)
 }
 
 pub(crate) fn empty_composer(frame: &str) -> bool {
