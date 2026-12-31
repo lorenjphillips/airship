@@ -495,6 +495,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let execution = json!({"id":id,"directory":fixture.0,"window":format!("step-{id}"),
             "members":[],"dispatching":true,"stopped":false});
         let dispatching = steps::Request::Execution {
+            runner: None,
             evidence_only: false,
             unit: failed.id.clone(),
             launch: failed.launch_id.clone(),

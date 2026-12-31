@@ -1,5 +1,5 @@
 use super::*;
-use crate::operations::RunnerStep;
+use crate::{operations::RunnerStep, runtimes::RunnerLaunch};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use storage::{Error, Result, db, unsigned};
 
@@ -18,6 +18,8 @@ pub struct Step {
     pub provider: Option<String>,
     pub phase: String,
     pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<RunnerLaunch>,
     #[serde(default)]
     pub execution: Option<super::step_exec::Execution>,
 }
@@ -124,6 +126,7 @@ pub enum Request {
         key: String,
         revision: u64,
         evidence_only: bool,
+        runner: Option<RunnerLaunch>,
         execution: Box<super::step_exec::Execution>,
     },
     Bind {
@@ -559,6 +562,7 @@ pub(super) fn apply(
                 provider: None,
                 phase: "finished".into(),
                 result: Some(receipt),
+                runner: None,
                 execution: None,
             };
             append(&transaction, &step, now)?;
@@ -582,6 +586,7 @@ pub(super) fn apply(
                     .as_ref()
                     .is_some_and(|value| value.len() > 256)
                 || step.phase != "intent"
+                || step.runner.is_some()
                 || step.execution.is_some()
                 || step.result.is_some()
                 || step.revision != 0
@@ -600,7 +605,7 @@ pub(super) fn apply(
                     transaction.commit()?;
                     return Ok(Some(saved));
                 }
-                if !crate::runtimes::RunnerLaunch::can_retry(&saved) {
+                if !RunnerLaunch::can_retry(&saved) {
                     return Err(Error::Refused);
                 }
                 step.revision = saved.revision.checked_add(1).ok_or(Error::StoreBusy)?;
@@ -691,6 +696,7 @@ pub(super) fn apply(
             key,
             revision,
             evidence_only,
+            runner,
             execution,
         } => {
             let mut saved = read(&transaction, &unit, &key)?.ok_or(Error::NotFound)?;
@@ -702,6 +708,7 @@ pub(super) fn apply(
             }
             let current: bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND (phase='live' OR (?3 AND phase IN ('launch_unknown','stop_intent','restart_intent'))))",params![unit,launch,evidence_only],|row|row.get(0))?;
             if !current
+                || !RunnerLaunch::can_stage(&saved, runner.as_ref())
                 || evidence_only
                     && saved.execution.as_ref().is_none_or(|prior| {
                         prior.stopped
@@ -730,7 +737,6 @@ pub(super) fn apply(
             if let Some(prior) = &saved.execution
                 && !prior.stopped
                 && (prior.id != execution.id
-                    || prior.runner != execution.runner
                     || prior.directory != execution.directory
                     || prior.window != execution.window
                     || prior
@@ -751,6 +757,7 @@ pub(super) fn apply(
             {
                 return Err(Error::InvalidRequest("step_execution"));
             }
+            saved.runner = runner;
             saved.execution = Some(*execution);
             saved.revision = saved.revision.checked_add(1).ok_or(Error::StoreBusy)?;
             append(&transaction, &saved, now)?;

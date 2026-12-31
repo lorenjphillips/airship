@@ -254,7 +254,7 @@ async fn codex_lane_streams_one_turn_and_fails_closed() -> Result<(), Box<dyn st
     let framework = loader(root).load("default", &Value::Null)?;
     let settings = json!(framework.setting_values(&json!({"launch.codex_app_server":true}))?);
     let defaults = json!(framework.values);
-    let disabled = json!(framework.setting_values(&json!({"launch.codex_app_server":false}))?);
+    let automatic = json!(framework.setting_values(&json!({"launch.codex_app_server":null}))?);
     let adapter = ReadAdapter::Codex;
     let runtime = Codex::default();
     let mut spec: LaunchSpec = serde_json::from_value(json!({
@@ -268,19 +268,25 @@ async fn codex_lane_streams_one_turn_and_fails_closed() -> Result<(), Box<dyn st
         "unit_id":"fixture","launch_id":"restart","key":"agent","runtime":"codex",
         "session_id":"","revision":1,"phase":"running"
     }))?;
+    const VERSION: &str = "codex-cli 0.177.3";
+    const HELP: &str = "      --listen <URL>
+          Transport endpoint URL. Supported values: `stdio://` (default),
+          `ws://IP:PORT`
+
+          [default: stdio://]";
     let probe = |argv: Vec<String>| async move {
         match argv.join(" ").as_str() {
-            "codex --version" => Some(b"codex-cli 0.177.3".to_vec()),
-            "codex app-server --help" => Some(b"--listen <URL> [default: stdio://]".to_vec()),
+            "codex --version" => Some(VERSION.as_bytes().to_vec()),
+            "codex app-server --help" => Some(HELP.as_bytes().to_vec()),
             _ => None,
         }
     };
     let no_probe = |_| std::future::ready(None);
     for (values, access, provider, again) in [
-        (&disabled, "read", false, false),
-        (&defaults, "write", false, false),
-        (&defaults, "read", true, false),
-        (&defaults, "read", false, true),
+        (&defaults, "read", false, false),
+        (&automatic, "write", false, false),
+        (&automatic, "read", true, false),
+        (&automatic, "read", false, true),
     ] {
         let mut other = spec.clone();
         other.env.insert("AIRSHIP_ACCESS".into(), access.into());
@@ -293,11 +299,17 @@ async fn codex_lane_streams_one_turn_and_fails_closed() -> Result<(), Box<dyn st
         assert_eq!(&runtime.launch(&other)?.argv[..2], ["codex", "exec"]);
     }
     for (version, help) in [
-        ("0.177.2", "--listen <URL> [default: stdio://]"),
-        ("0.177.3", "--listen <URL>"),
+        ("codex-cli 0.177.2", HELP),
+        ("wrapper 0.177.3\ncodex-cli 0.177.2", HELP),
+        ("codex-cli 0.177.3\ncodex-cli 0.177.2", HELP),
+        (VERSION, "--listen <URL>\n--other [default: stdio://]"),
+        (
+            VERSION,
+            "--listen <URL>\nTransport endpoint URL. Supported values: `stdio://` (default),\n--other\n[default: stdio://]",
+        ),
     ] {
         adapter
-            .prepare_runner(&mut spec, &defaults, false, &step, |argv| async move {
+            .prepare_runner(&mut spec, &automatic, false, &step, |argv| async move {
                 Some(
                     if argv.ends_with(&["--version".into()]) {
                         version
@@ -312,14 +324,14 @@ async fn codex_lane_streams_one_turn_and_fails_closed() -> Result<(), Box<dyn st
         assert_eq!(&runtime.launch(&spec)?.argv[..2], ["codex", "exec"]);
     }
     let fallback = adapter
-        .prepare_runner(&mut spec, &defaults, false, &step, no_probe)
+        .prepare_runner(&mut spec, &automatic, false, &step, no_probe)
         .await?;
     let args = runtime.launch(&spec)?.argv;
     assert_eq!(&args[..2], ["codex", "exec"]);
     assert!(args.iter().any(|arg| arg == r#"sandbox_mode="read-only""#));
     assert!(args.iter().any(|arg| arg == r#"approval_policy="never""#));
     let launch = adapter
-        .prepare_runner(&mut spec, &defaults, false, &step, probe)
+        .prepare_runner(&mut spec, &automatic, false, &step, probe)
         .await?;
     let mut opt_in = spec.clone();
     adapter
@@ -511,32 +523,58 @@ while request; do :; done
     );
     assert!(fs::read(&log)?.is_empty());
     step.session_id = thread.into();
+    step.runner = Some(fallback);
     step.execution = Some(Execution {
         id: "a".repeat(32),
         directory: root.clone(),
         dispatching: true,
         stopped: true,
-        runner: Some(fallback),
         ..Default::default()
     });
     let mut resumed = spec.clone();
     adapter
-        .prepare_runner(&mut resumed, &defaults, false, &step, probe)
+        .prepare_runner(&mut resumed, &automatic, false, &step, probe)
         .await?;
     assert_eq!(
         &runtime.resume(&resumed)?.argv[..3],
         ["codex", "exec", "resume"]
     );
-    step.execution.as_mut().ok_or("missing execution")?.runner = Some(launch);
+    step.runner = Some(launch);
     let mut saved_step: Step = serde_json::from_slice(&serde_json::to_vec(&step)?)?;
     let mut unsuccessful = saved_step.clone();
     unsuccessful.phase = "finished".into();
     unsuccessful.result = Some(json!({"exit":1}));
+    unsuccessful.prepare_move();
+    assert!(
+        adapter
+            .check_runner_retry(&automatic, Some(&unsuccessful))
+            .is_err()
+    );
+    unsuccessful.runner = None;
     assert!(
         adapter
             .check_runner_retry(&defaults, Some(&unsuccessful))
             .is_err()
     );
+    let mut missing = saved_step.clone();
+    missing.runner = None;
+    for values in [&defaults, &automatic, &settings] {
+        assert!(
+            adapter
+                .prepare_runner(&mut resumed, values, false, &missing, probe)
+                .await
+                .is_err()
+        );
+    }
+    missing.execution = None;
+    resumed.resume_id = None;
+    assert!(
+        adapter
+            .prepare_runner(&mut resumed, &automatic, false, &missing, probe)
+            .await
+            .is_err()
+    );
+    resumed = spec.clone();
     let receipts = fs::read_to_string(root.join("stdout"))?;
     for bad in [
         String::new(),
@@ -549,24 +587,33 @@ while request; do :; done
         fs::write(root.join("stdout"), bad)?;
         assert!(
             adapter
-                .prepare_runner(&mut resumed, &defaults, false, &saved_step, probe)
+                .prepare_runner(&mut resumed, &automatic, false, &saved_step, probe)
                 .await
                 .is_err()
         );
     }
     fs::write(root.join("stdout"), receipts)?;
     let recovery = adapter
-        .prepare_runner(&mut resumed, &defaults, false, &saved_step, no_probe)
+        .prepare_runner(&mut resumed, &automatic, false, &saved_step, no_probe)
         .await?;
     let restart = runtime.resume(&resumed)?;
     assert_eq!(restart.stdin.as_deref(), Some("/dev/null"));
+    let mut moved = saved_step.clone();
+    moved.prepare_move();
+    let moved: Step = serde_json::from_slice(&serde_json::to_vec(&moved)?)?;
+    fs::write(root.join("stdout"), "")?;
+    let mut remote = spec.clone();
+    adapter
+        .prepare_runner(&mut remote, &defaults, false, &moved, probe)
+        .await?;
+    assert_eq!(runtime.resume(&remote)?, restart);
+    saved_step.runner = Some(recovery);
     let reader = saved_step.execution.as_mut().ok_or("missing execution")?;
-    reader.runner = Some(recovery);
     reader.directory = root.join("reader");
     let saved_step: Step = serde_json::from_slice(&serde_json::to_vec(&saved_step)?)?;
     let mut repeated = spec.clone();
     adapter
-        .prepare_runner(&mut repeated, &defaults, false, &saved_step, no_probe)
+        .prepare_runner(&mut repeated, &automatic, false, &saved_step, no_probe)
         .await?;
     assert_eq!(runtime.resume(&repeated)?, restart);
     let active = json!([{"id":"one","status":"inProgress"}]);

@@ -286,25 +286,26 @@ that controller remains in the inventory. A configured alias that fails is still
 - `parent` is the caller’s stable `unit_id` for local `start` and `lane` launches,
   `origin-host:unit_id` for remote placement, or null for external operator launches.
   Framework resolvers cannot override it. `exec` steps retain their existing runner and its parent.
-- The default framework sets `launch.codex_app_server` to `null` for automatic selection.
-  Only fresh, read-only headless Codex turns without a custom provider qualify.
-  Before launch, bounded version and help probes must confirm Codex 0.177.3 and
-  App Server support for `--listen stdio://`. This is the version verified in managed
-  trials. If either probe fails, Airship uses `codex exec` with the same read-only
-  sandbox and approval policy `never`. After launch there is no fallback. The server
-  must confirm the working directory, sandbox, disabled network and approval policy
-  before receiving a turn. Interactive sessions, write turns and custom providers
-  keep their usual defaults.
-- Use `--set launch.codex_app_server=false` for `exec` or `true` to require App Server
-  on a fresh lane. Explicit opt-in still refuses write access with auto approvals
-  and step replay. An unsuccessful App Server execution cannot be retried with
-  `--again`.
-- Each execution records the selected mode. For an interrupted App Server step,
-  Airship checks the first two acknowledgements in the first 4 KiB of that execution's
-  stdout against the bound thread. Recovery saves the exact turn ID with the reader
-  so a second interruption cannot lose it. It uses only `thread/read` and accepts
-  a completed answer for that exact thread and turn. Missing or mismatched evidence
-  stops recovery. No environment variable selects the turn and no prompt is sent.
+- The default framework sets `launch.codex_app_server` to `false` and uses
+  `codex exec`. Use `--set launch.codex_app_server=true` on a fresh lane to
+  require the local App Server over stdio. It refuses interactive approvals,
+  write access with auto approvals and step replay. Interactive sessions are unchanged.
+- A framework that supplies an explicit `null` enables automatic selection only
+  for fresh native read-only Codex turns. Bounded probes must report exactly
+  `codex-cli 0.177.3` and document stdio as the default for `--listen <URL>`.
+  Otherwise Airship uses `codex exec` with the same read-only sandbox and
+  approval policy `never`. There is no fallback after an App Server launch.
+- The runner step retains its mode across host moves. For App Server recovery,
+  the first two acknowledgements within 4 KiB of stdout must identify the bound
+  thread and a valid turn. Moves and subsequent readers keep that pair without
+  carrying process details. Live and saved output must complete that exact turn.
+  Missing or conflicting evidence blocks recovery. An unsuccessful App Server
+  step or a Codex step with unknown mode cannot be retried with `--again`.
+- A recovery-only rejoin must require the existing attempt for the same unit
+  and key. It may return a verified result, follow the active execution or use
+  `thread/read` for the recorded thread and turn. It must never create an intent,
+  send a prompt, start a turn or fall back to `exec`. Ordinary `exec` can start
+  a missing key, so a pending review checkpoint still requires inspection.
   Deliberate continuation is separate and requires a settled thread.
 - Built-in runners hold an exclusive per-unit lock from checkpoint loading through
   result publication. Overlapping runs fail immediately. On every return the runner

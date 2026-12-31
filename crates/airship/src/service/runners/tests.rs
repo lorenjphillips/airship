@@ -1,4 +1,5 @@
 use super::*;
+use airship_engine::runtimes::RunnerLaunch;
 #[test]
 fn dependency_detection_keeps_frozen_precedence_and_workspace_scope()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -100,7 +101,7 @@ fn structured_turns_require_completion_even_on_a_clean_exit() {
             r#"{"type":"result","session_id":"s","subtype":"success","is_error":false,"result":"finished","permission_denials":[{"tool_name":"Read"}]}"#,
         ),
     ] {
-        let mut output = execution::TurnOutput::new(runtime, "s");
+        let mut output = execution::TurnOutput::new(runtime, "s", Some(&RunnerLaunch::Exec));
         output.observe(partial);
         assert_eq!(output.receipt(0, json!({}))["exit"], 1);
         assert_eq!(output.receipt(124, json!({}))["exit"], 124);
@@ -120,12 +121,12 @@ fn structured_turns_require_completion_even_on_a_clean_exit() {
         assert_eq!(output.receipt(0, json!({}))["exit"], 1);
     }
 
-    let mut output = execution::TurnOutput::new(&Antigravity, "");
+    let mut output = execution::TurnOutput::new(&Antigravity, "", Some(&RunnerLaunch::Exec));
     output.observe("plain text");
     assert_eq!(output.receipt(0, json!({}))["exit"], 0);
 
     let done = r#"{"type":"result","session_id":"s","subtype":"success","is_error":false,"result":"finished"}"#;
-    let mut output = execution::TurnOutput::new(&claude, "s");
+    let mut output = execution::TurnOutput::new(&claude, "s", Some(&RunnerLaunch::Exec));
     for count in [4, 12] {
         let usage = json!({"type":"assistant","session_id":"s",
             "message":{"usage":{"input_tokens":count,"output_tokens":3}}});
@@ -139,18 +140,123 @@ fn structured_turns_require_completion_even_on_a_clean_exit() {
         r#"{"type":"assistant","session_id":"s","message":{"content":[]}}"#,
         "malformed",
     ] {
-        let mut output = execution::TurnOutput::new(&claude, "s");
+        let mut output = execution::TurnOutput::new(&claude, "s", Some(&RunnerLaunch::Exec));
         assert_eq!(output.observe(done).as_deref(), Some("s"));
         output.observe(invalid);
         assert_eq!(output.receipt(0, json!({}))["exit"], 1);
     }
 }
+#[tokio::test]
+async fn a_bound_step_without_evidence_stays_unfinished_on_repeated_exec()
+-> units::start_tests::TestResult {
+    use units::start_tests::{Fixture, failure, local, service};
+    let fixture = Fixture::new()?;
+    let mut service = service(&fixture.0).await?;
+    let context = service.units.as_mut().ok_or("missing context")?;
+    context.runtimes.insert(
+        "codex".into(),
+        Arc::new(airship_engine::runtimes::codex::Codex::default()),
+    );
+    let framework = crate::framework_builtin::loader(&service.home, &Value::Null, false)
+        .active(&context.framework, &Value::Null);
+    let unit =
+        units::completion_tests::launch_with(&service, "moved", Some("parent"), 71, |spec| {
+            spec["framework"] = json!(framework.identity);
+            spec["runtime"] = json!("codex");
+            spec["runner"]["specification"]["settings"] = json!({"launch.codex_app_server":null});
+        })
+        .await?;
+    let caller = local(service.uid, &service.host, &unit.id, &unit.launch_id)?;
+    let mut step = begin(
+        &service,
+        &caller,
+        &unit,
+        Intent {
+            key: "agent",
+            runtime: "codex",
+            provider: None,
+            session: "11111111-2222-4333-8444-555555555555".into(),
+            again: false,
+        },
+    )
+    .await
+    .map_err(failure)?;
+    for phase in ["running", "unfinished"] {
+        step = transition(&service, &caller, &step, phase, None)
+            .await
+            .map_err(failure)?;
+    }
+    for _ in 0..2 {
+        let refusal = exec(&service, &caller, &command(CommandId::Exec, false), &unit)
+            .await
+            .err()
+            .ok_or("replayed a bound step")?;
+        assert_eq!(refusal.code, "busy", "{}", refusal.message);
+        let saved = read(&service, &unit, "agent")
+            .await
+            .map_err(failure)?
+            .ok_or("step lost")?;
+        assert_eq!(saved.revision, step.revision);
+    }
+    Ok(())
+}
+
+#[test]
+fn ended_server_output_requires_the_recorded_thread_and_turn() -> units::start_tests::TestResult {
+    let fixture = units::start_tests::Fixture::new()?;
+    let runtime = airship_engine::runtimes::codex::Codex::default();
+    let thread = "11111111-2222-4333-8444-555555555555";
+    let mut step: Step = serde_json::from_value(json!({
+        "unit_id":"fixture","launch_id":"restart","key":"agent","runtime":"codex",
+        "session_id":thread,"revision":1,"phase":"running",
+        "execution":{"id":"one","window":"saved","directory":fixture.0,
+            "dispatching":true,"stopped":true,"members":[],"exit":0}
+    }))?;
+    fs::write(fixture.0.join("exit"), "0")?;
+    assert!(step_exec::ended(&step));
+    let start = json!({"type":"thread.started","thread_id":thread});
+    let turn = json!({"type":"turn.started","thread_id":thread,"turn_id":"first"});
+    let done = json!({"type":"turn.completed","thread_id":thread,"turn_id":"first",
+        "status":"completed","message":"verified"});
+    for recovery_turn in [None, Some("first".into())] {
+        let prefix = if recovery_turn.is_some() {
+            String::new()
+        } else {
+            format!("{start}\n{turn}\n")
+        };
+        step.runner = Some(RunnerLaunch::AppServer { recovery_turn });
+        for (field, value) in [
+            ("turn_id", json!("first")),
+            ("turn_id", json!("other")),
+            ("turn_id", Value::Null),
+            ("thread_id", json!("11111111-2222-4333-8444-666666666666")),
+            ("status", json!("failed")),
+        ] {
+            let mut terminal = done.clone();
+            terminal[field] = value;
+            fs::write(fixture.0.join("stdout"), format!("{prefix}{terminal}\n"))?;
+            let mut output =
+                execution::TurnOutput::new(&runtime, &step.session_id, step.runner.as_ref());
+            for line in step_exec::Tail::default().lines(&step, true)?.0 {
+                output.observe(&line);
+            }
+            let result = output.receipt(0, json!({}));
+            assert_eq!(result["exit"] == 0, terminal == done);
+            if terminal != done {
+                output.observe(&done.to_string());
+                assert_ne!(output.receipt(0, json!({}))["exit"], 0);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn escaped_results_fit_the_transition_and_never_succeed_when_truncated() -> serde_json::Result<()> {
     let runtime = airship_engine::runtimes::stub::Stub {
         executable: "/fixture/airship".into(),
     };
-    let mut output = execution::TurnOutput::new(&runtime, "s");
+    let mut output = execution::TurnOutput::new(&runtime, "s", Some(&RunnerLaunch::Exec));
     let line = json!({"type":"result","session_id":"s","subtype":"success","is_error":false,
         "result":"\"".repeat(440 * 1024),"permission_denials":[{"tool_input":"x".repeat(180 * 1024)}],
         "usage":{"input_tokens":23,"output_tokens":7}});

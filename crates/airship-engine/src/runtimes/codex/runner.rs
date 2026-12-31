@@ -1,6 +1,6 @@
 use super::{error, launch::APP_SERVER, session, valid_turn_id};
 use crate::{
-    runtimes::{AdapterError, LaunchSpec, ReadAdapter, RunnerLaunch},
+    runtimes::{AdapterError, LaunchSpec, ReadAdapter, RunnerLaunch, roster},
     units::{step_exec::Execution, steps::Step},
 };
 use serde::Deserialize;
@@ -13,35 +13,63 @@ use std::{
 
 const SETTING: &str = "launch.codex_app_server";
 
+impl Step {
+    pub fn prepare_move(&mut self) {
+        let execution = self.execution.take();
+        if let Some(RunnerLaunch::AppServer { recovery_turn }) = &mut self.runner
+            && recovery_turn.is_none()
+            && let Some(execution) = execution
+        {
+            *recovery_turn = acknowledged(&execution, &self.session_id);
+        }
+    }
+}
+
 impl RunnerLaunch {
-    pub(crate) fn recovering(&self) -> bool {
-        matches!(
-            self,
-            Self::AppServer {
-                recovery_turn: Some(_)
+    pub(crate) fn can_stage(step: &Step, next: Option<&Self>) -> bool {
+        if step.execution.as_ref().is_some_and(|e| !e.stopped) {
+            return step.runner.as_ref() == next;
+        }
+        match &step.runner {
+            Some(Self::AppServer {
+                recovery_turn: None,
+            }) => {
+                matches!(next, Some(Self::AppServer { recovery_turn: Some(id) })
+                    if valid_turn_id(id) && session::valid_id(&step.session_id)
+                        && step.execution.as_ref().is_some_and(|e| e.dispatching))
             }
-        )
+            Some(prior) => Some(prior) == next,
+            None => {
+                !matches!(roster::adapter(&step.runtime), Some(ReadAdapter::Codex))
+                    || step.session_id.is_empty() && step.execution.is_none() && next.is_some()
+            }
+        }
     }
 
     pub(crate) fn can_retry(step: &Step) -> bool {
-        !matches!(
-            step.execution.as_ref().and_then(|e| e.runner.as_ref()),
-            Some(Self::AppServer { .. })
-        ) || step
-            .result
-            .as_ref()
-            .is_some_and(|result| result["exit"] == 0)
+        match step.runner {
+            Some(Self::Exec) => true,
+            Some(Self::AppServer { .. }) => step.result.as_ref().is_some_and(|r| r["exit"] == 0),
+            None => !matches!(roster::adapter(&step.runtime), Some(ReadAdapter::Codex)),
+        }
     }
 }
 
 impl ReadAdapter {
+    pub fn resuming_runner(self, step: &Step) -> bool {
+        step.phase != "finished"
+            && (step.phase == "unfinished"
+                || matches!(self, Self::Codex) && !step.session_id.is_empty()
+                || step.execution.as_ref().is_some_and(|e| e.dispatching))
+    }
+
     pub fn check_runner_retry(
         self,
         settings: &Value,
         saved: Option<&Step>,
     ) -> Result<(), AdapterError> {
         if !saved.is_none_or(RunnerLaunch::can_retry)
-            || matches!(self, Self::Codex) && settings[SETTING] == true
+            || matches!(self, Self::Codex) && (settings[SETTING] == true || saved.is_none())
         {
             return Err(error(
                 "unsupported",
@@ -93,34 +121,46 @@ async fn select<F: Future<Output = Option<Vec<u8>>>>(
         && input.provider.is_none()
         && input.env.get("AIRSHIP_ACCESS").is_some_and(|v| v == "read");
     let previous = step.execution.as_ref();
-    if input.resume_id.is_some()
-        || previous.is_some_and(|e| e.stopped && e.dispatching || e.recovering())
+    let thread = step.session_id.as_str();
+    if !thread.is_empty()
+        || input.resume_id.is_some()
+        || input.session_id.is_some()
+        || previous.is_some_and(|e| e.dispatching)
+        || step.phase == "unfinished"
     {
-        match previous.and_then(|e| e.runner.as_ref()) {
-            Some(RunnerLaunch::Exec) => return Ok(RunnerLaunch::Exec),
-            None if !required && !automatic => return Ok(RunnerLaunch::Exec),
-            _ => (),
-        }
-        let thread = step.session_id.as_str();
-        if input.session_id.as_deref() != Some(thread)
+        if !session::valid_id(thread)
+            || input.session_id.as_deref() != Some(thread)
             || input.resume_id.as_deref().is_some_and(|id| id != thread)
         {
             return Err(uncertain());
         }
-        let turn = previous
-            .and_then(|e| recovery(e, thread))
-            .ok_or_else(uncertain)?;
+        let turn = match &step.runner {
+            Some(RunnerLaunch::Exec) if input.resume_id.is_some() => return Ok(RunnerLaunch::Exec),
+            Some(RunnerLaunch::AppServer {
+                recovery_turn: Some(id),
+            }) if valid_turn_id(id) => id.clone(),
+            Some(RunnerLaunch::AppServer {
+                recovery_turn: None,
+            }) => previous
+                .and_then(|e| acknowledged(e, thread))
+                .ok_or_else(uncertain)?,
+            _ => return Err(uncertain()),
+        };
         return Ok(RunnerLaunch::AppServer {
             recovery_turn: Some(turn),
         });
     }
+    if previous.is_some() || step.runner.is_some() {
+        return match &step.runner {
+            Some(RunnerLaunch::AppServer {
+                recovery_turn: Some(_),
+            }) => Err(uncertain()),
+            Some(launch) if previous.is_some() => Ok(launch.clone()),
+            _ => Err(uncertain()),
+        };
+    }
     if required
-        || automatic
-            && !again
-            && input.session_id.is_none()
-            && previous.is_none()
-            && input.env.contains_key("AIRSHIP_BIN")
-            && supported(probe).await
+        || automatic && !again && input.env.contains_key("AIRSHIP_BIN") && supported(probe).await
     {
         return Ok(RunnerLaunch::AppServer {
             recovery_turn: None,
@@ -133,21 +173,29 @@ async fn supported<F: Future<Output = Option<Vec<u8>>>>(probe: impl Fn(Vec<Strin
     let Some(version) = probe(vec!["codex".into(), "--version".into()]).await else {
         return false;
     };
-    if super::super::roster::native_version(&version, &[]).as_deref() != Some("0.177.3") {
+    if !matches!(
+        version.as_slice(),
+        b"codex-cli 0.177.3" | b"codex-cli 0.177.3\n"
+    ) {
         return false;
     }
     let Some(help) = probe(vec!["codex".into(), "app-server".into(), "--help".into()]).await else {
         return false;
     };
     std::str::from_utf8(&help).is_ok_and(|help| {
-        help.split_whitespace().any(|word| word == "--listen") && help.contains("stdio://")
+        let mut lines = help.lines().map(str::trim);
+        lines.find(|line| line.starts_with("--listen")) == Some("--listen <URL>")
+            && lines.next()
+                == Some("Transport endpoint URL. Supported values: `stdio://` (default),")
+            && lines.find(|line| line.starts_with(['-', '['])) == Some("[default: stdio://]")
+            && !lines.any(|line| line.starts_with("--listen"))
     })
 }
 
 fn uncertain() -> AdapterError {
     error(
         "busy",
-        "cannot verify the previous App Server turn; inspect the saved execution",
+        "cannot verify the previous Codex turn; inspect the saved execution",
     )
 }
 
@@ -157,19 +205,83 @@ struct Receipt {
     kind: String,
     thread_id: String,
     turn_id: Option<String>,
+    status: Option<String>,
+    message: Option<String>,
+    error: Option<Value>,
 }
 
-fn recovery(execution: &Execution, thread: &str) -> Option<String> {
-    if !session::valid_id(thread) {
-        return None;
+pub enum ServerStream {
+    Thread(String),
+    Turn(String, usize),
+    Active(String, String),
+    Completed,
+    Failed,
+}
+
+impl ServerStream {
+    pub(crate) fn new(thread: &str, runner: Option<&RunnerLaunch>) -> Self {
+        match runner {
+            Some(RunnerLaunch::AppServer {
+                recovery_turn: None,
+            }) => Self::Thread(thread.into()),
+            Some(RunnerLaunch::AppServer {
+                recovery_turn: Some(id),
+            }) if session::valid_id(thread) && valid_turn_id(id) => {
+                Self::Active(thread.into(), id.clone())
+            }
+            _ => Self::Failed,
+        }
     }
-    if let Some(RunnerLaunch::AppServer {
-        recovery_turn: Some(turn),
-    }) = &execution.runner
-    {
-        return valid_turn_id(turn).then(|| turn.clone());
+
+    pub(crate) fn observe(&mut self, line: &str) -> Result<(), AdapterError> {
+        let state = std::mem::replace(self, Self::Failed);
+        let row: Receipt = serde_json::from_str(line).map_err(|_| uncertain())?;
+        *self = match state {
+            Self::Thread(expected)
+                if row.kind == "thread.started"
+                    && row.turn_id.is_none()
+                    && session::valid_id(&row.thread_id)
+                    && (expected.is_empty() || expected == row.thread_id)
+                    && line.len() < 4096 =>
+            {
+                Self::Turn(row.thread_id, 4096 - line.len() - 1)
+            }
+            Self::Turn(thread, remaining)
+                if row.kind == "turn.started"
+                    && row.thread_id == thread
+                    && line.len() < remaining =>
+            {
+                Self::Active(
+                    thread,
+                    row.turn_id
+                        .filter(|id| valid_turn_id(id))
+                        .ok_or_else(uncertain)?,
+                )
+            }
+            Self::Active(thread, turn)
+                if row.thread_id == thread && row.turn_id.as_ref() == Some(&turn) =>
+            {
+                match row.kind.as_str() {
+                    "turn.completed"
+                        if row.status.as_deref() == Some("completed")
+                            && row.error.is_none()
+                            && row.message.is_some_and(|s| !s.trim().is_empty()) =>
+                    {
+                        Self::Completed
+                    }
+                    "turn.failed" => Self::Failed,
+                    "item.completed" | "item.updated" | "item.denied" => Self::Active(thread, turn),
+                    _ => return Err(uncertain()),
+                }
+            }
+            _ => return Err(uncertain()),
+        };
+        Ok(())
     }
-    if !execution.stopped || !execution.dispatching {
+}
+
+fn acknowledged(execution: &Execution, thread: &str) -> Option<String> {
+    if !execution.stopped || !execution.dispatching || !session::valid_id(thread) {
         return None;
     }
     let file = OpenOptions::new()
@@ -181,16 +293,14 @@ fn recovery(execution: &Execution, thread: &str) -> Option<String> {
         return None;
     }
     let mut input = BufReader::new(file.take(4096));
-    let mut receipt = |kind: &str| {
-        let mut line = Vec::new();
-        input.read_until(b'\n', &mut line).ok()?;
-        let row: Receipt = serde_json::from_slice(&line).ok()?;
-        (line.ends_with(b"\n") && row.kind == kind && row.thread_id == thread).then_some(row)
-    };
-    if receipt("thread.started")?.turn_id.is_some() {
-        return None;
+    let mut stream = ServerStream::Thread(thread.into());
+    for _ in 0..2 {
+        let mut line = String::new();
+        input.read_line(&mut line).ok()?;
+        stream.observe(line.strip_suffix('\n')?).ok()?;
     }
-    receipt("turn.started")?
-        .turn_id
-        .filter(|id| valid_turn_id(id))
+    match stream {
+        ServerStream::Active(_, turn) => Some(turn),
+        _ => None,
+    }
 }

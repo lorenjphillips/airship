@@ -29,8 +29,6 @@ pub struct Member {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Execution {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runner: Option<RunnerLaunch>,
     pub directory: PathBuf,
     pub window: String,
     pub pane: Option<String>,
@@ -45,10 +43,6 @@ pub struct Execution {
 impl Execution {
     pub fn pending(&self) -> bool {
         !self.stopped && !self.dispatching
-    }
-
-    pub fn recovering(&self) -> bool {
-        self.runner.as_ref().is_some_and(RunnerLaunch::recovering)
     }
 }
 fn failure(value: impl std::fmt::Display) -> storage::Error {
@@ -84,6 +78,7 @@ fn save(
             key: step.key.clone(),
             revision: step.revision,
             evidence_only,
+            runner: step.runner.clone(),
             execution: Box::new(execution),
         },
     )?
@@ -142,7 +137,7 @@ fn directory(path: &Path, uid: u32) -> storage::Result<()> {
 pub fn stage(
     launcher: &Launcher,
     unit: &Unit,
-    step: &Step,
+    mut step: Step,
     mut plan: LaunchPlan,
     runner: Option<RunnerLaunch>,
 ) -> storage::Result<Step> {
@@ -151,7 +146,7 @@ pub fn stage(
         .as_ref()
         .is_some_and(|execution| !execution.stopped)
     {
-        return Ok(step.clone());
+        return Ok(step);
     }
     if step.unit_id != unit.id
         || step.launch_id != unit.launch_id
@@ -256,12 +251,12 @@ pub fn stage(
         quote(&directory_path.join("exit").display().to_string())
     );
     durable(&directory_path.join("run.sh"), script.as_bytes())?;
+    step.runner = runner;
     save(
         launcher,
-        step,
+        &step,
         Execution {
             id: id.clone(),
-            runner,
             window: format!("step-{id}"),
             directory: directory_path,
             pane: None,
@@ -679,9 +674,9 @@ mod tests {
             provider: None,
             phase: "running".into(),
             result: None,
+            runner: None,
             execution: Some(Execution {
                 id: "one".into(),
-                runner: None,
                 directory: directory.into(),
                 window: "step-one".into(),
                 pane: None,

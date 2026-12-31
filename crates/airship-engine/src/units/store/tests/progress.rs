@@ -104,6 +104,7 @@ fn stopping_fences_step_dispatch_but_keeps_revoked_descendant_evidence() -> Resu
         launch: launch.clone(),
         key: "agent".into(),
         revision: 1,
+        runner: None,
         evidence_only,
         execution: Box::new(execution.clone()),
     };

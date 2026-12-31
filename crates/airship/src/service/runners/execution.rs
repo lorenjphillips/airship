@@ -1,5 +1,5 @@
 use super::*;
-use airship_engine::runtimes::ExecStream;
+use airship_engine::runtimes::{ExecStream, RunnerLaunch};
 
 const HEADLESS: &str = "You are running one headless turn for a framework runner. Complete the requested work within the configured access and command permissions. Return the result to the runner.";
 const DENIED_BYTES: usize = 256 * 1024;
@@ -67,9 +67,13 @@ pub(super) struct TurnOutput<'a> {
 }
 
 impl<'a> TurnOutput<'a> {
-    pub(super) fn new(runtime: &'a (dyn Runtime + Sync), session: &str) -> Self {
+    pub(super) fn new(
+        runtime: &'a (dyn Runtime + Sync),
+        session: &str,
+        runner: Option<&RunnerLaunch>,
+    ) -> Self {
         Self {
-            stream: ExecStream::new(runtime, session),
+            stream: ExecStream::new(runtime, session, runner),
             last: String::new(),
             diagnostic: None,
             denied: Denied::default(),
@@ -420,7 +424,7 @@ pub(super) async fn stage(
     unit: &Unit,
     step: &Step,
     plan: LaunchPlan,
-    runner: Option<airship_engine::runtimes::RunnerLaunch>,
+    runner: Option<RunnerLaunch>,
 ) -> Result<Step, ErrorRecord> {
     runtime_cmds::released(service, &step.runtime).await?;
     let launcher = service
@@ -432,7 +436,7 @@ pub(super) async fn stage(
     let unit = unit.clone();
     let step = step.clone();
     tokio::task::spawn_blocking(move || {
-        let staged = step_exec::stage(&launcher, &unit, &step, plan, runner)?;
+        let staged = step_exec::stage(&launcher, &unit, step, plan, runner)?;
         step_exec::spawn(&launcher, &unit, &staged)
     })
     .await
@@ -522,15 +526,10 @@ pub(super) async fn exec(
             option(invocation, "provider"),
         )
     };
-    let resumed = saved.as_ref().is_some_and(|step| {
-        step.phase != "finished"
-            && (step.phase == "unfinished"
-                || step
-                    .execution
-                    .as_ref()
-                    .is_some_and(|execution| execution.dispatching || execution.recovering()))
-    });
     let adapter = runtime.read_adapter();
+    let resumed = saved
+        .as_ref()
+        .is_some_and(|step| adapter.resuming_runner(step));
     let runner = unit
         .spec
         .runner
@@ -622,9 +621,6 @@ pub(super) async fn exec(
             "stopped step has pending native session evidence; it cannot launch another session",
         ));
     }
-    if step.phase == "intent" || step.phase == "unfinished" {
-        step = transition(service, caller, &step, "running", None).await?;
-    }
     if step
         .execution
         .as_ref()
@@ -647,7 +643,7 @@ pub(super) async fn exec(
             input.resume_id = Some(step.session_id.clone());
         }
     }
-    if !ended
+    let prepared = if !ended
         && step
             .execution
             .as_ref()
@@ -680,6 +676,14 @@ pub(super) async fn exec(
             configured.launch(&input)
         }
         .map_err(|failure| error(&failure.code, failure.message))?;
+        Some((plan, launch))
+    } else {
+        None
+    };
+    if step.phase == "intent" || step.phase == "unfinished" {
+        step = transition(service, caller, &step, "running", None).await?;
+    }
+    if let Some((plan, launch)) = prepared {
         stage(service, unit, &step, plan, Some(launch)).await?;
     }
     let mut shutdown = service.stop.subscribe();
@@ -717,8 +721,9 @@ pub(super) async fn exec(
             turn = None;
             quiet = Quiet::new(tokio::time::Instant::now());
         }
-        let output =
-            turn.get_or_insert_with(|| TurnOutput::new(runtime.as_ref(), &step.session_id));
+        let output = turn.get_or_insert_with(|| {
+            TurnOutput::new(runtime.as_ref(), &step.session_id, step.runner.as_ref())
+        });
         let exit = step_exec::exit(&step).map_err(step_error)?;
         loop {
             let (lines, more) = tail.lines(&step, exit.is_some()).map_err(step_error)?;

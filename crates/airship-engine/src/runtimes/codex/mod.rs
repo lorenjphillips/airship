@@ -16,6 +16,7 @@ pub(crate) const ENDPOINT: super::providers::EndpointSpec = super::providers::En
 pub(crate) mod composer;
 pub mod launch;
 mod runner;
+pub use runner::ServerStream;
 pub mod screen;
 pub mod session;
 pub mod transcript;

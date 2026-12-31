@@ -293,12 +293,15 @@ pub(crate) fn import_carry(
         if step.phase != "finished" {
             step.phase = "unfinished".into();
         }
-        let exists: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM runner_steps WHERE unit=?1 AND key=?2)",
+        let latest = transaction.query_row(
+            "SELECT revision FROM runner_steps WHERE unit=?1 AND key=?2 ORDER BY revision DESC LIMIT 1",
             params![step.unit_id, step.key],
-            |row| row.get(0),
-        )?;
-        if !exists {
+            |row| unsigned(row, 0),
+        ).optional()?;
+        if latest.is_some_and(|revision| revision > step.revision) {
+            return Err(Error::RevisionChanged);
+        }
+        if latest != Some(step.revision) {
             transaction.execute(
                 "INSERT INTO runner_steps VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![

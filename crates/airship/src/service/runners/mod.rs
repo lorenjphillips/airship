@@ -197,6 +197,7 @@ async fn begin(
                 provider,
                 phase: "intent".into(),
                 result: None,
+                runner: None,
                 execution: None,
             }),
             again,

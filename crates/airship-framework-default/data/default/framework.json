@@ -24,8 +24,8 @@
   "settings": {
     "launch.codex_app_server": {
       "type": "bool",
-      "default": null,
-      "description": "By default, use Codex 0.177.3 App Server over stdio when available for fresh native read-only headless turns. Set false for exec or true to require App Server. Recovery reads only the exact saved turn."
+      "default": false,
+      "description": "Use codex exec by default. Set true to require the local App Server over stdio for fresh headless Codex turns. Recovery reads only the exact saved turn."
     },
     "launch.lean": {
       "type": "bool",
