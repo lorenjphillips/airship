@@ -31,7 +31,7 @@ fn build_lanes_work_in_distinct_owned_worktrees_and_leave_the_caller_untouched()
             "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n",
         )?;
         let codex = format!(
-            "#!/bin/sh\nif [ \"$1\" != exec ]; then exec '{}' _stub-tui --emulate codex \"$@\"; fi\ncat > /dev/null\npwd > lane.txt\nprintf '%s\\n' '{{\"type\":\"thread.started\",\"thread_id\":\"11111111-2222-4333-8444-555555555555\"}}' '{{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":\"SUMMARY: synthetic change\"}}}}'\n",
+            "#!/bin/sh\nif [ \"$1\" != exec ]; then exec '{}' _stub-tui --emulate codex \"$@\"; fi\ncat > /dev/null\npwd > lane.txt\nprintf '%s\\n' '{{\"type\":\"thread.started\",\"thread_id\":\"11111111-2222-4333-8444-555555555555\"}}' '{{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":\"SUMMARY: synthetic change\"}}}}' '{{\"type\":\"turn.completed\"}}'\n",
             env!("CARGO_BIN_EXE_airship")
         );
         for (name, script) in [("codex", codex.as_str()), ("gh", "#!/bin/sh\nexit 1\n")] {

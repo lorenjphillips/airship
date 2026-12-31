@@ -112,6 +112,7 @@ fn structured_turns_require_completion_even_on_a_clean_exit() -> Result<(), &'st
         assert_eq!(output.exit(0), 1);
         output.observe(parse(completion)?);
         assert_eq!(output.exit(0), 0);
+        assert!(matches!(output.message(), "partial review" | "finished"));
         assert_eq!(output.exit(7), 7);
         output.observe(parse(failure)?);
         assert_eq!(output.exit(0), 1);

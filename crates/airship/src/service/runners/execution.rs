@@ -60,6 +60,7 @@ impl Denied {
 
 pub(super) struct TurnOutput {
     last: String,
+    diagnostic: Option<String>,
     complete: bool,
     denied: Denied,
 }
@@ -68,6 +69,7 @@ impl TurnOutput {
     pub(super) fn new(adapter: airship_engine::runtimes::ReadAdapter) -> Self {
         Self {
             last: String::new(),
+            diagnostic: None,
             complete: !adapter.requires_exec_completion(),
             denied: Denied::default(),
         }
@@ -83,8 +85,15 @@ impl TurnOutput {
     fn record(&mut self, kind: &str, text: String) {
         match kind {
             "denied" => return self.denied.push(&text),
-            "error" => self.complete = false,
-            "done" => self.complete = true,
+            "error" => {
+                self.complete = false;
+                self.diagnostic = Some(text);
+                return;
+            }
+            "done" => {
+                self.complete = true;
+                self.diagnostic = None;
+            }
             "message" => (),
             _ => return,
         }
@@ -99,6 +108,10 @@ impl TurnOutput {
         } else {
             status
         }
+    }
+
+    pub(super) fn message(&self) -> &str {
+        self.diagnostic.as_deref().unwrap_or(&self.last)
     }
 }
 
@@ -680,11 +693,11 @@ pub(super) async fn exec(
         let silent =
             exit.is_none() && quiet.expired(step_exec::written(&step), tokio::time::Instant::now());
         if silent {
-            output.last = format!(
+            output.diagnostic = Some(format!(
                 "The runtime wrote nothing for {} minutes, so the turn was stopped. {}",
                 QUIET_CEILING.as_secs() / 60,
-                output.last
-            );
+                output.message()
+            ));
         }
         if let Some(exit) = exit.or(silent.then_some(124)) {
             if step.session_id.is_empty() && !silent {
@@ -693,7 +706,7 @@ pub(super) async fn exec(
                     "runtime ended before native session evidence; the pending key remains fenced",
                 ));
             }
-            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":output.exit(exit),"last_message":output.last.trim_end(),"denied":output.denied.events(),"timed_out":silent,"resumed":resumed});
+            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":output.exit(exit),"last_message":output.message().trim_end(),"denied":output.denied.events(),"timed_out":silent,"resumed":resumed});
             let result = finish_execution(service, caller, unit, &step, result).await?;
             project(
                 service,
