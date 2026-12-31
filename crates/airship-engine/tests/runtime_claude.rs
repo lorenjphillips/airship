@@ -269,6 +269,11 @@ fn claude_exec_fixture_parity() -> Result {
     assert_eq!(failure.tokens, Some(12));
     for line in [
         json!({"type":"result","subtype":"success","is_error":false,"terminal_reason":"aborted_streaming","result":"partial"}),
+        json!({"type":"result","subtype":"success","is_error":true,"terminal_reason":"aborted_tools","result":"partial"}),
+        json!({"type":"result","subtype":"success","is_error":false,"api_error_status":429,"result":"partial"}),
+        json!({"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"partial"}),
+        json!({"type":"result","subtype":"success","result":"partial"}),
+        json!({"type":"result","is_error":false,"errors":[{}],"result":"partial"}),
         json!({"type":"result","subtype":"success","stop_reason":"max_tokens","result":"partial"}),
         json!({"type":"result","subtype":"error_during_execution","result":"partial"}),
         json!({"type":"result","subtype":"success","result":{}}),
@@ -286,6 +291,129 @@ fn claude_exec_fixture_parity() -> Result {
     }))?;
     assert_eq!(denied.kind, "denied");
     assert!(denied.text.contains("Edit"));
+    assert_eq!(denied.outcome.map(|o| o.0), Some("error"));
+    Ok(())
+}
+
+#[test]
+fn claude_stream_requires_the_current_turn_to_finish() -> Result {
+    use runtimes::claude::exec::{Phase, Stream, Terminal};
+
+    let session = "session-a";
+    let init = json!({"type":"system","subtype":"init","session_id":session}).to_string();
+    let mixed = json!({
+        "type":"assistant","session_id":session,"message":{"id":"msg-1","content":[
+            {"type":"text","text":"checking"},
+            {"type":"tool_use","name":"Read","id":"a","input":{"file_path":"private"}},
+            {"type":"tool_use","name":"Edit","id":"b"}
+        ],"usage":{"input_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4,"output_tokens":5}}
+    }).to_string();
+    let progress =
+        json!({"type":"tool_progress","session_id":session,"tool_use_id":"a","tool_name":"Read"})
+            .to_string();
+    let results = json!({"type":"user","session_id":session,"message":{"content":[
+        {"type":"tool_result","tool_use_id":"b","is_error":true,"content":"private"},
+        {"type":"tool_result","tool_use_id":"a","content":"private"}
+    ]}})
+    .to_string();
+    let done = json!({"type":"result","session_id":session,"subtype":"success","is_error":false,
+        "stop_reason":"end_turn","result":"complete","usage":{"input_tokens":23,"output_tokens":7}
+    })
+    .to_string();
+    let mut stream = Stream::new(session);
+    stream.observe(&init)?;
+    let frame = stream.observe(&mixed)?.ok_or("missing message")?;
+    assert_eq!(frame.event.text, "checking");
+    assert_eq!(frame.message_id.as_deref(), Some("msg-1"));
+    assert_eq!(frame.event.tokens, Some(9));
+    assert_eq!(frame.usage.ok_or("missing usage")?.output, Some(5));
+    assert_eq!(frame.tools.len(), 2);
+    stream.observe(&mixed)?;
+    assert_eq!(stream.turn_tokens(), Some(14));
+    let running = stream.observe(&progress)?.ok_or("missing tool progress")?;
+    let ended = stream.observe(&results)?.ok_or("missing tool results")?;
+    assert_eq!(frame.tools[0].phase, Phase::Started);
+    assert_eq!(frame.tools[0].call_id, running.tools[0].call_id);
+    assert_eq!(running.tools[0].phase, Phase::Progress);
+    assert_eq!(running.tools[0].call_id, ended.tools[1].call_id);
+    assert_eq!(ended.tools[1].phase, Phase::Succeeded);
+    assert_eq!(frame.tools[1].call_id, ended.tools[0].call_id);
+    assert_eq!(ended.tools[0].phase, Phase::Failed);
+    assert_eq!(ended.terminal, None);
+    let runtime = adapter(&json!({"injected_capabilities":{}}))?;
+    let event = runtime.parse_exec_line(&results).ok_or("missing tools")?;
+    assert_eq!(event.kind, "tool");
+    assert!(!event.text.contains("private"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&event.text)?[0]["call_id"],
+        "b"
+    );
+    let nested = json!({"type":"assistant","session_id":session,"parent_tool_use_id":"a",
+        "message":{"content":[{"type":"text","text":"nested"}]}})
+    .to_string();
+    assert!(stream.observe(&nested)?.is_none());
+    let answer = stream.observe(&done)?.ok_or("missing result")?;
+    assert_eq!(answer.event.tokens, Some(23));
+    assert_eq!(answer.event.text, "complete");
+    stream.observe(
+        &json!({"type":"system","subtype":"task_notification","session_id":session,
+        "status":"failed","usage":{"total_tokens":3}})
+        .to_string(),
+    )?;
+    assert_eq!(stream.turn_tokens(), Some(30));
+    assert_eq!(stream.finish(0), Terminal::Completed);
+
+    let mut cancelled = Stream::new(session);
+    cancelled.observe(&mixed)?;
+    let aborted = json!({"type":"result","session_id":session,"subtype":"success","is_error":true,
+        "terminal_reason":"aborted_tools","permission_denials":[{"tool_name":"Edit","tool_use_id":"b"}],
+        "usage":{"service_tier":"standard"},"result":"partial"}).to_string();
+    let denial = cancelled.observe(&aborted)?.ok_or("missing denial")?;
+    assert_eq!(denial.event.kind, "denied");
+    assert_eq!(
+        denial.event.outcome,
+        Some(("error", "aborted_tools".into()))
+    );
+    cancelled.observe(&done)?;
+    assert_eq!(cancelled.turn_tokens(), Some(14));
+    assert_eq!(cancelled.finish(0), Terminal::Cancelled);
+
+    let mut interrupted = Stream::new(session);
+    interrupted.observe(&mixed)?;
+    assert_eq!(
+        interrupted.request_cancel(),
+        Some(nix::sys::signal::Signal::SIGINT)
+    );
+    assert!(interrupted.request_cancel().is_none());
+    let late = interrupted.observe(&done)?.ok_or("missing late result")?;
+    assert_eq!(late.event.kind, "error");
+    assert_eq!(interrupted.finish(0), Terminal::Cancelled);
+
+    for (lines, exit, expected) in [
+        (vec![&init, &mixed, &results], 0, Terminal::Incomplete),
+        (vec![&done, &mixed], 0, Terminal::Incomplete),
+        (vec![&mixed], 143, Terminal::Cancelled),
+        (vec![&done], 1, Terminal::Failed),
+    ] {
+        let mut stream = Stream::new(session);
+        for line in lines {
+            stream.observe(line)?;
+        }
+        assert_eq!(stream.finish(exit), expected);
+    }
+    let mut other = Stream::new("session-b");
+    assert!(other.observe(&done).is_err());
+    assert_eq!(other.finish(0), Terminal::Failed);
+    for invalid in [
+        r#"{"type":"result","session_id":"session-a","result":"partial"}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"partial"}"#,
+        r#"{"type":"result""#,
+    ] {
+        let mut stream = Stream::new(session);
+        stream.observe(&done)?;
+        assert!(stream.observe(invalid).is_err());
+        assert_eq!(stream.finish(0), Terminal::Failed);
+    }
     Ok(())
 }
 

@@ -203,21 +203,21 @@ pub struct TokenUsage {
     retained_bytes: usize,
 }
 
+pub(super) fn has_tokens(usage: &Value) -> bool {
+    [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .any(|key| usage.get(*key).is_some())
+}
+
 impl TokenUsage {
     pub fn consume(&mut self, record: &Value) {
-        if record["type"] != "assistant" {
-            return;
-        }
         let message = &record["message"];
-        if ![
-            "input_tokens",
-            "output_tokens",
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
-        ]
-        .iter()
-        .any(|key| message["usage"].get(*key).is_some())
-        {
+        if record["type"] != "assistant" || !has_tokens(&message["usage"]) {
             return;
         }
         let Some(total) = session::usage_tokens(&message["usage"], true) else {
