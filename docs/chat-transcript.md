@@ -164,11 +164,13 @@ If the call falls outside the reader’s 8 MiB pending window, both adapters req
 
 Claude Code 2.1.358 writes each agent to `<session>/subagents/agent-<id>.jsonl`. The `toolUseId` in the matching `.meta.json` names the parent call, so progress attaches by call identity and never by description or order. Missing or unreadable files leave `progress` out.
 
-A process-wide cache holds the read position in the main transcript and in the agent files for up to 64 sessions. Beyond 8, a session not read for 60 seconds is dropped at the next read, so sessions being polled keep their positions. Each read follows at most 32 agents. When more exist, finished agents give way first. A read parses at most 8 MiB of agent records and shares the existing 1.5 s budget. An agent whose file is not read to its end reports no progress until a later read catches up. A cold cache starts 8 MiB before the end of the main transcript and extends to 64 MiB only to find the last user prompt. An agent launched before that range gets no live updates after a service restart, but a page containing its call still shows its progress.
+A process-wide cache holds the read position in the main transcript and in the agent files for up to 64 sessions. Beyond 8, a session not read for 60 seconds is dropped at the next read, so sessions being polled keep their positions. Each read reports at most 32 agents. When more exist, finished agents give way first. That choice needs each agent's status, so a scan of the main transcript keeps up to 256 agents and the list shrinks to 32 only after their files are read. A follower that already knows an agent still gets its last change when that agent gives way. A read parses at most 8 MiB of agent records. Progress gets what the page read left of the 1.5 s budget, so a slow cold read can return without progress or a turn count, and the next poll supplies them. An agent whose file is not read to its end reports no progress until a later read catches up. A cold cache starts 8 MiB before the end of the main transcript and extends to 64 MiB only to find the last user prompt. An agent launched before that range gets no live updates once the cache is cold, whether from a service restart, cache eviction or a cursor reset. A page containing its call still shows its progress.
+
+A call without matching metadata, such as a failed launch, triggers a scan of the agent directory only when the directory's modification time changes. Scans repeat for 2 seconds after a change, because metadata can still be partly written and a second change can share the same timestamp. Reading an older page keeps the read positions of the agents being followed.
 
 A first read, a cursor reset or a dropped cache entry parses that range again, also for a session without agents, because the turn count needs it. Measured per session on an M4 Pro with an optimized build: about 11 ms when the last prompt is within 8 MiB, and about 103 ms when the search covers 64 MiB. An idle poll with a warm cache takes under 0.2 ms. Nine sessions polled in turn stay warm at about 0.3 ms per round, against about 100 ms when every read is cold.
 
-The cursor ends with an 8-digit fingerprint of each agent's last reported progress. Follow compares it with the current progress and re-emits only changed calls, rebuilt from the call and its latest result. The cache therefore holds no delivery state: followers advance independently and a service restart repeats nothing. Agent files do not wake a follower, so progress arrives with the existing one second poll. This also limits updates from a busy agent.
+The cursor ends with an 8-digit fingerprint of each agent's last reported progress. Follow compares it with the current progress and re-emits only changed calls, rebuilt from the call and its latest result. A row sent without progress carries no fingerprint, so its progress follows once the agent file is readable. The cache therefore holds no delivery state: followers advance independently and a service restart repeats nothing. Agent files do not wake a follower, so progress arrives with the existing one second poll. This also limits updates from a busy agent.
 
 The agent's own transcript decides its status. If its last record leaves it running, a later task notification, or a failed or interrupted parent call, settles it. New agent records after that notification mean it was resumed. An agent that dies with its session and never gets a notification stays `running`.
 
@@ -402,3 +404,25 @@ Decisions beyond the issue text:
 - The turn tally is hidden while the live tail is not loaded, because the last loaded user message may belong to an earlier turn.
 
 `ChatRunHarness` covers these rules, and `ChatLayoutHarness` opens, folds, searches and leaves long runs at the start, middle and end of a transcript, and collapses a tall note from its last lines. Run them with `app/Tests/check.sh chat-runs` and `app/Tests/check.sh chat-layout`.
+
+## Agent progress and turn figures in Mac Chat (issue 556)
+
+Chat shows `tool.progress` on a task row, `turn_output_tokens` and the unit's context fill. Every one of these fields is optional. A missing or malformed figure shows nothing, never a zero, and never costs the event that carries it.
+
+**Task rows.** A second line under the title reads "12 tool calls · latest title", with either part left out when absent. The row has one spinner and one status label, in its header like any other tool row. They follow the agent when it reports `running`, also after the call itself returned `ok`. Otherwise a failed or interrupted call keeps its own status, and any other call takes the agent's. A failed background agent therefore reads "Failed".
+
+An agent that dies with its session keeps the status `running`. When the unit is stopped, done, failed or gone, or the reader is in an earlier conversation, a running task row has no spinner and reads "Stopped". An idle unit keeps the spinner, because background agents run between turns. If the unit restarts in the same session, such an agent reads as running again, since the transcript cannot tell the two apart. Other tool rows are unchanged.
+
+**Folded runs.** A task call counts as running, failed or interrupted by the same rule. While an agent runs, the folded run keeps its spinner, and its second line shows the latest running call with that agent's progress: "title · 12 tool calls · latest title". Only one agent shows there; open the run to see each. A failed or interrupted agent shows its own row under the summary. Find does not search progress text, because it is replaced as the agent works.
+
+**Turn line.** After the elapsed time and the tool tally an active turn adds "· ↓ 57.9k tokens". The count comes from the latest page or follow line, so it stays current while reading earlier messages. A line without the count clears it. An agent's own calls and tokens are in neither figure. A count of zero is hidden until the first output arrives.
+
+Context fill sits at the trailing end of the same line as "41% of 1.0M", from `ctx_tokens` and `ctx_window`. It needs both figures above zero, and any runtime that reports them gets it. Percentages round to whole numbers, below 1 reads "<1%".
+
+| Tokens | Format | Example |
+| --- | --- | --- |
+| below 1,000 | exact | 999 |
+| 1,000 to 999,949 | thousands, one decimal | 57.9k |
+| 999,950 and up | millions, one decimal | 1.0M |
+
+`ChatRunHarness` covers these rules from parsed protocol lines, and `ChatLayoutHarness` checks that a growing agent row keeps the transcript at its end.

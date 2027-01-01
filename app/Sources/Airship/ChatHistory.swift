@@ -42,7 +42,7 @@ extension TranscriptEvent {
         var bytes = stringBytes(id, kind, text, model, unit_id, launch_id, session_id)
         if let tool {
             bytes += stringBytes(tool.call_id, tool.name, tool.category, tool.title, tool.status, tool.input?.text,
-                                 tool.result?.text, tool.result?.diff)
+                                 tool.result?.text, tool.result?.diff, tool.progress?.latest)
         }
         for attachment in attachments ?? [] {
             bytes += stringBytes(attachment.name, attachment.host_path, attachment.kind, attachment.delivery, attachment.host)
@@ -50,7 +50,7 @@ extension TranscriptEvent {
         return bytes + (prepared?.bytes ?? 0)
     }
 
-    var toolFailed: Bool { kind == "tool" && ["error", "interrupted"].contains(tool?.status ?? "") }
+    var toolFailed: Bool { kind == "tool" && ["error", "interrupted"].contains(tool?.state(live: true) ?? "") }
 
     func sameContent(as other: TranscriptEvent) -> Bool {
         id == other.id && ts == other.ts && kind == other.kind && text == other.text && truncated == other.truncated
@@ -175,6 +175,7 @@ final class ChatPreparation: @unchecked Sendable {
     private(set) var expanded: Set<String> = []
     var before: String?
     private(set) var browsing = false
+    private(set) var turnOutputTokens: Int?
     var pending: Int { held.count { $0.update_only != true } }
     var revision = 0
     @ObservationIgnored var scrollAnchor: String?
@@ -228,8 +229,14 @@ final class ChatPreparation: @unchecked Sendable {
         return events.lazy.map(\.id).starts(with: retained[start...])
     }
 
+    func receive(_ events: [TranscriptEvent]) {
+        if let latest = events.last { turnOutputTokens = latest.turn_output_tokens }
+        apply(events)
+    }
+
     func reconcile(_ page: TranscriptPage) {
         guard page.unavailableMessage == nil, let events = page.events else { return }
+        turnOutputTokens = page.turn_output_tokens
         if !items.isEmpty, session == page.session_id, browsing {
             if !overlapsTail(events) { needsLatest = true }
             apply(events)
@@ -244,7 +251,7 @@ final class ChatPreparation: @unchecked Sendable {
     func reset() {
         items = []; indices = [:]; clearDeferred(); anchors = [:]; anchorAttempt = 0; expanded = []
         scrollAnchor = nil; recoveryAnchor = nil; needsLatest = false; gaps = [:]
-        before = nil; resume(); revision += 1; epoch += 1; session = nil
+        before = nil; turnOutputTokens = nil; resume(); revision += 1; epoch += 1; session = nil
     }
 
     func browse() { browsing = true }
@@ -337,7 +344,7 @@ final class ChatPreparation: @unchecked Sendable {
         expanded = expanded.filter { indices[ToolRun.event($0)] != nil }
         anchors = [:]; anchorAttempt = 0; epoch += 1; session = page.session_id
         learn(page)
-        before = page.before
+        before = page.before; turnOutputTokens = page.turn_output_tokens
         if (page.events?.count ?? 0) > Self.limit { before = nil; recoveryAnchor = items.first?.id }
         resume(); clearDeferred(); revision += 1
     }

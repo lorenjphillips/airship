@@ -328,7 +328,7 @@ import Observation
             unavailable = nil; unavailableReason = nil
             boundSession = transcriptSession ?? boundSession
         }
-        history.apply(events); observeInputs(target: target); refreshAnchor(target, store: store)
+        history.receive(events); observeInputs(target: target); refreshAnchor(target, store: store)
     }
     private func loseHistory(_ error: Envelope) {
         closeTranscript(); history.reset(); transcriptSession = nil; find.close()

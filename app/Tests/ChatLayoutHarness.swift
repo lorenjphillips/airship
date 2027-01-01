@@ -411,6 +411,15 @@ private struct SplitMix: RandomNumberGenerator {
         await pinned("pinned after live events")
         chat.history.apply([reply("row-122", lines: 12)])
         await pinned("pinned while a reply grows")
+        let agent = TranscriptEvent(id: "agent", kind: "tool", tool: TranscriptTool(category: "task", title: "synthetic agent", status: "running"))
+        chat.history.apply([agent])
+        await pinned("pinned above an agent")
+        let plain = scroller()?.documentView?.frame.height ?? .nan
+        var busy = agent
+        busy.tool?.progress = TranscriptProgress(steps: 12, latest: "synthetic step", status: "running")
+        chat.history.apply([busy])
+        await expect("agent progress line", { (scroller()?.documentView?.frame.height ?? .nan) > plain + 10 }) { "the row did not grow for its progress" }
+        await pinned("pinned while an agent reports progress")
         for height in [460, 1040, 520, 900, 640] { resize(height); await pinned("pinned at height \(height)") }
         chat.ended = true
         await pinned("pinned above a notice")

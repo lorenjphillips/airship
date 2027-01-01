@@ -38,6 +38,7 @@ pub enum Window<'a> {
 }
 
 pub struct Snapshot {
+    pub(crate) started: Instant,
     pub events: Vec<Value>,
     pub scope: String,
     pub source: super::Source,
@@ -292,6 +293,7 @@ pub(crate) fn read(
     window: Window,
     mut feed: impl FnMut(super::Source) -> Feed,
 ) -> Result<Snapshot> {
+    let started = Instant::now();
     let mut attempt = |growing| {
         read_once(
             adapter,
@@ -303,10 +305,12 @@ pub(crate) fn read(
             growing,
         )
     };
-    match attempt(false) {
+    let mut snapshot = match attempt(false) {
         Err(Error::RevisionChanged) => attempt(true),
         result => result,
-    }
+    }?;
+    snapshot.started = started;
+    Ok(snapshot)
 }
 
 fn read_once(
@@ -331,6 +335,7 @@ fn read_once(
     };
     if path.extension().is_some_and(|extension| extension == "zst") {
         return Ok(Snapshot {
+            started: Instant::now(),
             events: vec![
                 json!({"id":hash(format!("{session}\0compressed").as_bytes()),"kind":"notice","ts":0.0,"text":"Compressed history is unavailable without a supported decoder.","truncated":false}),
             ],
@@ -499,6 +504,7 @@ fn read_once(
     }
     result.events.drain(..result.skip);
     Ok(Snapshot {
+        started: Instant::now(),
         cursor,
         pending,
         before: before.map(position),

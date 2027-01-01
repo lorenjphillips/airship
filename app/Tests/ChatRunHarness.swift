@@ -96,7 +96,7 @@ import AppKit
     }
 
     static func summaries() {
-        func text(_ calls: [TranscriptEvent]) -> String { ToolRun(calls.map(ChatItem.init)).summary.text }
+        func text(_ calls: [TranscriptEvent]) -> String { ToolRun(calls.map(ChatItem.init)).summary().text }
         let copy: [(String?, String, String)] = [
             ("shell", "Ran 1 shell command", "Ran 2 shell commands"), ("read", "Read 1 file", "Read 2 files"),
             ("edit", "Edited 1 file", "Edited 2 files"), ("search", "Searched 1 time", "Searched 2 times"),
@@ -110,10 +110,10 @@ import AppKit
             == "Ran 2 shell commands, read 2 files, searched 1 time, used 1 tool")
         precondition(text([tool("a", "other"), tool("b", nil), tool("c", "unheard")]) == "Used 3 tools")
         let calls = [tool("a", "shell", "running", title: "first"), tool("b", "shell", "running", title: "second"), tool("c", "shell", "error"), tool("d", "shell", "interrupted"), tool("e")].map(ChatItem.init)
-        let busy = ToolRun(calls).summary
+        let busy = ToolRun(calls).summary()
         precondition(busy == .init(text: "Ran 5 shell commands", failed: 1, interrupted: 1, active: true, running: "second"))
         calls[1].update(tool("b", title: "second")); calls[0].update(tool("a", title: "first"))
-        let done = ToolRun(calls).summary
+        let done = ToolRun(calls).summary()
         precondition(!done.active && done.running == nil)
     }
 
@@ -144,6 +144,98 @@ import AppKit
         precondition(history.turnToolCalls == 0)
     }
 
+    static func line(_ data: String, tokens: String = "") throws -> TranscriptEvent {
+        let frame = #"{"schema":"airship/v1","event":{"type":"transcript","data":\#(data)\#(tokens)}}"#
+        guard case .event(let event) = TranscriptParser.parse(Data(frame.utf8)) else { throw NSError(domain: "Unreadable line: " + frame, code: 1) }
+        return event
+    }
+
+    static func agent(_ id: String, _ status: String, _ progress: String?) throws -> TranscriptEvent {
+        try line(#"{"id":"\#(id)","kind":"tool","tool":{"category":"task","title":"Check \#(id)","status":"\#(status)""# + (progress.map { #","progress":"# + $0 } ?? "") + "}}")
+    }
+
+    @MainActor static func agents() throws {
+        func shown(_ event: TranscriptEvent, live: Bool = true) -> [String?] {
+            [event.tool?.state(live: live), event.tool?.statusLabel(live: live), event.tool?.progressLine]
+        }
+        let busy = #"{"steps":12,"latest":"cargo check","status":"running"}"#, progress = "12 tool calls · cargo check"
+        for status in ["running", "ok"] {
+            let running = try agent("a", status, busy)
+            precondition(shown(running) == ["running", "Running", progress], "a running agent under a call that is \(status)")
+            precondition(shown(running, live: false) == ["stopped", "Stopped", progress], "an agent outlived its unit")
+        }
+        let finished = try agent("a", "ok", #"{"steps":1,"latest":"Read notes","status":"ok"}"#)
+        precondition(shown(finished) == ["ok", "Done", "1 tool call · Read notes"] && shown(finished, live: false) == shown(finished))
+        let failed = try agent("b", "ok", #"{"steps":3,"status":"error"}"#)
+        precondition(shown(failed) == ["error", "Failed", "3 tool calls"], "a failed agent under a call that returned")
+        let refused = try agent("a", "error", #"{"steps":3,"status":"ok"}"#)
+        precondition(shown(refused)[0] == "error", "a failed call hid behind its agent")
+        for plain in [nil, "null", "{}", "7", #"{"steps":"many","latest":4,"status":"future"}"#] {
+            let event = try agent("a", "ok", plain)
+            precondition(shown(event) == ["ok", "Done", nil], "progress \(plain ?? "absent") changed the row")
+        }
+        precondition(tool("s", "shell", "running").tool?.state(live: false) == "running", "another tool took the agent rule")
+
+        let history = history([row("u", "user"), tool("first"), try agent("a", "ok", busy), try agent("b", "ok", busy)])
+        func summary(live: Bool = true) -> ToolRun.Summary? {
+            history.rows().lazy.compactMap { if case .run(let run, _) = $0.content { run.summary(live: live) } else { nil } }.first
+        }
+        let run = ToolRun.key("first")
+        precondition(ids(history) == ["u", run] && summary()?.active == true && summary()?.running == "Check b · " + progress, "a folded run hid its running agent")
+        precondition(summary(live: false)?.active == false && summary(live: false)?.running == nil, "a folded run kept a spinner for a stopped unit")
+        var update = failed
+        update.update_only = true
+        history.receive([update])
+        precondition(ids(history) == ["u", run, "b"] && summary()?.failed == 1 && summary()?.running == "Check a · " + progress, "a failed agent stayed folded")
+        history.receive([finished])
+        precondition(summary()?.active == false)
+
+        let chat = ChatSession()
+        precondition(chat.agentsLive(Unit(activity: "working")) && chat.agentsLive(Unit(activity: "idle")) && !chat.agentsLive(nil))
+        for ended in ["stopped", "done", "failed"] { precondition(!chat.agentsLive(Unit(activity: ended)), "an agent runs in a unit that is \(ended)") }
+        chat.contextSession = "earlier"
+        precondition(!chat.agentsLive(Unit(activity: "working")), "an agent runs in an earlier conversation")
+    }
+
+    static func figures() throws {
+        for (count, text) in [(1, "1"), (999, "999"), (1000, "1.0k"), (1049, "1.0k"), (1050, "1.1k"), (57_912, "57.9k"), (200_000, "200.0k"),
+                              (999_949, "999.9k"), (999_950, "1.0M"), (1_000_000, "1.0M"), (1_250_000, "1.3M"), (Int.max, "9223372036854.8M")] {
+            precondition(TurnFigures.tokens(count) == text, "\(count) reads \(TurnFigures.tokens(count))")
+        }
+        precondition(TurnFigures.output(57_912) == "↓ 57.9k tokens" && TurnFigures.output(1) == "↓ 1 token")
+        precondition([nil, 0, -1].allSatisfy { TurnFigures.output($0) == nil })
+        precondition(TurnFigures.context(410_000, of: 1_000_000) == "41% of 1.0M" && TurnFigures.context(1, of: 200_000) == "<1% of 200.0k")
+        precondition(TurnFigures.context(Int.max, of: 1) == "999% of 1")
+        for (used, window) in [(nil, 200_000), (4000, nil), (0, 200_000), (4000, 0)] as [(Int?, Int?)] {
+            precondition(TurnFigures.context(used, of: window) == nil, "a missing context figure was shown")
+        }
+
+        func page(_ tokens: String) throws -> TranscriptPage {
+            let frame = #"{"schema":"airship/v1","ok":true,"data":{"session_id":"synthetic","events":[{"id":"u","kind":"user","text":"Go"}]\#(tokens)}}"#
+            guard case .page(let page) = TranscriptParser.parse(Data(frame.utf8)) else { throw NSError(domain: "Unreadable page", code: 1) }
+            return page
+        }
+        let history = ChatHistory(), reply = #"{"id":"r","kind":"assistant","text":"Working"}"#
+        history.reconcile(try page(#","turn_output_tokens":120"#))
+        precondition(history.turnOutputTokens == 120)
+        history.receive([try line(reply, tokens: #","turn_output_tokens":57912"#)])
+        history.receive([])
+        precondition(history.turnOutputTokens == 57_912 && history.items.count == 2, "a follow line lost the turn's tokens")
+        history.browse()
+        history.receive([try line(#"{"id":"r2","kind":"assistant"}"#, tokens: #","turn_output_tokens":58000"#)])
+        precondition(history.turnOutputTokens == 58_000 && history.pending == 1, "browsing held back the count")
+        for bad in ["", #","turn_output_tokens":null"#, #","turn_output_tokens":"many""#] {
+            history.receive([try line(reply, tokens: bad)])
+            precondition(history.turnOutputTokens == nil, "an absent count kept the last one")
+            history.reconcile(try page(#","turn_output_tokens":120"#))
+            history.reconcile(try page(bad))
+            precondition(history.turnOutputTokens == nil)
+        }
+        history.reconcile(try page(#","turn_output_tokens":120"#))
+        history.reset()
+        precondition(history.turnOutputTokens == nil)
+    }
+
     @MainActor static func main() async throws {
         grouping()
         disclosure()
@@ -151,6 +243,8 @@ import AppKit
         summaries()
         notes()
         tally()
+        try agents()
+        try figures()
         print("Tool runs group, open, count and reveal matches; long notes fold")
     }
 }
