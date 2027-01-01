@@ -66,8 +66,9 @@ private final class DropProvider: NSItemProvider {
         let runner = PreparationCLI()
         let queue = DispatchQueue(label: "synthetic.slow-storage")
         let store = AirshipStore(env: [:], runner: runner, preferences: preferences, feedsEnabled: false)
-        let directory = root.appendingPathComponent("images")
-        store.chat = ChatSession(draftPreferences: preferences, attachmentDirectory: directory, attachmentWorker: AttachmentWorker(queue: queue))
+        let images = root.appendingPathComponent("images")
+        store.chat = ChatSession(draftPreferences: preferences, attachmentDirectory: images, attachmentWorker: AttachmentWorker(queue: queue))
+        let directory = store.chat.attachmentFolder.copies
         defer { store.shutdown() }
         let chat = store.chat
         let target = TermTarget(host: "box-a", target: "worker", title: "worker")
@@ -147,7 +148,7 @@ private final class DropProvider: NSItemProvider {
         try await until { !chat.isSending(target) }
         precondition(chat.draft == "New draft while uploading" && chat.draftAttachments.isEmpty)
         chat.close()
-        let reopened = ChatSession(draftPreferences: preferences, attachmentDirectory: directory)
+        let reopened = ChatSession(draftPreferences: preferences, attachmentDirectory: images)
         store.chat = reopened
         store.openTerminal(target.host, target.target)
         let failed = reopened.inputs.last!

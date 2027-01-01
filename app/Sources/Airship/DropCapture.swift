@@ -12,7 +12,7 @@ final class DropSource: Sendable {
     private let scoped: Bool
     private let handle: FileHandle?
 
-    init(_ url: URL, in directory: URL, access: DropAccess = .capture, promised: Bool = false) {
+    init(_ url: URL, in attachments: AttachmentFolder, access: DropAccess = .capture, promised: Bool = false) {
         self.url = url
         let fresh = access == .capture && !promised ? Self.probe(url.path) : nil
         let fixed = !promised && !Self.temporary(url)
@@ -36,8 +36,8 @@ final class DropSource: Sendable {
         let reachable = fresh?.st_dev == status.st_dev && fresh?.st_ino == status.st_ino
         typable = reachable || fixed
         let copies = switch access {
-        case .capture: !fixed || !reachable || Self.contains(directory, url)
-        case .reference: Self.contains(directory, url)
+        case .capture: !fixed || !reachable || attachments.contains(url)
+        case .reference: attachments.contains(url)
         case .transfer: false
         }
         handle = copies ? file : nil
@@ -45,11 +45,6 @@ final class DropSource: Sendable {
 
     deinit {
         if scoped { url.stopAccessingSecurityScopedResource() }
-    }
-
-    private static func contains(_ directory: URL, _ url: URL) -> Bool {
-        url.path.hasPrefix(directory.path + "/")
-            || url.resolvingSymlinksInPath().path.hasPrefix(directory.resolvingSymlinksInPath().path + "/")
     }
 
     private static func temporary(_ url: URL) -> Bool {
@@ -95,10 +90,12 @@ struct DropBatch: Sendable {
     var sources: [DropSource] = []
     var images: [Data] = []
     var issues: [AttachmentIssue] = []
+    var isEmpty: Bool { sources.isEmpty && images.isEmpty }
 }
 
 @MainActor final class DropCapture {
     var inPlace: Bool { batch.sources.allSatisfy(\.inPlace) && batch.images.isEmpty && receivers.isEmpty }
+    let attached: Set<String>
     private var batch: DropBatch
     private var incoming: URL?
     private var deliveries: AsyncStream<Result<DropSource, AttachmentIssue>>?
@@ -107,25 +104,26 @@ struct DropBatch: Sendable {
     private let receivers: [NSFilePromiseReceiver]
     private let loads: [(name: String?, source: AsyncStream<DropSource?>)]
 
-    init(_ files: DroppedFiles, providers: [NSItemProvider], in directory: URL, remaining: Int, access: DropAccess = .capture) {
+    init(_ files: DroppedFiles, providers: [NSItemProvider], in attachments: AttachmentFolder, attached: [String] = [], access: DropAccess = .capture) {
+        self.attached = Set(attached)
         batch = DropBatch(sources: files.urls.enumerated().map { index, url in
-            DropSource(url, in: directory, access: index < AttachmentWorker.maxItems ? access : .reference)
+            DropSource(url, in: attachments, access: index < AttachmentWorker.maxItems ? access : .reference)
         }, images: files.images)
         loads = providers.map { provider in
             let (source, writer) = AsyncStream<DropSource?>.makeStream()
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                writer.yield(url.flatMap { $0.isFileURL ? DropSource($0, in: directory) : nil })
+                writer.yield(url.flatMap { $0.isFileURL ? DropSource($0, in: attachments) : nil })
                 writer.finish()
             }
             return (provider.suggestedName, source)
         }
         receivers = files.promises
         guard !receivers.isEmpty else { return }
-        guard receivers.reduce(0, { $0 + max(1, $1.fileTypes.count) }) <= remaining else {
+        guard receivers.reduce(0, { $0 + max(1, $1.fileTypes.count) }) <= AttachmentWorker.maxFiles - attached.count else {
             batch.issues.append(.limit)
             return
         }
-        let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = attachments.copies.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         } catch {
@@ -143,7 +141,7 @@ struct DropBatch: Sendable {
                     writer.yield(.failure(.unreadable(url.lastPathComponent)))
                     return
                 }
-                writer.yield(.success(DropSource(url, in: directory, promised: true)))
+                writer.yield(.success(DropSource(url, in: attachments, promised: true)))
             }
             expected += max(1, receiver.fileNames.count, receiver.fileTypes.count)
         }

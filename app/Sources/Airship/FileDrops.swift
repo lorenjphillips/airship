@@ -217,20 +217,19 @@ extension AirshipStore {
             draft.attachmentIssue = .busy
             return
         }
-        let existing = draft.attachments, directory = session.attachmentDirectory
-        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles - existing.count)
+        let capture = DropCapture(files, providers: providers, in: session.attachmentFolder, attached: draft.attachments.map(\.path))
         draft.preparingAttachments = true
         Task {
             defer { session.attachmentJobs.end(job); draft.preparingAttachments = false }
-            let batch = await capture.resolve()
-            let prepared = await session.attachmentWorker.perform {
-                let attached = existing.map { url in
+            let prepared = await session.prepare(capture, localFolders: true) {
+                pendingSession === draft && draft.editable ? draft.attachments : nil
+            } describe: { urls in
+                urls.map { url in
                     DraftAttachment(path: url.path, name: url.lastPathComponent,
                                     size: (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0, kind: "file")
                 }
-                return AttachmentWorker.prepare(batch, existing: attached, localFolders: true, directory: directory)
             }
-            guard pendingSession === draft, draft.editable, draft.attachments == existing else {
+            guard pendingSession === draft, draft.editable else {
                 session.drafts.removeCopies(prepared.files.map(\.path))
                 reportMissedDrop(prepared.files.count, on: nil)
                 return
@@ -258,13 +257,13 @@ extension AirshipStore {
             fileTransfers[target.id] = FileTransfer(message: issue.message, hint: issue.hint, failed: true)
             return nil
         }
-        let directory = chat.attachmentDirectory, session = chat
+        let session = chat, folder = session.attachmentFolder
         let job = AttachmentJob.terminal(target.id)
         guard session.attachmentJobs.start(job) else {
             setToast(Toast(message: AttachmentIssue.busy.message, hint: AttachmentIssue.busy.hint, error: true))
             return nil
         }
-        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles)
+        let capture = DropCapture(files, providers: providers, in: folder)
         if providers.isEmpty && capture.inPlace {
             session.attachmentJobs.end(job)
             dropTerminalFiles(files.urls, on: target, destination: destination)
@@ -272,10 +271,10 @@ extension AirshipStore {
         }
         fileTransfers[target.id] = FileTransfer(message: "Preparing files…", busy: true)
         Task {
-            defer { session.attachmentJobs.end(job) }
+            defer { session.attachmentJobs.end(job); sweepAttachments() }
             let batch = await capture.resolve()
             let prepared = await session.attachmentWorker.perform {
-                AttachmentWorker.prepare(batch, existing: [], localFolders: true, directory: directory, terminal: true)
+                AttachmentWorker.prepare(batch, existing: [], localFolders: true, directory: folder.copies, terminal: true)
             }
             if let failure = prepared.failure {
                 session.drafts.removeCopies(prepared.files.map(\.path))

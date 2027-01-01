@@ -54,6 +54,7 @@ struct LaneRequest: Equatable {
         submittedOwner = owner
         busy = true
         failure = nil
+        attachmentIssue = nil
     }
 
     func attach(_ urls: [URL]) {
@@ -174,6 +175,7 @@ struct LaneRequest: Equatable {
     func removeAttachment(_ url: URL, from draft: ThreadDraft) {
         guard !mock, draft.editable, draft.attachments.contains(url) else { return }
         draft.attachments.removeAll { $0 == url }
+        draft.attachmentIssue = nil
         saveNewDraft(draft)
         chat.drafts.removeCopies([url.path])
     }
@@ -182,7 +184,7 @@ struct LaneRequest: Equatable {
         chat.drafts.otherOwners = { [weak self] in self?.newThreadFiles ?? [] }
     }
 
-    private var newThreadFiles: Set<String> {
+    var newThreadFiles: Set<String> {
         var paths = Set(launchFiles.values.joined()).union(savedDraft()?.files ?? [])
         if let draft = pendingSession, draft.opened == nil { paths.formUnion(draft.attachments.map(\.path)) }
         return paths

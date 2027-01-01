@@ -202,27 +202,42 @@ struct ConversationInput: Codable, Identifiable, Equatable {
     private var pending: Task<Void, Never>?
     private let writer: DraftWriter
 
-    private let attachmentDirectory: URL?
+    private let attachmentFolder: AttachmentFolder?
     var otherOwners: @MainActor () -> Set<String> = { [] }
 
-    init(defaults: UserDefaults = .standard, attachmentDirectory: URL? = nil) {
-        self.attachmentDirectory = attachmentDirectory
+    init(defaults: UserDefaults = .standard, attachmentFolder: AttachmentFolder? = nil) {
+        self.attachmentFolder = attachmentFolder
         self.defaults = defaults
         writer = DraftWriter(defaults: defaults)
         Self.live.add(self)
     }
 
     func removeCopies(_ paths: some Sequence<String>) {
-        guard let attachmentDirectory else { return }
-        var copies = Set(paths).filter {
-            URL(fileURLWithPath: $0, isDirectory: false).deletingLastPathComponent().path == attachmentDirectory.path
-        }
+        guard let attachmentFolder else { return }
+        var copies = Set(paths).filter(attachmentFolder.releases)
         guard !copies.isEmpty else { return }
         copies.subtract(otherOwners())
         for key in durable ? stored : Set(values.keys) where !copies.isEmpty {
             if let draft = values[key] ?? decode(key) { copies.subtract(draft.retainedPaths) }
         }
         for path in copies { _ = unlink(path) }
+    }
+
+    func referencedPaths() -> Set<String>? {
+        guard durable, defaults.data(forKey: DraftWriter.legacyKey) == nil else { return nil }
+        var paths = otherOwners()
+        for owner in Self.live.allObjects where owner.defaults === defaults {
+            owner.flush()
+            for draft in owner.values.values { paths.formUnion(draft.retainedPaths) }
+        }
+        for key in stored.union(defaults.stringArray(forKey: DraftWriter.indexKey) ?? []) where values[key] == nil {
+            guard let draft = decode(key) else {
+                if defaults.object(forKey: DraftWriter.storageKey(key)) == nil { continue }
+                return nil
+            }
+            paths.formUnion(draft.retainedPaths)
+        }
+        return paths
     }
 
     func configure(durable: Bool) {
