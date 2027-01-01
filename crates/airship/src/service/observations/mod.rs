@@ -638,8 +638,10 @@ fn settled(previous: &Value, turn: &airship_engine::runtimes::ReadTurn) -> bool 
         && !turn.continuation
         && !turn.reconciliation
         && previous["offset"] == json!(turn.offset)
-        && serde_json::to_value(&turn.observation)
-            .is_ok_and(|observation| observation == previous["observation"])
+        && serde_json::to_value(&turn.observation).is_ok_and(|mut observation| {
+            observations::keep_dialog_start(&previous["observation"], &mut observation);
+            observation == previous["observation"]
+        })
 }
 
 fn defer_discovery(

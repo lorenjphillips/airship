@@ -1,27 +1,134 @@
 use crate::runtimes::{Blocked, Observation, ReadAdapter, ReadInput, ReadTurn, claude};
 
 const SETUP: &str = "Antigravity's first-run setup covers this session. Finish agy's setup in Terminal: choose a color scheme, then answer its Terms of Service and data use page.";
-const PAGES: [(&str, &str); 2] = [
-    ("Choose your color scheme:", "Next"),
-    ("Terms of Service & Data Use", "Done"),
+const WELCOME: &str = "WelcometoAntigravityCLI!";
+const FOOTER: &str = "↑/↓Navigate·enter";
+const CONSENT: &str = "Yes,Iagree";
+const STATUS_ROWS: usize = 4;
+const LABEL_ROWS: usize = 4;
+
+struct Page {
+    heading: &'static str,
+    button: &'static str,
+    body: &'static [&'static str],
+    choices: &'static [&'static str],
+}
+
+const PAGES: [Page; 2] = [
+    Page {
+        heading: "Chooseyourcolorscheme:",
+        button: "Next",
+        body: &[
+            "solarizedlight",
+            "colorblind-friendlylight",
+            "solarizeddark",
+            "colorblind-friendlydark",
+            "tokyonight",
+        ],
+        choices: &[
+            "terminal",
+            "light",
+            "solarizedlight",
+            "colorblind-friendlylight",
+            "dark",
+            "solarizeddark",
+            "colorblind-friendlydark",
+            "tokyonight",
+            "Next",
+            "[Next]",
+            "you:addagreetingfunction",
+        ],
+    },
+    Page {
+        heading: "TermsofService&DataUse",
+        button: "Done",
+        body: &[
+            "AIcodingagentsareknowntohavecertainsecurityrisks",
+            "IagreetohelpimproveAntigravityCLI",
+            "https://antigravity.google/terms",
+            "https://policies.google.com/privacy",
+        ],
+        choices: &[
+            "Previous",
+            "[Previous]",
+            "Previous[Done]",
+            "[Previous][Done]",
+            "Done",
+            "[Done]",
+        ],
+    },
 ];
-const FOOTER: &str = "↑/↓ Navigate · enter ";
-const STATUS_ROWS: usize = 2;
+
+fn squeeze(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+fn footer(rows: &[String]) -> Option<usize> {
+    (0..rows.len())
+        .rev()
+        .find(|&start| rows[start].starts_with('↑') && rows[start..].concat().starts_with(FOOTER))
+}
+
+fn border(row: &str) -> bool {
+    row.starts_with("---") || row.starts_with(|cell| "─━═│┃║╭┌╔╰└╚├▔▁▀▄".contains(cell))
+}
+
+fn consent(text: &str) -> bool {
+    text.strip_prefix('[')
+        .and_then(|text| text.split_once(']'))
+        .is_some_and(|(_, label)| label.starts_with(CONSENT))
+}
+
+impl Page {
+    fn chooses(&self, rows: &[String]) -> bool {
+        if rows.get(1).is_some_and(|row| row.starts_with('─')) {
+            return false;
+        }
+        let mut text = String::new();
+        rows.iter().take(LABEL_ROWS).any(|row| {
+            text.push_str(row.split('│').next().unwrap_or_default());
+            text.strip_prefix('>')
+                .is_some_and(|text| self.choices.contains(&text) || consent(text))
+        })
+    }
+
+    fn shows_body(&self, text: &str) -> bool {
+        self.body.iter().any(|part| text.contains(part))
+    }
+
+    fn above_footer(&self, text: &str) -> bool {
+        text.trim_end_matches(']').ends_with(self.button)
+            && (text.contains(self.heading) || self.shows_body(text))
+    }
+
+    fn cut_off_below(&self, rows: &[String], text: &str) -> bool {
+        text.strip_prefix(WELCOME)
+            .unwrap_or(text)
+            .starts_with(self.heading)
+            && self.shows_body(text)
+            && (0..rows.len())
+                .filter(|&row| rows[row].starts_with('>'))
+                .all(|row| self.chooses(&rows[row..]))
+    }
+}
 
 pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
     let screen = claude::screen::visible(frame, false);
     let rows: Vec<_> = screen
         .lines()
-        .map(str::trim)
+        .map(squeeze)
         .filter(|row| !row.is_empty())
         .collect();
-    let footer = rows.iter().rposition(|row| row.starts_with(FOOTER))?;
-    let button = rows[..footer].last()?;
-    let setup = rows.len() - footer - 1 <= STATUS_ROWS
-        && PAGES.iter().any(|(heading, label)| {
-            button.trim_end_matches(']').ends_with(label)
-                && rows[..footer].iter().any(|row| row.starts_with(heading))
-        });
+    let setup = if let Some(footer) = footer(&rows) {
+        let text = rows[..footer].concat();
+        let below = &rows[footer + 1..];
+        below.len() <= STATUS_ROWS
+            && !below.iter().any(|row| row.starts_with('>') || border(row))
+            && PAGES.iter().any(|page| page.above_footer(&text))
+    } else {
+        let text = rows.concat();
+        PAGES.iter().any(|page| page.cut_off_below(&rows, &text))
+    };
     setup.then(|| Blocked {
         kind: "setup".into(),
         text: SETUP.into(),

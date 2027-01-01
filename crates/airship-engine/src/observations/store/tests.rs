@@ -39,6 +39,53 @@ fn hook_updates_keep_the_turn_until_a_new_submission_or_idle() -> Result<()> {
     Ok(())
 }
 #[test]
+fn an_open_dialog_keeps_its_start_until_it_changes_or_closes() -> Result<()> {
+    let mut db = database()?;
+    let mut revision = 0;
+    let mut observe = |now: u64, blocked: Value| -> Result<(bool, Value)> {
+        let mut request = commit(revision, "tool");
+        if let Request::Commit { projection, .. } = &mut request {
+            projection.data =
+                json!({"complete":true,"observation":{"activity":"needs_you","blocked":blocked}});
+        }
+        let Reply::Committed {
+            revision: next,
+            changed,
+        } = apply(&mut db, request, now)?
+        else {
+            return Err(Error::NotFound);
+        };
+        revision = next;
+        let saved = read(&db, "unit")?.ok_or(Error::NotFound)?;
+        Ok((
+            changed,
+            saved.data["observation"]["blocked"]["since"].clone(),
+        ))
+    };
+    let dialog = |kind: &str, fingerprint: &str, text: &str, since: u64| json!({"kind":kind,"fingerprint":fingerprint,"text":text,"options":[],"since":since,"source":"screen"});
+    assert_eq!(
+        observe(1000, dialog("trust", "a", "one", 1000))?,
+        (true, json!(1000))
+    );
+    for (now, blocked, expected) in [
+        (1001, dialog("trust", "a", "one", 1001), (false, 1000)),
+        (1002, dialog("trust", "a", "one cut", 1002), (true, 1000)),
+        (1003, dialog("trust", "b", "one", 1003), (true, 1003)),
+        (1004, dialog("question", "b", "one", 1004), (true, 1004)),
+        (1005, dialog("question", "", "one", 1005), (true, 1005)),
+        (1006, dialog("question", "", "one", 1006), (false, 1005)),
+        (1007, dialog("question", "", "two", 1007), (true, 1007)),
+    ] {
+        assert_eq!(observe(now, blocked)?, (expected.0, json!(expected.1)));
+    }
+    assert_eq!(observe(1008, Value::Null)?, (true, Value::Null));
+    assert_eq!(
+        observe(1009, dialog("question", "", "two", 1009))?,
+        (true, json!(1009))
+    );
+    Ok(())
+}
+#[test]
 fn first_input_projection_cannot_reopen_consumed_launch() -> Result<()> {
     let mut connection = database()?;
     crate::units::conversation::record_input(&connection, "launch")?;

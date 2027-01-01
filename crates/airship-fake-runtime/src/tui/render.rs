@@ -111,6 +111,8 @@ impl Tui {
                 ["No, exit", "Yes, I trust this folder"]
             } else if self.emulation == Emulation::Codex && kind == "trust" {
                 ["Trust and continue", "Back to Agent Command Center"]
+            } else if self.emulation == Emulation::Codex && kind == "question" {
+                ["First", "Second"]
             } else {
                 ["Yes, proceed", "No, cancel"]
             };

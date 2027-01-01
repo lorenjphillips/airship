@@ -26,6 +26,22 @@ pub struct Projection {
     pub data: Value,
 }
 
+pub fn keep_dialog_start(saved: &Value, observation: &mut Value) {
+    let saved = &saved["blocked"];
+    let blocked = &observation["blocked"];
+    let identified = blocked["fingerprint"]
+        .as_str()
+        .is_some_and(|fingerprint| !fingerprint.is_empty());
+    if blocked.is_object()
+        && saved["since"].is_number()
+        && saved["kind"] == blocked["kind"]
+        && saved["fingerprint"] == blocked["fingerprint"]
+        && (identified || saved["text"] == blocked["text"])
+    {
+        observation["blocked"]["since"] = saved["since"].clone();
+    }
+}
+
 pub fn context_tokens(data: &Value) -> Option<u64> {
     data["observation"]["ctx_tokens"].as_u64()
 }

@@ -596,7 +596,9 @@ message is pending or the latest one is unconfirmed; `text` gives the cause and 
 Native sign-in-required and expired-authentication screens use `kind: "login"` with
 `activity: "needs_you"`, even if an input composer remains visible. These use the same blocked
 notifications and sign-in recovery UI as other login blocks; authentication words in ordinary
-assistant output do not imply a block.
+assistant output do not imply a block. `since` is when the dialog was first seen: it stays the same while
+the `kind` and `fingerprint` do, so a dialog left open is not saved again on each poll. A block without a
+fingerprint must also keep its `text`.
 
 `setup` means agy's first-run setup covers an Antigravity session and takes its typed input. The
 unit reads `activity: "needs_you"`, `options` is empty, `dialog --choose` and `interrupt` send no key,
@@ -607,6 +609,8 @@ together as `onboardingComplete` and `consumerOnboardingComplete` in
 account home. No launch flag or environment variable skips it: `--settings` rejects the key, and neither
 `colorScheme` nor `AGY_CLI_THEME` has an effect. Airship never writes that file, not even in an account
 home it creates, because doing so would skip the terms and the data choice on the operator's behalf.
+In a short terminal part of a page is enough: its button and key hints under any recognized part of the
+page, or its heading at the top of the screen with a recognized part below and no input box.
 
 **other** (schema `other`): a pane airship doesn't manage —
 `{id:"default:%7", server, socket, target, session, window, pane_id, pane_pid, command, cwd,

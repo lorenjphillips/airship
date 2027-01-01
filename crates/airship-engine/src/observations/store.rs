@@ -299,6 +299,11 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                     projection.data["first_input_ready"] = json!(false);
                 }
             }
+            if let Some(saved) = current
+                && let Some(observation) = projection.data.get_mut("observation")
+            {
+                super::keep_dialog_start(&saved.data["observation"], observation);
+            }
             if let Some(user) = events.iter().rev().find(|event| event.kind == "user") {
                 projection.data["last_user_id"] = json!(user.id);
             }

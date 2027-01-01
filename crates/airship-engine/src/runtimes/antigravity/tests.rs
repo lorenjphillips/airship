@@ -283,6 +283,70 @@ fn only_google_code_urls_with_the_native_redirect_are_kept() {
 }
 
 #[test]
+fn first_run_setup_is_found_in_short_and_narrow_terminals() -> Result<(), Box<dyn std::error::Error>>
+{
+    for (fixture, top, bottom, width) in [
+        (
+            include_str!("../../../tests/fixtures/runtimes/screens/antigravity/setup--theme.json"),
+            7,
+            14,
+            24,
+        ),
+        (
+            include_str!("../../../tests/fixtures/runtimes/screens/antigravity/setup--terms.json"),
+            4,
+            8,
+            20,
+        ),
+    ] {
+        let fixture: serde_json::Value = serde_json::from_str(fixture)?;
+        let frame = fixture["screen"].as_str().ok_or("screen")?;
+        let rows: Vec<_> = frame.lines().collect();
+        let fingerprint = screen::detect(frame, 7).ok_or("setup missing")?.fingerprint;
+        let found = |frame: &str| {
+            screen::detect(frame, 7).is_some_and(|blocked| blocked.fingerprint == fingerprint)
+        };
+        for height in top..=rows.len() {
+            let page = rows[..height].join("\n");
+            assert!(found(&page), "{page}");
+            for other in [
+                format!("{page}\n────\n>\n────\n? for shortcuts\n"),
+                format!("{page}\n────\n> Draft\n────\n"),
+                format!("{page}\n────\n> dark\n────\n"),
+                format!("{page}\n> dark mode please\n"),
+                format!("{page}\n> Next, run tests\n"),
+                format!("{page}\n> Done, continue\n"),
+                format!("{page}\n> [x] item\n"),
+            ] {
+                assert!(!found(&other), "{other}");
+            }
+            if height < rows.len() - 3 {
+                let quoted = format!("Here is the page:\n{page}");
+                assert!(!found(&quoted), "{quoted}");
+            }
+        }
+        for height in bottom..=rows.len() {
+            let page = rows[rows.len() - height..].join("\n");
+            assert!(found(&page), "{page}");
+        }
+        for width in width..=80 {
+            let page: Vec<String> = rows
+                .iter()
+                .flat_map(|row| {
+                    let cells: Vec<_> = row.chars().collect();
+                    cells
+                        .chunks(width)
+                        .map(|cells| cells.iter().collect())
+                        .collect::<Vec<String>>()
+                })
+                .collect();
+            assert!(found(&page.join("\n")), "{width}: {}", page.join("\n"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn first_run_setup_needs_the_operator_only_while_it_covers_the_screen()
 -> Result<(), Box<dyn std::error::Error>> {
     let adapter = ReadAdapter::Antigravity;
@@ -304,10 +368,18 @@ fn first_run_setup_needs_the_operator_only_while_it_covers_the_screen()
         assert_eq!(again.fingerprint, blocked.fingerprint);
         for other in [
             format!("{frame}\n────\n>\n────\n? for shortcuts\n"),
+            format!("{frame}\n╭────╮\n│ >  │\n╰────╯\n"),
+            format!("{frame}\n────\n!\n────\n"),
             frame.replace("[Next]", "").replace("[Done]", ""),
             frame
                 .replace("Choose your color scheme:", "Color Scheme")
-                .replace("Terms of Service & Data Use", "Terms"),
+                .replace("colorblind-friendly", "high contrast")
+                .replace("solarized", "warm")
+                .replace("tokyo night", "night")
+                .replace("Terms of Service & Data Use", "Terms")
+                .replace("AI coding agents", "Coding agents")
+                .replace("help improve", "improve")
+                .replace("https://", ""),
         ] {
             assert!(screen::detect(&other, 7).is_none(), "{other}");
         }
