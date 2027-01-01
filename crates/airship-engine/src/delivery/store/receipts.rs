@@ -643,6 +643,36 @@ impl<'a> SubmittedInput<'a> {
         }
     }
 
+    fn snapshot<'db>(
+        path: &std::path::Path,
+        slot: &'db mut Option<Connection>,
+    ) -> Result<&'db Connection> {
+        Ok(match slot {
+            Some(db) => db,
+            None => {
+                let db = Self::open(path)?;
+                db.execute_batch("BEGIN")?;
+                slot.insert(db)
+            }
+        })
+    }
+
+    pub(crate) fn launches(&mut self) -> Result<Vec<(Option<String>, Option<String>)>> {
+        let (connection, owner) = match &mut self.authority {
+            Authority::Retained(db) => (*db, "runtime"),
+            Authority::Live(path, slot, _) => (Self::snapshot(path, slot)?, "unit"),
+        };
+        let mut statement = connection.prepare_cached(&format!(
+            "SELECT json_extract(s.spec,'$.launch.brief'),json_extract(s.spec,'$.launch.prompt')
+             FROM retained_sessions r JOIN unit_launch_specs s ON s.launch=r.launch
+             WHERE r.{owner}=?1 AND r.session=?2"
+        ))?;
+        let rows = statement.query_map(params![self.owner, self.session], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn matches(
         &mut self,
         id: &str,
@@ -656,15 +686,7 @@ impl<'a> SubmittedInput<'a> {
                  WHERE r.unit IN (SELECT unit FROM retained_sessions WHERE runtime=?1 AND session=?2)
                  AND r.session=?2 AND r.native_id=?3 AND a.unit=r.unit AND a.confirmed=1", None),
             Authority::Live(path, slot, pending) => {
-                let db = match slot {
-                    Some(db) => db,
-                    None => {
-                        let db = Self::open(path)?;
-                        db.execute_batch("BEGIN")?;
-                        slot.insert(db)
-                    }
-                };
-                (&*db, "SELECT a.payload FROM delivery_native_receipts r JOIN delivery_attempts a ON a.id=r.attempt
+                (Self::snapshot(path, slot)?, "SELECT a.payload FROM delivery_native_receipts r JOIN delivery_attempts a ON a.id=r.attempt
                  WHERE r.unit=?1 AND r.session=?2 AND r.native_id=?3 AND a.unit=r.unit AND a.confirmed=1", Some(pending))
             }
         };

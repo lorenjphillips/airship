@@ -24,6 +24,7 @@ struct ToolRunRow: View, Equatable {
                     if summary.active { ASpinner(size: 10, color: P.text3) }
                     if summary.failed > 0 { Text("\(summary.failed) failed").textStyle(.caption).foregroundStyle(P.badFg).fixedSize() }
                     if summary.interrupted > 0 { Text("\(summary.interrupted) interrupted").textStyle(.caption).foregroundStyle(P.text3).fixedSize() }
+                    if summary.unconfirmed > 0 { Text("\(summary.unconfirmed) unconfirmed").textStyle(.caption).foregroundStyle(P.text3).fixedSize() }
                     GlyphView(glyph: open ? .chevronDown : .chevronRight, size: .sm, color: P.text3)
                 }
                 if let running = summary.running {
@@ -47,6 +48,7 @@ struct ToolRunRow: View, Equatable {
     private func label(_ summary: ToolRun.Summary) -> String {
         [summary.text, summary.failed > 0 ? "\(summary.failed) failed" : nil,
          summary.interrupted > 0 ? "\(summary.interrupted) interrupted" : nil,
+         summary.unconfirmed > 0 ? "\(summary.unconfirmed) unconfirmed" : nil,
          summary.running.map { "Running " + $0 }].compactMap { $0 }.joined(separator: " · ")
     }
 }

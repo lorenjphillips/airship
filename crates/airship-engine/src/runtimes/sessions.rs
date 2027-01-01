@@ -47,6 +47,19 @@ impl Parser {
                     return Ok((events, parser.index_checkpoint()));
                 }
             }
+            (Self::Antigravity(parser), Some(input)) => {
+                if let Some(text) = antigravity::transcript::opening(record) {
+                    for (brief, prompt) in input.launches()? {
+                        let sent =
+                            antigravity::launch::opening(brief.as_deref(), prompt.as_deref());
+                        if sent.trim() == text {
+                            let prompt = prompt.as_deref().unwrap_or_default();
+                            let record = antigravity::transcript::with_request(record, prompt);
+                            return Ok(parser.feed(&record, offset));
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         Ok(self.feed(record, offset))
@@ -213,7 +226,7 @@ impl ReadAdapter {
         match self {
             Self::Claude => "usage-v1:",
             Self::Codex => "usage-v1:",
-            Self::Antigravity => "",
+            Self::Antigravity => "outcomes-v1:",
         }
     }
 

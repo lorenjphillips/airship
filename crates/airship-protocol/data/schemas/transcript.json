@@ -154,7 +154,8 @@
                 "running",
                 "interrupted",
                 "ok",
-                "error"
+                "error",
+                "unconfirmed"
               ]
             },
             "progress": {
@@ -262,7 +263,8 @@
             "running",
             "interrupted",
             "ok",
-            "error"
+            "error",
+            "unconfirmed"
           ]
         },
         "progress": {

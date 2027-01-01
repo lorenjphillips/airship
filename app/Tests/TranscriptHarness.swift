@@ -366,6 +366,9 @@ final class PreparationHeartbeat: @unchecked Sendable {
         interrupted.tool?.status = "interrupted"
         history.apply([interrupted])
         precondition(history.items.first?.event.tool?.statusLabel(live: true) == "Interrupted")
+        interrupted.tool?.status = "unconfirmed"
+        history.apply([interrupted])
+        precondition(history.items.first?.failed == true && history.items.first?.event.tool?.statusLabel(live: true) == "Unconfirmed")
         history.apply([event])
         precondition(history.items.count == 1 && history.items.first?.event.tool?.statusLabel(live: true) == "Done")
 

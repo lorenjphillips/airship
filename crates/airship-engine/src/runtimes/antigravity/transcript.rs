@@ -47,6 +47,17 @@ fn prompt(content: &str) -> &str {
         .trim()
 }
 
+pub(in crate::runtimes) fn opening(record: &Value) -> Option<&str> {
+    (record["type"] == "USER_INPUT" && record["step_index"] == 0)
+        .then(|| record["content"].as_str().map(prompt))?
+}
+
+pub(in crate::runtimes) fn with_request(record: &Value, text: &str) -> Value {
+    let mut record = record.clone();
+    record["content"] = json!(format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>"));
+    record
+}
+
 fn message(content: &str) -> (Option<&str>, &str) {
     let body = content
         .strip_prefix("The following is a <SYSTEM_MESSAGE>")
@@ -108,11 +119,24 @@ fn category(name: &str) -> &'static str {
 }
 
 fn exit_code(text: &str) -> Option<i64> {
-    let (_, rest) = text.split_once("exited with code ")?;
+    let (report, _) = text.split_once("\nCommand output:").unwrap_or((text, ""));
+    let (_, rest) = report.split_once("exited with code ")?;
     let end = rest
         .find(|ch: char| ch != '-' && !ch.is_ascii_digit())
         .unwrap_or(rest.len());
     rest[..end].parse().ok()
+}
+
+fn outcome_status(outcome: &str, exit: Option<i64>) -> &'static str {
+    let recorded = outcome == "finished" || outcome.starts_with("finished with result:");
+    match exit {
+        _ if outcome.starts_with("was cancel") => "interrupted",
+        Some(0) => "ok",
+        Some(_) => "error",
+        None if recorded => "ok",
+        None if outcome.starts_with("failed") => "error",
+        None => "unconfirmed",
+    }
 }
 
 fn background_task(event: &TranscriptEvent) -> Option<&str> {
@@ -330,6 +354,7 @@ impl Parser {
         let exit = record["exit_code"].as_i64();
         let status = match record["status"].as_str() {
             Some("RUNNING") => "running",
+            Some("CANCELED" | "INTERRUPTED") => "interrupted",
             None | Some("DONE") if exit.is_none_or(|code| code == 0) => "ok",
             _ => "error",
         };
@@ -400,13 +425,7 @@ impl Parser {
             && let Some(outcome) = text.strip_prefix(&format!("Task id \"{sender}\" "))
         {
             let exit = exit_code(outcome);
-            let status = if outcome.starts_with("was cancel") {
-                "interrupted"
-            } else if exit.is_none_or(|code| code == 0) {
-                "ok"
-            } else {
-                "error"
-            };
+            let status = outcome_status(outcome, exit);
             events = self.ended(Some(sender), offset, status, Some(outcome), exit);
         }
         events.extend(self.said(record, &step.to_string(), "notice", text));

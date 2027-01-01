@@ -262,6 +262,60 @@ fn killed_and_stopped_background_commands_are_interrupted() -> Result<()> {
 }
 
 #[test]
+fn task_messages_only_claim_outcomes_they_state() -> Result<()> {
+    let endings = [
+        ("finished with result:\nDuration: 1s", "ok"),
+        ("stopped\nCommand exited with code 0.", "ok"),
+        (
+            "finished with result:\nCommand exited with code 2.",
+            "error",
+        ),
+        ("failed with result:\nno exit code", "error"),
+        ("was canceled", "interrupted"),
+        ("timed out", "unconfirmed"),
+        (
+            "ended\nCommand output:\nmake exited with code 0",
+            "unconfirmed",
+        ),
+    ];
+    for (outcome, status) in endings {
+        let fixture = Fixture::new(&[
+            model(1, json!({"tool_calls":[command("one")]})),
+            background(2, "synthetic/task-2"),
+            notice(
+                3,
+                "synthetic/task-2",
+                &format!("Task id \"synthetic/task-2\" {outcome}"),
+            ),
+        ])?;
+        let page = fixture.read(Window::Tail(10))?;
+        assert_eq!(summary(&page)[0], ("tool", status), "{outcome}");
+        assert_eq!(rows(&page)[0]["tool"]["result"]["text"], outcome);
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelled_and_interrupted_steps_are_not_failures() -> Result<()> {
+    let calls = ["one", "two", "three"].map(command);
+    let fixture = Fixture::new(&[
+        model(1, json!({"tool_calls":calls})),
+        result(
+            2,
+            json!({"status":"CANCELED","content":"Step was canceled."}),
+        ),
+        result(
+            3,
+            json!({"status":"INTERRUPTED","content":"Step was interrupted."}),
+        ),
+        result(4, json!({"status":"ERROR","error":"invalid path"})),
+    ])?;
+    let states = ["interrupted", "interrupted", "error"].map(|status| ("tool", status));
+    assert_eq!(summary(&fixture.read(Window::Tail(10))?), states);
+    Ok(())
+}
+
+#[test]
 fn a_task_that_ends_outside_the_replay_window_resets_follow_once() -> Result<()> {
     let task = "synthetic/task-2";
     let kill = json!({"name":"manage_task","args":{"Action":"kill","TaskId":"task-2"}});

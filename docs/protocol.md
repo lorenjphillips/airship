@@ -907,7 +907,7 @@ line carries the current count. Agents' tokens are not included.
     "category": "shell | edit | read | search | web | task | plan | other",
     "title": "one line: the command, the file path, the query",
     "input": {"…": "compact, truncated"},
-    "status": "running | interrupted | ok | error",
+    "status": "running | interrupted | ok | error | unconfirmed",
     "progress": {"steps": 12, "latest": "title of the agent's latest call", "status": "running | ok | error | interrupted"},
     "result": {"text": "truncated output or null", "diff": "unified diff for edits or null", "exit": 0}
   }
@@ -919,6 +919,8 @@ line carries the current count. Agents' tokens are not included.
   carries `"update_only": true`. Replace a retained call by `id` at its original
   position. An unseen update must wait for the page containing the call. Calls
   first emitted with their result in the same batch are ordinary insertions.
+- `unconfirmed` means the runtime recorded that a call ended without saying how. It is neither
+  success nor failure.
 - `progress` is optional and appears only on Claude `task` calls. `steps` counts the
   agent's tool calls. `progress.status` describes the agent, so it can stay `running`
   after the call itself returned `ok`. Later changes re-emit the whole event with
