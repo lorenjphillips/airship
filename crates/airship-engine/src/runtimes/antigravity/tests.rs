@@ -235,6 +235,14 @@ fn sign_in_requires_native_evidence() {
     let identity = probe(0, signed_in);
     assert_eq!(identity.signed_in, Some(true));
     assert_eq!(identity.email.as_deref(), Some("user@example.invalid"));
+    for unnamed in [
+        b"Signed in as Google OAuth.".as_slice(),
+        b"Signed in as token (OAuth).",
+    ] {
+        let identity = probe(0, unnamed);
+        assert_eq!(identity.signed_in, Some(true));
+        assert_eq!(identity.email, None);
+    }
     assert_eq!(probe(1, signed_out).signed_in, Some(false));
     let mut oversized = signed_in.to_vec();
     oversized.resize(65537, b'x');
@@ -242,11 +250,26 @@ fn sign_in_requires_native_evidence() {
         (1, signed_in.as_slice()),
         (0, signed_out),
         (1, b"not signed in"),
-        (0, b"Signed in as token (OAuth)."),
+        (0, b"Signed in as ."),
+        (0, b"Signed in"),
         (0, &oversized),
     ] {
         assert_eq!(probe(exit, body), Default::default());
     }
+    let listed = |exit, stdout: &[u8], stderr: &[u8]| {
+        let output = crate::host::probe::Output {
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            exit: Some(exit),
+        };
+        super::super::signin::supports(&output, "--status")
+    };
+    let help = b"Flags:\n  --status  Check authentication status\n";
+    assert!(listed(0, help, b""));
+    assert!(listed(0, b"", help));
+    assert!(!listed(2, b"", help));
+    assert!(!listed(0, b"", b"  --statusline\n"));
+    assert!(!listed(0, &vec![b' '; 65537], help));
 }
 
 #[test]

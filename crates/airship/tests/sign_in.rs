@@ -16,8 +16,8 @@ case "$*" in
   --help) echo "Usage: agy"; exit ;;
   "login --help")
     test ! -f "$root/legacy" || exit 2
-    test ! -f "$root/old" || { echo "--statusline --no-browser-other"; exit; }
-    echo "--status --no-browser"; exit ;;
+    test ! -f "$root/old" || { echo "--statusline --no-browser-other" >&2; exit; }
+    echo "--status --no-browser" >&2; exit ;;
 esac
 name=default
 case "$1" in

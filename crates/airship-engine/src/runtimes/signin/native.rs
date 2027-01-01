@@ -59,7 +59,9 @@ impl ReadAdapter {
 pub fn supports(output: &Output, flag: &str) -> bool {
     output.exit == Some(0)
         && output.stdout.len().saturating_add(output.stderr.len()) <= 65536
-        && has_flag(&output.stdout, flag)
+        && [&output.stdout, &output.stderr]
+            .into_iter()
+            .any(|help| has_flag(help, flag))
 }
 
 pub(super) fn has_flag(help: &[u8], flag: &str) -> bool {
