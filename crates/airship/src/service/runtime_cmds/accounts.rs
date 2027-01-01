@@ -67,11 +67,12 @@ pub(in crate::service) fn apply_selection(
 
 pub(super) async fn probed(
     service: &Service,
-    runtime: &str,
     adapter: ReadAdapter,
     account: &Account,
     refresh: bool,
+    fan_out: bool,
 ) -> Result<Identity, ErrorRecord> {
+    let runtime = &account.runtime;
     let key = format!("account:{}", account.id);
     if !refresh
         && let Some(saved) = probes::current_login(service, &key, 60).await?
@@ -91,10 +92,12 @@ pub(super) async fn probed(
         account,
         false,
     );
-    let identity = run_probe(launcher, &executable, adapter, "status", spec)
-        .await
-        .map(|output| adapter.probed_identity(output.exit, &output.stdout, &output.stderr))
-        .unwrap_or_default();
+    let identity = tokio::select! {
+        output = run_probe(launcher, &executable, adapter, "status", spec) => output
+            .map(|output| adapter.probed_identity(output.exit, &output.stdout, &output.stderr))
+            .unwrap_or_default(),
+        _ = tokio::time::sleep(Duration::from_secs(6)), if fan_out => Identity::default(),
+    };
     runtime_cache(
         service,
         roster::CacheRequest::Put {
@@ -116,6 +119,7 @@ async fn identity(
     adapter: ReadAdapter,
     account: &Account,
     refresh: bool,
+    fan_out: bool,
 ) -> Identity {
     let directory = account_home(account, adapter);
     let stored = tokio::task::spawn_blocking(move || adapter.stored_identity(&directory))
@@ -128,7 +132,7 @@ async fn identity(
             let _ = probes::record_stored_login(service, account, adapter).await;
             identity
         }
-        _ => probed(service, &account.runtime, adapter, account, refresh)
+        _ => probed(service, adapter, account, refresh, fan_out)
             .await
             .unwrap_or_default(),
     }
@@ -140,7 +144,9 @@ pub(in crate::service) async fn account_sign_in(
     account: &Account,
     refresh: bool,
 ) -> Option<bool> {
-    identity(service, adapter, account, refresh).await.signed_in
+    identity(service, adapter, account, refresh, false)
+        .await
+        .signed_in
 }
 
 pub(in crate::service) async fn launch_accounts(
@@ -247,15 +253,9 @@ async fn rows(
             .accounts
             .iter()
             .filter_map(|account| {
-                adapters.get(&account.runtime).map(|adapter| async move {
-                    if fan_out {
-                        probed(service, &account.runtime, *adapter, account, refresh)
-                            .await
-                            .unwrap_or_default()
-                    } else {
-                        identity(service, *adapter, account, refresh).await
-                    }
-                })
+                adapters
+                    .get(&account.runtime)
+                    .map(|adapter| identity(service, *adapter, account, refresh, fan_out))
             })
             .collect(),
     )

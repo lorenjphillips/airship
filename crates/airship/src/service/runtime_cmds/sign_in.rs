@@ -347,19 +347,19 @@ pub async fn sign_in(
     if status || fan_out {
         let (version, identity) = tokio::join!(
             probe("version"),
-            accounts::probed(service, runtime, adapter, account, true)
+            accounts::probed(service, adapter, account, true, fan_out)
         );
         let installed = version?.exit != Some(127);
         let identity = identity?;
         let logged_in = identity.signed_in;
         let attempt = current_attempt(&service.writer, &account.id).await?;
-        if status
-            || !installed
-            || logged_in != Some(false)
-            || attempt.as_ref().is_some_and(signin::Attempt::active)
-        {
+        let active = attempt.as_ref().is_some_and(signin::Attempt::active);
+        if status || !installed || logged_in != Some(false) || active {
             let mut result =
                 signin::public_state(&account.id, attempt.as_ref(), installed, logged_in);
+            if !status && installed && logged_in.is_none() && !active {
+                result["state"] = json!("unknown");
+            }
             result["email"] = json!(identity.email);
             return Ok((result, None));
         }

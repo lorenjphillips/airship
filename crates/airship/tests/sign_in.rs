@@ -28,6 +28,7 @@ case "$1" in
 esac
 case "$*" in
   "login --status")
+    test ! -f "$root/$name.slow" || exec sleep 60
     test ! -f "$root/$name.ok" || { echo "Signed in as $name@example.invalid (Google OAuth)."; exit; }
     echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1 ;;
   "login --no-browser")
@@ -247,7 +248,11 @@ esac
         Ok(env)
     })?;
     let peer = peer.ok_or("peer")?;
+    let claims = "eyJlbWFpbCI6IndvcmtAZXhhbXBsZS5pbnZhbGlkIiwiaHR0cHM6Ly9hcGkub3BlbmFpLmNvbS9hdXRoIjp7ImNoYXRncHRfcGxhbl90eXBlIjoicHJvIn19";
+    let auth =
+        json!({"tokens":{"id_token":format!("test.{claims}.test"),"access_token":"synthetic"}});
     for host in [&origin, &peer] {
+        fs::write(host.root.join("user/auth.json"), auth.to_string())?;
         assert_eq!(host.run(&["server", "ensure"]).ok_or("server")?["ok"], true);
     }
     let all = |args: &[&str]| -> Result<Value> {
@@ -290,14 +295,6 @@ esac
     }
     let absent = all(&["runtimes", "sign-in", "claude"])?;
     assert_eq!(absent["data"]["hosts"][1]["state"], "not_installed");
-    for host in [&origin, &peer] {
-        fs::write(host.root.join("old"), "")?;
-    }
-    let unknown = all(&start)?;
-    assert_eq!(unknown["data"]["hosts"][0]["state"], "unknown");
-    for host in [&origin, &peer] {
-        fs::remove_file(host.root.join("old"))?;
-    }
     fs::write(origin.root.join("work.ok"), "")?;
     let first = all(&start)?;
     let hosts = &first["data"]["hosts"];
@@ -311,15 +308,33 @@ esac
     assert!(!origin.root.join("starts").exists());
     let both = all(&start[..3])?;
     let attempts = &both["data"]["hosts"];
-    for i in [0, 1] {
-        assert!(attempts[i]["attempt"].is_string(), "{both}");
+    let local = attempts[0]["attempt"].as_str().ok_or("box-a")?;
+    let remote = attempts[1]["attempt"].as_str().ok_or("box-b")?;
+    assert_ne!(local, remote);
+    let list = ["accounts", "ls", "--refresh"];
+    let slow = origin.root.join("work.slow");
+    fs::write(&slow, "")?;
+    let timed_out = all(&list)?;
+    fs::remove_file(slow)?;
+    for reply in [timed_out, all(&list[..2])?] {
+        assert_eq!(reply["ok"], true, "{reply}");
+        let hosts = &reply["data"]["hosts"];
+        let work = account_row(&hosts[0], "antigravity:work")?;
+        assert_eq!(work.get("signed_in"), Some(&Value::Null));
+        for host in [&hosts[0], &hosts[1]] {
+            let codex = account_row(host, "codex:default")?;
+            assert_eq!(codex["signed_in"], true);
+            assert_eq!(codex["email"], "work@example.invalid");
+            assert_eq!(codex["plan"], "pro");
+            assert_eq!(codex.get("home"), Some(&Value::Null));
+        }
     }
-    assert_ne!(attempts[0]["attempt"], attempts[1]["attempt"]);
     let config = origin.root.join("home/config.json");
-    let mut hosts: Value = serde_json::from_slice(&fs::read(&config)?)?;
+    let original = fs::read(&config)?;
+    let mut hosts: Value = serde_json::from_slice(&original)?;
     hosts["hosts"]["box-c"] = json!({"ssh":"box-c"});
-    fs::write(config, hosts.to_string())?;
-    for args in [&status[..], &["accounts", "ls", "--refresh"]] {
+    fs::write(&config, hosts.to_string())?;
+    for args in [&status[..], &list] {
         let now = Instant::now();
         let reply = all(args)?;
         assert!(now.elapsed().as_secs_f64() < 9.0);
@@ -340,29 +355,17 @@ esac
             assert_eq!(hosts[1]["attempt"], id);
         } else {
             for (index, signed_in) in [(0, true), (1, false)] {
-                let row = hosts[index]["accounts"]
-                    .as_array()
-                    .ok_or("accounts")?
-                    .iter()
-                    .find(|row| row["id"] == "antigravity:work")
-                    .ok_or("work")?;
+                let row = account_row(&hosts[index], "antigravity:work")?;
                 assert_eq!(row["signed_in"], signed_in);
-                assert!(row["home"].is_null());
+                assert_eq!(row.get("home"), Some(&Value::Null));
             }
         }
     }
+    fs::write(config, original)?;
     for (host, account, attempt) in [
         ("box-b", "work", id),
-        (
-            "box-a",
-            "default",
-            attempts[0]["attempt"].as_str().ok_or("box-a")?,
-        ),
-        (
-            "box-b",
-            "default",
-            attempts[1]["attempt"].as_str().ok_or("box-b")?,
-        ),
+        ("box-a", "default", local),
+        ("box-b", "default", remote),
     ] {
         let options = ["--host", host, "--account", account];
         let cancel = [&start[..3], &options, &["--attempt", attempt, "--cancel"]].concat();
@@ -378,9 +381,26 @@ esac
             assert!(now.elapsed().as_secs() < 15, "{reply}");
         }
     }
+    fs::write(origin.root.join("old"), "")?;
+    fs::write(peer.root.join("old"), "")?;
+    let unknown = all(&start)?;
+    assert_eq!(unknown["data"]["hosts"][0]["state"], "unknown");
+    let skipped = &unknown["data"]["hosts"][1];
+    assert_eq!(skipped["state"], "unknown", "{unknown}");
+    assert_eq!(skipped["attempt_state"], "cancelled");
+    assert!(skipped["logged_in"].is_null());
     for (fixture, count) in [(&origin, 0), (&peer, 1)] {
         let starts = fs::read_to_string(fixture.root.join("starts"))?;
         assert_eq!(starts.lines().filter(|line| *line == "work").count(), count);
     }
     Ok(())
+}
+
+fn account_row<'a>(host: &'a Value, id: &str) -> Result<&'a Value> {
+    host["accounts"]
+        .as_array()
+        .ok_or("accounts")?
+        .iter()
+        .find(|row| row["id"] == id)
+        .ok_or_else(|| format!("missing {id} in {host}").into())
 }

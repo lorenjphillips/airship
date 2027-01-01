@@ -993,18 +993,20 @@ more than 15 minutes ago or over a minute in the future. A window past its reset
 percent and a null `resets_at`.
 
 `accounts ls [--refresh] --host all` returns `data.hosts[]` with `{host,accounts,complete}`
-per inventory host. Identity comes from the runtime's status command or its cached result.
-`--refresh` forces a new probe. The account home stays on the host and `home` is null.
+per inventory host. Each host reads identity, email and plan as it does for a single-host
+listing. The account home stays on the host and `home` is null.
 `accounts add RUNTIME NAME --host all` returns `{host,account}` per host with the account
 id. A matching named account succeeds unchanged. Single-host creation still rejects duplicates.
 
 These commands and both structured sign-in commands use the same fan-out error format.
 Each failed host has a `{host,reachable,error}` row. Exit 8 (`partial`) preserves the
 successful rows and indexes failures by host id in `error.details.hosts`. The two reads
-bound each host to eight seconds, including the local host.
+bound each host to eight seconds, including the local host. Each fan-out status probe
+has six seconds including any help command. A timeout leaves that account's login
+state unknown and preserves the other rows.
 
 `signed_in` is true or false only when the runtime itself reported it. Null means unknown: the
-runtime has no status command, or the command failed, took over 8 seconds or answered in another
+runtime has no status command, or the command failed, timed out or answered in another
 form. Clients must not show null as signed out. Claude is read from `claude auth status --json`,
 which exits 1 when it reports `loggedIn: false`, and Codex from its own login file or
 `codex login status`. Antigravity uses `agy login --status` when supported.
@@ -1113,6 +1115,8 @@ account gives a per-host `unknown_account` error. Fan-out sign-in probes each ho
 before starting a login. It returns a live attempt when present. A new attempt
 requires a confirmed signed-out reading. A signed-in host reports `signed_in`,
 an absent runtime reports `not_installed` and an inconclusive probe starts nothing.
+With no active attempt, an inconclusive sign-in write reports `state: unknown`.
+Only `attempt_state` reports the previous outcome.
 A single host still allows a fresh sign-in on an authorized account. Attempts started
 together have distinct host-specific ids.
 `--attempt`, `--code` and `--cancel` require one host. With `--host all` they fail
