@@ -60,6 +60,7 @@ pub async fn unit_commands(service: &Service, invocation: &Invocation) -> Dispat
             timeout_ms: 12000,
             byte_limit: 2 * 1024 * 1024,
             terminal: false,
+            code_pipe: false,
             read_environment: Vec::new(),
             keep_tail: false,
             input: Some(input),

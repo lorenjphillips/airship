@@ -246,7 +246,13 @@ async fn runtime_rows(
         )
         .remedy(format!("install {name} and check the runtime PATH")),
     );
-    let status = if installed {
+    let supported = match (managed, adapter.status_flag()) {
+        (Some(false), Some(flag)) if installed => shell_probe(service, adapter, "login-help")
+            .await
+            .is_ok_and(|help| signin::supports(&help, flag)),
+        _ => true,
+    };
+    let status = if installed && supported {
         match managed {
             Some(true) => super::runtime_cmds::native_probe(service, adapter, "status", None).await,
             Some(false) => shell_probe(service, adapter, "status").await,

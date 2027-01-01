@@ -65,16 +65,13 @@ pub(in crate::service) fn apply_selection(
     Ok(account)
 }
 
-async fn probed(
+pub(super) async fn probed(
     service: &Service,
     runtime: &str,
     adapter: ReadAdapter,
     account: &Account,
     refresh: bool,
 ) -> Result<Identity, ErrorRecord> {
-    if !adapter.identity_probe() {
-        return Ok(Identity::default());
-    }
     let key = format!("account:{}", account.id);
     if !refresh
         && let Some(saved) = probes::current_login(service, &key, 60).await?
@@ -82,37 +79,22 @@ async fn probed(
     {
         return Ok(identity);
     }
-    let program = service
+    let argv = service
         .units
         .as_ref()
         .and_then(|context| context.runtimes.get(runtime))
-        .and_then(|runtime| runtime.probe_argv("status").into_iter().next())
-        .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?
+        .probe_argv("status");
     let (launcher, executable) = probe_context(service)?;
-    let spec = airship_engine::host::probe::Spec {
-        argv: std::iter::once(program)
-            .chain(adapter.status_arguments(account.home.is_some()))
-            .collect(),
-        cwd: service.home.clone(),
-        environment: account
-            .home
-            .iter()
-            .map(|home| (adapter.home_variable().into(), home.display().to_string()))
-            .collect(),
-        timeout_ms: 8000,
-        byte_limit: 65536,
-        terminal: false,
-        ..Default::default()
-    };
-    let identity = airship_engine::host::probe::run(
-        launcher.server.clone(),
-        &launcher.paths,
-        &executable,
-        spec,
-    )
-    .await
-    .map(|output| adapter.probed_identity(output.exit, &output.stdout, &output.stderr))
-    .unwrap_or_default();
+    let spec = adapter.account_probe(
+        probe_spec(argv, adapter, "status", &service.home),
+        account,
+        false,
+    );
+    let identity = run_probe(launcher, &executable, adapter, "status", spec)
+        .await
+        .map(|output| adapter.probed_identity(output.exit, &output.stdout, &output.stderr))
+        .unwrap_or_default();
     runtime_cache(
         service,
         roster::CacheRequest::Put {
