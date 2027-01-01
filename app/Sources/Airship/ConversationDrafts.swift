@@ -225,6 +225,23 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         for path in copies { _ = unlink(path) }
     }
 
+    func referencedPaths() -> Set<String>? {
+        guard durable, defaults.data(forKey: DraftWriter.legacyKey) == nil else { return nil }
+        var paths = otherOwners()
+        for owner in Self.live.allObjects where owner.defaults === defaults {
+            owner.flush()
+            for draft in owner.values.values { paths.formUnion(draft.retainedPaths) }
+        }
+        for key in stored.union(defaults.stringArray(forKey: DraftWriter.indexKey) ?? []) where values[key] == nil {
+            guard let draft = decode(key) else {
+                if defaults.object(forKey: DraftWriter.storageKey(key)) == nil { continue }
+                return nil
+            }
+            paths.formUnion(draft.retainedPaths)
+        }
+        return paths
+    }
+
     func configure(durable: Bool) {
         guard self.durable != durable else { return }
         if !durable { flush() }

@@ -95,6 +95,7 @@ struct DropBatch: Sendable {
     var sources: [DropSource] = []
     var images: [Data] = []
     var issues: [AttachmentIssue] = []
+    var isEmpty: Bool { sources.isEmpty && images.isEmpty }
 }
 
 @MainActor final class DropCapture {

@@ -1,6 +1,29 @@
 import SwiftUI
 import AppKit
 
+enum ThreadNote: Equatable {
+    case preparing, command, upload
+    case blocked(String), attachment(String), permissions(String)
+    case launch(LaunchIssue)
+}
+
+extension AirshipStore {
+    func threadNote(_ draft: ThreadDraft, highlighted: String? = nil) -> ThreadNote? {
+        let host = draft.target.host
+        if draft.preparingAttachments { return .preparing }
+        if let highlighted { return .blocked(highlighted) }
+        if machineRemoved(host), let removed = threadBlock(host) { return .blocked(removed + ". Choose another machine; the draft is kept.") }
+        if !canMutate(host) { return .blocked("Not connected to " + label(host) + ". The draft is kept.") }
+        if draft.lane == nil, let blocked = threadBlock(host) { return .blocked(blocked) }
+        if let issue = LaunchResolver.issue(draft.target, snapshot: launchCatalog.snapshot) { return .launch(issue) }
+        if let issue = draft.attachmentIssue { return .attachment(issue.message + ". " + issue.hint) }
+        if draft.text.hasPrefix("/") { return .command }
+        if !draft.attachments.isEmpty { return .upload }
+        if let mode = permissions(host)?.mode, mode != "ask" { return .permissions(mode) }
+        return nil
+    }
+}
+
 struct NewThreadPane: View {
     @Environment(AirshipStore.self) private var store
     @Bindable var draft: ThreadDraft
@@ -10,7 +33,6 @@ struct NewThreadPane: View {
     @State private var highlight: String?
     @State private var resuming: String?
 
-    private var snapshot: LaunchSnapshot { store.launchCatalog.snapshot }
     private var canSend: Bool { draft.hasText && !draft.busy && !draft.preparingAttachments && store.canMutate(draft.target.host) && store.threadBlock(draft.target.host) == nil }
     private var starts: Bool { draft.busy || !draft.pendingText.isEmpty }
 
@@ -187,29 +209,24 @@ struct NewThreadPane: View {
 
     @ViewBuilder private var footnote: some View {
         Group {
-            if draft.preparingAttachments {
+            switch store.threadNote(draft, highlighted: blockedHighlight) {
+            case .preparing:
                 NewThreadNote(text: "Preparing attachments…")
-            } else if let issue = draft.attachmentIssue {
-                NewThreadNote(text: issue.message + ". " + issue.hint, warns: true)
-            } else if let blockedHighlight {
-                NewThreadNote(text: blockedHighlight, warns: true)
-            } else if store.machineRemoved(draft.target.host), let removed = store.threadBlock(draft.target.host) {
-                NewThreadNote(text: removed + ". Choose another machine; the draft is kept.", warns: true)
-            } else if !store.canMutate(draft.target.host) {
-                NewThreadNote(text: "Not connected to " + store.label(draft.target.host) + ". The draft is kept.", warns: true)
-            } else if draft.lane == nil, let blocked = store.threadBlock(draft.target.host) {
-                NewThreadNote(text: blocked, warns: true)
-            } else if let issue = LaunchResolver.issue(draft.target, snapshot: snapshot) {
+            case .blocked(let text), .attachment(let text):
+                NewThreadNote(text: text, warns: true)
+            case .launch(let issue):
                 NewThreadNote(text: issue.message, warns: true, action: issue == .signedOut || issue == .notInstalled ? "Accounts…" : nil) {
                     store.openAccounts(host: draft.target.host)
                 }
-            } else if draft.text.hasPrefix("/") {
+            case .command:
                 NewThreadNote(text: "Commands run once the thread exists; this text is kept as its first draft.")
-            } else if !draft.attachments.isEmpty {
+            case .upload:
                 NewThreadNote(text: "Files upload when the thread starts. Press Return again there to send.")
-            } else if let permissions = store.permissions(draft.target.host), permissions.mode != "ask" {
-                NewThreadNote(text: PermissionMark.label(permissions.mode) + " on " + store.label(draft.target.host), warns: permissions.mode == "unattended")
-                    .help(permissions.mode == "unattended" ? "Agents on this machine act without asking for permission" : "Permissions: " + PermissionMark.label(permissions.mode))
+            case .permissions(let mode):
+                NewThreadNote(text: PermissionMark.label(mode) + " on " + store.label(draft.target.host), warns: mode == "unattended")
+                    .help(mode == "unattended" ? "Agents on this machine act without asking for permission" : "Permissions: " + PermissionMark.label(mode))
+            case nil:
+                EmptyView()
             }
         }
         .padding(.horizontal, 14)

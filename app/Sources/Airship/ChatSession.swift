@@ -28,12 +28,14 @@ import Observation
     var attachmentFailure: Envelope? { didSet { persistDraft() } }
     var attachmentCommand: [String] = []
     let drafts: ConversationDrafts
-    private let durableDrafts: Bool
+    let durableDrafts: Bool
+    nonisolated static var defaultAttachmentDirectory: URL { AirshipPaths.support.appendingPathComponent("ComposerAttachments", isDirectory: true) }
     let attachmentDirectory: URL
     let attachmentWorker: AttachmentWorker
     let attachmentJobs = AttachmentJobs()
+    @ObservationIgnored var sweptAt: Date?
     init(draftPreferences: UserDefaults = .standard, durableDrafts: Bool = true,
-         attachmentDirectory: URL = AirshipPaths.support.appendingPathComponent("ComposerAttachments", isDirectory: true),
+         attachmentDirectory: URL = ChatSession.defaultAttachmentDirectory,
          attachmentWorker: AttachmentWorker = AttachmentWorker()) {
         drafts = ConversationDrafts(defaults: draftPreferences, attachmentDirectory: attachmentDirectory); self.durableDrafts = durableDrafts
         self.attachmentDirectory = attachmentDirectory

@@ -217,20 +217,24 @@ extension AirshipStore {
             draft.attachmentIssue = .busy
             return
         }
-        let existing = draft.attachments, directory = session.attachmentDirectory
-        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles - existing.count)
+        let directory = session.attachmentDirectory
+        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles - draft.attachments.count)
         draft.preparingAttachments = true
         Task {
             defer { session.attachmentJobs.end(job); draft.preparingAttachments = false }
-            let batch = await capture.resolve()
-            let prepared = await session.attachmentWorker.perform {
-                let attached = existing.map { url in
-                    DraftAttachment(path: url.path, name: url.lastPathComponent,
-                                    size: (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0, kind: "file")
+            var prepared = PreparedAttachments(overflow: await capture.resolve()), existing: [URL]
+            repeat {
+                let prior = prepared, current = draft.attachments
+                existing = current
+                prepared = await session.attachmentWorker.perform {
+                    let attached = current.map { url in
+                        DraftAttachment(path: url.path, name: url.lastPathComponent,
+                                        size: (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0, kind: "file")
+                    }
+                    return AttachmentWorker.resume(prior, existing: attached, directory: directory)
                 }
-                return AttachmentWorker.prepare(batch, existing: attached, localFolders: true, directory: directory)
-            }
-            guard pendingSession === draft, draft.editable, draft.attachments == existing else {
+            } while pendingSession === draft && draft.editable && draft.attachments != existing && !prepared.overflow.isEmpty
+            guard pendingSession === draft, draft.editable else {
                 session.drafts.removeCopies(prepared.files.map(\.path))
                 reportMissedDrop(prepared.files.count, on: nil)
                 return
@@ -272,7 +276,7 @@ extension AirshipStore {
         }
         fileTransfers[target.id] = FileTransfer(message: "Preparing files…", busy: true)
         Task {
-            defer { session.attachmentJobs.end(job) }
+            defer { session.attachmentJobs.end(job); sweepAttachments() }
             let batch = await capture.resolve()
             let prepared = await session.attachmentWorker.perform {
                 AttachmentWorker.prepare(batch, existing: [], localFolders: true, directory: directory, terminal: true)

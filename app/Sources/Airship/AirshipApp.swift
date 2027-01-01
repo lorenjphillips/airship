@@ -26,7 +26,7 @@ struct AirshipApp: App {
     var body: some Scene {
         WindowGroup("Airship") {
             RootView().environment(store)
-                .task { delegate.store = store; delegate.install(); LiveCheck.begin(store); await store.launch(); PreviewWindow.showIfRequested(store: store) }
+                .task { delegate.store = store; delegate.install(); LiveCheck.begin(store); await store.launch(); store.sweepAttachments(); PreviewWindow.showIfRequested(store: store) }
         }
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1180, height: 760)

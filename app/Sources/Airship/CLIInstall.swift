@@ -4,6 +4,8 @@ enum AppIdentity {
     static let defaultBundleID = "party.airship.app"
     static var isDevelopment: Bool { Bundle.main.bundleIdentifier == "party.airship.app.dev" }
 
+    static var ownsSupport: Bool { isDevelopment || Bundle.main.bundleIdentifier == defaultBundleID }
+
     static func bundleID(env: [String: String] = ProcessInfo.processInfo.environment, bundle: Bundle = .main) -> String {
         if let id = env["AIRSHIP_BUNDLE_ID"], !id.isEmpty { return id }
         return bundle.bundleIdentifier ?? defaultBundleID

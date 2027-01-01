@@ -8,7 +8,7 @@ extension ChatSession {
     func isPreparingAttachments(in scope: String) -> Bool { attachmentJobs.contains(.draft(scope)) }
 
     func applyAttachments(_ prepared: PreparedAttachments, target: TermTarget, scope: String) {
-        guard !prepared.files.isEmpty || !prepared.folders.isEmpty || !prepared.issues.isEmpty else { return }
+        guard !prepared.files.isEmpty || !prepared.folders.isEmpty || prepared.failure != nil else { return }
         let failure = prepared.failure?.envelope
         let command = failure == nil ? [] : ["help", "send"]
         func addingFolders(to text: String) -> String {

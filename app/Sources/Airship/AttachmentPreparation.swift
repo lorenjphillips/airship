@@ -20,7 +20,7 @@ enum AttachmentJob: Hashable {
     func end(_ job: AttachmentJob) { active.remove(job) }
 }
 
-struct AttachmentIssue: Error {
+struct AttachmentIssue: Error, Equatable {
     let message: String
     let hint: String
 
@@ -36,8 +36,10 @@ struct PreparedAttachments: Sendable {
     var folders: [String] = []
     var urls: [URL] = []
     var issues: [AttachmentIssue] = []
+    var overflow = DropBatch()
 
     var failure: AttachmentIssue? {
+        let issues = issues + (overflow.isEmpty ? [] : [.limit])
         guard let first = issues.first else { return nil }
         guard issues.count > 1 else { return first }
         var messages = Set<String>(), hints = Set<String>()
@@ -63,6 +65,15 @@ struct AttachmentWorker: Sendable {
         await withCheckedContinuation { continuation in
             queue.async { continuation.resume(returning: work()) }
         }
+    }
+
+    static func resume(_ prior: PreparedAttachments, existing: [DraftAttachment], directory: URL) -> PreparedAttachments {
+        var next = prepare(prior.overflow, existing: existing + prior.files, localFolders: true, directory: directory)
+        next.files = prior.files + next.files
+        next.folders = prior.folders + next.folders
+        next.urls = prior.urls + next.urls
+        next.issues = prior.issues + next.issues
+        return next
     }
 
     static func prepare(_ selection: DropBatch, existing: [DraftAttachment], localFolders: Bool, directory: URL, terminal: Bool = false) -> PreparedAttachments {
@@ -105,7 +116,8 @@ struct AttachmentWorker: Sendable {
                 append(try source.materialize(in: directory, size: size), size: size, image: ["png", "jpg", "jpeg", "gif", "webp"].contains(url.pathExtension.lowercased()))
             } catch {
                 if terminal, source.typable, FileManager.default.fileExists(atPath: url.path) { result.urls.append(url); continue }
-                result.issues.append(error as? AttachmentIssue ?? .unreadable(url.lastPathComponent))
+                let issue = error as? AttachmentIssue ?? .unreadable(url.lastPathComponent)
+                if issue == .limit { result.overflow.sources.append(source) } else { result.issues.append(issue) }
             }
         }
         for image in selection.images {
@@ -114,7 +126,10 @@ struct AttachmentWorker: Sendable {
                 let png = try pastedPNG(image)
                 try admit(png.count)
                 append(try savePNG(png, in: directory), size: png.count, image: true)
-            } catch { result.issues.append(error as? AttachmentIssue ?? .image) }
+            } catch {
+                let issue = error as? AttachmentIssue ?? .image
+                if issue == .limit { result.overflow.images.append(image) } else { result.issues.append(issue) }
+            }
         }
         return result
     }
