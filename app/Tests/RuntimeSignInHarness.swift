@@ -2,6 +2,7 @@ import Foundation
 
 actor SignInHost {
     private(set) var calls: [[String]] = []
+    private(set) var limits: [String: TimeInterval] = [:]
     private var answers: [String: [Envelope]] = [:]
     private var held: [String: CheckedContinuation<Void, Never>] = [:]
     private var holding: Set<String> = []
@@ -12,9 +13,10 @@ actor SignInHost {
     func release(_ key: String) { holding.remove(key); held.removeValue(forKey: key)?.resume() }
     func count(_ key: String) -> Int { calls.filter { $0.joined(separator: " ") == key }.count }
 
-    func run(_ args: [String], host: String?) async -> Envelope {
+    func run(_ args: [String], host: String?, timeout: TimeInterval? = nil) async -> Envelope {
         let call = CLIArgs.full(args, host: host).filter { $0 != "--json" }, key = call.joined(separator: " ")
         calls.append(call)
+        limits[key] = timeout ?? CLIArgs.timeout(for: args)
         precondition(answers[key] != nil || !call.contains("--attempt"), "Unexpected sign-in input: " + key)
         let result = answers[key]?.first ?? .success()
         if let left = answers[key], left.count > 1 { answers[key] = Array(left.dropFirst()) }
@@ -26,7 +28,7 @@ actor SignInHost {
 final class SignInRunner: CLIRunner {
     let path: String? = "/fixture/airship"
     let host = SignInHost()
-    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope { await self.host.run(args, host: host) }
+    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope { await self.host.run(args, host: host, timeout: timeout) }
     func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { .local("unexpected_call", "Sign-in must use the CLI runner") }
 }
 

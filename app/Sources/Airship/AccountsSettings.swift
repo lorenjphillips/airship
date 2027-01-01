@@ -164,7 +164,7 @@ struct AccountsSettings: View {
         if !group.rows.isEmpty, !group.working, !group.signingOut {
             items.append(AMenuItem("Sign out everywhere…", destructive: true, separatorBefore: true) { action = AccountAction(group: group, signOut: true) })
         }
-        if account.home != nil { items.append(AMenuItem("Remove…", destructive: true, separatorBefore: !items.isEmpty) { removing = id; failure = nil; failed = nil }) }
+        if account.removable { items.append(AMenuItem("Remove…", destructive: true, separatorBefore: !items.isEmpty) { removing = id; failure = nil; failed = nil }) }
         return items
     }
 
@@ -210,11 +210,13 @@ extension RuntimeAccount {
         }
     }
 
+    var removable: Bool { displayName != "default" }
+
     @MainActor func standing(_ model: RuntimeSignInModel, listedAt: Date? = nil, at now: Double = Date().timeIntervalSince1970) -> Standing {
         if model.snapshot?.active == true { return .signingIn }
         if model.snapshot?.state == "not_installed" { return .notInstalled }
         let known = model.snapshot?.signedIn, newer = model.answeredAt.map { $0 > listedAt ?? .distantPast } == true
-        guard let signed = model.phase == .done ? true : newer ? known ?? signed_in : signed_in ?? known else { return .unknown }
+        guard let signed = model.phase == .done ? true : newer ? known ?? (model.unconfirmed ? nil : signed_in) : signed_in ?? known else { return .unknown }
         return !signed ? .signedOut : exhausted(at: now) ? .limited : .signedIn
     }
 }

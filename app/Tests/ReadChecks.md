@@ -44,8 +44,12 @@ The comparison uses the first known signed-in identity before starting, or the f
 reported identity in machine order if none was known.
 
 The fixtures use host-tagged rows in `data.hosts` and per-host failures in
-`error.details.hosts`. Older services can refuse fan-out. Independent reads then
-publish as each machine responds, and each write still passes that machine’s
-readiness check. A missing named account is added before starting its attempt.
+`error.details.hosts`. Older services can refuse fan-out, locally or for one remote
+machine. Its status is then read alone, and a sign-in starts only after it reports
+signed out. Independent reads publish as each machine responds, and each write still
+passes that machine’s readiness check. Fan-out calls wait longer than the service’s own
+deadline. A missing named account is added before starting its attempt.
+A failed background check stays on its machine row and never looks like a failed
+sign-in. After an unconfirmed sign-out the login is unknown until the next check.
 A partial or uncertain sign-out never triggers another write. Only the operator’s
 choice on a busy machine sends `--force`, to that machine alone.

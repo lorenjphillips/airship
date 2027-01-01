@@ -27,6 +27,8 @@ struct AccountMachinesSheet: View {
     @Environment(\.dismiss) private var dismiss
     let action: AccountAction
     @State var confirmed = false
+    @State private var checking = false
+    @State private var refusal: Envelope?
     private var group: AccountMachines { action.group }
     private var confirming: Bool { action.signOut && !confirmed }
 
@@ -35,7 +37,7 @@ struct AccountMachinesSheet: View {
             sheet.onChange(of: group.current?.id, initial: true) { _, id in
                 guard !action.signOut, let id else { return }
                 proxy.scrollTo(id, anchor: .top)
-                group.current?.model.presentAttempt()
+                group.present()
             }
         }
         .onChange(of: group.done, initial: true) { _, done in if !action.signOut && done { dismiss() } }
@@ -49,6 +51,8 @@ struct AccountMachinesSheet: View {
                 ForEach(group.rows) { row in Text(store.label(row.id)).textStyle(.bodyMedium) }
                 if !store.mock, group.hosts != store.accountHosts {
                     Text("The machine list changed. Close this sheet and check the new list before signing out.").textStyle(.small).foregroundStyle(P.warnFg)
+                } else if let refusal {
+                    ErrorBlock(message: refusal.error?.message ?? "Could not check the machine list", hint: refusal.error?.hint, command: "airship host ls")
                 }
             } else {
                 ForEach(group.rows) { row in
@@ -69,9 +73,13 @@ struct AccountMachinesSheet: View {
             }
         } footer: {
             if confirming {
-                ASheetActions(primary: "Sign out everywhere", primaryKind: .destructive, disabled: group.working || group.hosts != store.accountHosts && !store.mock, onCancel: { dismiss() }) {
-                    confirmed = true
-                    logout()
+                ASheetActions(primary: "Sign out everywhere", primaryKind: .destructive, disabled: checking || group.working || group.hosts != store.accountHosts && !store.mock, onCancel: { dismiss() }) {
+                    checking = true
+                    Task {
+                        refusal = await store.confirmSignOut(group)
+                        checking = false
+                        if refusal == nil { confirmed = true; logout() }
+                    }
                 }
             } else {
                 Spacer()
@@ -83,9 +91,11 @@ struct AccountMachinesSheet: View {
     @ViewBuilder private func signIn(_ row: AccountMachine) -> some View {
         let retry: () -> Void = { Task { await group.retry(row) } }
         if row.pending { ASpinner() }
-        else if let error = row.error, error.needsUpdate || row.offline || row.addFailure != nil {
-            let args = row.addFailure == nil ? row.model.failedCommand : group.add
-            problem(error, command: args, host: row.id, retry: retry)
+        else if let error = row.error, error != row.model.failure || error.needsUpdate || error.needsTerminal || row.offline {
+            problem(error, command: group.command(row), host: row.id, retry: retry)
+            if error.needsTerminal {
+                AButton("Use terminal instead", kind: .secondary, size: .sm, help: "Sign in from a managed terminal") { dismiss(); store.startSignIn(row.model, terminal: true) }
+            }
         } else if row.model.phase != .idle {
             SignInFlow(model: row.model, current: group.current === row, retry: retry)
         } else if group.different(row) {
@@ -102,7 +112,7 @@ struct AccountMachinesSheet: View {
         if let result = row.signOutResult {
             if result.succeeded, result.data?["state"]?.string == "signed_out" { AChip("Signed out", tone: .ok) }
             else {
-                problem(result, command: group.logout, host: row.id, retry: nil)
+                problem(result, command: result.notSent || result.code == "sign_out_failed" ? group.logout : group.status, host: row.id, retry: nil)
                 if result.code == "busy" {
                     AButton("Sign out anyway", kind: .destructive, size: .sm) { logout(force: row) }.disabled(group.signingOut)
                 }
@@ -111,8 +121,8 @@ struct AccountMachinesSheet: View {
     }
 
     private func problem(_ result: Envelope, command: [String], host: String, retry: (() -> Void)?) -> some View {
-        ErrorBlock(message: result.needsUpdate ? "Airship needs an update on " + store.label(host) : result.error?.message ?? "Sign-out could not be verified",
-                   hint: result.needsUpdate ? "Update the service on this machine, then try again." : result.error?.hint ?? "Check this machine’s account status before trying again.",
+        ErrorBlock(message: result.needsUpdate ? "Airship needs an update on " + store.label(host) : result.needsTerminal ? RuntimeName.label(group.runtime) + " needs a terminal sign-in on " + store.label(host) : result.error?.message ?? "Sign-out could not be verified",
+                   hint: result.needsUpdate ? "Update the service on this machine, then try again." : result.needsTerminal ? "Finish the sign-in in a terminal, then retry here." : result.error?.hint ?? "Check this machine’s account status before trying again.",
                    command: "airship " + Shell.join(command + ["--host", host]), retry: retry, retryLabel: "Retry")
     }
 
@@ -136,8 +146,7 @@ struct AccountMachinesSheet: View {
             if phase == "results" { group.record(result, row) }
             else {
                 row.model.snapshot = result.data(as: RuntimeSignInState.self)
-                row.model.failure = result.succeeded ? nil : result
-                row.model.failedCommand = group.start
+                row.missed = result.succeeded ? nil : (Date(), result)
             }
         }
         return group

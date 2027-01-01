@@ -72,6 +72,7 @@ struct SignInEffects {
     @ObservationIgnored var effects = SignInEffects()
     @ObservationIgnored var pause: Duration = .seconds(2)
     private(set) var answeredAt: Date?
+    private(set) var unconfirmed = false
     @ObservationIgnored private var omitsAccount = false
     @ObservationIgnored private var observedAttempt: String?
     @ObservationIgnored private var arriving = false
@@ -116,18 +117,20 @@ struct SignInEffects {
         arrive(snapshot)
     }
 
-    func receive(_ result: Envelope, since: Date, cli: any CLIRunner) async {
-        guard !busy, snapshot?.active != true, answeredAt ?? .distantPast <= since else { return }
+    func receive(_ result: Envelope, since: Date, cli: any CLIRunner) async -> Bool {
+        guard !busy, snapshot?.active != true, answeredAt ?? .distantPast <= since else { return true }
         omitsAccount = false
-        _ = await request("sign-in-status", supplied: result, cli: cli)
+        return await request("sign-in-status", quiet: true, supplied: result, cli: cli) != .failed
     }
 
-    func signedOut(verified: Bool) {
+    func settleSignOut(_ loggedIn: Bool?) {
         stop()
         generation += 1
         completedAt = nil; failure = nil; welcome = false; observedAttempt = nil
         answeredAt = Date()
-        snapshot = RuntimeSignInState(runtime: runtime, account: id, logged_in: verified ? false : nil, state: verified ? "signed_out" : "unknown")
+        unconfirmed = loggedIn == nil
+        snapshot = RuntimeSignInState(runtime: runtime, account: id, logged_in: loggedIn, state: loggedIn.map { $0 ? "signed_in" : "signed_out" } ?? "unknown",
+                                      email: loggedIn == true ? snapshot?.email : nil)
     }
 
     func start(_ cli: any CLIRunner, mock: Bool, terminal: Bool = false, grouped: Bool = false, supplied: Envelope? = nil) async {
@@ -150,15 +153,10 @@ struct SignInEffects {
             let before = snapshot
             snapshot = RuntimeSignInState(runtime: runtime, state: "starting")
             arriving = !grouped
-            let outcome = await request("sign-in", supplied: supplied, cli: cli)
+            let outcome = await request("sign-in", grouped: grouped, supplied: supplied, cli: cli)
             if outcome == .applied { return }
             snapshot = before
             if outcome != .unsupported { return }
-            if grouped {
-                failure = .local("sign_in_unsupported", "Update Airship on this machine")
-                failedCommand = command("sign-in")
-                return
-            }
         }
         await openPane(cli)
     }
@@ -198,7 +196,7 @@ struct SignInEffects {
         result.data?["account"]?.string.map { !$0.isEmpty && $0 != account && $0 != id } ?? false
     }
 
-    private func request(_ verb: String, _ rest: [String] = [], quiet: Bool = false, supplied: Envelope? = nil, cli: any CLIRunner) async -> Outcome {
+    private func request(_ verb: String, _ rest: [String] = [], quiet: Bool = false, grouped: Bool = false, supplied: Envelope? = nil, cli: any CLIRunner) async -> Outcome {
         generation += 1
         let turn = generation, target = host.isEmpty ? nil : host
         var args = command(verb, rest)
@@ -215,10 +213,11 @@ struct SignInEffects {
            next.runtime == nil || next.runtime == runtime, next.state != nil || next.logged_in != nil {
             failure = nil
             answeredAt = asked
+            unconfirmed = false
             apply(next, cli: cli)
             return .applied
         }
-        if rest.isEmpty, verb == "sign-in", result.code == "sign_in_unsupported" || args.contains("--account") && result.code == "bad_args" { return .unsupported }
+        if !grouped, rest.isEmpty, verb == "sign-in", result.code == "sign_in_unsupported" || args.contains("--account") && result.code == "bad_args" { return .unsupported }
         if quiet { return .failed }
         stop()
         if let code = CLIArgs.code(in: args) {
@@ -410,7 +409,7 @@ struct SignInFlow: View {
 
     @ViewBuilder private var waiting: some View {
         let browser = model.snapshot?.browserURL
-        Text(!current ? "Waiting for the previous machine" : browser == nil ? "Open this link to finish" : "Finish in your browser").textStyle(.bodyMedium).foregroundStyle(P.text)
+        Text(!current ? "Waiting for another machine" : browser == nil ? "Open this link to finish" : "Finish in your browser").textStyle(.bodyMedium).foregroundStyle(P.text)
         if browser == nil, let url = model.snapshot?.url {
             HStack(spacing: Space.x8) {
                 Text(url).textStyle(.monoCaption).foregroundStyle(P.text2).lineLimit(2).textSelection(.enabled)
