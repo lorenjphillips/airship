@@ -1478,6 +1478,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 |---|---|---|
 | `role` | true | framework role |
 | `ref` | false | the role's reference (issue, PR, text) |
+| `flags` | false | After the role and optional ref, use --FLAG for true. Use --FLAG VALUE or --FLAG=VALUE for text, booleans and comma-separated lists. Run airship role ls --json on the target host to see declared flags. |
 | `--tier` | false | model tier |
 | `--runtime` | false | agent runtime |
 | `--provider` | false | custom provider id |

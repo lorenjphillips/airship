@@ -58,7 +58,14 @@
                 "type": "string"
               },
               "type": {
-                "type": "string"
+                "enum": ["bool", "text", "list"]
+              },
+              "default": {
+                "oneOf": [
+                  { "type": "boolean" },
+                  { "type": "string" },
+                  { "type": "array", "items": { "type": "string" } }
+                ]
               },
               "help": {
                 "type": "string"

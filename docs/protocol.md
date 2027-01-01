@@ -31,6 +31,22 @@ Schema id: `airship/v1`. Discover command arguments in the generated [CLI refere
   commands that cannot plan, such as `accounts add`, `checkpoint capture` and the internal
   `_move` steps, reject the flag.
 
+For `lane`, put role flags after the role and any reference. A bare flag means
+true. The next word supplies its value if it does not start with a dash. Use
+`--FLAG=VALUE` for values starting with a dash. Give each role flag once.
+For example, `airship lane build 7 --draft` requests a draft PR, and
+`airship lane gate --prs 12,13` gates the merge of both PRs.
+
+In a service invocation, `arguments.flags` maps names without leading dashes
+to values, as in `{"role":"gate","flags":{"prs":["12","13"]}}`. The target
+host checks its active role declaration before running the resolver. A `bool`
+accepts a boolean or the string `true` or `false`. A `text` value stays a
+string. A `list` accepts an array of strings or comma-separated text with
+nonempty items. The resolver and runner receive the typed values and declared
+defaults alongside the existing launch arguments in `flags`. Catalog options
+keep their normal meaning. Unknown options and invalid role flag values return
+`bad_args` (exit 2) naming the option.
+
 For `lane` and `lane run`, remote placement sends the caller's working directory
 as `~/relative/path` when it falls under either the configured account home or
 the physical path of that home. The selected host expands it against
