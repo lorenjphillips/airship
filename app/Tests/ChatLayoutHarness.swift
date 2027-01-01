@@ -97,6 +97,12 @@ private struct SplitMix: RandomNumberGenerator {
         try Task.checkCancellation()
     }
 
+    @MainActor static func finishFrames() {
+        let remaining = waiters ?? []
+        waiters = nil
+        for waiter in remaining { waiter.resume() }
+    }
+
     @MainActor static func frame(_ host: NSView) async {
         let ready = waiters ?? []
         waiters = []
@@ -172,39 +178,51 @@ private struct SplitMix: RandomNumberGenerator {
         ((root as? T).map { [$0] } ?? []) + root.subviews.flatMap { views(type, in: $0) }
     }
 
-    @MainActor static func streams(_ chat: ChatSession, unit: Unit, host: NSView, gap: () -> CGFloat, blank: () -> Bool, fail: (String) -> Void) async {
+    @MainActor static func quietAppends(_ chat: ChatSession, host: NSView, gap: () -> CGFloat, blank: () -> Bool, fail: (String) -> Void, latest: () -> Void) async {
+        var mixedRows = SplitMix(state: 99)
+        var maximumGap: CGFloat = 0
         waiters = []
-        for count in [120, 400] {
-            for offset in 0..<4 {
-                let rows = (0..<count).map { index -> TranscriptEvent in
-                    let id = "mixed-\(count)-\(offset)-\(index)"
-                    switch (index + offset) % 4 {
-                    case 0, 2: return tool(id)
-                    case 1: return reply(id, lines: 1)
-                    default: return TranscriptEvent(id: id, kind: "assistant", text: String(repeating: "Wrapped synthetic response. ", count: 40 + index % 100))
-                    }
+        for round in 0..<8 {
+            let count = round.isMultiple(of: 2) ? 120 : 400
+            let allowRuns = round < 4
+            var rows = (0..<(count - 2)).map { index -> TranscriptEvent in
+                let id = "mixed-\(round)-\(index)"
+                switch Int.random(in: 0..<4, using: &mixedRows) {
+                case 0, 1: return allowRuns || index.isMultiple(of: 2) ? tool(id) : reply(id, lines: 1)
+                case 2: return TranscriptEvent(id: id, kind: "assistant", text: String(repeating: "Synthetic words. ", count: Int.random(in: 1...200, using: &mixedRows)))
+                default: return reply(id, lines: Int.random(in: 1...60, using: &mixedRows))
                 }
-                for length in [1, 40] {
-                    let stage = "quiet append \(count) offset \(offset) length \(length)"
-                    beat.withLock { $0 = (clock(), stage) }
-                    chat.history.replace(TranscriptPage(session_id: "live-session", events: rows))
-                    for _ in 0..<36 { await frame(host) }
-                    guard abs(gap()) <= 13, !blank(), !chat.history.browsing else {
-                        fail("\(stage) failed to pin at load, gap \(gap())")
-                        continue
-                    }
-                    chat.history.apply([TranscriptEvent(id: stage, kind: "assistant", text: String(repeating: "One more reply. ", count: length))])
-                    for _ in 0..<36 { await frame(host) }
-                    for _ in 0..<8 {
-                        await frame(host)
-                        if abs(gap()) > 13 || blank() || chat.history.browsing {
-                            fail("\(stage) failed to stay pinned, gap \(gap())")
-                            break
-                        }
+            }
+            rows += [reply("long-\(round)", lines: 90), tool("last-\(round)")]
+            for length in [1, 70] {
+                let stage = "quiet append \(count) round \(round) length \(length)"
+                beat.withLock { $0 = (clock(), stage) }
+                chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: rows, before: "earlier"))
+                latest()
+                for _ in 0..<36 { await frame(host) }
+                guard abs(gap()) <= 13, !blank(), !chat.history.browsing else {
+                    fail("\(stage) failed to pin at load, gap \(gap())")
+                    continue
+                }
+                chat.history.apply([TranscriptEvent(id: stage, kind: "assistant", text: String(repeating: "One more reply. ", count: length))])
+                for _ in 0..<36 { await frame(host) }
+                for _ in 0..<8 {
+                    await frame(host)
+                    let distance = abs(gap())
+                    maximumGap = max(maximumGap, distance)
+                    guard distance <= 13, !blank(), !chat.history.browsing else {
+                        fail("\(stage) failed to stay pinned, gap \(distance)")
+                        break
                     }
                 }
             }
         }
+        print("Quiet appends after corrections, maximum bottom gap \(maximumGap) pt")
+        finishFrames()
+    }
+
+    @MainActor static func streams(_ chat: ChatSession, unit: Unit, host: NSView, gap: () -> CGFloat, blank: () -> Bool, fail: (String) -> Void) async {
+        waiters = []
         let pending = ConversationInput(text: "Review the results", command: ["send", "live"], phase: .queued)
         chat.inputs = [pending]
         let normalLimit = ChatHistory.limit
@@ -265,9 +283,7 @@ private struct SplitMix: RandomNumberGenerator {
         }
         ChatHistory.limit = normalLimit
         chat.inputs = []
-        let remaining = waiters ?? []
-        waiters = nil
-        for waiter in remaining { waiter.resume() }
+        finishFrames()
     }
 
     @MainActor static func main() async throws {
@@ -382,6 +398,9 @@ private struct SplitMix: RandomNumberGenerator {
         func shown(_ stage: String, _ row: String) async {
             await expect(stage, { places()[row].map { abs($0) <= 1.5 } ?? false }) { "\(row) is at \(places()[row] ?? .nan), not the top" }
         }
+
+        log.start("quiet appends")
+        await quietAppends(chat, host: host, gap: gap, blank: blank, fail: fail) { act(.chatLatest) }
 
         var page = TranscriptPage(session_id: "synthetic-0", events: (0..<120).map { $0 % 3 == 1 ? tool("row-\($0)") : reply("row-\($0)", lines: 1 + $0 * 7919 % 8) })
         page.before = "earlier"

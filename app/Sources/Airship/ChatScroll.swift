@@ -98,7 +98,7 @@ final class ChatScroll {
             var detours = 0, away = false, returned = false
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
                 guard current() else {
                     if away && !toBottom { scroll(true) }
                     return
