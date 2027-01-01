@@ -293,6 +293,25 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
         return index
     }
 
+    func listAccounts(runner: any CLIRunner, hosts: [String]) async -> [String: Envelope] {
+        let started = Date()
+        var errors: [String: Envelope] = [:]
+        await AccountFanout.run(["accounts", "ls"], hosts: hosts, cli: runner) { host, result in
+            if !result.succeeded { errors[host] = result; return }
+            if let fresh = result.data(as: AccountsData.self) { self.applyAccounts(fresh, host: host, started: started) }
+        }
+        return errors
+    }
+
+    private func applyAccounts(_ fresh: AccountsData, host: String, started: Date) {
+        guard fresh.accounts != nil, started >= accountsListedAt[host] ?? .distantPast else { return }
+        if fresh.complete != false { accountsReadAt[host] = started }
+        accountsListedAt[host] = started
+        var next = snapshot
+        next.merge(accounts: fresh, host: host)
+        replace(next)
+    }
+
     @discardableResult
     func readAccounts(runner: any CLIRunner, host: String, since: Date, probe: Bool = false) async -> Envelope? {
         while !Task.isCancelled {
@@ -309,13 +328,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
             let result = await runner.run(["accounts", "ls"] + (probe ? ["--refresh"] : []), host: host, timeout: probe ? 15 : 8)
             guard let self, !Task.isCancelled else { return result }
             self.accountReads[host] = nil
-            if let fresh = result.data(as: AccountsData.self), fresh.accounts != nil {
-                if fresh.complete != false { self.accountsReadAt[host] = started }
-                self.accountsListedAt[host] = started
-                var next = self.snapshot
-                next.merge(accounts: fresh, host: host)
-                self.replace(next)
-            }
+            if let fresh = result.data(as: AccountsData.self) { self.applyAccounts(fresh, host: host, started: started) }
             return result
         }
         accountReads[host] = (started, read)

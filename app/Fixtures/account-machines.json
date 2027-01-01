@@ -1,0 +1,44 @@
+{
+  "markers": {"ok":false,"data":{"hosts":[
+    {"host":"studio","state":"signed_in","email":"person@example.com"},
+    {"host":"box-a","state":"signed_out"},
+    {"host":"box-b","state":"unknown"},
+    {"host":"box-c","reachable":false}
+  ]},"error":{"code":"partial","details":{"hosts":{"box-c":{"code":"unreachable","message":"Machine unavailable"}}}}},
+  "device": {"ok":false,"data":{"hosts":[
+    {"host":"box-b","state":"waiting","attempt":"second","url":"https://auth.openai.com/codex/device","device_code":"JKLM-NPQR"},
+    {"host":"studio","state":"signed_in","email":"person@example.com","future":true},
+    {"host":"box-a","state":"waiting","attempt":"first","url":"https://auth.openai.com/codex/device","device_code":"ABCD-EFGH"},
+    {"host":"box-c","reachable":false}
+  ]},"error":{"code":"partial","details":{"hosts":{"box-c":{"code":"unreachable","message":"Machine unavailable"}}}}},
+  "manual": {"ok":false,"data":{"hosts":[
+    {"host":"studio","state":"signed_in","email":"person@example.com"},
+    {"host":"box-a","state":"waiting","attempt":"first","url":"https://claude.ai/oauth/authorize?state=synthetic","manual_code":true,"input_required":true},
+    {"host":"box-b","state":"starting","attempt":"second"},
+    {"host":"box-c","error":{"code":"bad_args","message":"Unknown command"}}
+  ]},"error":{"code":"partial"}},
+  "different": {"ok":true,"data":{"hosts":[
+    {"host":"studio","state":"signed_in","email":"person@example.com"},
+    {"host":"box-a","state":"signed_in","email":"another@example.com"},
+    {"host":"box-b","state":"waiting","manual_code":true,"input_required":false,"url":"https://claude.ai/oauth/authorize","attempt":"second"},
+    {"host":"box-c","state":"cancelling","attempt":"third"}
+  ]}},
+  "ended": {"ok":true,"data":{"hosts":[
+    {"host":"studio","state":"cancelled"},
+    {"host":"box-a","state":"failed"},
+    {"host":"box-b","state":"expired"},
+    {"host":"box-c","state":"not_installed"}
+  ]}},
+  "missing": {"ok":false,"data":{"hosts":[
+    {"host":"studio","state":"signed_in","email":"person@example.com"},
+    {"host":"box-a","state":"waiting","attempt":"first","url":"https://auth.openai.com/codex/device","device_code":"ABCD-EFGH"},
+    {"host":"box-b","error":{"code":"unknown_account","message":"No account here"}},
+    {"host":"box-c","reachable":false}
+  ]},"error":{"code":"partial"}},
+  "results": {"ok":false,"data":{"hosts":[
+    {"host":"studio","state":"signed_out"},
+    {"host":"box-a","error":{"code":"busy","message":"A thread is using this account","details":{"units":["sample"]}}},
+    {"host":"box-b","state":"unknown"},
+    {"host":"box-c","reachable":false}
+  ]},"error":{"code":"partial"}}
+}

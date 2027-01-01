@@ -1,6 +1,6 @@
 import Foundation
 
-private actor SignInHost {
+actor SignInHost {
     private(set) var calls: [[String]] = []
     private var answers: [String: [Envelope]] = [:]
     private var held: [String: CheckedContinuation<Void, Never>] = [:]
@@ -23,7 +23,7 @@ private actor SignInHost {
     }
 }
 
-private final class SignInRunner: CLIRunner {
+final class SignInRunner: CLIRunner {
     let path: String? = "/fixture/airship"
     let host = SignInHost()
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope { await self.host.run(args, host: host) }

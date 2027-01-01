@@ -21,6 +21,9 @@ struct AccountsSettings: View {
     @State private var menu: String?
     @State private var command = ""
     @State private var form = AccountForm()
+    @State private var action: AccountAction?
+    @State private var revision = 0
+    @State private var listErrors: [String: Envelope] = [:]
 
     private var accounts: [RuntimeAccount] { store.launchCatalog.snapshot.accounts[host] ?? [] }
     private var runtimes: [String] {
@@ -41,6 +44,13 @@ struct AccountsSettings: View {
                 Spacer()
                 if store.launchCatalog.refreshing { ASpinner(size: 10, color: P.text3) }
                 AButton("Refresh", kind: .quiet, size: .sm, help: "Read sign-in state and usage again") { reload() }
+            }
+            ForEach(listErrors.keys.sorted(), id: \.self) { machine in
+                if let error = listErrors[machine], machine == host || error.needsUpdate {
+                    ErrorBlock(message: error.needsUpdate ? "Update Airship on " + store.label(machine) : error.error?.message ?? "Could not load accounts",
+                               hint: error.error?.hint ?? "Check this machine’s connection and service version.",
+                               command: "airship " + Shell.join(["accounts", "ls", "--host", machine]), retry: reload)
+                }
             }
             ForEach(runtimes, id: \.self) { runtime in
                 VStack(alignment: .leading, spacing: Space.x8) {
@@ -70,12 +80,19 @@ struct AccountsSettings: View {
         .onChange(of: host) { _, _ in
             hostOpen = false; removing = nil; menu = nil; failure = nil; failed = nil
         }
-        .task(id: host) { if store.settingsOpen || store.mock { reload() } }
+        .sheet(item: $action) { AccountMachinesSheet(action: $0).environment(store) }
+        .task(id: store.accountHosts + [String(revision)]) {
+            guard store.settingsOpen || store.mock else { return }
+            if store.mock { store.refreshLaunchCatalog(force: true); return }
+            let errors = await store.launchCatalog.listAccounts(runner: store.cli, hosts: store.accountHosts)
+            if !Task.isCancelled { listErrors = errors }
+        }
     }
 
     private func row(_ account: RuntimeAccount) -> some View {
         let id = account.id ?? ""
         let model = store.runtimeSignIn(host: host, runtime: account.runtime ?? "", account: account.displayName)
+        let group = store.machines(model)
         let standing = account.standing(model, listedAt: store.launchCatalog.accountsListedAt[host])
         return VStack(alignment: .leading, spacing: Space.x6) {
             HStack(spacing: Space.x8) {
@@ -98,7 +115,14 @@ struct AccountsSettings: View {
                         .popover(isPresented: Binding(get: { menu == id }, set: { if !$0, menu == id { menu = nil } }), arrowEdge: .bottom) { AMenu(items: items) { menu = nil } }
                 }
             }
-            if model.phase != .idle { SignInFlow(model: model) }
+            AccountMarkers(group: group)
+            if group.canStart {
+                AButton("Sign in on every machine", kind: .secondary, size: .sm) {
+                    action = AccountAction(group: group)
+                    Task { await group.begin() }
+                }.disabled(group.signingOut || group.working && !group.started)
+            }
+            if model.phase != .idle, action == nil { SignInFlow(model: model) }
             if removing == id {
                 HStack(alignment: .center, spacing: Space.x8) {
                     Text(AccountCommands.removalPrompt(name: account.displayName, runtime: RuntimeName.label(account.runtime ?? ""), machine: store.label(host)))
@@ -128,7 +152,7 @@ struct AccountsSettings: View {
         .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
         .stroked(P.border, radius: Radius.r3)
         .disabled(busy != nil)
-        .task(id: host + "|" + id) { if !store.mock { await model.read(store.cli, quiet: true) } }
+        .task(id: group.hosts + [id, String(revision)]) { await group.refresh() }
     }
 
     private func actions(_ account: RuntimeAccount, model: RuntimeSignInModel, standing: RuntimeAccount.Standing) -> [AMenuItem] {
@@ -136,11 +160,15 @@ struct AccountsSettings: View {
         var items: [AMenuItem] = []
         if !standing.needsSignIn, standing != .notInstalled, model.phase == .idle { items.append(AMenuItem("Sign in again") { store.startSignIn(model) }) }
         if account.default != true { items.append(AMenuItem("Make default", subtitle: "Use for new threads on this machine") { run(AccountCommands.makeDefault(id), tag: "default:" + id, row: id) }) }
+        let group = store.machines(model)
+        if !group.rows.isEmpty, !group.working, !group.signingOut {
+            items.append(AMenuItem("Sign out everywhere…", destructive: true, separatorBefore: true) { action = AccountAction(group: group, signOut: true) })
+        }
         if account.home != nil { items.append(AMenuItem("Remove…", destructive: true, separatorBefore: !items.isEmpty) { removing = id; failure = nil; failed = nil }) }
         return items
     }
 
-    private func reload() { store.refreshLaunchCatalog(force: true) }
+    private func reload() { revision += 1 }
 
     private func add() {
         guard AccountCommands.validName(form.name) else { return }
