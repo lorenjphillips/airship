@@ -201,7 +201,9 @@ use serde_json::json;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Progress {
+    #[serde(skip_serializing)]
     pub url: Option<String>,
+    #[serde(skip_serializing)]
     pub device_code: Option<String>,
     pub manual_code: bool,
     pub input_required: bool,
@@ -223,38 +225,9 @@ pub struct Attempt {
     #[serde(default)]
     pub cancel_requested: bool,
 }
-impl Attempt {
-    fn runtime(&self) -> &str {
-        self.account
-            .split_once(':')
-            .map_or(&self.account, |(runtime, _)| runtime)
-    }
-    pub fn active(&self) -> bool {
-        matches!(self.state.as_str(), "starting" | "waiting" | "cancelling")
-    }
-    pub fn public(&self, installed: bool, logged_in: Option<bool>) -> Value {
-        let logged_in = if self.active() { None } else { logged_in };
-        let state = if !installed {
-            "not_installed"
-        } else if self.active() {
-            &self.state
-        } else if logged_in == Some(true) {
-            "signed_in"
-        } else if logged_in == Some(false) && self.state == "signed_in" {
-            "signed_out"
-        } else if self.state == "signed_in" {
-            "unknown"
-        } else {
-            &self.state
-        };
-        let progress = if self.active() {
-            self.progress.clone()
-        } else {
-            Progress::default()
-        };
-        json!({"runtime":self.runtime(),"account":self.account,"email":null,"installed":installed,"logged_in":logged_in,"state":state,"attempt":self.id,"expires_at":self.expires_at,"url":progress.url,"device_code":progress.device_code,"manual_code":progress.manual_code,"input_required":progress.input_required})
-    }
-}
+mod state;
+pub use state::public_state;
+
 pub enum Request {
     Read(String),
     Begin {
@@ -433,7 +406,12 @@ pub(crate) fn bytes(request: &Request) -> storage::Result<usize> {
             account,
             attempt,
             progress,
-        } => account.len() + attempt.len() + serde_json::to_vec(progress)?.len(),
+        } => {
+            account.len()
+                + attempt.len()
+                + progress.url.as_ref().map_or(0, String::len)
+                + progress.device_code.as_ref().map_or(0, String::len)
+        }
         Request::Submit { account, attempt }
         | Request::Cancel { account, attempt }
         | Request::Complete {
@@ -806,7 +784,9 @@ mod attempt_tests {
         else {
             return Err("read".into());
         };
-        assert_eq!(expired.state, "expired");
+        let still_authorized = expired.public(true, Some(true));
+        assert_eq!(still_authorized["state"], "signed_in");
+        assert_eq!(still_authorized["attempt_state"], "expired");
         assert_eq!(expired.public(true, Some(false))["state"], "expired");
         let finished = Attempt {
             state: "signed_in".into(),
@@ -818,6 +798,22 @@ mod attempt_tests {
         let rows: i64 =
             connection.query_row("SELECT count(*) FROM runtime_sign_in", [], |row| row.get(0))?;
         assert_eq!(rows, 4);
+        let saved: String = connection.query_row(
+            "SELECT group_concat(data) FROM runtime_sign_in",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(!saved.contains("https://"));
+        let event: String = connection.query_row(
+            "SELECT payload FROM events WHERE kind='runtime.sign_in' ORDER BY revision DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&event)?,
+            json!({"runtime":"synthetic","account":"synthetic:work","state":"expired"})
+        );
+
         Ok(())
     }
 }

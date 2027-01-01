@@ -44,13 +44,15 @@ pub(crate) use controller_upload::controller_upload;
 use controller_upload::upload_name;
 pub(in crate::service) mod completions;
 mod framework_jobs;
+#[cfg(test)]
+pub(super) use completions::completion_input;
 pub(super) use completions::receive as remote_completions;
 use framework_jobs::framework_due;
 pub(super) use framework_jobs::framework_hook;
 use framework_jobs::framework_pass;
 pub(super) use framework_jobs::notification_channels;
 #[cfg(test)]
-pub(super) use framework_jobs::{changed_at, completion_input, gate_input, nudge_activity};
+pub(super) use framework_jobs::{changed_at, gate_input, nudge_activity};
 pub(super) use reparent::reparent_ready;
 mod maintenance;
 pub(super) use maintenance::FrameworkRows;

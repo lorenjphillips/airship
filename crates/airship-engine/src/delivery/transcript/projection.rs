@@ -1,7 +1,7 @@
 use super::{File, MetadataExt, Range, Result, Snapshot, Value, json, scan};
 use crate::{
     delivery::{NativeReceipt, Source, attachments::REFERENCES},
-    runtimes::ReadAdapter,
+    runtimes::{ReadAdapter, claude::progress::MARK},
 };
 
 const MAX_PENDING: usize = 32;
@@ -29,7 +29,8 @@ fn append_pending(cursor: &mut String, pending: &[(u64, String)]) {
     }
     entries.reverse();
     if !entries.is_empty() {
-        let end = cursor.rfind(".receipts-").unwrap_or(cursor.len());
+        let end = cursor.rfind(".receipts-").or_else(|| cursor.find(MARK));
+        let end = end.unwrap_or(cursor.len());
         cursor.insert_str(end, &format!("~{}", entries.join(",")));
     }
 }
@@ -53,6 +54,32 @@ pub(super) fn split(token: &str) -> (&str, Vec<(u64, String)>) {
         Some(offsets) if offsets.len() <= MAX_PENDING => (base, offsets),
         _ => (token, Vec::new()),
     }
+}
+
+pub(crate) fn event_at(
+    adapter: ReadAdapter,
+    path: &std::path::Path,
+    session: &str,
+    id: &str,
+    offsets: [u64; 2],
+) -> Result<Option<Value>> {
+    let file = File::open(path)?;
+    let mut event = None;
+    for start in offsets {
+        let pending = event.take().map(serde_json::from_value).transpose()?;
+        let range = Range {
+            start,
+            emit: start,
+            limit: u64::MAX,
+            stop: start + 1,
+            only: Some(id),
+            batch: None,
+            verify: false,
+        };
+        let parser = adapter.index_parser(session, pending.into_iter().collect());
+        event = scan(&file, session, range, (parser, None))?.events.pop();
+    }
+    Ok(event)
 }
 
 impl NativeReceipt {

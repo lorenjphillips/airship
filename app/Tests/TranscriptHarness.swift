@@ -365,9 +365,9 @@ final class PreparationHeartbeat: @unchecked Sendable {
         var interrupted = event
         interrupted.tool?.status = "interrupted"
         history.apply([interrupted])
-        precondition(history.items.first?.event.tool?.statusLabel == "Interrupted")
+        precondition(history.items.first?.event.tool?.statusLabel(live: true) == "Interrupted")
         history.apply([event])
-        precondition(history.items.count == 1 && history.items.first?.event.tool?.statusLabel == "Done")
+        precondition(history.items.count == 1 && history.items.first?.event.tool?.statusLabel(live: true) == "Done")
 
         let preview = try decoder.decode(TranscriptTool.self, from: Data(#"{"input":{"preview":"partial"}}"#.utf8))
         precondition(preview.input?.label == "Arguments (preview)" && preview.input?.text == "partial")
@@ -425,12 +425,20 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let body = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(pidFile.path) + "\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"event\":{\"type\":\"transcript\",\"data\":{\"id\":\"one\",\"kind\":\"assistant\",\"text\":\"Hello\"}}}'\nwhile IFS= read -r line; do :; done\n"
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let firstEvent = FixtureEvent()
         var gotEvent = false
         let stream = Transcript(path: script.path, target: TermTarget(host: "studio", target: "planner", title: "planner")) { lines in
-            for line in lines { if case .event = line { gotEvent = true } }
+            for line in lines {
+                if case .event(let event) = line {
+                    gotEvent = event.id == "one" && event.text == "Hello"
+                    firstEvent.signal()
+                }
+            }
         }
+        let launched = ContinuousClock.now
         stream.start(); stream.start()
-        for _ in 0..<30 { if gotEvent { break }; try await Task.sleep(nanoseconds: 50_000_000) }
+        let first = await firstEvent.wait("first transcript event")
+        print("Transcript event in \(launched.duration(to: first))")
         precondition(gotEvent)
         let pid = Int32(try String(contentsOf: pidFile, encoding: .utf8))!
         stream.stop(); try await Task.sleep(nanoseconds: 1_300_000_000)
@@ -443,12 +451,13 @@ final class PreparationHeartbeat: @unchecked Sendable {
         try "#!/bin/sh\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"event\":{\"type\":\"transcript_reset\",\"data\":{\"session_id\":\"next\"}}}'\n".write(to: instant, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: instant.path)
         for _ in 0..<8 {
+            let ended = FixtureEvent()
             var frames: [String] = []
             let eof = Transcript(path: instant.path, target: TermTarget(host: "studio", target: "planner", title: "planner")) { lines in
-                for line in lines { if case .reset = line { frames.append("reset") }; if case .ended = line { frames.append("ended") } }
+                for line in lines { if case .reset = line { frames.append("reset") }; if case .ended = line { frames.append("ended"); ended.signal() } }
             }
             eof.start()
-            for _ in 0..<30 { if frames.contains("ended") { break }; try await Task.sleep(nanoseconds: 20_000_000) }
+            await ended.wait("EOF after reset")
             precondition(frames == ["reset", "ended"], "EOF lost or reordered the final frame")
             eof.stop()
         }
@@ -462,12 +471,16 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let ownedBody = "#!/bin/sh\nprintf '%s %s\\n' \"$$\" \"$*\" >> " + Shell.q(ownedCalls.path) + "\n/bin/cat " + Shell.q(pageFile.path) + "\nprintf '%s\\n' " + Shell.q(eventLine) + "\nwhile IFS= read -r line; do :; done\n"
         try ownedBody.write(to: owned, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: owned.path)
+        let live = FixtureEvent()
         var gotPage = false, gotLive = false
         let owner = Transcript(path: owned.path, target: TermTarget(host: "studio", target: "planner", title: "planner"), loadTail: true) { lines in
-            for line in lines { if case .page(let page) = line { gotPage = page.events?.count == 200 && page.events?.first?.text?.count == 8192 }; if case .event = line { gotLive = gotPage } }
+            for line in lines {
+                if case .page(let page) = line { gotPage = page.events?.count == 200 && page.events?.first?.text?.count == 8192 }
+                if case .event = line { gotLive = gotPage; live.signal() }
+            }
         }
         owner.start()
-        for _ in 0..<50 { if gotPage && gotLive { break }; try await Task.sleep(nanoseconds: 20_000_000) }
+        await live.wait("live event after large page")
         precondition(gotPage && gotLive, "follower did not deliver its page before live events")
         let calls = try String(contentsOf: ownedCalls, encoding: .utf8).split(separator: "\n")
         precondition(calls.count == 1 && calls[0].contains("--tail 200 --follow"), "one process owns the page and the live tail")
@@ -481,28 +494,25 @@ final class PreparationHeartbeat: @unchecked Sendable {
         try ("#!/bin/sh\nprintf '%s' $$ > " + Shell.q(loadingPID.path) + "\nwhile IFS= read -r line; do :; done\n").write(to: loading, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: loading.path)
         let pending = Transcript(path: loading.path, target: TermTarget(host: "studio", target: "planner", title: "planner"), loadTail: true) { _ in }
-        pending.start()
-        for _ in 0..<50 { if FileManager.default.fileExists(atPath: loadingPID.path) { break }; try await Task.sleep(nanoseconds: 20_000_000) }
+        try FixtureMarker(path: loadingPID).waitWhileStallingMainActor { pending.start() }
         let pendingPID = Int32(try String(contentsOf: loadingPID, encoding: .utf8))!
         pending.stop(); try await Task.sleep(nanoseconds: 1_100_000_000)
         precondition(kill(pendingPID, 0) == -1, "closing during initial load left its process alive")
         for (path, expected) in [(loading.path, "timeout"), (dir.appendingPathComponent("absent").path, "internal")] {
+            let ended = FixtureEvent()
             var outcomes: [String] = []
             let attempt = Transcript(path: path, target: TermTarget(host: "studio", target: "planner", title: "planner"),
                                      loadTail: true, initialTimeout: .milliseconds(100)) { lines in
                 for line in lines {
                     switch line {
                     case .failure(let error): outcomes.append(error.code ?? "unknown")
-                    case .ended: outcomes.append("ended")
+                    case .ended: outcomes.append("ended"); ended.signal()
                     default: outcomes.append("unexpected")
                     }
                 }
             }
             attempt.start()
-            for _ in 0..<100 {
-                if outcomes.contains("ended") { break }
-                try await Task.sleep(for: .milliseconds(20))
-            }
+            await ended.wait("startup failure \(expected)")
             precondition(outcomes == [expected, "ended"], "Failed startup must release the follower for reconnect: \(outcomes)")
             attempt.stop()
         }
@@ -510,15 +520,16 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let burstBody = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(burstPID.path) + "\ni=0\nwhile [ $i -lt 4000 ]; do printf '%s\\n' " + Shell.q(eventLine) + "; i=$((i+1)); done\nwhile IFS= read -r line; do :; done\n"
         try burstBody.write(to: burst, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: burst.path)
+        let reset = FixtureEvent()
         var overflow = false, largestBatch = 0, burstFailures = 0
         let bounded = Transcript(path: burst.path, target: TermTarget(host: "studio", target: "planner", title: "planner")) { lines in
             largestBatch = max(largestBatch, lines.count)
-            for line in lines { if case .reset(let page) = line, page == nil { overflow = true }; if case .failure = line { burstFailures += 1 } }
+            for line in lines { if case .reset(let page) = line, page == nil { overflow = true; reset.signal() }; if case .failure = line { burstFailures += 1 } }
         }
-        bounded.start()
+        try FixtureMarker(path: burstPID).waitWhileStallingMainActor { bounded.start() }
         func occupyMainActor() { Thread.sleep(forTimeInterval: 0.5) }
         occupyMainActor()
-        for _ in 0..<100 where !overflow { try await Task.sleep(for: .milliseconds(10)) }
+        await reset.wait("burst overflow reset")
         precondition(overflow && burstFailures == 0 && largestBatch <= ChatDeliveryLimit.events, "A burst past the delivery limit must ask for one page refetch instead of failing the chat or building an unbounded backlog")
         let burstProcess = Int32(try String(contentsOf: burstPID, encoding: .utf8))!
         bounded.stop(); try await Task.sleep(for: .milliseconds(1100))
@@ -537,6 +548,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
         try costlyBody.write(to: costly, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: costly.path)
         let probe = PreparationHeartbeat()
+        let pageReceived = FixtureEvent()
         var costlyFrames: [String] = []
         let preparing = Transcript(path: costly.path, target: TermTarget(host: "studio", target: "planner", title: "planner"), prepare: { probe.prepare($0) }) { lines in
             for line in lines {
@@ -546,6 +558,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
                     received.replace(page)
                     precondition(received.items.first?.markdown === page.events?.first?.prepared)
                     costlyFrames.append("page-\(page.events?.count ?? 0)")
+                    pageReceived.signal()
                 }
             }
         }
@@ -562,7 +575,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
                 probe.heartbeat.signal()
             }
         }
-        for _ in 0..<500 where costlyFrames.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        await pageReceived.wait("prepared page")
         preparing.stop(); try await Task.sleep(for: .milliseconds(1100))
         let costlyProcess = Int32(try String(contentsOf: costlyPID, encoding: .utf8))!
         precondition(kill(costlyProcess, 0) == -1, "Costly preparation left an owned reader alive")
@@ -617,16 +630,17 @@ final class PreparationHeartbeat: @unchecked Sendable {
             let script = "#!/bin/sh\nprintf '%s\\n' $$ >> " + Shell.q(calls.path) + "\n/bin/cat " + Shell.q(payload.path) + later + "\nwhile IFS= read -r line; do :; done\n"
             try script.write(to: executable, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            let ended = FixtureEvent()
             var failures = 0, endings = 0, afterLoss = false, resync = false
             let reader = Transcript(path: executable.path, target: TermTarget(host: "box-a", target: "synthetic", title: "Synthetic"), loadTail: item.1) { lines in
                 for line in lines {
                     if case .failure(let error) = line { failures += 1; resync = error.error?.details?["resync"]?.bool == true }
-                    if case .ended = line { endings += 1 }
+                    if case .ended = line { endings += 1; ended.signal() }
                     if case .event(let event) = line, event.id == "after-loss" { afterLoss = true }
                 }
             }
             reader.start()
-            for _ in 0..<100 where endings == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            await ended.wait("stream loss \(index)")
             lossCheck(failures == 1 && endings == 1 && resync && !afterLoss, "Stream loss \(index) stops once with visible resync and no later event")
             let pids = try String(contentsOf: calls, encoding: .utf8).split(separator: "\n").compactMap { Int32($0) }
             for _ in 0..<100 where pids.contains(where: { kill($0, 0) == 0 }) { try await Task.sleep(for: .milliseconds(10)) }

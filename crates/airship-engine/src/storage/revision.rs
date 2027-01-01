@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicU64;
 pub struct Revision {
     pub all: u64,
     pub units: u64,
+    pub completions: u64,
 }
 
 pub(super) const OUTSIDE_UNITS: [&str; 24] = [
@@ -34,7 +35,10 @@ pub(super) const OUTSIDE_UNITS: [&str; 24] = [
     "title_backfill",
 ];
 
-pub(super) struct UnitChanges(Arc<AtomicU64>);
+pub(super) struct UnitChanges {
+    count: Arc<AtomicU64>,
+    pub(super) completions: u64,
+}
 
 impl UnitChanges {
     pub(super) fn follow(connection: &mut Connection) -> Result<Self> {
@@ -47,7 +51,8 @@ impl UnitChanges {
                 }
             },
         ))?;
-        Ok(Self(count))
+        let completions = u64::from(crate::units::session_ops::pending_completions(connection)?);
+        Ok(Self { count, completions })
     }
 }
 
@@ -55,7 +60,8 @@ impl Database {
     pub(super) fn revision(&self) -> Revision {
         Revision {
             all: self.connection.total_changes(),
-            units: self.unit_changes.0.load(Ordering::Relaxed),
+            units: self.unit_changes.count.load(Ordering::Relaxed),
+            completions: self.unit_changes.completions,
         }
     }
 
@@ -82,7 +88,14 @@ impl Database {
                 }
                 Ok(reply)
             }
-            request => store::apply(&mut self.connection, request, now),
+            request => {
+                let completion = request.changes_completions();
+                let reply = store::apply(&mut self.connection, request, now)?;
+                if completion && revision != self.revision().units {
+                    self.unit_changes.completions += 1;
+                }
+                Ok(reply)
+            }
         }
     }
 

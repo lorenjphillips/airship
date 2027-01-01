@@ -347,6 +347,7 @@ pub(crate) async fn run_inner(
                     let delivering = background.delivery(&periodic_service).await;
                     let _ = background.notices(&periodic_service).await;
                     let tagging = background.tags(&periodic_service).await;
+                    let reporting = background.completions(&periodic_service).await;
                     busy = [moving, urgent, delivering, tagging]
                         .into_iter()
                         .any(|pending| pending.unwrap_or(true));
@@ -362,6 +363,9 @@ pub(crate) async fn run_inner(
                         );
                     }
                     periodic_service.jobs.reap().await;
+                    if reporting.unwrap_or(false) {
+                        continue;
+                    }
                     let resume = std::mem::take(&mut starting)
                         && runners::any_marked(&periodic_service).await;
                     if resume || last_health.elapsed() >= health_interval {

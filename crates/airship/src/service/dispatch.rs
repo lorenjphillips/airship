@@ -221,6 +221,7 @@ async fn dispatch_inner(
             | CommandId::AccountsAdd
             | CommandId::AccountsDefault
             | CommandId::AccountsRm
+            | CommandId::AccountsSignOut
             | CommandId::AccountsSignIn
             | CommandId::Send
             | CommandId::QueueEdit
@@ -415,6 +416,7 @@ async fn dispatch_inner(
             | CommandId::AccountsAdd
             | CommandId::AccountsDefault
             | CommandId::AccountsRm
+            | CommandId::AccountsSignOut
             | CommandId::AccountsSignIn
     ) {
         return boxed(|| runtime_cmds::accounts(service, caller, invocation, key)).await;

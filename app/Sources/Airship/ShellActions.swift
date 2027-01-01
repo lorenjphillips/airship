@@ -206,7 +206,7 @@ import AppKit
         case .copyLastReply: if chatLive(s), let text = lastReply(s) { copyText(text) }
         case .chatLatest, .chatEarlier, .toolToggle:
             if enabled(id, s) {
-                if id == .toolToggle, !s.chat.history.items.contains(where: { $0.id == s.chat.selectedToolID && $0.event.kind == "tool" }) {
+                if id == .toolToggle, !s.chat.history.items.contains(where: { $0.id == s.chat.selectedToolID.map(ToolRun.event) && $0.event.kind == "tool" }) {
                     s.chat.selectedToolID = s.chat.history.items.last(where: { $0.event.kind == "tool" })?.id
                 }
                 NotificationCenter.default.post(name: .airshipChatAction, object: id)

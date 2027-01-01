@@ -513,6 +513,7 @@
   },
   "ticks": {
     "min_gap_minutes": 20,
+    "completion_gap_seconds": 60,
     "checks": [
       {
         "id": "lane-done",

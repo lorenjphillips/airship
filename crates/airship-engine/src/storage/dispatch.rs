@@ -103,6 +103,20 @@ impl Database {
                 })();
                 reply.send(result);
             }
+            DbRequest::SignOut(request) => {
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    crate::runtimes::signout::apply(&mut self.connection, request, self.clock.now())
+                        .map(DbReply::SignOut)
+                })();
+                if result.is_ok() {
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.invalidate();
+                    }
+                }
+                reply.send(result);
+            }
             DbRequest::SignIn(request) => {
                 let result = (|| {
                     self.reconcile_commit()?;
@@ -187,11 +201,15 @@ impl Database {
                             records.clone(),
                         )));
                     }
+                    let units = self.revision().units;
                     let reply = crate::moves::store::apply(
                         &mut self.connection,
                         request,
                         self.clock.now(),
                     )?;
+                    if changed && self.revision().units != units {
+                        self.unit_changes.completions += 1;
+                    }
                     if let (Some(slot), crate::moves::Reply::Records(records)) = (listing, &reply) {
                         self.read_memo.moves[slot] =
                             Some((self.connection.total_changes(), records.clone()));

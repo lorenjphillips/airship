@@ -464,6 +464,42 @@ pub async fn request(writer: &storage::Writer, request: Request) -> storage::Res
 }
 
 impl Request {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub(crate) fn changes_completions(&self) -> bool {
+        match self {
+            Self::Session(request) => request.changes_completions(),
+            Self::Runner(request) => request.changes_completions(),
+            Self::RetireJobs
+            | Self::Capacity
+            | Self::Conversation { .. }
+            | Self::Read
+            | Self::History(_)
+            | Self::View
+            | Self::ReadStopEvidence { .. }
+            | Self::VerificationRoots
+            | Self::Replay { .. }
+            | Self::Requested { .. }
+            | Self::Recents
+            | Self::JobResult { .. } => false,
+            Self::NotAttempted { .. }
+            | Self::ExpireAccepted
+            | Self::Cascade { .. }
+            | Self::BindSession { .. }
+            | Self::AppliedSpec { .. }
+            | Self::JobPhase { .. }
+            | Self::StopEvidence { .. }
+            | Self::Begin(_)
+            | Self::Released { .. }
+            | Self::Replace { .. }
+            | Self::Client { .. }
+            | Self::Receipt { .. }
+            | Self::Recover { .. }
+            | Self::RetirePane { .. }
+            | Self::Transition { .. }
+            | Self::Complete { .. } => true,
+        }
+    }
+
     pub(crate) fn changes_state(&self) -> bool {
         match self {
             Self::Session(request) => request.changes_state(),

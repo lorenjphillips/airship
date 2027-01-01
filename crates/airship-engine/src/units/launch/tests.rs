@@ -227,6 +227,59 @@ fn the_largest_admitted_prompt_launches_whole_and_the_next_is_refused()
 }
 
 #[test]
+fn a_launched_unit_decodes_symbols_as_utf8_unless_a_locale_is_configured()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = std::env::temp_dir().join(format!("as-text-{}", crate::operations::random_hex(6)?));
+    fs::DirBuilder::new().mode(0o700).create(&home)?;
+    let result = (|| {
+        let paths = Paths::resolve(&home, fs::metadata(&home)?.uid())?;
+        let wrapper = home.join("wrapper");
+        fs::write(
+            &wrapper,
+            "#!/bin/bash\nprintf %s \"$1\" | /usr/bin/wc -m | /usr/bin/tr -d ' \\n' > received\n",
+        )?;
+        fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )?;
+        let text = "⏺ · … ⎿";
+        for (index, (env, expected)) in [
+            (json!({}), text.chars().count()),
+            (json!({"LANG":""}), text.chars().count()),
+            (json!({"LANG":"C"}), text.len()),
+            (json!({"LC_ALL":"C"}), text.len()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let launch = format!("{index:032x}");
+            let spec: Spec = serde_json::from_value(json!({
+                "role":"fixture","runtime":"synthetic","cwd":home,"permissions":"ask",
+                "framework":"fixture","tags":{},"capabilities":[],"oneshot":false,
+                "launch":{"unit":"sample","cwd":home,"unit_dir":home.join("unit"),"mode":"tui",
+                    "permission":"ask","allow":[],"extra_dirs":[],"env":env,"prompt":text}}))?;
+            let prepared =
+                Prepared::build(&paths, "sample", "u-1", &launch, &spec, &Recorder, false)?;
+            let mut child = std::process::Command::new(&prepared.argv[0])
+                .args(&prepared.argv[1..])
+                .stdin(std::process::Stdio::null())
+                .spawn()?;
+            let gate = home.join("units/sample").join(&launch).join("release");
+            fs::write(gate, format!("{launch}\n"))?;
+            assert!(child.wait()?.success());
+            assert_eq!(
+                fs::read_to_string(home.join("received"))?,
+                expected.to_string(),
+                "{env}"
+            );
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(home)?;
+    result
+}
+
+#[test]
 fn the_size_probe_carries_only_filler_of_the_launch_lengths()
 -> Result<(), Box<dyn std::error::Error>> {
     let home = std::env::temp_dir().join(format!("as-fill-{}", crate::operations::random_hex(6)?));

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const LIMIT: u64 = 1024 * 1024;
+pub(crate) const LIMIT: u64 = 1024 * 1024;
 const TIMED_OUT: &str = "framework subprocess timed out";
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
 

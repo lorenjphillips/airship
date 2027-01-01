@@ -546,7 +546,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             files.attention.remove(&unit.launch_id);
         }
         if let Some(path) = turn.observation.transcript.as_ref() {
-            let path = PathBuf::from(path);
+            let path = adapter
+                .chat_path(path.into())
+                .unwrap_or_else(|| path.into());
             if files.set_transcript(unit.launch_id.clone(), path) {
                 files.checked.remove(&unit.launch_id);
                 context.observers.changed.notify_one();

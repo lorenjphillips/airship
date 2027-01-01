@@ -14,7 +14,7 @@ use super::super::codex::transcript::{EVENT_LIMIT, RETAIN_LIMIT, event_size};
 use super::{paste::native_body_v1, session, string, text, usage};
 use crate::runtimes::prefix::{Check, Prefix, Source, UNVERIFIED};
 
-fn tagged<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+pub(super) fn tagged<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = text.find(&open)? + open.len();
@@ -127,6 +127,20 @@ pub(crate) fn command_markup(body: &str) -> Option<Option<String>> {
     None
 }
 
+pub(super) fn tool_title<'a>(name: &'a str, args: &'a Value) -> &'a str {
+    [
+        "command",
+        "file_path",
+        "pattern",
+        "query",
+        "url",
+        "description",
+    ]
+    .iter()
+    .find_map(|key| args[*key].as_str())
+    .unwrap_or(name)
+}
+
 #[derive(Clone, Debug)]
 pub struct Parser {
     pub title: Option<String>,
@@ -214,14 +228,19 @@ impl Parser {
             }
         }
     }
-    fn event(&self, record: &Value, key: &str, kind: &str, text: String) -> TranscriptEvent {
-        let id: String = Sha256::digest(format!("{}\0{key}", self.session_id).as_bytes())
+    fn event_id(&self, key: &str) -> String {
+        Sha256::digest(format!("{}\0{key}", self.session_id).as_bytes())
             .iter()
             .take(16)
             .map(|b| format!("{b:02x}"))
-            .collect();
+            .collect()
+    }
+    pub(super) fn tool_event_id(&self, call: &str) -> String {
+        self.event_id(&format!("tool:{call}"))
+    }
+    fn event(&self, record: &Value, key: &str, kind: &str, text: String) -> TranscriptEvent {
         TranscriptEvent {
-            id: id[..32].into(),
+            id: self.event_id(key),
             ts: usage::epoch(&record["timestamp"]).unwrap_or(0.0),
             kind: kind.into(),
             text,
@@ -440,17 +459,7 @@ impl Parser {
                             "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" => "plan",
                             _ => "other",
                         };
-                        let title = [
-                            "command",
-                            "file_path",
-                            "pattern",
-                            "query",
-                            "url",
-                            "description",
-                        ]
-                        .iter()
-                        .find_map(|k| args[*k].as_str())
-                        .unwrap_or(name);
+                        let title = tool_title(name, &args);
                         let diff = if category == "edit" {
                             let edits = if name == "MultiEdit" {
                                 args["edits"].as_array().cloned().unwrap_or_default()

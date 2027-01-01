@@ -222,8 +222,8 @@ fields `x-exit`, `x-codes`, `x-warnings`):
 |---|---|
 | `usage` | `bad_args` `confirmation_required` `operator_flag_required` `as_required` `invalid_effort` `invalid_ctx_limit` `invalid_name` `invalid_ref` `reserved_name` `field_too_long` `no_tty` `unknown_key` `invalid_value` `role_requires_reparent` `stub_disabled` `config_invalid` `config_version` `upload_source_missing` `invalid_provider` |
 | `not_found` | `unit_not_found` `host_not_found` `pane_not_found` `decision_not_found` `move_not_found` `history_not_found` `role_not_found` `tier_not_found` `runtime_not_installed` `provider_not_found` |
-| `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable` `timeout` `not_answered` `sign_in_changed` `decision_delivery_unknown` `decision_not_unknown` |
-| `refused` | `operator_only` `lane_cannot_ask` `lane_cannot_receive` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` `mobile_unauthorized` `mobile_request_refused` `mobile_token_invalid` |
+| `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable` `timeout` `not_answered` `sign_in_changed` `sign_out_unconfirmed` `decision_delivery_unknown` `decision_not_unknown` |
+| `refused` | `operator_only` `lane_cannot_ask` `lane_cannot_receive` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `sign_out_failed` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` `mobile_unauthorized` `mobile_request_refused` `mobile_token_invalid` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` `mobile_outcome_unknown` |
 | `partial` | `partial` `stale_hosts` |
@@ -352,14 +352,21 @@ that controller remains in the inventory. A configured alias that fails is still
   already written its own `result.json`, the tick records that completion and does not restart the
   lane. One exception fails the gate: a framework's own `move.rehydrate` hook that was running when
   the service stopped is never replayed, because its outcome is unknown.
-- The default `lane-done` check on an ordinary tick reports current-launch completions
-  to their owning orchestrator, including owners on another host. Each pass checks up to 128
-  local lanes and 128 remote-owned lanes, continuing on the next pass, with up to 12 results per owner in one message.
+- The default `lane-done` check reports current-launch completions to their owning orchestrator, including
+  owners on another host. Every unit-store write, such as a launch, stop, restart, finish, move or session
+  change, starts a pass 60 seconds later, so lanes that finish close together share a message. Startup also
+  checks for unreported results. Only upkeep leaves the schedule unchanged: storage maintenance, framework
+  bookkeeping, title updates, alias and orphaned-job retirement, health counters and the pass's own report
+  marks. Message delivery and observations are not unit-store writes. An idle host runs no completion pass.
+  Every full tick runs the check as well, whatever the change-driven pass has recorded, so a change that
+  pass missed delays a report by at most one full tick and never loses it.
+  Each pass groups local results by owner and splits them into hook requests within the 1 MiB limit,
+  including settings and space for hook state. Each owner receives at most 12 results in one message.
   Each entry leads with the framework role and reference, then status and short summary,
   including a review verdict when reported. The lane name follows in brackets. Lanes without
   framework task metadata lead with their name. Up to two blocking questions with
   recommendations follow the summary unchanged.
-  Readiness, automatic nudges and the framework send interval still apply. A refused
+  Terminal readiness, the automatic nudge setting and the completion gap still apply. A refused
   send leaves the results eligible. Local queue admission records the reported launch on
   each lane atomically with the message. Unconfirmed input stays with the original
   delivery operation and cannot trigger a second wake for that launch. The pass
@@ -369,9 +376,17 @@ that controller remains in the inventory. A configured alias that fails is still
   share of that deadline. The lane host retains the result until the owner host acknowledges queue
   admission. The owner records each remote lane launch atomically with that admission; a lost reply or
   service restart therefore repeats only the acknowledgment. Unconfirmed input remains attached to the
-  original delivery operation. Retries wait for the next check, with a minimum check interval of one
-  minute. Closed owners receive no message, move-source records are not forwarded, and lanes with
-  local owners keep the local path.
+  original delivery operation. An owner host that is still inside the gap answers with `retry_after_s`, and
+  the lane host waits for that owner's deadline even when another owner is due sooner. An unreachable host
+  is retried after one minute. A backlog alone schedules another attempt only after the owner acknowledges
+  progress. A reply that leaves rows unacknowledged without `retry_after_s` holds that destination: its owner
+  is closed or missing there or is paused, the check is disabled or does not apply to that owner, or its host
+  runs an earlier version. Held rows stay unreported and are not retried on a timer. They are offered again
+  at the next full tick, and sooner when the results a pass reads for that owner (up to 13) change, so an
+  owner that resumes, or closes and reopens under the same ID, is served without a restart. The lane host
+  keeps deadlines and holds in memory for current routes, and a full tick clears them. After a service
+  restart it rechecks unacknowledged results.
+  Move-source records are not forwarded, and lanes with local owners keep the local path.
   Forwarding starts one hour before a host first runs a version that keeps this start time. A lane that closed
   before the start is never sent to an owner on another host, because no mark shows whether that owner already
   knows. This is a one-time exception at that upgrade, and it also drops a result that was still waiting then if
@@ -379,6 +394,12 @@ that controller remains in the inventory. A configured alias that fails is still
   waits for its owner is still sent after its lane closes or the host restarts, however old it is.
   Each owner retains at most 4096 remote launch receipts. Capacity exhaustion refuses admission and
   leaves the source result eligible; receipts are never evicted to make room for a duplicate wake.
+- Lane completions wait for `ticks.completion_gap_seconds` (default 60, at least 60) after the last framework
+  message to that owner, not for `ticks.min_gap_minutes`. The check, the receiving host and queue admission use the
+  same value. A pass that leaves results waiting runs again when the gap ends, so a backlog drains in
+  consecutive messages. `every_minutes` does not apply to `lane-done`: the change-driven pass follows the gap,
+  and each full tick (`tick.every_minutes`) runs the check. Other checks keep `ticks.min_gap_minutes` and their
+  own intervals.
 - The default `idle`, `stall` and `gate-due` checks are timed nudges. The first nudge of each kind keeps
   `tick.nudge_gap_minutes` (default 60) from the last framework message. While nothing changes, each
   nudge a check sends multiplies its own next gap by `tick.nudge_backoff` (default 2), up to
@@ -790,8 +811,9 @@ are still reported and compared.
 airship transcript <unit> [--host H] [--tail N] [--before CURSOR] [--follow] [--full EVENT_ID] --json
 ```
 
-- Reads the unit's runtime session file (Claude `projects/<key>/<session>.jsonl`, Codex `rollout-*.jsonl`;
-  the runtime adapters already locate both) and normalizes it. Read-only. `agent_safe`, scope `remote`
+- Reads the unit's runtime session file (Claude `projects/<key>/<session>.jsonl`, Codex `rollout-*.jsonl`,
+  Antigravity `antigravity-cli/brain/<session>/.system_generated/logs/transcript_full.jsonl`, or
+  `transcript.jsonl` beside it when that is absent; the runtime adapters locate each) and normalizes it. Read-only. `agent_safe`, scope `remote`
   (forwarded to the unit's host like `peek`), `AIRSHIP_CLIENT` honoured.
 - After verifying the Codex rollout header, the live observer assembles each JSONL record
   across reads of at most 1 MiB. The record may occupy up to 16 MiB including its newline,
@@ -846,6 +868,11 @@ Non-follow envelope `data`:
 plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit starts a new session
 (restart, `/clear`, compaction into a new file), after which the client discards its list.
 
+For Claude, tail, `--after` and follow reads carry an optional `turn_output_tokens`: output
+tokens the main conversation has received since the last user prompt. It is in `data` on a page
+and beside `data` in `event` on a stream line. A change alone does not emit a line; the next
+line carries the current count. Agents' tokens are not included.
+
 ## Event
 
 ```json
@@ -863,6 +890,7 @@ plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit
     "title": "one line: the command, the file path, the query",
     "input": {"…": "compact, truncated"},
     "status": "running | interrupted | ok | error",
+    "progress": {"steps": 12, "latest": "title of the agent's latest call", "status": "running | ok | error | interrupted"},
     "result": {"text": "truncated output or null", "diff": "unified diff for edits or null", "exit": 0}
   }
 }
@@ -873,6 +901,10 @@ plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit
   carries `"update_only": true`. Replace a retained call by `id` at its original
   position. An unseen update must wait for the page containing the call. Calls
   first emitted with their result in the same batch are ordinary insertions.
+- `progress` is optional and appears only on Claude `task` calls. `steps` counts the
+  agent's tool calls. `progress.status` describes the agent, so it can stay `running`
+  after the call itself returned `ok`. Later changes re-emit the whole event with
+  `"update_only": true`. The agent's own messages and calls are never emitted as rows.
 - `notice`: compaction, interruptions, runtime errors, session start. Short text.
 - Each `text` and `result.text` is capped at 16 KB and each diff at 64 KB, with `"truncated": true`.
 - Unknown record types in the runtime files are skipped, never fatal.
@@ -992,11 +1024,24 @@ those hosts in `stale`, and the controller's retry delivers them. Read-only call
 more than 15 minutes ago or over a minute in the future. A window past its reset reports zero
 percent and a null `resets_at`.
 
+`accounts ls [--refresh] --host all` returns `data.hosts[]` with `{host,accounts,complete}`
+per inventory host. Each host reads identity, email and plan as it does for a single-host
+listing. The account home stays on the host and `home` is null.
+`accounts add RUNTIME NAME --host all` returns `{host,account}` per host with the account
+id. A matching named account succeeds unchanged. Single-host creation still rejects duplicates.
+
+These commands, account sign-out and both structured sign-in commands share a fan-out error format.
+Each failed host has a `{host,reachable,error}` row. Exit 8 (`partial`) preserves the
+successful rows and indexes failures by host id in `error.details.hosts`. The two reads
+bound each host to eight seconds, including the local host. Each fan-out status probe
+has six seconds including any help command. A timeout leaves that account's login
+state unknown and preserves the other rows.
+
 `signed_in` is true or false only when the runtime itself reported it. Null means unknown: the
-runtime has no status command, or the command failed, took over 8 seconds or answered in another
+runtime has no status command, or the command failed, timed out or answered in another
 form. Clients must not show null as signed out. Claude is read from `claude auth status --json`,
 which exits 1 when it reports `loggedIn: false`, and Codex from its own login file or
-`codex login status`. Antigravity has no status command, so it is always unknown.
+`codex login status`. Antigravity uses `agy login --status` when supported.
 
 These commands run for a read and with the launch catalog refresh about every nine minutes; the
 service adds no other schedule. An `accounts ls` answer is kept for 60 seconds. `logged_in` in
@@ -1088,6 +1133,42 @@ token counters and credentials are never persisted by the collector. Unknown acc
 stays null; snapshots use latest observation per account/window, never summed percentages.
 New/restarted units receive the wrapper; older sessions remain unchanged until restarted.
 
+### Account sign-out
+
+`accounts sign-out ID [--force] [--host ID|all]` requires a writable external operator.
+It returns `{hosts:[{host,runtime,account,state,native_exit}]}` (schema `sign-out`).
+Unknown accounts return `unknown_account`. A missing executable returns
+`runtime_not_installed` with state `not_installed`. `accounts rm` is unchanged.
+
+Airship runs the native logout (`claude auth logout`, `codex logout`, `agy logout`)
+with the same account home and native store selection as sign-in. Named Antigravity
+accounts put `--gemini_dir=HOME` before `logout`. Only the native command touches
+its store. Airship reads no credential, records no credential path and deletes no
+file. Logout has a five-second deadline and a 64 KiB output bound. A fresh native
+status follows. During fan-out its six-second limit includes any help command.
+
+Only a verified signed-out status succeeds, including an already signed-out account
+regardless of logout's exit. A still-signed-in account returns `sign_out_failed`
+(refused). An unverified status returns `sign_out_unconfirmed` (not_ready) and state
+`unknown`. Airship discards native output. `native_exit` reports only `success`,
+`failure`, `timed_out`, `signalled`, `not_installed` or `unavailable`. Failures retain
+their result in `data`. Live or starting units using the account cause `busy` with
+their names in `error.details.units`, unless `--force` is passed. Stopped units do
+not block sign-out. Admission holds the unit gate through verification.
+
+With `--host all`, each host has 30 seconds, including the local unit gate wait.
+The client waits up to 120 seconds for the reply. A stalled local or connected
+host reports `timeout`. An unreachable host reports `unreachable`. Exit 8
+(`partial`) preserves the other results and indexes failures in `error.details.hosts`.
+Each failed row includes `{host,reachable,error}` and retains any native result.
+
+Airship never retries sign-out automatically. A durable reservation prevents replay
+of an uncertain native effect for the same request key. A completed request returns
+its recorded result. Completion remains auditable if the key expires or policy
+changes during the native command. Each completed request writes exactly one
+`runtime.sign_out` event containing only `{runtime,account,state}`, atomically
+with its recorded result.
+
 ## 10. Runtime sign-in
 
 `runtimes sign-in RUNTIME [--account NAME] [--host ID]` starts a detached native login.
@@ -1096,24 +1177,43 @@ native login state and current attempt. Both commands select the host's default 
 the runtime when `--account` is omitted. The `sign-in` schema includes the resolved account
 id and the email reported by the status probe, or null if unavailable.
 
+Both commands accept `--host all` and return `data.hosts[]`. Each successful row adds
+`host` to the single-host result. Each host resolves its own default. A missing named
+account gives a per-host `unknown_account` error. Fan-out sign-in probes each host
+before starting a login. It returns a live attempt when present. A new attempt
+requires a confirmed signed-out reading. A signed-in host reports `signed_in`,
+an absent runtime reports `not_installed` and an inconclusive probe starts nothing.
+With no active attempt, an inconclusive sign-in write reports `state: unknown`.
+Only `attempt_state` reports the previous outcome.
+A single host still allows a fresh sign-in on an authorized account. Attempts started
+together have distinct host-specific ids.
+`--attempt`, `--code` and `--cancel` require one host. With `--host all` they fail
+with `bad_args` before dispatch.
+
 ```json
 {"runtime":"codex","account":"codex:default","email":null,
  "installed":true,"logged_in":null,"state":"waiting",
- "attempt":"<attempt-id>","expires_at":1794000000,
+ "attempt":"<attempt-id>","attempt_state":"waiting","expires_at":1794000000,
  "url":"https://auth.openai.com/codex/device","device_code":"ABCD-EFGH",
  "manual_code":false,"input_required":false}
 ```
 
 States are `signed_out`, `unknown`, `not_installed`, `starting`, `waiting`, `cancelling`,
-`signed_in`, `failed`, `expired`, `cancelled`. All fields remain optional to consumers.
+`signed_in`, `failed`, `expired`, `cancelled`. The independent `attempt_state` is null
+without an attempt. Otherwise it is `starting`, `waiting`, `cancelling`, `cancelled`,
+`expired`, `failed` or `signed_in`. An expired reauthorization can leave `state` at
+`signed_in` while `attempt_state` is `expired`. The `runtime.sign_in` event payload
+contains only `runtime`, `account` (the resolved id) and the attempt's `state`.
+All fields remain optional to consumers.
 `logged_in` is a boolean or null (unknown/active). `manual_code` means the browser may
 return a code to submit. Send it with `runtimes sign-in RUNTIME --attempt ID --code CODE`;
 `--attempt ID --cancel` cancels. Both require the current id and account. Return codes travel directly
 to native stdin through a private pipe and are never stored or logged. Repeated starts
 rejoin an active attempt. Hosts are addressed individually through the existing transport;
 no browser callback or credential is forwarded between hosts. Native success also requires
-a successful native status check. Attempts expire after 10 minutes; terminal state removes
-URLs/device codes. A cancelled flow does not log out a previously authorized account.
+a successful native status check. Attempts expire after 10 minutes. Only the live
+worker keeps the authorization URL and device code in memory. They disappear on
+completion or service restart. A cancelled flow does not log out a previously authorized account.
 
 Attempts are independent. Include `--account NAME` on each command to keep using the same account
 if the host default changes. An inconclusive probe reports `unknown` even after a successful login.

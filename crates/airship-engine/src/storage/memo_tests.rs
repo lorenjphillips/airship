@@ -123,6 +123,32 @@ fn units_are_read_again_only_after_a_write_that_can_change_them() -> Result<()> 
 }
 
 #[test]
+fn launch_roots_beyond_the_earlier_size_limit_still_register_and_load() -> Result<()> {
+    with_database(|mut database| {
+        let capabilities: std::collections::BTreeSet<String> =
+            (0..64).map(|index| format!("{index:0>128}")).collect();
+        for index in 0..140 {
+            let root = LaunchRoot {
+                launch_id: format!("launch-{index}"),
+                unit_id: "unit".into(),
+                pid: 42,
+                native_start: "ticks:1".into(),
+                boot_id: "boot".into(),
+                uid: 501,
+                gid: 20,
+                capabilities: Some(capabilities.clone()),
+                oneshot: false,
+                read_only: false,
+                created_at: 0,
+            };
+            ask(&mut database, DbRequest::RegisterLaunchRoot(root))?;
+        }
+        assert_eq!(load_launch_roots(&database.connection)?.len(), 140);
+        Ok(())
+    })
+}
+
+#[test]
 fn unit_and_authority_reads_never_use_a_table_the_unit_revision_ignores() -> Result<()> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     with_database(|mut database| {

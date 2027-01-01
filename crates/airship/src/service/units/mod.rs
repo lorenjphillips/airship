@@ -359,7 +359,7 @@ pub(super) async fn background_revision(service: &Service) -> Result<u64, ErrorR
     Ok(revision(service).await?.all)
 }
 
-async fn revision(service: &Service) -> Result<storage::Revision, ErrorRecord> {
+pub(super) async fn revision(service: &Service) -> Result<storage::Revision, ErrorRecord> {
     if let Some(revision) = service.writer.completed_revision() {
         return Ok(revision);
     }

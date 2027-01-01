@@ -7,6 +7,9 @@ pub(super) fn fanout_deadline(
     spec: &catalog::CommandSpec,
     invocation: &Invocation,
 ) -> Option<Duration> {
+    if spec.id == CommandId::AccountsSignOut {
+        return Some(Duration::from_secs(30));
+    }
     if spec.effect_for(&invocation.arguments) != catalog::Effect::Read {
         return None;
     }
@@ -18,6 +21,7 @@ pub(super) fn fanout_deadline(
         | CommandId::ModelsLs
         | CommandId::Projects
         | CommandId::LaunchOptions
+        | CommandId::RuntimesSignInStatus
         | CommandId::AccountsLs => REPORT_DEADLINE,
         _ if flag(invocation, "refresh") => REPORT_DEADLINE,
         _ => FANOUT_DEADLINE,
@@ -28,12 +32,21 @@ pub(super) async fn within_deadline(
     home: &Path,
     local: &str,
     host: &str,
+    command: CommandId,
     deadline: Option<Duration>,
     request: impl std::future::Future<Output = Result<Envelope, ErrorRecord>>,
 ) -> Result<Envelope, ErrorRecord> {
-    let Some(deadline) = deadline.filter(|_| host != local) else {
+    let Some(deadline) = deadline else {
         return request.await;
     };
+    if command == CommandId::Search || (host == local && crate::cli::account_fanout(command)) {
+        return tokio::time::timeout(deadline, request)
+            .await
+            .unwrap_or_else(|_| Err(error("timeout", "host deadline exceeded")));
+    }
+    if host == local {
+        return request.await;
+    }
     let started = now();
     match tokio::time::timeout(deadline, request).await {
         Ok(result) => result,

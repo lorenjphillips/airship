@@ -384,7 +384,9 @@ pub static COMMANDS: &[CommandSpec] = &[
                     "search",
                     "host-setup",
                     "usage",
+                    "accounts",
                     "sign-in",
+                    "sign-out",
                     "mobile",
                     "service-run",
                     "service-status",
@@ -833,22 +835,26 @@ pub static COMMANDS: &[CommandSpec] = &[
     runtimes::SIGN_IN,
     runtimes::UPDATE,
     command! {
-        AccountsLs, ["accounts", "ls"], "models", Read, Remote,
-        "Runtime accounts on a host with identity, plan, usage windows and limits";
+        AccountsLs, ["accounts", "ls"], "models", Read, Fanout,
+        "Runtime accounts on one host or all hosts with identity, plan, usage windows and limits";
         args: &[
             arg!("refresh", ["--refresh"], Bool, "probe native sign-in state now"),
         ],
-        exits: &[0, 7],
+        defaults: &[("aggregate_fields", DefaultValue::Strings(&["hosts"]))],
+        output_schema: Some("accounts"),
+        exits: &[0, 7, 8],
     },
     command! {
-        AccountsAdd, ["accounts", "add"], "models", Write, Remote,
-        "Create a named account home for a runtime on a host";
+        AccountsAdd, ["accounts", "add"], "models", Write, Fanout,
+        "Create a named account home on one host or ensure it exists on all hosts";
         args: &[
             arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
             arg!("name", [], String, "account name (lowercase letters, digits, dashes)", required: true),
         ],
         agent_safe: false,
-        exits: &[0, 4, 6, 7],
+        defaults: &[("aggregate_fields", DefaultValue::Strings(&["hosts"]))],
+        output_schema: Some("accounts"),
+        exits: &[0, 4, 6, 7, 8],
     },
     command! {
         AccountsDefault, ["accounts", "default"], "models", Write, Remote,
@@ -867,6 +873,19 @@ pub static COMMANDS: &[CommandSpec] = &[
         ],
         agent_safe: false,
         exits: &[0, 4, 5, 6, 7],
+    },
+    command! {
+        AccountsSignOut, ["accounts", "sign-out"], "models", Write, Fanout,
+        "Sign an account out with its native runtime and verify the result";
+        args: &[
+            arg!("id", [], String, "account id (runtime:name)", required: true),
+            arg!("force", ["--force"], Bool, "sign out even while live units use the account"),
+        ],
+        agent_safe: false,
+        operator_only: true,
+        output_schema: Some("sign-out"),
+        defaults: &[("aggregate_fields", DefaultValue::Strings(&["hosts"]))],
+        exits: &[0, 4, 5, 6, 7, 8],
     },
     command! {
         AccountsSignIn, ["accounts", "sign-in"], "models", Write, Remote,
