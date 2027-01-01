@@ -176,7 +176,7 @@ fn patience(invocation: &Invocation) -> Option<Duration> {
             airship_engine::delivery::wait_duration(invocation.arguments.get("wait")).ok()
         }
         CommandId::HostDeploy => Some(Duration::from_secs(900)),
-        _ => airship_engine::moves::response_timeout(invocation.command, &invocation.arguments)
+        _ => airship_engine::moves::response_timeout(invocation)
             .ok()
             .flatten(),
     }

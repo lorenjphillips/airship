@@ -139,8 +139,8 @@ async fn sign_out_fanout_keeps_peer_results_while_the_local_gate_is_held() -> Te
         options: serde_json::Map::from_iter([("fan_out".into(), json!(true))]),
     };
     let spec = catalog::find(command.wire()).ok_or("missing sign-out")?;
-    let client = airship_engine::moves::response_timeout(command, &invocation.arguments)?
-        .unwrap_or(Duration::from_secs(30));
+    let client =
+        airship_engine::moves::response_timeout(&invocation)?.unwrap_or(Duration::from_secs(30));
     let key = request_key()?;
     let local = within_deadline(
         &service.home,
@@ -180,6 +180,7 @@ async fn sign_out_fanout_keeps_peer_results_while_the_local_gate_is_held() -> Te
     assert_eq!(rows[2]["reachable"], true);
     assert_eq!(rows[2]["error"]["code"], "sign_out_failed");
     assert_eq!(rows[3]["host"], service.host);
+    assert_eq!(rows[3]["reachable"], true);
     assert_eq!(rows[3]["error"]["code"], "timeout");
     let partial = report.error.ok_or("missing partial")?;
     assert_eq!(partial.code, "partial");
@@ -188,6 +189,131 @@ async fn sign_out_fanout_keeps_peer_results_while_the_local_gate_is_held() -> Te
             partial.details["hosts"][row["host"].as_str().ok_or("no host")?],
             row["error"]
         );
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn sign_in_fanout_keeps_started_attempts_when_local_or_connected_hosts_stall() -> TestResult {
+    let fixture = units::start_tests::Fixture::new()?;
+    let command = CommandId::RuntimesSignIn;
+    let spec = catalog::find(command.wire()).ok_or("missing sign-in")?;
+    let mut invocation = Invocation {
+        command,
+        arguments: serde_json::Map::from_iter([("runtime".into(), json!("synthetic"))]),
+        options: Default::default(),
+    };
+    for options in [json!({}), json!({"host":"box-local"})] {
+        invocation.options = serde_json::from_value(options)?;
+        assert_eq!(airship_engine::moves::response_timeout(&invocation)?, None);
+    }
+    for options in [
+        json!({"host":"all"}),
+        json!({"host":"box-peer","fan_out":true}),
+    ] {
+        invocation.options = serde_json::from_value(options)?;
+        let client = airship_engine::moves::response_timeout(&invocation)?
+            .unwrap_or(Duration::from_secs(30));
+        if invocation.options.contains_key("fan_out") {
+            assert!(client > Duration::from_secs(20));
+            assert!(client <= Duration::from_secs(30));
+        } else {
+            assert_eq!(client, Duration::from_secs(45));
+        }
+        let deadline = fanout_deadline(spec, &invocation).ok_or("missing host budget")?;
+        assert!(deadline > Duration::from_secs(6));
+        assert!(client >= deadline + Duration::from_secs(10));
+        for stalled_host in ["box-local", "box-peer"] {
+            let home = &fixture.0;
+            let reply = |host: &'static str| async move {
+                if host == stalled_host {
+                    health::record(home, host, None);
+                    std::future::pending().await
+                } else {
+                    Ok(Envelope::success(
+                        command.wire(),
+                        host,
+                        json!({"state":"signed_in"}),
+                    ))
+                }
+            };
+            let started = async {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+                Ok(Envelope::success(
+                    command.wire(),
+                    "box-started",
+                    json!({
+                        "runtime":"synthetic","account":"synthetic:work","state":"starting",
+                        "attempt":"synthetic-attempt","attempt_state":"starting"
+                    }),
+                ))
+            };
+            let bound = Some(deadline);
+            let replies = async {
+                tokio::join!(
+                    within_deadline(
+                        home,
+                        "box-local",
+                        "box-local",
+                        command,
+                        bound,
+                        reply("box-local")
+                    ),
+                    within_deadline(
+                        home,
+                        "box-local",
+                        "box-peer",
+                        command,
+                        bound,
+                        reply("box-peer")
+                    ),
+                    within_deadline(home, "box-local", "box-started", command, bound, started),
+                    within_deadline(
+                        home,
+                        "box-local",
+                        "box-offline",
+                        command,
+                        bound,
+                        std::future::pending()
+                    ),
+                )
+            };
+            let (local, peer, started, offline) =
+                tokio::time::timeout(client - Duration::from_secs(5), replies).await?;
+            let order = ["box-local", "box-peer", "box-started", "box-offline"].map(String::from);
+            let results = order
+                .iter()
+                .cloned()
+                .zip([local, peer, started, offline])
+                .collect();
+            let report = aggregate(command, "box-local", order.into(), results)
+                .map_err(|failure| failure.message)?;
+            assert_eq!(report.exit_code(), 8);
+            let rows = report.data["hosts"].as_array().ok_or("missing rows")?;
+            assert_eq!(rows.len(), 4);
+            let stalled_index = usize::from(stalled_host == "box-peer");
+            assert_eq!(rows[stalled_index]["error"]["code"], "timeout");
+            assert_eq!(rows[stalled_index]["reachable"], true);
+            assert_eq!(rows[1 - stalled_index]["state"], "signed_in");
+            assert_eq!(rows[2]["attempt"], "synthetic-attempt");
+            assert_eq!(rows[2]["attempt_state"], "starting");
+            assert_eq!(rows[3]["error"]["code"], "unreachable");
+            assert_eq!(rows[3]["reachable"], false);
+            let partial = report.error.ok_or("missing partial")?;
+            assert_eq!(partial.code, "partial");
+            assert_eq!(
+                partial.details["hosts"][stalled_host],
+                rows[stalled_index]["error"]
+            );
+            assert_eq!(partial.details["hosts"]["box-offline"], rows[3]["error"]);
+            assert_eq!(
+                partial.details["hosts"]
+                    .as_object()
+                    .ok_or("missing errors")?
+                    .len(),
+                2
+            );
+        }
     }
     Ok(())
 }

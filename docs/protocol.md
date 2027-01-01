@@ -1031,7 +1031,8 @@ listing. The account home stays on the host and `home` is null.
 id. A matching named account succeeds unchanged. Single-host creation still rejects duplicates.
 
 These commands, account sign-out and both structured sign-in commands share a fan-out error format.
-Each failed host has a `{host,reachable,error}` row. Exit 8 (`partial`) preserves the
+Each failed host has a `{host,reachable,error}` row. A `timeout` row has `reachable: true`;
+only `unreachable` denotes a transport failure. Exit 8 (`partial`) preserves the
 successful rows and indexes failures by host id in `error.details.hosts`. The two reads
 bound each host to eight seconds, including the local host. Each fan-out status probe
 has six seconds including any help command. A timeout leaves that account's login
@@ -1202,6 +1203,15 @@ requires a confirmed signed-out reading. A signed-in host reports `signed_in`,
 an absent runtime reports `not_installed` and an inconclusive probe starts nothing.
 With no active attempt, an inconclusive sign-in write reports `state: unknown`.
 Only `attempt_state` reports the previous outcome.
+Fan-out sign-in starts have a 20-second deadline per host, including the local host,
+covering the six-second status probe and native login startup. The client waits
+45 seconds so completed rows, including started attempts, survive a stalled host.
+Forwarded requests keep the 30-second budget for compatibility with older peers.
+A timed-out host may have started an attempt. If the local start is dropped by the
+deadline while its attempt is being recorded, it can leave a `starting` attempt
+with no sign-in process. This attempt is reported as `failed` after about 30 seconds.
+A repeat returns a live attempt and never starts a second sign-in beside it; a new
+attempt requires a confirmed signed-out reading. Single-host timeouts are unchanged.
 A single host still allows a fresh sign-in on an authorized account. Attempts started
 together have distinct host-specific ids.
 `--attempt`, `--code` and `--cancel` require one host. With `--host all` they fail
