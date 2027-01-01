@@ -139,6 +139,7 @@ pub enum Request {
         launch: String,
         adoption: crate::host::tmux::Adoption,
     },
+    CompletionUnits,
     Completions {
         units: Vec<String>,
         forwarded: bool,
@@ -172,6 +173,7 @@ pub enum Request {
 #[derive(Clone, Debug)]
 pub enum Reply {
     Titles(Value),
+    CompletionUnits(CompletionUnits),
     Completions(BTreeMap<String, Value>),
     State(Box<State>),
     Submitted(Option<String>),
@@ -184,7 +186,10 @@ pub enum Reply {
 impl Request {
     pub(in crate::units) fn changes_state(&self) -> bool {
         match self {
-            Self::Read(_) | Self::Submitted(_) | Self::Completions { .. } => false,
+            Self::CompletionUnits
+            | Self::Read(_)
+            | Self::Submitted(_)
+            | Self::Completions { .. } => false,
             Self::Titles(
                 crate::titles::Request::Read(_) | crate::titles::Request::Valid { .. },
             ) => false,
@@ -210,6 +215,7 @@ impl Request {
             | Self::RetireAlias { .. }
             | Self::Reported(_)
             | Self::Health { .. }
+            | Self::CompletionUnits
             | Self::Completions { .. }
             | Self::Read(_)
             | Self::Submitted(_) => false,
@@ -237,6 +243,7 @@ impl Request {
             } => unit.len() + alias.len() + launch.len(),
             Self::AdoptionComplete { result, .. } => serde_json::to_vec(result)?.len() + 4096,
             Self::Adopted { adoption, .. } => serde_json::to_vec(adoption)?.len() + 4096,
+            Self::CompletionUnits => 0,
             Self::Completions { units, .. } => serde_json::to_vec(units)?.len(),
             Self::Reported(ids) => serde_json::to_vec(ids)?.len(),
             Self::Read(value) | Self::Submitted(value) | Self::Claim(value) => value.len(),

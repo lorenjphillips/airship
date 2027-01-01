@@ -90,7 +90,7 @@ pub(crate) fn open_units(connection: &Connection) -> Result<Vec<Unit>> {
     select_units(connection, "closed IS NULL", [])
 }
 
-fn select_units(
+pub(in crate::units) fn select_units(
     connection: &Connection,
     filter: &str,
     args: impl rusqlite::Params,

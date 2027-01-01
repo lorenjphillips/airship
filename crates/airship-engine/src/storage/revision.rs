@@ -64,7 +64,9 @@ impl UnitChanges {
                 }
             },
         ))?;
-        let completions = u64::from(crate::units::session_ops::pending_completions(connection)?);
+        let completions = u64::from(crate::units::session_ops::initialize_completions(
+            connection,
+        )?);
         Ok(Self { count, completions })
     }
 }
