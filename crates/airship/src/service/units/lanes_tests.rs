@@ -571,6 +571,24 @@ fn send_is_refused_only_for_lanes_that_never_read_their_queue() -> TestResult {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_lane_awaiting_acceptance_does_not_delay_its_sibling() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = quiet(&fixture.0).await?;
+    let owner = launch(&service, "planner", None, 71).await?;
+    let waiting = launch(&service, "waiting", Some(&owner.id), 72).await?;
+    started(&service, "other", &owner.id, 73).await?;
+    let job = accept(&service, "planner", true).await?;
+    assert!(run_job(&service, &job).await.is_err());
+    assert_eq!(phase(&service, "other").await?, "stopped");
+    assert_eq!(phase(&service, "planner").await?, "stop_intent");
+    complete_start(&service, &waiting).await?;
+    tokio::time::advance(lifecycle::tick_period()).await;
+    let result = run_job(&service, &job).await.map_err(failure)?;
+    assert_eq!(result["reaped_lanes"], json!(["other", "waiting"]));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn orphaned_stops_leave_named_lanes_and_do_not_hold_the_parent() -> TestResult {
     let fixture = Fixture::new()?;
     let service = quiet(&fixture.0).await?;
@@ -579,7 +597,20 @@ async fn orphaned_stops_leave_named_lanes_and_do_not_hold_the_parent() -> TestRe
     let intermediate = started(&service, "intermediate", &owner.id, 73).await?;
     started(&service, "missing", &intermediate.id, 74).await?;
     started(&service, "other", &owner.id, 75).await?;
+    let asking = started(&service, "asking", &owner.id, 76).await?;
+    super::completion_tests::transition(&service, &asking, "stopped").await?;
     let job = accept(&service, "planner", true).await?;
+    let note = units::LaneNotes {
+        asking: Some("Which port?".into()),
+    };
+    let close = Request::Cascade {
+        operation: job.clone(),
+        reap: Some(BTreeMap::from([(asking.id, note)])),
+    };
+    let Reply::Cascade { pending, .. } = units::request(&service.writer, close).await? else {
+        return Err("missing close".into());
+    };
+    run_job(&service, &pending[0]).await.map_err(failure)?;
     let cascade = Request::Cascade {
         operation: job.clone(),
         reap: None,
@@ -600,7 +631,8 @@ async fn orphaned_stops_leave_named_lanes_and_do_not_hold_the_parent() -> TestRe
     drop(service);
     let service = quiet(&fixture.0).await?;
     let result = run_job(&service, &job).await.map_err(failure)?;
-    assert_eq!(result["reaped_lanes"], json!(["other"]));
+    assert_eq!(result["reaped_lanes"], json!(["asking", "other"]));
+    assert_eq!(result["asking_lanes"][0]["reason"], "Which port?");
     assert_eq!(result["stopped_lanes"], json!(["destination:other"]));
     let kept = result["kept_lanes"].as_array().ok_or("missing failures")?;
     assert_eq!(kept.len(), 2);

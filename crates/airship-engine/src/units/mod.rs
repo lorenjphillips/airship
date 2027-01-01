@@ -352,6 +352,7 @@ pub enum Reply {
     Launch(Box<LaunchRecord>),
     StopEvidence(Value),
     Cascade {
+        blocked: bool,
         pending: Vec<String>,
         lanes: Vec<String>,
         left: Vec<String>,

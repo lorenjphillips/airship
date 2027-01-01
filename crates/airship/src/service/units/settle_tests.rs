@@ -399,18 +399,6 @@ struct Attempts {
     recovering: bool,
 }
 
-async fn forget(service: &Service, id: &Value) -> TestResult<Result<(), ErrorRecord>> {
-    let mut caller = session_cmds::service_caller(service).map_err(failure)?;
-    let mut request = lanes::targeting(CommandId::HistoryForget, "");
-    request.arguments = serde_json::from_value(json!({"id":id}))?;
-    let key = super::start_tests::request_key()?;
-    Ok(
-        session_cmds::dispatch(service, &mut caller, &request, Some(key))
-            .await
-            .map(|_| ()),
-    )
-}
-
 async fn recover_cascade(fault: Failure) -> TestResult {
     let fixture = Fixture::new()?;
     let service = quiet(&fixture.0).await?;
@@ -504,14 +492,10 @@ async fn recover_cascade(fault: Failure) -> TestResult {
         Ok(())
     };
     service.writer.on_submission(Box::new(probe.clone()))?;
-    let result = || {
-        units::request(
-            &service.writer,
-            Request::JobResult {
-                operation: job.clone(),
-            },
-        )
+    let lookup = Request::JobResult {
+        operation: job.clone(),
     };
+    let result = || units::request(&service.writer, lookup.clone());
     let initial = run_job(&service, &job).await;
     assert!(initial.is_err(), "{fault:?}: {initial:?}");
     assert_eq!(log.lock().map_err(|_| "attempts")?.failed, 1);
@@ -544,22 +528,23 @@ async fn recover_cascade(fault: Failure) -> TestResult {
             assert!(outcome.is_err_and(|record| record.code == "store_busy"));
         }
     }
-    let mut pinned = Value::Null;
     if matches!(fault, Failure::StopCompletion | Failure::CloseCompletion) {
         let rows = history(&service, Some("asking")).await.map_err(failure)?;
-        pinned = rows.first().ok_or("missing history")?.record["id"].clone();
-        assert!(
-            forget(&service, &pinned)
-                .await?
-                .is_err_and(|e| e.code == "busy")
-        );
+        let id = &rows.first().ok_or("missing history")?.record["id"];
+        let mut caller = session_cmds::service_caller(&service).map_err(failure)?;
+        let mut request = lanes::targeting(CommandId::HistoryForget, "");
+        request.arguments = serde_json::from_value(json!({"id":id}))?;
+        let key = super::start_tests::request_key()?;
+        session_cmds::dispatch(&service, &mut caller, &request, Some(key))
+            .await
+            .map_err(failure)?;
+        let rows = history(&service, Some("asking")).await.map_err(failure)?;
+        assert!(rows.is_empty());
     }
     let path = Paths::resolve(&service.home, service.uid)?.database();
     drop(service);
     if fault == Failure::CloseCompletion {
-        let db = rusqlite::Connection::open(path)?;
-        db.execute("DELETE FROM unit_history WHERE name='asking'", [])?;
-        db.execute(
+        rusqlite::Connection::open(path)?.execute(
             "UPDATE operations SET result='{\"command\":\"stop\",\"result\":null}' WHERE id=?1",
             [&job],
         )?;
@@ -574,42 +559,23 @@ async fn recover_cascade(fault: Failure) -> TestResult {
     service.writer.on_submission(Box::new(probe))?;
     lanes::remote_pass(&service, &job).await.map_err(failure)?;
     reconcile(&service).await.map_err(failure)?;
-    let Reply::Complete { result, .. } = units::request(
-        &service.writer,
-        Request::JobResult {
-            operation: job.clone(),
-        },
-    )
-    .await?
-    else {
+    let Reply::Complete { result, .. } = units::request(&service.writer, lookup).await? else {
         return Err("cascade did not recover".into());
     };
     assert_eq!(result["reaped_lanes"], json!(["asking", "dirty"]));
     let asked = json!([{"unit":"destination:asking","reason":"Which port?"}]);
     assert_eq!(result["asking_lanes"], asked);
-    assert_eq!(result["kept_lanes"].as_array().map(Vec::len), Some(1));
-    assert_eq!(result["kept_lanes"][0]["unit"], "destination:dirty");
-    assert!(
-        result["kept_lanes"][0]["reason"]
-            .as_str()
-            .is_some_and(|reason| !reason.is_empty())
-    );
     let rows = history(&service, Some("dirty")).await.map_err(failure)?;
-    let closed = rows.first().ok_or("missing closed lane")?;
-    assert_eq!(result["kept_lanes"][0]["reason"], closed.record["reason"]);
+    let reason = &rows.first().ok_or("missing closed lane")?.record["reason"];
+    assert!(reason.as_str().is_some_and(|reason| !reason.is_empty()));
+    let kept = json!([{"unit":"destination:dirty","reason":reason}]);
+    assert_eq!(result["kept_lanes"], kept);
     if running {
         assert_eq!(result["stopped_lanes"], json!(["destination:asking"]));
     }
-    if fault == Failure::StopCompletion {
-        forget(&service, &pinned).await?.map_err(failure)?;
-    }
-    if matches!(fault, Failure::StopCompletion | Failure::CloseCompletion) {
-        assert!(
-            history(&service, Some("asking"))
-                .await
-                .map_err(failure)?
-                .is_empty()
-        );
+    if fault == Failure::CloseCompletion {
+        let rows = history(&service, Some("asking")).await.map_err(failure)?;
+        assert!(rows.is_empty());
     }
     assert_eq!(run_job(&service, &job).await.map_err(failure)?, result);
     let attempts = log.lock().map_err(|_| "attempts")?;
@@ -668,13 +634,8 @@ async fn refused_transition_after_not_attempted_recovers_even_without_legacy_his
     };
     service.writer.on_submission(Box::new(refuse))?;
     assert!(run_job(&service, &job).await.is_err());
-    assert_eq!(
-        history(&service, Some("inert"))
-            .await
-            .map_err(failure)?
-            .len(),
-        1
-    );
+    let rows = history(&service, Some("inert")).await.map_err(failure)?;
+    assert_eq!(rows.len(), 1);
     let path = Paths::resolve(&service.home, service.uid)?.database();
     drop(service);
     rusqlite::Connection::open(path)?.execute("DELETE FROM unit_history WHERE name='inert'", [])?;

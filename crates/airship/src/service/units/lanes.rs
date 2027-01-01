@@ -186,6 +186,7 @@ fn cascade<'a>(
                 reap: reap.clone(),
             };
             let Reply::Cascade {
+                blocked,
                 pending,
                 lanes,
                 left,
@@ -197,7 +198,7 @@ fn cascade<'a>(
             else {
                 return Err(error("internal", "unexpected lane cascade reply"));
             };
-            if pending.is_empty() {
+            if !blocked && pending.is_empty() {
                 return Ok(Local {
                     lanes,
                     left,
@@ -215,6 +216,9 @@ fn cascade<'a>(
             }
             if let Some(failure) = failed {
                 return Err(failure);
+            }
+            if blocked {
+                break;
             }
         }
         Err(error("busy", "waiting for this unit's lanes to stop"))

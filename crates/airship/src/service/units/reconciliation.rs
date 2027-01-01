@@ -144,7 +144,12 @@ pub async fn reconcile(service: &Service) -> Result<bool, ErrorRecord> {
     let urgent = {
         let mut pace = context.pace()?;
         if !pace.retries.is_empty() {
-            let active: BTreeSet<_> = current.jobs.iter().map(|job| &job.operation).collect();
+            let active: BTreeSet<_> = current
+                .jobs
+                .iter()
+                .filter(|job| runnable(job, &current.units))
+                .map(|job| &job.operation)
+                .collect();
             pace.retries.retain(|id, _| active.contains(id));
         }
         let (due, urgent) = pace.due(urgency(&current), std::time::Instant::now());

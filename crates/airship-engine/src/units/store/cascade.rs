@@ -73,6 +73,7 @@ pub(super) fn apply(
     let mut left = Vec::new();
     let command = if reap.is_some() { "close" } else { "stop" };
     let mut pending = BTreeSet::new();
+    let mut blocked = false;
     let digest = hash(&payload);
     for lane in lineage::lanes(&rows, &owner) {
         if kept.contains_key(&lane.id) {
@@ -103,12 +104,19 @@ pub(super) fn apply(
         }
         if let Some(phase) = phase {
             if phase == "accepted" {
-                return Err(Error::RevisionChanged);
+                blocked = true;
+            } else {
+                pending.insert(lane.operation_id.clone());
             }
-            pending.insert(lane.operation_id.clone());
             continue;
         }
-        super::super::move_hooks::admit(&transaction, &lane.name, now)?;
+        match super::super::move_hooks::admit(&transaction, &lane.name, now) {
+            Err(Error::InvalidRequest("unit_moving")) => {
+                blocked = true;
+                continue;
+            }
+            result => result?,
+        }
         let child = format!("op-{}", random_hex(16)?);
         let spec = serde_json::to_string(&lane.spec)?;
         let key = child_key(operation, &format!("{}:{}", lane.id, lane.revision));
@@ -158,13 +166,13 @@ pub(super) fn apply(
             lanes.insert(child.get::<_, String>(4)?);
         }
         match phase.as_str() {
-            "accepted" => return Err(Error::RevisionChanged),
+            "accepted" => blocked = true,
             "finished" if kind == "close" => {
                 let unit: String = child.get(1)?;
                 if let Some(reason) = child.get(5)? {
                     diagnostics.insert(unit.clone(), reason);
                 }
-                reaped.insert(unit, notes.remove(&id));
+                reaped.insert(unit, notes.get(&id).cloned());
             }
             "finished" => {}
             _ => {
@@ -183,6 +191,7 @@ pub(super) fn apply(
     transaction.commit()?;
     kept.extend(diagnostics);
     Ok(Reply::Cascade {
+        blocked,
         pending: pending.into_iter().collect(),
         lanes: lanes.into_iter().collect(),
         left,

@@ -137,7 +137,16 @@ fn stopping_an_orchestrator_marks_its_three_lanes_and_admits_no_more() -> Result
         operation: stopping.operation_id.clone(),
         reap: None,
     };
-    let Reply::Cascade { pending, lanes, .. } = apply(&mut db, cascade, 1003)? else {
+    db.execute(
+        "INSERT INTO move_reservations VALUES('move','two',1004)",
+        [],
+    )?;
+    let Reply::Cascade { blocked, lanes, .. } = apply(&mut db, cascade.clone(), 1003)? else {
+        return Err(Error::Closed);
+    };
+    assert!(blocked);
+    assert_eq!(lanes, ["nested", "one"]);
+    let Reply::Cascade { pending, lanes, .. } = apply(&mut db, cascade, 1004)? else {
         return Err(Error::Closed);
     };
     assert_eq!(pending.len(), 3);

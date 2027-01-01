@@ -112,15 +112,18 @@ pub(super) async fn attempt(
         })
         .cloned()
     else {
-        return match units::request(
+        let reply = units::request(
             &service.writer,
             Request::JobResult {
                 operation: operation.into(),
             },
         )
         .await
-        .map_err(unit_error)?
-        {
+        .map_err(unit_error)?;
+        if matches!(reply, Reply::Complete { .. } | Reply::JobCancelled) {
+            context.pace()?.record(operation, None);
+        }
+        return match reply {
             Reply::Complete { result, .. } => Ok(result),
             Reply::JobCancelled => Err(error("busy", "unit job was retired before it finished")),
             _ => Err(error("internal", "unit job missing")),

@@ -680,9 +680,10 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn discovery_keeps_stdin_open_until_the_last_reply() {
-        use std::sync::mpsc::{TryRecvError, channel};
-        let (pipe, reader) = channel::<()>();
+    fn discovery_keeps_stdin_open_until_the_last_reply() -> io::Result<()> {
+        use std::{io::Read, os::unix::net::UnixStream};
+        let (pipe, mut reader) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
         let (_, input) = crate::runtimes::roster::discovery_request(
             crate::runtimes::ReadAdapter::Codex,
             Path::new("/synthetic/project"),
@@ -690,9 +691,11 @@ mod tests {
         let mut replies = Replies::new(Some(pipe), input.reply_ids);
         replies.observe(b"{\"id\":1,\"result\":{}}\n{\"id\":3,\"result\":{}}\n");
         replies.observe(b"{\"id\":2,\"method\":\"request\",\"result\":{}}\n{\"id\":2,\"err");
-        assert_eq!(reader.try_recv(), Err(TryRecvError::Empty));
+        let mut byte = [0];
+        assert!(matches!(reader.read(&mut byte), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
         replies.observe(b"or\":{\"code\":-1}}\n");
-        assert_eq!(reader.try_recv(), Err(TryRecvError::Disconnected));
+        assert_eq!(reader.read(&mut byte)?, 0);
+        Ok(())
     }
 
     #[test]
