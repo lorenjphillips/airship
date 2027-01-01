@@ -101,6 +101,7 @@ private struct SplitMix: RandomNumberGenerator {
         }
     }
 
+    @MainActor static var aims = 0
     @MainActor static var waiters: [CheckedContinuation<Void, Never>]?
     @MainActor static func correctionTick() async throws {
         guard waiters != nil else { return try await Task.sleep(for: .milliseconds(16)) }
@@ -119,27 +120,47 @@ private struct SplitMix: RandomNumberGenerator {
         let ready = waiters ?? []
         waiters = []
         for waiter in ready { waiter.resume() }
-        await withCheckedContinuation { continuation in
+        let advanced = await withCheckedContinuation { continuation in
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            let finish: (Bool) -> Void = { observed in
+                guard !timer.isCancelled else { return }
+                timer.cancel()
+                continuation.resume(returning: observed)
+            }
+            timer.schedule(deadline: .now() + 15)
+            timer.setEventHandler { finish(false) }
+            timer.activate()
             let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, Int.max) { _, _ in
-                DispatchQueue.main.async { continuation.resume() }
+                DispatchQueue.main.async { finish(true) }
             }
             CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
         }
+        precondition(advanced, "Timed out waiting for beforeWaiting at \(beat.withLock { $0.stage })")
         host.layoutSubtreeIfNeeded()
     }
 
     @MainActor static func loadPinned(_ host: NSView, gap: () -> CGFloat, blank: () -> Bool, load: () -> Void) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(15)
-        var correcting = false
+        let start = ContinuousClock.now
+        var correcting = false, turn = 0
+        var first: String?, gaps: [String] = []
         load()
-        repeat {
+        while true {
             beat.withLock { $0.used = clock() }
             await frame(host)
+            turn += 1
             if waiters?.isEmpty == false { correcting = true }
-            else if correcting, abs(gap()) <= 13, !blank() { return true }
-            else { try? await Task.sleep(for: .milliseconds(5)) }
-        } while ContinuousClock.now < deadline
-        return false
+            let distance = gap(), empty = blank()
+            let pinned = abs(distance) <= 13 && !empty
+            let elapsed = start.duration(to: .now)
+            if correcting && pinned && first == nil { first = "turn \(turn) after \(elapsed)" }
+            if !pinned { gaps.append("\(turn)=\(distance)\(empty ? " blank" : "")") }
+            let drained = correcting && aims == 0
+            if drained || elapsed >= .seconds(15) {
+                print("\(beat.withLock { $0.stage }) first pin \(first ?? "never"), \(drained ? "drained" : "timed out") on turn \(turn) after \(elapsed), gaps (turn=pt) \(gaps)")
+                return drained && pinned && elapsed < .seconds(15)
+            }
+            if !correcting { try? await Task.sleep(for: .milliseconds(5)) }
+        }
     }
 
     static func record(_ key: WritableKeyPath<Work, Int>) {
@@ -369,7 +390,7 @@ private struct SplitMix: RandomNumberGenerator {
             var quiet = 0, total = 0, tail: [String] = []
             if drainCorrections { waiters = [] }
             defer { if drainCorrections { finishFrames() } }
-            let deadline = ContinuousClock.now + .seconds(15)
+            let deadline = ContinuousClock.now + .seconds(3)
             action()
             repeat {
                 if drainCorrections {
@@ -378,22 +399,25 @@ private struct SplitMix: RandomNumberGenerator {
                     if ContinuousClock.now >= deadline { fail(stage + ": corrections never settled"); return }
                 } else { await turn(stage) }
                 let seen = passes.withLock { values in defer { values = [] }; return values }
-                quiet = seen.isEmpty && waiters?.isEmpty != false ? quiet + 1 : 0
+                quiet = seen.isEmpty && (!drainCorrections || aims == 0) ? quiet + 1 : 0
                 if !seen.isEmpty { total += seen.count; tail = (tail + seen).suffix(6) }
             } while quiet < 12 && total <= passLimit
             changes += 1
             busiest = max(busiest, total)
             if total > passLimit { fail("\(stage): layout never settled, offset/content/viewport " + tail.joined(separator: " ")) }
         }
-        func expect(_ stage: String, _ condition: () -> Bool, _ detail: () -> String) async {
-            let end = ContinuousClock.now + .seconds(15)
+        func expect(_ stage: String, by end: ContinuousClock.Instant = .now + .seconds(3), _ condition: () -> Bool, _ detail: () -> String) async {
             var since: ContinuousClock.Instant?
             while ContinuousClock.now < end {
                 await turn(stage)
                 since = condition() ? since ?? .now : nil
-                if let since, since.duration(to: .now) > .milliseconds(100) { return }
+                let now = ContinuousClock.now
+                if let since, now <= end, since.duration(to: now) > .milliseconds(100) { return }
             }
             fail(stage + ": " + detail())
+        }
+        func loadedPage(_ stage: String, first: String) async {
+            await expect(stage, by: .now + .seconds(15), { chat.history.items.first?.id == first }) { "earlier page starting with \(first) did not load" }
         }
         func resize(_ height: Int) { window.setContentSize(NSSize(width: 900, height: height)) }
         func openRuns() {
@@ -442,12 +466,17 @@ private struct SplitMix: RandomNumberGenerator {
         func latest(_ stage: String) async {
             await jump(stage, .latest) { act(.chatLatest) }
         }
-        func pinned(_ stage: String) async { await expect(stage, { abs(gap()) <= 13 }) { "\(gap()) points from the bottom" } }
+        func pinned(_ stage: String, _ action: () -> Void = {}) async {
+            let end = ContinuousClock.now + .seconds(3)
+            action()
+            await expect(stage, by: end, { !blank() && abs(gap()) <= 13 }) { "blank or \(gap()) points from the bottom" }
+        }
         func held(_ stage: String, _ action: () -> Void) async {
             guard let mark = places().first else { fail(stage + ": no reply on screen"); return }
+            let end = ContinuousClock.now + .seconds(3)
             action()
             await settle(0.15, stage)
-            await expect(stage, { places()[mark.key].map { abs($0 - mark.value) <= 1.5 } ?? false }) { "\(mark.key) moved from \(mark.value) to \(places()[mark.key] ?? .nan)" }
+            await expect(stage, by: end, { places()[mark.key].map { abs($0 - mark.value) <= 1.5 } ?? false }) { "\(mark.key) moved from \(mark.value) to \(places()[mark.key] ?? .nan)" }
         }
 
         func shown(_ stage: String, _ row: String) async {
@@ -462,24 +491,21 @@ private struct SplitMix: RandomNumberGenerator {
         chat.history.replace(page)
         act(.chatLatest)
         await pinned("pinned after load")
-        chat.history.apply([reply("row-120", lines: 3), tool("row-121"), reply("row-122", lines: 4)])
-        await pinned("pinned after live events")
-        chat.history.apply([reply("row-122", lines: 12)])
-        await pinned("pinned while a reply grows")
+        await pinned("pinned after live events") {
+            chat.history.apply([reply("row-120", lines: 3), tool("row-121"), reply("row-122", lines: 4)])
+        }
+        await pinned("pinned while a reply grows") { chat.history.apply([reply("row-122", lines: 12)]) }
         let agent = TranscriptEvent(id: "agent", kind: "tool", tool: TranscriptTool(category: "task", title: "synthetic agent", status: "running"))
-        chat.history.apply([agent])
-        await pinned("pinned above an agent")
+        await pinned("pinned above an agent") { chat.history.apply([agent]) }
         let plain = scroller()?.documentView?.frame.height ?? .nan
         var busy = agent
         busy.tool?.progress = TranscriptProgress(steps: 12, latest: "synthetic step", status: "running")
         chat.history.apply([busy])
         await expect("agent progress line", { (scroller()?.documentView?.frame.height ?? .nan) > plain + 10 }) { "the row did not grow for its progress" }
         await pinned("pinned while an agent reports progress")
-        for height in [460, 1040, 520, 900, 640] { resize(height); await pinned("pinned at height \(height)") }
-        chat.ended = true
-        await pinned("pinned above a notice")
-        chat.ended = false
-        await pinned("pinned after the notice")
+        for height in [460, 1040, 520, 900, 640] { await pinned("pinned at height \(height)") { resize(height) } }
+        await pinned("pinned above a notice") { chat.ended = true }
+        await pinned("pinned after the notice") { chat.ended = false }
 
         chat.find.show(chat.history.items); chat.find.query = "row-60:"; chat.find.update(chat.history.items, scroll: true)
         await shown("find", "row-60")
@@ -491,7 +517,7 @@ private struct SplitMix: RandomNumberGenerator {
         let earlier: [JSONValue] = (0..<40).map { .object(["id": .string("early-\($0)"), "kind": .string("assistant"), "text": .string(String(repeating: "words ", count: 1 + $0 * 31 % 60))]) }
         (store.cli as? MockCLI)?.useChatResponse("transcript", .success(.object(["session_id": .string("synthetic-0"), "events": .array(earlier), "before": .string("older")])))
         act(.chatEarlier)
-        await expect("paging", { chat.history.items.first?.id == "early-0" }) { "earlier messages did not load" }
+        await loadedPage("paging", first: "early-0")
         await shown("paging keeps place", "row-60")
 
         let table = "| Step | Result | Notes |\n| --- | --- | --- |\n" + String(repeating: "| Check | Complete | Synthetic result with several words |\n", count: 100)
@@ -534,7 +560,7 @@ private struct SplitMix: RandomNumberGenerator {
         trace.withLock { $0 = Trace(active: true) }
         let older = JSONValue.object(["id": .string("older"), "kind": .string("assistant"), "text": .string("Older message")])
         pageReply.resume(returning: .success(.object(["session_id": .string("synthetic-0"), "events": .array([older])])))
-        await expect("late page", { chat.history.items.first?.id == "older" }) { "earlier messages did not load after Find" }
+        await loadedPage("late page", first: "older")
         let late = trace.withLock { value in defer { value = Trace() }; return value.total }
         if late.scrolls != 0 { fail("late page scrolled after Find moved the reader to row-30") }
         store.cli = original

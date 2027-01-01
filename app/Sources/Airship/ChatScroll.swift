@@ -306,6 +306,16 @@ struct ChatMeasurement<Value: Equatable>: NSViewRepresentable {
     }
 }
 
+struct ChatScrollView<Content: View>: View {
+    let epoch: Int
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView { content() }.id(epoch)
+        }
+    }
+}
+
 struct ChatRevisionObserver: View {
     private struct Change: Equatable {
         let revision: Int

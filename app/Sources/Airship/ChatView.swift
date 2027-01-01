@@ -80,7 +80,7 @@ struct ChatPane: View {
                             .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.x24).padding(.vertical, Space.x4)
                     }
                 }
-                ScrollView {
+                ChatScrollView(epoch: chat.history.layoutEpoch) {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if chat.history.canPage {
                             AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm, help: Shortcuts.help("Earlier history", .chatEarlier)) { page(proxy) }

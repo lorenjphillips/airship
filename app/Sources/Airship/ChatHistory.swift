@@ -168,6 +168,7 @@ final class ChatPreparation: @unchecked Sendable {
     private var anchors: [String: String] = [:]
     private var anchorAttempt = 0
     private(set) var epoch = 0
+    private(set) var layoutEpoch = 0
     private(set) var session: String?
     static let resetWindow: TimeInterval = 30
     @ObservationIgnored var refetched = Date.distantPast
@@ -330,7 +331,8 @@ final class ChatPreparation: @unchecked Sendable {
     }
 
     func replace(_ page: TranscriptPage) {
-        let cached = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let previous = items
+        let cached = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var seen = Set<String>()
         items = (page.events ?? []).suffix(Self.limit).filter { seen.insert($0.id).inserted }.map { event in
             if let item = cached[event.id] {
@@ -344,6 +346,7 @@ final class ChatPreparation: @unchecked Sendable {
         reindex()
         expanded = expanded.filter { indices[ToolRun.event($0)] != nil }
         anchors = [:]; anchorAttempt = 0; epoch += 1; session = page.session_id
+        if !previous.elementsEqual(items, by: { $0 === $1 }) { layoutEpoch = epoch }
         learn(page)
         before = page.before; turnOutputTokens = page.turn_output_tokens
         if (page.events?.count ?? 0) > Self.limit { before = nil; recoveryAnchor = items.first?.id }

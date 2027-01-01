@@ -207,7 +207,7 @@ final class NativeChecks {
                     ("let gen = generation", "SwitchTrace.mark(\"launch\"); let gen = generation"),
                     ("try p.run(); process = p", "try p.run(); SwitchTrace.mark(\"process\"); process = p"),
                     ("if let parsed = TranscriptParser.parse(line)", "SwitchTrace.mark(\"bytes\"); SwitchTrace.record(\"page_bytes\", Double(line.count)); if let parsed = TranscriptParser.parse(line)"),
-                    ("prepare(page.events ?? [])", "SwitchTrace.mark(\"prepare_start\"); prepare(page.events ?? []); SwitchTrace.mark(\"prepared\")")
+                    ("page.events = page.events.map(prepareEvents)", "SwitchTrace.mark(\"prepare_start\"); page.events = page.events.map(prepareEvents); SwitchTrace.mark(\"prepared\")")
                 ],
                 "ChatSession.swift": [("history.reconcile(page)", "SwitchTrace.mark(\"apply_start\"); history.reconcile(page); SwitchTrace.mark(\"applied\")")],
                 "ChatWaiting.swift": [("delayed = true", "delayed = true; SwitchTrace.mark(\"hint\")")],
@@ -236,6 +236,7 @@ final class NativeChecks {
                     ("static let limit = 400", "static var limit = 400")
                 ],
                 "ChatScroll.swift": [
+                    ("aiming = Task { @MainActor [weak self] in", "ChatLayoutHarness.aims += 1; aiming = Task { @MainActor [weak self] in defer { ChatLayoutHarness.aims -= 1 }"),
                     ("Task.sleep(for: .milliseconds(16))", "ChatLayoutHarness.correctionTick()"),
                     ("scroll.extent = extent", #"ChatLayoutHarness.record(\.geometry); scroll.extent = extent"#),
                     ("init(_ geometry: ScrollGeometry) {", "init(_ geometry: ScrollGeometry) { ChatLayoutHarness.sample(geometry)"),

@@ -51,13 +51,28 @@ private final class SwitchRunner: CLIRunner, Sendable {
     var paintedRows: [ObjectIdentifier] = []
     init(_ name: String, warm: Bool) { self.name = name; self.warm = warm }
     func run() async {
+        let deadline = ContinuousClock.now + .seconds(15)
+        let timeout = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            guard continuation != nil else { return }
+            RenderingHarness.check(false, "Timed out waiting for \(warm ? "warm " : "")switch to \(name) after \(frame) frames, painted \(painted), refresh frames \(refreshFrames)")
+            finish()
+        }
+        defer { timeout.cancel() }
         await withCheckedContinuation { continuation in
             self.continuation = continuation
             link = RenderingHarness.window.contentView?.displayLink(target: self, selector: #selector(tick(_:)))
             link?.add(to: .main, forMode: .common)
         }
     }
+    private func finish() {
+        link?.invalidate()
+        link = nil
+        continuation?.resume()
+        continuation = nil
+    }
     @objc func tick(_ link: CADisplayLink) {
+        guard continuation != nil else { return }
         let store = RenderingHarness.store!
         if frame == 0 {
             SwitchTrace.values.withLock { $0 = [:] }
@@ -81,8 +96,7 @@ private final class SwitchRunner: CLIRunner, Sendable {
                 if !warm && name != "remote" { RenderingHarness.check(firstPaint - start < 0.1, "cold selection through first paint includes follower launch and must finish within 100 ms: " + name) }
             }
             let refreshed = refreshFrames >= (warm ? 3 : 1)
-            if painted && refreshed || CACurrentMediaTime() - start > 15 {
-                RenderingHarness.check(painted && refreshed, "switch did not paint and refresh: " + name)
+            if painted && refreshed {
                 let stamps = SwitchTrace.values.withLock { $0 }
                 if warm {
                     RenderingHarness.check(paintedRows == store.chat.history.items.map(ObjectIdentifier.init), "warm reconciliation replaced cached rows")
@@ -100,8 +114,7 @@ private final class SwitchRunner: CLIRunner, Sendable {
                 for (label, a, b) in [("activation", start, stamps["activated"]), ("task", stamps["activated"] ?? start, stamps["launch"]), ("process", stamps["launch"] ?? start, stamps["process"]), ("bytes", stamps["process"] ?? start, stamps["bytes"]), ("decode", stamps["bytes"] ?? start, stamps["prepare_start"]), ("prepare", stamps["prepare_start"] ?? start, stamps["prepared"]), ("delivery", stamps["prepared"] ?? start, stamps["apply_start"]), ("apply", stamps["apply_start"] ?? start, stamps["applied"]), ("layout", stamps["applied"] ?? start, warm ? nil : firstPaint)] {
                     if let b { RenderingHarness.metrics[prefix + label + "_ms", default: []].append((b - a) * 1000) }
                 }
-                self.link?.invalidate(); self.link = nil
-                continuation?.resume(); continuation = nil
+                finish()
             }
         }
         frame += 1

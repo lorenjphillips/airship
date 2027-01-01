@@ -141,31 +141,56 @@ Five subsequent runs under compiler load recorded these startup times with event
 | 4 | 9.24 ms | 9.47 ms | 150.00 ms |
 | 5 | 5.41 ms | 9.83 ms | 142.09 ms |
 
-### Readiness and layout turns under compiler load
+### Fixture readiness and visible results (issue 538)
 
-The cancellation check waits for the child to write its operation ID to stderr and mark acceptance before starting the two-second cancellation clock. The host isolation check starts timing after a stalled read signals that it has launched. Its one-second command budget and the cold launch check's 0.7 s and 1.6 s budgets include process launch because they measure end-to-end latency. The preparation heartbeat still has two seconds once preparation begins.
+The cancellation check waits for the child to record its operation ID and signal acceptance before starting the two-second cancellation clock. The host isolation timer starts when a stalled read has launched. The healthy command's one-second limit and the 0.7 s and 1.6 s cold launch limits include process startup. The preparation heartbeat still has two seconds once preparation begins.
 
-For fixture state without a callback, the harness checks immediately and then every 5 ms against a 15 s monotonic deadline. This replaces the shorter setup deadlines in conversation lifecycle, recovery and feed reconnection checks and fixed sleeps before checking process exit. The idle CPU sample starts after the follower exits. The switch fixture also has 15 s to deliver its page and refresh. Its cold first paint still includes process launch in the 100 ms selection budget, and full-page framing still has 150 ms from launch.
+The lifecycle, recovery and feed fixtures have a 15 s monotonic give-up deadline. When a callback is unavailable they poll every 5 ms. The sign-in fixture holds the account refresh until the success indicator is observed, then checks the refreshed identity and return to idle. A separate timer ends a switch even if the display link never fires. Cold first paint still has 100 ms including launch, the remote hint must appear in 150–300 ms and full-page framing has 150 ms from launch.
 
-Chat layout advances one correction per run-loop turn. A one-shot observer at the end of the turn lets AppKit process layout before the harness resumes on the main queue. A block scheduled with `RunLoop.perform` can run before that phase. Quiet append and streaming setup wait up to 15 s for the initial corrections to drain with a visible row and a gap within 13 points. Setup cannot consume the measured revision budget. No extra scroll or second attempt is issued. The six turns per revision, 36-turn drain, eight observation turns and Find tolerances stay unchanged.
+The follower check measures from just before `stop()` until the original PID returns `ESRCH`. Stream loss triggers teardown internally, so that check starts at the end event. One synthetic follower ignores termination and keeps its pipe open to exercise the one-second forced exit in `Transcript.swift:368`. The 15 s wait distinguishes late termination from a surviving child. The idle CPU sample starts only after exit.
 
-One loaded run reached a zero gap with no mounted rows above the held queue and page failure warnings. A zero gap alone could also satisfy the preceding table setup check. Both table changes now drain pending corrections before counting 12 quiet turns, and the initial table view must show a row at the bottom before the warnings appear. The 300-pass cap still applies. Stable geometry checks allow up to 15 s instead of 3 s for scheduling under load and still require 100 ms of continuous success.
+Five transcript runs under continuous release builds recorded forced exits in 1.058, 1.060, 1.018, 1.075 and 1.038 s. The other 20 stop observations took at most 47 ms and the 80 stream-loss exits at most 8 ms. The shutdown budget is 1.1 s, allowing 100 ms for dispatch, reaping and observation after the forced exit. The largest measured overrun of the one-second timer was 75.2 ms.
 
-A restart exposed a second race in the sign-in harness. With the synthetic 20 ms pause, the success indicator could disappear as soon as the account refresh returned. The test holds the refresh to observe success, releases it and then checks the refreshed identity and return to idle separately. Its state waits use the same 15 s deadline.
+The chat harness advances the correction clock once per observed run-loop turn. A one-shot observer signals after AppKit reaches `beforeWaiting`. The observer and an independent 15 s timer share a single completion on the main queue. Withholding the observer in a temporary build failed at the named quiet append. Withholding the display link in a separate headless control identified the pending switch at zero frames. An empty queue of suspended ticks alone does not prove completion because a resumed correction can still be queued on the main actor. The test build tracks the lifetime of the actual aim tasks. Quiet append and streaming setup check for visible content and a gap within 13 points on the first observation after the corrections finish. There is no recovery wait. Each load reports its first pinned turn, elapsed time and misses. The table checks still require 12 quiet turns and at most 300 passes. Earlier pages have 15 s to arrive. Interactive geometry has three seconds including 100 ms of stable observations.
 
-### Five consecutive headless checks on M4
+### Find during page replacement
 
-Each run used `AIRSHIP_TEST_NO_SERVICES=1 make check-app </dev/null`. On the same machine, `cargo build --release -p airship` restarted after each successful build with a fresh scratch target directory and closed stdin. The ranges use the system one-minute load average sampled at the start, every ten seconds and at exit. Other compiler work overlapped the first run. Elapsed time includes compilation.
+The same history can replace all its rows in the turn that selects a match. The scroll view kept the same history identity in `ChatView.swift:142`, so the lazy stack could use placements from the previous page. Two temporary headless probes on macOS 27.2.1 repeated the final scenarios after the full layout sequence using the production 16 ms correction sleep. Neither failure healed during two additional seconds of observation without input.
 
-| Run | Result | Elapsed (s) | Load range | Last blank turn | Misses at 2,000 events |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 1 | Pass | 462.6 | 16.14–31.12 | 12 | 0 |
-| 2 | Pass | 125.4 | 13.26–16.14 | 5 | 0 |
-| 3 | Pass | 130.4 | 13.18–15.26 | 12 | 0 |
-| 4 | Pass | 104.0 | 11.53–14.74 | 6 | 0 |
-| 5 | Pass | 120.2 | 10.16–12.99 | 8 | 0 |
+- **Long note.** A detour placed the following reply on turn 5. Returning to the note left no mounted rows at offset 28 with a 1,617-point document and a 373-point viewport. In this two-row page, every detour distance except one resolves to the first row (`ChatScroll.swift:200–204`). All 13 detours ran. The missing note and following reply also explain both unavailable Show More measurements.
+- **Tall reply.** The document was only 10,810 points high. At offset 706 the selected row intersected the viewport, but its top stayed 113,903 points above the viewport. The visibility check therefore reported a hit (`ChatScroll.swift:128`), the height stayed constant and the first-character match uses row positioning instead of line reveal (`ChatScroll.swift:136–159`).
 
-Each run exercised 124 jumps and 200 revisions at each of 200, 2,000 and 8,000 events. All 3,000 revisions across the five runs stayed pinned. Both Find checks passed in every run.
+Resetting only the lazy stack left a blank quiet append with a zero gap and one mounted row outside the viewport in the third trial. Resetting the scroll view directly also recreated the revision observer. All three stream sizes then stayed at offset zero without a correction. The replacement now gives the scroll view and its stack a fresh identity inside a stable parent that keeps the revision and Find observers alive (`ChatHistory.swift:333–349`, `ChatView.swift:83`, `ChatScroll.swift:309–317`). Only a full replacement with a different sequence of items changes that identity. A warm refresh of the same items, paging and live edits retain the stack. The row targets and 30-correction budget are unchanged.
+
+### Headless runs on M4
+
+Main at `d0943bf4` and the reviewed branch rebased onto it had identical production app sources. The subsequent rebase onto `d26fd09f` left the app tree unchanged. Runs of `sh app/Tests/check.sh chat-layout` were serial with closed stdin and service exclusion. Measurements sampled one-minute load and CPU usage every ten seconds during the harness. The idle group includes runs with mean load at most 5 and other compilers and harnesses averaging less than one CPU core. Main needed 43 attempts to collect 20 such runs. Across all 43, the note failed seven times, reconciliation four times and initial pinning three times. The branch needed 20 attempts.
+
+Both tall-reply checks require the selected event and a top within 1.5 points on every turn from 37 through 44. The long-note failures each comprised a blank jump, an unavailable note position and unavailable Show More measurements in the same run.
+
+| Failures | Main, idle | Rebased PR before fixes, idle | Fixed, idle | Fixed, compiling |
+| --- | ---: | ---: | ---: | ---: |
+| Long-note jump | 4/20 | 4/20 | 0/20 | 0/5 |
+| Long-note top position | 4/20 | 4/20 | 0/20 | 0/5 |
+| Show More after Find | 4/20 | 4/20 | 0/20 | 0/5 |
+| Tall reply after in-place replacement | 0/20 | 0/20 | 0/20 | 0/5 |
+| Tall reply after reconciliation | 1/20 | 4/20 | 0/20 | 0/5 |
+| Initial stream pin | 0/20 | 1/20 | 0/20 | 0/5 |
+| Any failure | 5/20 | 9/20 | 0/20 | 0/5 |
+
+Mean loads for the three idle groups were 3.37, 2.89 and 2.75. The fixed runs were consecutive. Every one of the 400 tall-reply samples measured zero. All 12,000 idle and 3,000 loaded revisions had a visible row, follow mode and a gap within 13 points at the six-turn sample. This check does not measure continuous pinning between samples.
+
+The five consecutive `make check-app` runs overlapped seven back-to-back `cargo build --release -p airship` builds with fresh target directories. Each load range uses the one-minute average at the start, every ten seconds and at exit. The first-pin columns give the observation turn and seconds from loading the in-memory history. The final column gives the turn on which the harness checked the pin after the 8,000-event correction sequence ended.
+
+| Run | Elapsed (s) | Load range | 2,000 events, first pin | 8,000 events, first pin | 8,000 events, drain |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 139.5 | 3.14–16.51 | 7 / 1.005 | 7 / 2.630 | 31 |
+| 2 | 130.7 | 10.91–14.52 | 7 / 1.985 | 8 / 1.375 | 46 |
+| 3 | 129.4 | 9.18–12.20 | 7 / 1.965 | 8 / 0.278 | 40 |
+| 4 | 132.1 | 8.90–11.85 | 7 / 1.921 | 4 / 0.337 | 43 |
+| 5 | 126.4 | 9.90–13.45 | 7 / 1.378 | 7 / 0.952 | 36 |
+
+In run 1 the 8,000-event gaps before pinning were 1,231,717, 755, 931,931 (blank), 1,546, 1,546 and 1,546 points. In run 2 the 2,000-event gaps were 307,717, 755, 232,331 (blank), 1,532, 1,532 and 1,532 points. These are setup observations. The 200 revisions at each history size start only after the final pin assertion.
 
 ### Earlier chat layout failures (issue 552)
 
