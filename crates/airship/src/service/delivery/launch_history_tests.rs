@@ -25,7 +25,7 @@ pub(super) async fn seed(service: Service, started: u64, root: &Path) -> TestRes
     transition(&service, &old, "closed").await?;
     let database = service.home.join("state/control.sqlite3");
     drop(service);
-    let db = rusqlite::Connection::open(database)?;
+    let db = rusqlite::Connection::open(&database)?;
     db.execute_batch(
         "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10000)
          INSERT INTO launch_roots SELECT 'old-'||i,id,2147483647,'ticks:'||i,'fixture',1000,1000,'[null,false,false]',1 FROM ids CROSS JOIN units;
@@ -47,10 +47,8 @@ pub(super) async fn seed(service: Service, started: u64, root: &Path) -> TestRes
     let payload = members
         .to_string()
         .replace(r#""pid":"#, r#""pid\u0000":17,"pid":"#);
-    db.execute(
-        "UPDATE unit_stop_evidence SET payload=?1 WHERE launch='old-1'",
-        [&payload],
-    )?;
+    let write = "UPDATE unit_stop_evidence SET payload=?1 WHERE launch='old-1'";
+    db.execute(write, [&payload])?;
     drop(db);
     let service = Arc::new(service_at(root, "destination", Arc::new(Fixed(started))).await?);
     admit_run(&service.home, &service.host, &NativeProcessInspector).map_err(failure)?;
@@ -83,10 +81,13 @@ pub(super) async fn seed(service: Service, started: u64, root: &Path) -> TestRes
         launch: detached.launch_id.clone(),
         evidence,
     };
-    for write in [None, Some(serde_json::from_str(&payload)?)] {
-        if let Some(members) = write {
-            update(&service.writer, record(json!([{}]))).await?;
+    for write_members in [None, Some(members)] {
+        if let Some(members) = write_members {
+            let incomplete = json!([{"root":member,"parent":1,"group":2}]);
+            update(&service.writer, record(incomplete)).await?;
             assert!(service.current_roots(&[17]).await.is_err());
+            rusqlite::Connection::open(&database)?.execute(write, [&payload])?;
+            refused(&service).await?;
             update(&service.writer, record(members)).await?;
         }
         let unrelated = service.current_roots(&[17]).await.map_err(failure)?;

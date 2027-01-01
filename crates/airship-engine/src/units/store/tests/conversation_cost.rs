@@ -170,6 +170,94 @@ fn verification_skips_closed_owners_and_their_steps() -> Result<()> {
 }
 
 #[test]
+fn offline_lookup_and_stop_pid_backfill_on_a_previous_store() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut db = database()?;
+    let unit = live(&mut db, "fixture")?;
+    let mut root =
+        storage::load_launch_root(&db, &unit.id, &unit.launch_id)?.ok_or(Error::Closed)?;
+    db.execute_batch(
+        "DROP TRIGGER stop_evidence_insert; DROP TRIGGER stop_evidence_update; DROP TRIGGER stop_evidence_delete;
+         DROP TABLE unit_stop_pids; DROP INDEX stop_evidence_null; DROP INDEX launch_roots_pid; DROP INDEX invalid_root;
+         WITH past(id) AS (VALUES ('a'),('b'),('bad'))
+         INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at)
+         SELECT past.id,operation_id,units.id,'released',1 FROM past CROSS JOIN units;
+         INSERT INTO unit_stop_evidence VALUES('bad','{');",
+    )?;
+    let mut member = |launch: &str, pid| {
+        root.launch_id = launch.into();
+        root.pid = pid;
+        serde_json::json!({"root":root,"parent":42,"group":1,"session":1})
+    };
+    db.execute(
+        "INSERT INTO unit_stop_evidence VALUES('a',?1),('b',?2)",
+        params![
+            serde_json::to_string(&[member("a", 43), member("a", 45)])?,
+            serde_json::to_string(&[member("b", 44)])?,
+        ],
+    )?;
+    let home = std::env::temp_dir().join(format!("airship-backfill-{}", random_hex(16)?));
+    std::fs::create_dir_all(home.join("state"))?;
+    let path = home.join("state/control.sqlite3");
+    db.backup("main", &path, rusqlite::backup::NO_PROGRESS)?;
+    let uid = std::fs::metadata(&home)?.uid();
+    assert_eq!(storage::read_launch_roots(&home, uid, &[42])?.len(), 1);
+    Connection::open(&path)?.execute_batch("UPDATE launch_roots SET pid='text'")?;
+    assert!(storage::read_launch_roots(&home, uid, &[42]).is_err());
+    for _ in 0..2 {
+        let mut db = Connection::open(&path)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        storage::initialize_schema(&tx)?;
+        tx.commit()?;
+        let indexed: String = db.query_row(
+            "SELECT group_concat(launch||'='||pid ORDER BY launch,pid) FROM unit_stop_pids",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(indexed, "a=43,a=45,b=44,bad=-1");
+    }
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn initialization_reconciles_replaced_stop_evidence_transactionally() -> Result<()> {
+    let mut db = database()?;
+    live(&mut db, "fixture")?;
+    let placeholder = |db: &Connection| {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM unit_stop_pids WHERE launch IS NULL AND pid=-1)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    db.execute_batch(
+        "INSERT INTO unit_stop_evidence VALUES(NULL,'[]'),(NULL,'[]'),(NULL,'[]');
+         UPDATE unit_stop_evidence SET launch=(SELECT launch_id FROM units) WHERE rowid=1;",
+    )?;
+    assert!(placeholder(&db)?);
+    initialize(&db)?;
+    assert!(placeholder(&db)?);
+    db.execute_batch("DELETE FROM unit_stop_evidence WHERE rowid=2")?;
+    assert!(placeholder(&db)?);
+    let replace =
+        "REPLACE INTO unit_stop_evidence(rowid,launch,payload) SELECT 3,launch_id,'[]' FROM units";
+    let tx = db.transaction()?;
+    tx.execute_batch(replace)?;
+    initialize(&tx)?;
+    assert_eq!(verification_roots(&tx)?.len(), 1);
+    tx.rollback()?;
+    assert!(placeholder(&db)?);
+    assert!(verification_roots(&db).is_err());
+    db.execute_batch(replace)?;
+    let tx = db.transaction()?;
+    initialize(&tx)?;
+    tx.commit()?;
+    assert_eq!(verification_roots(&db)?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn candidates_parse_launch_and_detached_starts_and_reject_unindexable_payloads() -> Result<()> {
     let mut db = database()?;
     let unit = live(&mut db, "fixture")?;

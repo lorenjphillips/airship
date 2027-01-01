@@ -10,7 +10,12 @@ pub(crate) fn initialize(connection: &Connection) -> Result<()> {
     if install {
         connection.execute_batch(
             "DELETE FROM unit_stop_pids;
-            INSERT INTO unit_stop_pids SELECT launch,-1 FROM unit_stop_evidence;",
+            INSERT INTO unit_stop_pids SELECT DISTINCT launch,-1 FROM unit_stop_evidence;",
+        )?;
+    } else {
+        connection.execute_batch(
+            "DELETE FROM unit_stop_pids WHERE NOT EXISTS
+             (SELECT 1 FROM unit_stop_evidence WHERE launch IS unit_stop_pids.launch)",
         )?;
     }
     let mut select = connection.prepare(
@@ -75,12 +80,15 @@ CREATE TRIGGER IF NOT EXISTS stop_evidence_insert AFTER INSERT ON unit_stop_evid
  DELETE FROM unit_stop_pids WHERE launch IS NEW.launch;
  INSERT INTO unit_stop_pids VALUES(NEW.launch,-1);
 END;
-CREATE TRIGGER IF NOT EXISTS stop_evidence_update AFTER UPDATE ON unit_stop_evidence BEGIN
- DELETE FROM unit_stop_pids WHERE launch IS OLD.launch OR launch IS NEW.launch;
+DROP TRIGGER IF EXISTS stop_evidence_update;
+CREATE TRIGGER stop_evidence_update AFTER UPDATE ON unit_stop_evidence BEGIN
+ DELETE FROM unit_stop_pids WHERE launch IS NEW.launch OR
+  (launch IS OLD.launch AND NOT EXISTS(SELECT 1 FROM unit_stop_evidence WHERE launch IS OLD.launch));
  INSERT INTO unit_stop_pids VALUES(NEW.launch,-1);
 END;
-CREATE TRIGGER IF NOT EXISTS stop_evidence_delete AFTER DELETE ON unit_stop_evidence BEGIN
- DELETE FROM unit_stop_pids WHERE launch IS OLD.launch;
+DROP TRIGGER IF EXISTS stop_evidence_delete;
+CREATE TRIGGER stop_evidence_delete AFTER DELETE ON unit_stop_evidence BEGIN
+ DELETE FROM unit_stop_pids WHERE launch IS OLD.launch AND NOT EXISTS(SELECT 1 FROM unit_stop_evidence WHERE launch IS OLD.launch);
 END;
 CREATE TABLE IF NOT EXISTS unit_jobs(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,command TEXT NOT NULL,launch TEXT NOT NULL,spec TEXT NOT NULL,phase TEXT NOT NULL); CREATE INDEX IF NOT EXISTS unit_jobs_launch ON unit_jobs(launch);
 CREATE INDEX IF NOT EXISTS unit_jobs_unfinished ON unit_jobs(operation) WHERE phase NOT IN ('finished','cancelled');
