@@ -1,6 +1,12 @@
 use crate::support::Fixture;
-use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+use airship_engine::{
+    decisions::DecisionLimits,
+    paths::Paths,
+    storage::{SystemClock, Writer},
+    transport::inventory::{self, Reply, Request},
+};
+use serde_json::{Value, json};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -26,6 +32,7 @@ case "$*" in
     echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1 ;;
   "login --no-browser")
     test ! -t 0 || exit 3
+    echo "$name" >> "$root/starts"
     echo "Open this URL in a browser to sign in with Google:"
     echo "  https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=$name"
     echo "Paste the authorization code (or full callback URL) and press Enter:"
@@ -36,29 +43,31 @@ case "$*" in
 esac
 "#;
 
+fn prepare(root: &Path) -> std::io::Result<Vec<(String, String)>> {
+    let bin = root.canonicalize()?.join("bin");
+    fs::create_dir(&bin)?;
+    fs::create_dir(root.join("user"))?;
+    for (name, body) in [
+        ("agy", AGY),
+        ("codex", "#!/bin/sh\nexit 1"),
+        ("claude", "#!/bin/sh\nexit 127"),
+    ] {
+        let path = bin.join(name);
+        fs::write(&path, body)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut env = vec![("PATH".into(), format!("{}:{path}", bin.display()))];
+    for var in ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_HOME"] {
+        env.push((var.into(), root.join("user").display().to_string()));
+    }
+    Ok(env)
+}
+
 #[test]
 #[ignore]
 fn manual_sign_in_is_scoped_and_verified() -> Result<()> {
-    let fixture = Fixture::start_with("si", "60000", |root| {
-        let bin = root.canonicalize()?.join("bin");
-        fs::create_dir(&bin)?;
-        fs::create_dir(root.join("user"))?;
-        for (name, body) in [
-            ("agy", AGY),
-            ("codex", "#!/bin/sh\nexit 1"),
-            ("claude", "#!/bin/sh\nexit 1"),
-        ] {
-            let path = bin.join(name);
-            fs::write(&path, body)?;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
-        }
-        let path = std::env::var("PATH").unwrap_or_default();
-        let mut env = vec![("PATH".into(), format!("{}:{path}", bin.display()))];
-        for var in ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_HOME"] {
-            env.push((var.into(), root.join("user").display().to_string()));
-        }
-        Ok(env)
-    })?;
+    let fixture = Fixture::start_with("si", "60000", prepare)?;
     let run = |args: &[&str]| -> Result<Value> {
         let reply = fixture.run(args).ok_or("missing reply")?;
         if reply["ok"] != true {
@@ -166,5 +175,212 @@ fn manual_sign_in_is_scoped_and_verified() -> Result<()> {
     let invalid = ["--attempt", id, "--code", "invalid"];
     assert_eq!(command(&start, "default", &invalid)["ok"], true);
     wait("default", "failed")?;
+    Ok(())
+}
+
+async fn enroll(a: &Path, b: &Path) -> Result<()> {
+    let open = async |root: &Path, host: &str| -> Result<_> {
+        let home = root.join("home");
+        let paths = Paths::resolve(&home, nix::unistd::getuid().as_raw())?;
+        fs::write(
+            home.join("config.json"),
+            json!({
+                "self":host,"controller":"box-a","framework":"none",
+                "hosts":{"box-a":{},"box-b":{"ssh":"box-b"}}
+            })
+            .to_string(),
+        )?;
+        let writer = Writer::open(
+            paths,
+            host.into(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )?;
+        let Reply::Identity(identity) =
+            inventory::request(&writer, Request::InitializeIdentity).await?
+        else {
+            return Err("missing fixture identity".into());
+        };
+        Ok((writer, identity))
+    };
+    let (origin, first) = open(a, "box-a").await?;
+    let (peer, second) = open(b, "box-b").await?;
+    let (_offline, third) = open(&a.join("offline"), "box-c").await?;
+    inventory::request(&origin, Request::Enroll(second)).await?;
+    inventory::request(&peer, Request::Enroll(first)).await?;
+    inventory::request(&origin, Request::Enroll(third)).await?;
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn account_fanout_keeps_attempts_and_failures_on_their_hosts() -> Result<()> {
+    let mut peer = None;
+    let origin = Fixture::start_with("sia", "60000", |a| {
+        let env = prepare(a)?;
+        peer = Some(
+            Fixture::start_with("sib", "60000", |b| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(enroll(a, b))
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+                let ssh = a.join("bin/ssh");
+                fs::write(
+                    &ssh,
+                    format!(
+                        r#"#!/bin/sh
+case "$*" in
+  *" box-b "*) AIRSHIP_HOME='{}' exec '{}' _service-bridge ;;
+  *) exec cat >/dev/null ;;
+esac
+"#,
+                        b.join("home").display(),
+                        env!("CARGO_BIN_EXE_airship")
+                    ),
+                )?;
+                fs::set_permissions(ssh, fs::Permissions::from_mode(0o755))?;
+                prepare(b)
+            })
+            .map_err(|e| std::io::Error::other(e.to_string()))?,
+        );
+        Ok(env)
+    })?;
+    let peer = peer.ok_or("peer")?;
+    for host in [&origin, &peer] {
+        assert_eq!(host.run(&["server", "ensure"]).ok_or("server")?["ok"], true);
+    }
+    let all = |args: &[&str]| -> Result<Value> {
+        origin
+            .run(&[args, &["--host", "all"]].concat())
+            .ok_or_else(|| "missing reply".into())
+    };
+    let start = ["runtimes", "sign-in", "antigravity", "--account", "work"];
+    let status = [
+        "runtimes",
+        "sign-in-status",
+        "antigravity",
+        "--account",
+        "work",
+    ];
+    for control in [
+        &["--attempt", "id"][..],
+        &["--code", "sample"],
+        &["--cancel"],
+    ] {
+        assert_eq!(
+            all(&[&start[..], control].concat())?["error"]["code"],
+            "bad_args"
+        );
+    }
+    assert_eq!(
+        all(&start)?["error"]["details"]["hosts"]["box-b"]["code"],
+        "unknown_account"
+    );
+    for _ in 0..2 {
+        let added = all(&["accounts", "add", "antigravity", "work"])?;
+        assert_eq!(
+            added["data"]["hosts"],
+            json!([
+                {"host":"box-a","account":"antigravity:work"},
+                {"host":"box-b","account":"antigravity:work"}
+            ]),
+            "{added}"
+        );
+    }
+    let absent = all(&["runtimes", "sign-in", "claude"])?;
+    assert_eq!(absent["data"]["hosts"][1]["state"], "not_installed");
+    for host in [&origin, &peer] {
+        fs::write(host.root.join("old"), "")?;
+    }
+    let unknown = all(&start)?;
+    assert_eq!(unknown["data"]["hosts"][0]["state"], "unknown");
+    for host in [&origin, &peer] {
+        fs::remove_file(host.root.join("old"))?;
+    }
+    fs::write(origin.root.join("work.ok"), "")?;
+    let first = all(&start)?;
+    let hosts = &first["data"]["hosts"];
+    assert_eq!(hosts[0]["state"], "signed_in", "{first}");
+    assert_eq!(hosts[0]["email"], "work@example.invalid");
+    assert_eq!(hosts[0].get("attempt_state"), Some(&Value::Null));
+    assert_eq!(hosts[1]["attempt_state"], "starting");
+    let id = hosts[1]["attempt"].as_str().ok_or("no attempt")?;
+    let second = all(&start)?;
+    assert_eq!(second["data"]["hosts"][1]["attempt"], id);
+    assert!(!origin.root.join("starts").exists());
+    let both = all(&start[..3])?;
+    let attempts = &both["data"]["hosts"];
+    for i in [0, 1] {
+        assert!(attempts[i]["attempt"].is_string(), "{both}");
+    }
+    assert_ne!(attempts[0]["attempt"], attempts[1]["attempt"]);
+    let config = origin.root.join("home/config.json");
+    let mut hosts: Value = serde_json::from_slice(&fs::read(&config)?)?;
+    hosts["hosts"]["box-c"] = json!({"ssh":"box-c"});
+    fs::write(config, hosts.to_string())?;
+    for args in [&status[..], &["accounts", "ls", "--refresh"]] {
+        let now = Instant::now();
+        let reply = all(args)?;
+        assert!(now.elapsed().as_secs_f64() < 9.0);
+        assert_eq!(reply["error"]["code"], "partial", "{reply}");
+        assert_eq!(
+            reply["error"]["details"]["hosts"]["box-c"]["code"], "unreachable",
+            "{reply}"
+        );
+        let text = airship::cli::render(&serde_json::from_value(reply.clone())?, false, false);
+        for name in ["box-a", "box-b", "box-c", "antigravity:work", "unreachable"] {
+            assert!(text.contains(name), "{text}");
+        }
+        let hosts = &reply["data"]["hosts"];
+        assert_eq!(hosts[0]["host"], "box-a");
+        assert_eq!(hosts[1]["host"], "box-b");
+        if args == status {
+            assert_eq!(hosts[0]["state"], "signed_in");
+            assert_eq!(hosts[1]["attempt"], id);
+        } else {
+            for (index, signed_in) in [(0, true), (1, false)] {
+                let row = hosts[index]["accounts"]
+                    .as_array()
+                    .ok_or("accounts")?
+                    .iter()
+                    .find(|row| row["id"] == "antigravity:work")
+                    .ok_or("work")?;
+                assert_eq!(row["signed_in"], signed_in);
+                assert!(row["home"].is_null());
+            }
+        }
+    }
+    for (host, account, attempt) in [
+        ("box-b", "work", id),
+        (
+            "box-a",
+            "default",
+            attempts[0]["attempt"].as_str().ok_or("box-a")?,
+        ),
+        (
+            "box-b",
+            "default",
+            attempts[1]["attempt"].as_str().ok_or("box-b")?,
+        ),
+    ] {
+        let options = ["--host", host, "--account", account];
+        let cancel = [&start[..3], &options, &["--attempt", attempt, "--cancel"]].concat();
+        let reply = origin.run(&cancel).ok_or("cancel")?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let check = [&status[..3], &options].concat();
+        let now = Instant::now();
+        loop {
+            let reply = origin.run(&check).ok_or("status")?;
+            if reply["data"]["attempt_state"] == "cancelled" {
+                break;
+            }
+            assert!(now.elapsed().as_secs() < 15, "{reply}");
+        }
+    }
+    for (fixture, count) in [(&origin, 0), (&peer, 1)] {
+        let starts = fs::read_to_string(fixture.root.join("starts"))?;
+        assert_eq!(starts.lines().filter(|line| *line == "work").count(), count);
+    }
     Ok(())
 }

@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/accounts",
+  "title": "Runtime account listings and creation",
+  "$defs": {
+    "account": {
+      "type": "object",
+      "required": ["id", "runtime", "name", "default", "signed_in", "email", "plan", "windows", "exhausted_until"],
+      "properties": {
+        "id": {"type": "string"},
+        "runtime": {"type": "string"},
+        "name": {"type": "string"},
+        "home": {"type": ["string", "null"]},
+        "default": {"type": "boolean"},
+        "signed_in": {"type": ["boolean", "null"]},
+        "email": {"type": ["string", "null"]},
+        "plan": {"type": ["string", "null"]},
+        "windows": {"type": "array", "items": {"type": "object"}},
+        "exhausted_until": {"type": ["integer", "null"]}
+      }
+    },
+    "listing": {
+      "type": "object",
+      "required": ["accounts", "complete"],
+      "properties": {
+        "accounts": {"type": "array", "items": {"$ref": "#/$defs/account"}},
+        "complete": {"type": "boolean"},
+        "account": {"$ref": "#/$defs/account"}
+      }
+    },
+    "host": {
+      "type": "object",
+      "required": ["host"],
+      "properties": {
+        "host": {"type": "string"},
+        "reachable": {"type": "boolean"},
+        "error": {"type": "object", "required": ["code", "message"]}
+      }
+    },
+    "data_accounts_ls": {
+      "oneOf": [
+        {"$ref": "#/$defs/listing"},
+        {
+          "type": "object",
+          "required": ["hosts"],
+          "properties": {
+            "hosts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/host",
+                "oneOf": [
+                  {"$ref": "#/$defs/listing"},
+                  {"required": ["reachable", "error"]}
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "data_accounts_add": {
+      "oneOf": [
+        {"$ref": "#/$defs/listing", "required": ["account"]},
+        {
+          "type": "object",
+          "required": ["hosts"],
+          "properties": {
+            "hosts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/host",
+                "oneOf": [
+                  {"required": ["account"], "properties": {"account": {"type": "string"}}},
+                  {"required": ["reachable", "error"]}
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "anyOf": [
+    {"$ref": "#/$defs/data_accounts_ls"},
+    {"$ref": "#/$defs/data_accounts_add"}
+  ]
+}

@@ -1,25 +1,26 @@
 use super::*;
 
 pub(super) const SIGN_IN_STATUS: CommandSpec = command! {
-    RuntimesSignInStatus, ["runtimes", "sign-in-status"], "models", Read, Remote,
-    "Check native sign-in and the current attempt on a host";
+    RuntimesSignInStatus, ["runtimes", "sign-in-status"], "models", Read, Fanout,
+    "Check native sign-in and the current attempt on one host or all hosts";
     args: &[
         arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
         arg!("account", ["--account"], String, "account name (defaults to the host default for this runtime)", metavar: Some("NAME")),
     ],
+    defaults: &[("aggregate_fields", DefaultValue::Strings(&["hosts"]))],
     output_schema: Some("sign-in"),
-    exits: &[0, 4, 7],
+    exits: &[0, 4, 7, 8],
 };
 
 pub(super) const SIGN_IN: CommandSpec = command! {
-    RuntimesSignIn, ["runtimes", "sign-in"], "models", Write, Remote,
-    "Start or repeat native account sign-in on a host, or update its active attempt";
+    RuntimesSignIn, ["runtimes", "sign-in"], "models", Write, Fanout,
+    "Start or repeat native sign-in on one host, or start missing sign-ins with --host all";
     args: &[
         arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
         arg!("account", ["--account"], String, "account name (defaults to the host default for this runtime)", metavar: Some("NAME")),
         arg!(
             "attempt", ["--attempt"], String,
-            "attempt returned by sign-in; required with --code or --cancel", metavar: Some("ID"),
+            "single-host attempt returned by sign-in, required with --code or --cancel", metavar: Some("ID"),
         ),
         arg!(
             "code", ["--code"], String, "browser return code; sent only to the native login process",
@@ -29,8 +30,9 @@ pub(super) const SIGN_IN: CommandSpec = command! {
     ],
     dry_run: true,
     agent_safe: false,
+    defaults: &[("aggregate_fields", DefaultValue::Strings(&["hosts"]))],
     output_schema: Some("sign-in"),
-    exits: &[0, 4, 5, 6, 7],
+    exits: &[0, 4, 5, 6, 7, 8],
 };
 
 pub(super) const UPDATE: CommandSpec = command! {

@@ -11,11 +11,14 @@ enum SignInInput {
     Code(String),
     Cancel,
 }
-fn sign_in_workers()
--> &'static tokio::sync::Mutex<BTreeMap<String, tokio::sync::mpsc::Sender<SignInInput>>> {
-    static WORKERS: std::sync::OnceLock<
-        tokio::sync::Mutex<BTreeMap<String, tokio::sync::mpsc::Sender<SignInInput>>>,
-    > = std::sync::OnceLock::new();
+struct SignInWorker {
+    input: tokio::sync::mpsc::Sender<SignInInput>,
+    progress: signin::Progress,
+}
+
+fn sign_in_workers() -> &'static tokio::sync::Mutex<BTreeMap<String, SignInWorker>> {
+    static WORKERS: std::sync::OnceLock<tokio::sync::Mutex<BTreeMap<String, SignInWorker>>> =
+        std::sync::OnceLock::new();
     WORKERS.get_or_init(|| tokio::sync::Mutex::new(BTreeMap::new()))
 }
 async fn sign_in_request(
@@ -27,7 +30,23 @@ async fn sign_in_request(
         .await
         .map_err(storage_error)?
     {
-        DbReply::SignIn(reply) => reply,
+        DbReply::SignIn(reply) => {
+            let mut reply = reply?;
+            let attempt = match &mut reply {
+                signin::Reply::Attempt(attempt) => attempt.as_mut(),
+                signin::Reply::Began { attempt, .. } => Some(attempt),
+            };
+            if let Some(attempt) = attempt.filter(|attempt| attempt.state == "waiting")
+                && let Some(worker) = sign_in_workers().lock().await.get(&worker_key(attempt))
+            {
+                attempt.progress.url.clone_from(&worker.progress.url);
+                attempt
+                    .progress
+                    .device_code
+                    .clone_from(&worker.progress.device_code);
+            }
+            Ok(reply)
+        }
         _ => Err(error("internal", "unexpected sign-in writer reply")),
     }
 }
@@ -39,6 +58,9 @@ async fn current_attempt(
         signin::Reply::Attempt(attempt) => Ok(attempt),
         _ => Err(error("internal", "unexpected sign-in attempt reply")),
     }
+}
+fn worker_key(attempt: &signin::Attempt) -> String {
+    format!("{}:{}", attempt.generation, attempt.id)
 }
 struct SignInJob {
     writer: Arc<Writer>,
@@ -138,12 +160,23 @@ impl SignInJob {
                         let parsed = signin::progress(self.adapter, &output);
                         if parsed != progress && parsed.url.is_some() {
                             progress = parsed.clone();
+                            if let Some(worker) = sign_in_workers()
+                                .lock()
+                                .await
+                                .get_mut(&worker_key(&self.attempt))
+                            {
+                                worker.progress = progress.clone();
+                            }
                             sign_in_request(
                                 &self.writer,
                                 signin::Request::Progress {
                                     account: self.account.id.clone(),
                                     attempt: self.attempt.id.clone(),
-                                    progress: parsed,
+                                    progress: signin::Progress {
+                                        manual_code: parsed.manual_code,
+                                        input_required: parsed.input_required,
+                                        ..Default::default()
+                                    },
                                 },
                             )
                             .await?;
@@ -219,13 +252,19 @@ async fn launch_sign_in(
     spec: Spec,
 ) -> Result<(), ErrorRecord> {
     let (launcher, executable) = probe_context(service)?;
-    let worker_key = format!("{}:{}", service.generation, attempt.id);
+    let worker_key = worker_key(&attempt);
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let mut workers = sign_in_workers().lock().await;
     if workers.contains_key(&worker_key) {
         return Ok(());
     }
-    workers.insert(worker_key.clone(), tx);
+    workers.insert(
+        worker_key.clone(),
+        SignInWorker {
+            input: tx,
+            progress: Default::default(),
+        },
+    );
     drop(workers);
     let job = SignInJob {
         writer: service.writer.clone(),
@@ -266,10 +305,6 @@ pub async fn sign_in(
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
-    let adapter = *context
-        .read_adapters
-        .get(runtime)
-        .ok_or_else(|| error("runtime_not_installed", "runtime is unavailable"))?;
     let registry = Registry::load(&service.home)
         .map_err(|e| error(&e.code, e.message))?
         .with_runtimes([runtime]);
@@ -279,47 +314,55 @@ pub async fn sign_in(
             invocation.arguments.get("account").and_then(Value::as_str),
         )
         .map_err(|e| error("unknown_account", e.message))?;
-    let native = context
-        .runtimes
-        .get(runtime)
-        .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+    let status = invocation.command == CommandId::RuntimesSignInStatus;
+    let fan_out = invocation.options.contains_key("fan_out");
+    let native = context.runtimes.get(runtime);
+    let (Some(&adapter), Some(native)) = (context.read_adapters.get(runtime), native) else {
+        if fan_out {
+            return Ok((signin::public_state(&account.id, None, false, None), None));
+        }
+        return Err(error("runtime_not_installed", "runtime is unavailable"));
+    };
+    if !status {
+        caller
+            .require_verified()
+            .map_err(|failure| error(failure.code(), failure.to_string()))?;
+        if caller.restrictions().read_only {
+            return Err(error(
+                "operator_only",
+                "read-only callers cannot start sign-in",
+            ));
+        }
+        if invocation.command == CommandId::InternalSignIn {
+            external(caller)?;
+        }
+        if dry_run(invocation) {
+            return Ok((
+                json!({"runtime":runtime,"account":account.id,"dry_run":true}),
+                None,
+            ));
+        }
+    }
     let probe = |kind| probe_argv(service, native.probe_argv(kind), adapter, kind, None);
-    let version = probe("version");
-    if invocation.command == CommandId::RuntimesSignInStatus {
+    if status || fan_out {
         let (version, identity) = tokio::join!(
-            version,
+            probe("version"),
             accounts::probed(service, runtime, adapter, account, true)
         );
         let installed = version?.exit != Some(127);
         let identity = identity?;
         let logged_in = identity.signed_in;
-        let mut result = if let Some(attempt) =
-            current_attempt(&service.writer, &account.id).await?
+        let attempt = current_attempt(&service.writer, &account.id).await?;
+        if status
+            || !installed
+            || logged_in != Some(false)
+            || attempt.as_ref().is_some_and(signin::Attempt::active)
         {
-            attempt.public(installed, logged_in)
-        } else {
-            json!({"runtime":runtime,"account":account.id,"installed":installed,"logged_in":logged_in,"state":if !installed{"not_installed"}else if logged_in==Some(true){"signed_in"}else if logged_in==Some(false){"signed_out"}else{"unknown"},"attempt":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false})
-        };
-        result["email"] = json!(identity.email);
-        return Ok((result, None));
-    }
-    caller
-        .require_verified()
-        .map_err(|failure| error(failure.code(), failure.to_string()))?;
-    if caller.restrictions().read_only {
-        return Err(error(
-            "operator_only",
-            "read-only callers cannot start sign-in",
-        ));
-    }
-    if invocation.command == CommandId::InternalSignIn {
-        external(caller)?;
-    }
-    if dry_run(invocation) {
-        return Ok((
-            json!({"runtime":runtime,"account":account.id,"dry_run":true}),
-            None,
-        ));
+            let mut result =
+                signin::public_state(&account.id, attempt.as_ref(), installed, logged_in);
+            result["email"] = json!(identity.email);
+            return Ok((result, None));
+        }
     }
     let code = invocation.arguments.get("code").and_then(Value::as_str);
     let cancel = flag(invocation, "cancel");
@@ -352,8 +395,12 @@ pub async fn sign_in(
         if !attempt.active() {
             return Ok((attempt.public(true, None), None));
         }
-        let worker_key = format!("{}:{}", service.generation, attempt.id);
-        let sender = sign_in_workers().lock().await.get(&worker_key).cloned();
+        let worker_key = worker_key(&attempt);
+        let sender = sign_in_workers()
+            .lock()
+            .await
+            .get(&worker_key)
+            .map(|worker| worker.input.clone());
         if let Some(sender) = sender {
             sender
                 .try_send(if cancel {
@@ -400,7 +447,7 @@ pub async fn sign_in(
         }
         return Ok((attempt.public(true, None), None));
     }
-    if version.await?.exit == Some(127) {
+    if !fan_out && probe("version").await?.exit == Some(127) {
         return Err(error("runtime_not_installed", "runtime is not installed"));
     }
     if let Some(flag) = adapter.login_flag() {
@@ -441,7 +488,11 @@ pub async fn sign_in(
             authorization,
             generation: service.generation.clone(),
             key: RequestKey {
-                random: key.random,
+                random: if fan_out {
+                    airship_engine::units::session_ops::child_key(&key.random, &service.host)
+                } else {
+                    key.random
+                },
                 issued_at: key.issued_at,
             },
             account: account.id.clone(),

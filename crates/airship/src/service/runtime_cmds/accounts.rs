@@ -204,7 +204,11 @@ fn merge_retained(
     true
 }
 
-async fn rows(service: &Service, refresh: bool) -> Result<(Vec<Value>, bool), ErrorRecord> {
+async fn rows(
+    service: &Service,
+    refresh: bool,
+    fan_out: bool,
+) -> Result<(Vec<Value>, bool), ErrorRecord> {
     let adapters = adapters(service)?;
     let registry = registry(service, &adapters)?;
     let mut observed: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -243,9 +247,15 @@ async fn rows(service: &Service, refresh: bool) -> Result<(Vec<Value>, bool), Er
             .accounts
             .iter()
             .filter_map(|account| {
-                adapters
-                    .get(&account.runtime)
-                    .map(|adapter| identity(service, *adapter, account, refresh))
+                adapters.get(&account.runtime).map(|adapter| async move {
+                    if fan_out {
+                        probed(service, &account.runtime, *adapter, account, refresh)
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        identity(service, *adapter, account, refresh).await
+                    }
+                })
             })
             .collect(),
     )
@@ -295,7 +305,7 @@ async fn rows(service: &Service, refresh: bool) -> Result<(Vec<Value>, bool), Er
             "id": account.id,
             "runtime": account.runtime,
             "name": account.name,
-            "home": account.home,
+            "home": if fan_out { None } else { account.home.as_ref() },
             "default": registry.is_default(account),
             "signed_in": identity.signed_in,
             "email": identity.email,
@@ -446,8 +456,9 @@ pub async fn accounts(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
+    let fan_out = invocation.options.contains_key("fan_out");
     if invocation.command == CommandId::AccountsLs {
-        let (accounts, complete) = rows(service, flag(invocation, "refresh")).await?;
+        let (accounts, complete) = rows(service, flag(invocation, "refresh"), fan_out).await?;
         return Ok((json!({"accounts":accounts,"complete":complete}), None));
     }
     caller
@@ -484,15 +495,19 @@ pub async fn accounts(
             let adapter = *adapters
                 .get(runtime)
                 .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+            let name = text(invocation, "name");
+            if fan_out
+                && engine_accounts::valid_name(name)
+                && name != "default"
+                && let Ok(existing) = registry.get(&engine_accounts::id(runtime, name))
+                && existing.runtime == runtime
+                && existing.name == name
+            {
+                return Ok((json!({"account":existing.id}), None));
+            }
             let shared = adapter.config_home(&inherited());
             registry
-                .add(
-                    &service.home,
-                    adapter,
-                    runtime,
-                    text(invocation, "name"),
-                    &shared,
-                )
+                .add(&service.home, adapter, runtime, name, &shared)
                 .map_err(failure)?
         }
         CommandId::AccountsDefault => registry
@@ -522,7 +537,10 @@ pub async fn accounts(
     };
     registry.save(&service.home).map_err(failure)?;
     drop(guard);
-    let (rows, complete) = rows(service, false).await?;
+    if fan_out {
+        return Ok((json!({"account":account.id}), None));
+    }
+    let (rows, complete) = rows(service, false, false).await?;
     Ok((
         json!({"account":rows.iter().find(|row| row["id"] == account.id),"accounts":rows,"complete":complete}),
         None,
