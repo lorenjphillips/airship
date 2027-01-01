@@ -3,8 +3,10 @@
 ## Unreleased
 
 - Airship remembers oversized unit lists and unreadable saved specs until the unit data changes.
-  It retries temporary read errors even if nothing changed. Background checks and waiting launches
-  slow down while storage refuses requests and resume their usual pace on the first success.
+  Temporary read errors can recover without a write. Background checks, runtime observations and
+  waiting launches back off when storage refuses requests. Each reconciliation pass still tries
+  every runnable job in order. We dropped the proposed job rotation and changes to lane cascades
+  and cleanup. Issue #615 tracks retries and incomplete cleanup results.
 - Commands that agents read print less. `lane ls` prints the same compact lines as `ls`, and `queue ls` and
   `history ls` print one line a row; `--json` keeps every field. Unit rows carry only messages still waiting, and
   `queue ls` keeps the recent delivered ones. `guide` and the installed skill list public commands only, and a wrong

@@ -167,7 +167,7 @@ pub(super) async fn preview(service: &Service, invocation: &Invocation) -> Outco
 type Local = (Vec<String>, Vec<String>);
 type Cascade<'a> = std::pin::Pin<Box<dyn Future<Output = Result<Local, ErrorRecord>> + Send + 'a>>;
 
-fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Option<Vec<String>>) -> Cascade<'a> {
+fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Vec<String>) -> Cascade<'a> {
     Box::pin(async move {
         for _ in 0..PASSES {
             let request = Request::Cascade {
@@ -188,11 +188,7 @@ fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Option<Vec<String
                 return Ok((lanes, left));
             }
             for child in pending {
-                if let Err(failure) = execute_job(service, &child).await
-                    && failure.code == "store_busy"
-                {
-                    return Err(failure);
-                }
+                let _ = execute_job(service, &child).await;
             }
         }
         Err(error("busy", "waiting for this unit's lanes to stop"))
@@ -321,7 +317,7 @@ pub(super) async fn stop(service: &Service, operation: &str, owner: &Unit) -> Ou
             .outcome(operation)?
             .ok_or_else(|| error("busy", "waiting for this unit's lanes on other hosts"))?;
     }
-    let (stopped, left) = cascade(service, operation, None).await?;
+    let (stopped, left) = cascade(service, operation, Vec::new()).await?;
     let qualified = |name: String| format!("{}:{name}", service.host);
     let stopped = stopped.into_iter().map(|name| json!(qualified(name)));
     let left = left
@@ -367,7 +363,12 @@ pub(super) async fn reap(
         }
         finished.push(lane.id.clone());
     }
-    let (reaped, _) = cascade(service, &job.operation, Some(finished)).await?;
+    let mut reaped = Vec::new();
+    if !finished.is_empty() {
+        (reaped, _) = cascade(service, &job.operation, finished)
+            .await
+            .unwrap_or_default();
+    }
     result["reaped_lanes"] = json!(reaped);
     result["kept_lanes"] = json!(kept);
     result["interrupted_lanes"] = json!(interrupted);

@@ -135,7 +135,7 @@ fn stopping_an_orchestrator_marks_its_three_lanes_and_admits_no_more() -> Result
     ));
     let cascade = Request::Cascade {
         operation: stopping.operation_id.clone(),
-        reap: None,
+        reap: Vec::new(),
     };
     let Reply::Cascade { pending, lanes, .. } = apply(&mut db, cascade, 1003)? else {
         return Err(Error::Closed);
@@ -163,8 +163,8 @@ fn stop_accepted_without_the_flag_never_stops_a_lane_that_came_back() -> Result<
             "UPDATE units SET phase=?1 WHERE id=?2",
             params![phase, lane.id],
         )?;
-        for reap in [None, Some(vec![lane.id.clone()])] {
-            let asked = reap.is_none();
+        for reap in [Vec::new(), vec![lane.id.clone()]] {
+            let asked = reap.is_empty();
             let cascade = Request::Cascade {
                 operation: stopping.operation_id.clone(),
                 reap,
