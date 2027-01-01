@@ -76,6 +76,5 @@ pub(crate) fn import_stopped(tx: &Transaction<'_>, records: &[Stopped]) -> Resul
             )?;
         }
     }
-    launch_snapshot(tx)?;
     Ok(())
 }

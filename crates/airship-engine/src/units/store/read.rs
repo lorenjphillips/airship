@@ -140,35 +140,13 @@ fn select_units(
 }
 
 const OPEN_LAUNCHES: &str = "l.unit_id IN (SELECT id FROM units WHERE closed IS NULL)";
-const LAUNCH_LIMIT: u64 = 10_000;
 
-fn check_launch_count(transaction: &Transaction<'_>, loaded: u64) -> Result<()> {
-    let pending: u64 = transaction.query_row(
-        "SELECT count(*) FROM unit_jobs j JOIN units u ON u.id=j.unit AND u.operation_id=j.operation
-         WHERE j.phase NOT IN ('finished','cancelled') AND j.command='restart'
-           AND u.closed IS NULL AND u.launch_id<>j.launch",
+pub(super) fn launch_limit(connection: &Connection) -> Result<bool> {
+    Ok(connection.query_row(
+        &format!("SELECT count(*) >= 10000 FROM unit_launches l WHERE {OPEN_LAUNCHES}"),
         [],
-        |row| unsigned(row, 0),
-    )?;
-    if loaded + pending > LAUNCH_LIMIT {
-        return Err(Error::StoreBusy);
-    }
-    Ok(())
-}
-
-pub(super) fn require_launch_slot(transaction: &Transaction<'_>) -> Result<()> {
-    let loaded: u64 = transaction.query_row(
-        &format!("SELECT count(*) FROM unit_launches l WHERE {OPEN_LAUNCHES}"),
-        [],
-        |row| unsigned(row, 0),
-    )?;
-    check_launch_count(transaction, loaded + 1)
-}
-
-pub(in crate::units) fn launch_snapshot(transaction: &Transaction<'_>) -> Result<Snapshot> {
-    let saved = snapshot(transaction)?;
-    check_launch_count(transaction, saved.launches.len() as u64)?;
-    Ok(saved)
+        |row| row.get(0),
+    )?)
 }
 
 pub(super) fn launch(connection: &Connection, unit: &str, id: &str) -> Result<Option<Launch>> {
@@ -187,14 +165,14 @@ fn select_launches(
          FROM unit_launches l
          LEFT JOIN unit_launch_specs s ON s.launch=l.id
          LEFT JOIN launch_roots r ON r.launch_id=l.root_launch
-         WHERE {filter} LIMIT {}", LAUNCH_LIMIT + 1
+         WHERE {filter} LIMIT 10001"
     ))?;
     let mut launches = Vec::new();
     let mut launch_bytes = 0usize;
     let mut root_bytes = 0;
     let mut rows = statement.query(args)?;
     while let Some(row) = rows.next()? {
-        if launches.len() as u64 >= LAUNCH_LIMIT {
+        if launches.len() >= 10000 {
             return Err(Error::StoreBusy);
         }
         let id: String = row.get(0)?;

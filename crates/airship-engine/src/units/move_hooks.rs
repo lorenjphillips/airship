@@ -111,7 +111,7 @@ pub(crate) fn move_launch(
         params![saved.id, db(now)?],
     )?;
     super::steps::rebind(transaction, &saved.id, &saved.launch_id, launch, now)?;
-    let snapshot = super::store::launch_snapshot(transaction)?;
+    let snapshot = super::store::snapshot(transaction)?;
     Ok((
         snapshot
             .units
@@ -249,7 +249,6 @@ pub(crate) fn import_move(
         params![unit.id, source.binding.id, unit.launch_id],
     )?;
     super::move_conversation::import(transaction, source, &unit)?;
-    super::store::launch_snapshot(transaction)?;
     Ok(())
 }
 

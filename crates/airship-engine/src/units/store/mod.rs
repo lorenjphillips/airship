@@ -1,8 +1,8 @@
 mod read;
 pub(crate) use read::history;
+pub(super) use read::open_units;
 pub use read::snapshot;
 use read::units;
-pub(super) use read::{launch_snapshot, open_units};
 
 mod import;
 pub(crate) use import::{Stopped, import_stopped};
@@ -145,9 +145,10 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
     if request.authorization.policy_revision != policy {
         return Err(Error::RevisionChanged);
     }
-    let launching = matches!(request.command.as_str(), "start" | "adopt" | "restart");
-    if launching && request.dry_run {
-        read::require_launch_slot(&transaction)?;
+    if matches!(request.command.as_str(), "start" | "adopt" | "restart")
+        && read::launch_limit(&transaction)?
+    {
+        return Err(Error::StoreBusy);
     }
     let count: u64 = transaction.query_row("SELECT count(*) FROM operations", [], |row| {
         unsigned(row, 0)
@@ -374,11 +375,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         )?;
     }
     event(&transaction, &unit.id, &unit.phase, now)?;
-    let snapshot = if launching {
-        launch_snapshot(&transaction)?
-    } else {
-        snapshot(&transaction)?
-    };
+    let snapshot = snapshot(&transaction)?;
     let launch = snapshot
         .launches
         .into_iter()
@@ -943,7 +940,6 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             )?;
             super::steps::rebind(&transaction, &unit, &saved.launch_id, &launch, now)?;
             event(&transaction, &saved.id, "launch_intent", now)?;
-            launch_snapshot(&transaction)?;
         }
         Request::Client { launch, root } => {
             root.managed()?;
