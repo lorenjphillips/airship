@@ -144,7 +144,7 @@ struct ChatPane: View {
                     scroll.moved(to: extent.region, history: chat.history, page: { page(proxy) })
                 }
                 .background {
-                    ChatRevisionObserver(history: chat.history, inputs: queue.inputs, notice: chat.interruptNotice) { revised in
+                    ChatRevisionObserver(history: chat.history, inputs: queue.inputs, notice: chat.interruptNotice) { revised, resized in
                         guard revised else { follow(proxy); return }
                         chat.observeInputs(target: term)
                         chat.find.update(chat.history.items)
@@ -154,7 +154,7 @@ struct ChatPane: View {
                         } else if store.mock, let anchor = store.chatPreviewAnchor {
                             chat.history.browse()
                             show(anchor, proxy)
-                        } else { follow(proxy) }
+                        } else { follow(proxy, revision: !resized) }
                     }
                 }
                 .onChange(of: chat.find.revision) { _, _ in
@@ -219,10 +219,10 @@ struct ChatPane: View {
     private func show(_ id: String, _ proxy: ScrollViewProxy) {
         scroll.show(id, in: chat.history, proxy)
     }
-    private func follow(_ proxy: ScrollViewProxy) {
+    private func follow(_ proxy: ScrollViewProxy, revision: Bool = false) {
         let history = chat.history
         guard disclosure.follows(history) else { return }
-        scroll.follow(Self.transcriptID, in: history, proxy, while: { chat.history === history && disclosure.follows(history) }) {
+        scroll.follow(Self.transcriptID, in: history, proxy, revision: revision, while: { chat.history === history && disclosure.follows(history) }) {
             chat.queueProjection(unit).inputs.last?.id ?? (chat.interruptNotice == nil ? chat.history.items.last?.id : "interrupt-notice")
         }
     }

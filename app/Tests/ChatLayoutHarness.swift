@@ -25,8 +25,8 @@ private struct SplitMix: RandomNumberGenerator {
 
 @main struct ChatLayoutHarness {
     struct Work: Equatable, CustomStringConvertible {
-        var follows = 0, scrolls = 0, geometry = 0, sizes = 0, heights = 0
-        var description: String { "follow \(follows), scroll \(scrolls), geometry \(geometry), size \(sizes), viewport writes \(heights)" }
+        var follows = 0, scrolls = 0, geometry = 0, sizes = 0, heights = 0, placements = 0
+        var description: String { "follow \(follows), scroll \(scrolls), geometry \(geometry), size \(sizes), viewport writes \(heights), placements \(placements)" }
     }
 
     struct Trace {
@@ -41,6 +41,40 @@ private struct SplitMix: RandomNumberGenerator {
     }
 
     static let trace = Mutex(Trace())
+    struct MeasureRow: ViewModifier {
+        func body(content: Content) -> some View {
+            if waiters == nil { content }
+            else { Placement { content } }
+        }
+    }
+
+    struct Placement: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            subviews[0].sizeThatFits(proposal)
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            record(\.placements)
+            subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: proposal)
+        }
+    }
+
+    @MainActor static var waiters: [CheckedContinuation<Void, Never>]?
+    @MainActor static func correctionTick() async throws {
+        guard waiters != nil else { return try await Task.sleep(for: .milliseconds(16)) }
+        await withCheckedContinuation { waiters?.append($0) }
+        try Task.checkCancellation()
+    }
+
+    @MainActor static func frame(_ host: NSView) async {
+        let ready = waiters ?? []
+        waiters = []
+        for waiter in ready { waiter.resume() }
+        await withCheckedContinuation { continuation in
+            RunLoop.main.perform { continuation.resume() }
+        }
+        host.layoutSubtreeIfNeeded()
+    }
+
     static func record(_ key: WritableKeyPath<Work, Int>) {
         trace.withLock {
             guard $0.active else { return }
@@ -92,6 +126,75 @@ private struct SplitMix: RandomNumberGenerator {
 
     @MainActor static func views<T: NSView>(_ type: T.Type, in root: NSView) -> [T] {
         ((root as? T).map { [$0] } ?? []) + root.subviews.flatMap { views(type, in: $0) }
+    }
+
+    @MainActor static func streams(_ chat: ChatSession, unit: Unit, host: NSView, gap: () -> CGFloat, blank: () -> Bool) async -> [String] {
+        var failures: [String] = []
+        let pending = ConversationInput(text: "Review the results", command: ["send", "live"], phase: .queued)
+        chat.inputs = [pending]
+        let normalLimit = ChatHistory.limit
+        ChatHistory.limit = 8000
+        waiters = []
+        for count in [200, 2000, 8000] {
+            let stage = "stream \(count)"
+            beat.withLock { $0 = (clock(), stage) }
+            let rows = (0..<count).map { index -> TranscriptEvent in
+                let id = "history-\(index)"
+                switch (count - index) % 4 {
+                case 0, 2: return tool(id)
+                case 3: return TranscriptEvent(id: id, kind: "assistant", text: String(repeating: "Wrapped synthetic response. ", count: 40 + index % 100))
+                default: return reply(id, lines: 1)
+                }
+            }
+            chat.history.replace(TranscriptPage(session_id: "live-session", events: rows))
+            for _ in 0..<36 { await frame(host) }
+            guard abs(gap()) <= 13, !blank(), !chat.history.browsing else {
+                failures.append("\(stage) failed to pin at load, gap \(gap())")
+                continue
+            }
+            var scrolls = 0, placements = 0, peak = 0, peakPlacements = 0, stationary = 0, missed = 0, follows = 0
+            var cpu: UInt64 = 0
+            let lengths = [15, 30, 50, 70, 1]
+            for index in 0..<200 {
+                beat.withLock { $0 = (clock(), "\(stage) revision \(index)") }
+                let unchanged = index % 2 == 1
+                let text = String(repeating: "Streaming reply. ", count: lengths[index / 2 % lengths.count])
+                let event = TranscriptEvent(id: "history-\(count - 1)", ts: Double(index), kind: "assistant", text: text)
+                let prior = chat.history.revision
+                trace.withLock { $0 = Trace(active: true) }
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                chat.history.apply([event])
+                for _ in 0..<6 { await frame(host) }
+                cpu += clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+                let work = trace.withLock { value in defer { value = Trace() }; return value.total }
+                guard chat.history.items.count == count, chat.history.revision == prior + 1,
+                      chat.queueProjection(unit).inputs.map(\.id) == [pending.id], !chat.history.browsing else {
+                    failures.append("\(stage) lost history, revision, pending input or follow at \(index)")
+                    break
+                }
+                if abs(gap()) > 13 || blank() { missed += 1 }
+                follows += work.follows
+                scrolls += work.scrolls
+                placements += work.placements
+                peak = max(peak, work.scrolls)
+                peakPlacements = max(peakPlacements, work.placements)
+                if unchanged { stationary += work.scrolls }
+            }
+            trace.withLock { $0 = Trace(active: true) }
+            for _ in 0..<36 { await frame(host) }
+            let idle = trace.withLock { value in defer { value = Trace() }; return value.total }
+            let ms = String(format: "%.3f", Double(cpu) / 200_000_000)
+            print("\(stage) 200 revisions, \(follows) follows, \(scrolls) scrolls (max \(peak), stationary \(stationary)), \(placements) placements (max \(peakPlacements)), \(ms) ms CPU/revision, missed \(missed), idle \(idle.scrolls)")
+            if follows != 200 || placements == 0 || peakPlacements > 40 || missed > 0 || peak > 1 || stationary > 0 || idle.scrolls > 0 {
+                failures.append("\(stage) exceeded pinned scrolling budget or missed updates")
+            }
+        }
+        ChatHistory.limit = normalLimit
+        chat.inputs = []
+        let remaining = waiters ?? []
+        waiters = nil
+        for waiter in remaining { waiter.resume() }
+        return failures
     }
 
     @MainActor static func main() async throws {
@@ -348,6 +451,7 @@ private struct SplitMix: RandomNumberGenerator {
         chat.find.close()
         await settle(0.1, "close live find")
         await deliverPair("browsing", browsing: true)
+        failures += await streams(chat, unit: unit, host: host, gap: gap, blank: blank)
         CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
         store.openTerminal("box-a", "thread-0")
 

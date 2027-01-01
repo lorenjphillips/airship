@@ -48,15 +48,22 @@ final class ChatScroll {
     private static let corrections = 30, detours = [8, 2, 1, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
     var extent: ChatExtent?
     var hasVisibleRows = false
+    private var pinned: Bool { hasVisibleRows && extent?.region == .bottom && extent?.short == false }
+    private var pinnedEpoch: Int?
 
-    @MainActor private func aim(toBottom: Bool, detour: @escaping @MainActor (Int) -> Void,
+    @MainActor private func aim(bottomEpoch: Int? = nil, revision: Bool = false, detour: @escaping @MainActor (Int) -> Void,
                                 current: @escaping @MainActor () -> Bool,
                                 reveal: (@MainActor () -> Bool)? = nil, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
+        let toBottom = bottomEpoch != nil
+        let continuing = revision && pinnedEpoch == bottomEpoch && hasVisibleRows
+        if !continuing { pinnedEpoch = nil }
         aiming = Task { @MainActor [weak self] in
             guard !Task.isCancelled, current() else { return }
             var height = self?.extent?.height
-            scroll(toBottom)
+            var requested = continuing && self?.extent?.short == true
+            if !continuing { scroll(toBottom) }
+            else if requested { scroll(false) }
             var detours = 0, away = false, returned = false
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
@@ -65,11 +72,19 @@ final class ChatScroll {
                     if away && !toBottom { scroll(true) }
                     return
                 }
+                if toBottom && !away && !returned && self.pinned {
+                    self.pinnedEpoch = bottomEpoch
+                    if continuing && detours == 0 { return }
+                }
                 let blank = !self.hasVisibleRows, short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
                 if blank, detours < Self.detours.count {
+                    self.pinnedEpoch = nil
                     detours += 1
                     away = true
                     detour(Self.detours[detours - 1])
+                } else if continuing && detours == 0 {
+                    if requested { return }
+                    if short { requested = true; scroll(false) }
                 } else if !away, !returned, !blank, reveal?() == true {
                     height = self.extent?.height
                 } else if away || returned || short || (!toBottom && self.extent?.height != height) {
@@ -87,10 +102,10 @@ final class ChatScroll {
     @MainActor func show(_ id: String, in history: ChatHistory, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
         let match = find?.current, query = find?.query
         let searching = find?.open == true && match?.event == id
-        aim(toBottom: false, detour: { Self.detour($0, from: id, in: history, proxy) }, current: {
+        aim(detour: { Self.detour($0, from: id, in: history, proxy) }, current: {
             !searching || (find?.open == true && find?.current == match && find?.query == query)
         }, reveal: {
-            guard searching, let find, let match, let query,
+            guard searching, let find, let match, let query, match.field != .message || match.range.location > 0,
                   let text = find.activeText, text.window != nil, let rect = text.lineRect(for: match, query: query) else { return false }
             if text.visibleRect.contains(rect) { return true }
             return Self.reveal(rect, in: text)
@@ -119,9 +134,9 @@ final class ChatScroll {
         return placed
     }
 
-    @MainActor func follow(_ transcript: String, in history: ChatHistory, _ proxy: ScrollViewProxy, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
+    @MainActor func follow(_ transcript: String, in history: ChatHistory, _ proxy: ScrollViewProxy, revision: Bool, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
         guard following() else { return }
-        aim(toBottom: true, detour: { Self.detour($0, from: nil, in: history, proxy) }, current: following) { toRow in
+        aim(bottomEpoch: history.epoch, revision: revision, detour: { Self.detour($0, from: nil, in: history, proxy) }, current: following) { toRow in
             let row = toRow ? lastRow() : nil
             proxy.scrollTo(row ?? transcript, anchor: .bottom)
         }
@@ -136,6 +151,7 @@ final class ChatScroll {
 
     func reset() {
         aiming?.cancel()
+        pinnedEpoch = nil
         region = .unavailable
         hasVisibleRows = false
         extent = nil
@@ -148,6 +164,7 @@ final class ChatScroll {
         switch phase {
         case .interacting:
             aiming?.cancel()
+            pinnedEpoch = nil
             if !interacting {
                 interacting = true
                 paged = false
@@ -195,13 +212,15 @@ struct ChatRevisionObserver: View {
     let history: ChatHistory
     let inputs: [ConversationInput]
     let notice: String?
-    let action: (Bool) -> Void
+    let action: (Bool, Bool) -> Void
     var body: some View {
         GeometryReader { viewport in
             let change = Change(revision: history.revision, inputs: inputs, notice: notice, viewport: viewport.size)
             Color.clear.onChange(of: change) { previous, next in
                 let revised = previous.revision != next.revision
-                if revised || (next.viewport.width > 0 && next.viewport.height > 0) { action(revised) }
+                if revised || (next.viewport.width > 0 && next.viewport.height > 0) {
+                    action(revised, previous.viewport != next.viewport)
+                }
             }
         }
     }

@@ -14,7 +14,9 @@ While following live or returning to latest (issue 154), a successful tail with 
 
 A delivery can replace the pending input, advance the transcript and shrink the queue in the same layout update. Observe the projected inputs, interrupt notice, transcript revision and available scroll viewport together in the background of the scroll view. The background reads the space assigned by the parent. It never proposes a size for the transcript. Keep the pending input's local ID until the matching native event is confirmed. Resolve the last row at scroll time so a queued scroll uses the current target even if delivery has replaced that row.
 
-Once the bottom is visible, a change in the lazy stack's estimated height alone cannot trigger another bottom scroll. Short landings and blank viewports retain their bounded corrections. A Find jump used to keep scrolling to its old row when delivery changed the estimated height after Find closed. Corrections now belong to the active match and query. If Find closes during a blank-row detour, return from the detour before retiring the jump.
+Once the bottom is visible, a change in the lazy stack's estimated height alone cannot trigger another bottom scroll. Remember which history epoch reached the bottom. For a revision in that epoch with visible rows and an unchanged viewport, check for a gap when the follow task runs and again on the next correction tick. Request the transcript bottom at most once. User interaction and row jumps clear the remembered epoch. Initial loads, viewport resizes and blank landings retain bounded recovery through real rows.
+
+A Find jump used to keep scrolling to its old row when delivery changed the estimated height after Find closed. Corrections now belong to the active match and query. A match at the start of a message keeps the row's top anchor. Later hits and tool details can reveal individual lines. If Find closes during a blank-row detour, return from the detour before retiring the jump.
 
 The headless layout harness sends two messages to a synthetic working agent over a 400-row history. It reverses the order of the queue receipt and native event and repeats the sequence while reading an earlier reply. After the last signal, allow at most eight run-loop turns with work and require the final eight samples to stay quiet. The counters cover app callbacks and scroll requests. They do not measure internal SwiftUI placement passes.
 
@@ -22,16 +24,41 @@ Both systems reproduced scrolling after Find closed. Neither reproduced a sustai
 
 | macOS | Position | Build | Follow calls | Scroll requests | Geometry | Size | Writes | Busy turns |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 26.7.4 | Following | Before | 2 | 3 | 7 | 1 | 0 | 5 |
-| 26.7.4 | Following | After | 1 | 2 | 5 | 1 | 0 | 4 |
-| 26.7.4 | Browsing | Before | 0 | 1 | 1 | 0 | 0 | 2 |
+| 26.7.4 | Following | Before | 2 | 2 | 5 | 1 | 0 | 3 |
+| 26.7.4 | Following | After | 1 | 1 | 3 | 1 | 0 | 3 |
+| 26.7.4 | Browsing | Before | 0 | 2 | 1 | 0 | 0 | 2 |
 | 26.7.4 | Browsing | After | 0 | 0 | 1 | 0 | 0 | 1 |
-| 27.2.1 | Following | Before | 2 | 2 | 3 | 1 | 0 | 2 |
+| 27.2.1 | Following | Before | 2 | 1 | 1 | 1 | 0 | 2 |
 | 27.2.1 | Following | After | 1 | 1 | 1 | 1 | 0 | 2 |
-| 27.2.1 | Browsing | Before | 0 | 1 | 1 | 0 | 0 | 2 |
+| 27.2.1 | Browsing | Before | 0 | 2 | 1 | 0 | 0 | 2 |
 | 27.2.1 | Browsing | After | 0 | 0 | 1 | 0 | 0 | 1 |
 
-Across the live portion of the two sends while browsing, scroll requests fell from eight to zero on macOS 26.7.4 and from seven to zero on macOS 27.2.1. The latter used the macOS 15.5 SDK.
+Across both sends including the final confirmation while browsing, scroll requests fell from nine to zero on macOS 26.7.4 and from eight to zero on macOS 27.2.1. The builds used SDKs 27.3 and 15.5 respectively.
+
+### Sustained revisions (issue 552)
+
+The production window holds at most 500 rows. Only the staged layout harness lifts the limit to exercise larger histories. It checks the loaded count, a single projected pending input, follow mode, visible rows and the bottom gap on every revision. Short replies, long wrapped replies and tool rows share the stack. The last reply cycles through five lengths. Each text update is followed by a timestamp-only revision with the same text.
+
+The harness drives six run-loop turns per revision, advancing the 16 ms correction wait explicitly each turn. It drains another 36 turns after the stream. A SwiftUI `Layout` around each event and pending row counts calls to `placeSubviews`. This measures row placement work exposed to the app. Private stack passes, anchor translations and prefetch calls are outside that count. Main-thread CPU time covers applying the revision and driving layout. It excludes initial loading and is observational only.
+
+Each row summarizes 200 revisions. Parentheses give the maximum for one revision. Stationary counts requests across the 100 timestamp-only revisions. The regression allows one request per revision, zero stationary or drain requests and at most 40 row placements per revision at every history size. All six final runs stayed pinned, with 80 requests and 240 placements each.
+
+| macOS | Events | Build | Requests/revision (max) | Stationary | Placements/revision (max) | CPU ms/revision |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| 26.7.4 | 200 | Before | 2.00 (2) | 200 | 1.40 (4) | 4.079 |
+| 26.7.4 | 200 | After | 0.40 (1) | 0 | 1.20 (4) | 2.659 |
+| 26.7.4 | 2,000 | Before | 1.00 (1) | 100 | 1.20 (4) | 5.497 |
+| 26.7.4 | 2,000 | After | 0.40 (1) | 0 | 1.20 (4) | 2.653 |
+| 26.7.4 | 8,000 | Before | 1.00 (1) | 100 | 1.70 (5) | 9.914 |
+| 26.7.4 | 8,000 | After | 0.40 (1) | 0 | 1.20 (4) | 3.077 |
+| 27.2.1 | 200 | Before | 1.00 (1) | 100 | 1.60 (6) | 8.547 |
+| 27.2.1 | 200 | After | 0.40 (1) | 0 | 1.20 (4) | 8.175 |
+| 27.2.1 | 2,000 | Before | 1.00 (1) | 100 | 1.60 (6) | 9.287 |
+| 27.2.1 | 2,000 | After | 0.40 (1) | 0 | 1.20 (4) | 5.958 |
+| 27.2.1 | 8,000 | Before | 1.00 (1) | 100 | 1.60 (6) | 10.047 |
+| 27.2.1 | 8,000 | After | 0.40 (1) | 0 | 1.20 (4) | 6.512 |
+
+The pre-PR code repeated scrolls and spent more CPU time per revision as history grew in the runs above. The effect varied. The macOS 26 baseline and an earlier macOS 27 baseline wrapped rows directly in the placement probe. The final harness enables it only during streaming. The earlier macOS 27 baseline made 538, 544 and 200 requests respectively, peaking at three per revision, with CPU times of 13.826, 13.543 and 11.273 ms. This confirms redundant work. Neither system showed an unbounded correction loop, and larger histories did not consistently multiply requests. These measurements cannot establish the cause of the sustained hang in issue 552.
 
 ## Paging, full messages and disclosures (UI38–UI40)
 
