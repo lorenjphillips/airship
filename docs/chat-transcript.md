@@ -375,7 +375,7 @@ Unit rows omit recent delivered messages. Chat reads the full queue when a local
 
 Mac Chat presents a turn the way the agent's terminal does: notes read inline and adjacent tool calls fold into one line. This is a display grouping in the client. Retention, payload budgets, paging, find results and row jumps still operate on events.
 
-**Notes.** A `thinking` event renders its text in the secondary tone. Up to 600 characters show in full. A longer note shows its first 4 laid-out lines with "Show more", then "Show less" once open. A selected find match shows the whole note.
+**Notes.** A `thinking` event renders its text in the secondary tone. Up to 600 characters show in full. A longer note shows its first 4 laid-out lines with "Show more", then "Show less" once open. A selected find match shows the whole note and hides the button until the selection leaves it.
 
 **Runs.** Two or more adjacent `tool` events form a run. Any other event between them splits it. A single call keeps its plain row.
 
@@ -400,11 +400,12 @@ Mac Chat presents a turn the way the agent's terminal does: notes read inline an
 
 Decisions beyond the issue text:
 
-- The saved open state holds a key for every call in the run when it was opened, in the history's expanded set. Any one of them keeps the run open, so it survives growth at the tail, earlier calls paged in at its head and eviction of its first calls. Keys are pruned with their events.
+- The saved open state holds a key for every call in the run when it was opened, in the history's expanded set. Any one of them keeps the run open, so it survives growth at the tail and earlier calls paged in at its head. When trimming or paging evicts part of an open run, the retained call next to the cut takes over the key, so the run stays open however long it grows (issue 575). Other keys are pruned with their events.
 - Opening a single call also marks its run as open, so a second call arriving does not hide the details being read.
 - A summary row's ID comes from the run's first event. Scrolling to a hidden call goes to its summary. If earlier calls join an open run, a saved summary anchor resolves to the call it was named for, so paging keeps the reader's place. In a folded run it follows the summary.
 - Folding a run removes rows that may fill the screen, and the last visibility report can still name them. The scroll aim ignores rows hidden by a fold when it decides whether the transcript is blank. Folding a run whose summary is off screen scrolls to that summary. Collapsing a note or other row whose top is above the viewport scrolls back to that row, unless a selected find match keeps it open.
-- Expand / Collapse Tool acts on the run when the selected call is hidden inside one.
+- Expand / Collapse Tool acts on the run when the selected call is hidden inside one, and the run then becomes the selection, so pressing it again folds the run.
+- A transcript update can remove the selected find match and move the selection to another event. While browsing, Chat scrolls to the new match if the old one was on screen or leaving it folded a row that was. Earlier calls joining a run at the top do not count. Otherwise the reader has moved on: paging keeps its anchor and a live tail keeps following.
 - The turn tally is hidden while the live tail is not loaded, because the last loaded user message may belong to an earlier turn.
 
 `ChatRunHarness` covers these rules, and `ChatLayoutHarness` opens, folds, searches and leaves long runs at the start, middle and end of a transcript, and collapses a tall note from its last lines. Run them with `app/Tests/check.sh chat-runs` and `app/Tests/check.sh chat-layout`.

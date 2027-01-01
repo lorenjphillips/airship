@@ -156,6 +156,14 @@ final class ChatScroll {
         }) { _ in proxy.scrollTo(chat.rowID(id), anchor: .top) }
     }
 
+    @MainActor func updateFind(in chat: ChatSession) -> String? {
+        let prior = chat.revealed
+        chat.find.update(chat.history.items)
+        guard let prior, let match = chat.revealed, match != prior, chat.history.browsing,
+              visibleRows.contains(where: { $0 == prior || chat.history.rowID($0, revealing: prior) == $0 && chat.rowID($0) != $0 }) else { return nil }
+        return match
+    }
+
     @MainActor private static func reveal(_ rect: NSRect, in text: MessageTextView) -> Bool {
         var parent = text.superview
         var placed = false

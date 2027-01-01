@@ -14,7 +14,8 @@
             "bypass_confirm",
             "trust",
             "login",
-            "picker"
+            "picker",
+            "setup"
           ]
         },
         "text": {

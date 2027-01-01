@@ -443,8 +443,7 @@ impl ReadAdapter {
     pub fn delivery_screen(self, frame: &str, observation: &mut Observation, now: i64) {
         match self {
             Self::Antigravity => {
-                observation.activity = "unknown".into();
-                observation.turn_active = None;
+                super::antigravity::screen::delivery_screen(frame, observation, now);
             }
             Self::Claude => {
                 observation.blocked = claude::screen::detect(frame, now);

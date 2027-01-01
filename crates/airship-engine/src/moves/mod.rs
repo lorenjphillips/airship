@@ -470,12 +470,13 @@ impl Request {
 mod tests;
 
 pub fn response_timeout(
-    command: airship_protocol::CommandId,
-    arguments: &serde_json::Map<String, Value>,
+    invocation: &airship_protocol::ipc::Invocation,
 ) -> Result<Option<std::time::Duration>> {
     use airship_protocol::CommandId;
     use std::time::Duration;
-    Ok(match command {
+    let arguments = &invocation.arguments;
+    let options = &invocation.options;
+    Ok(match invocation.command {
         CommandId::Move | CommandId::MoveResume | CommandId::InternalMoveCommit => {
             Some(Duration::from_secs(180))
         }
@@ -483,6 +484,9 @@ pub fn response_timeout(
             crate::delivery::wait_duration(arguments.get("timeout"))?.max(Duration::from_secs(120))
                 + Duration::from_secs(60),
         ),
+        CommandId::RuntimesSignIn if options.get("host").and_then(Value::as_str) == Some("all") => {
+            Some(Duration::from_secs(45))
+        }
         CommandId::AccountsSignOut => Some(Duration::from_secs(120)),
         CommandId::RuntimesUpdate => Some(Duration::from_secs(300)),
         _ => None,

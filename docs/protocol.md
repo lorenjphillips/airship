@@ -564,13 +564,23 @@ that controller remains in the inventory. A configured alias that fails is still
   Recent failures retain their reason and remedy after recovery. A failed move that kept the original source process uses `state:"rolled_back"` for attention even when its authoritative source record is `cancelled`; explicit user cancellation without an error remains `done`.
 
 **blocked** (schema `blocked`): `{kind, text, options[], fingerprint, since, source}`;
-`kind` ∈ `permission question bypass_confirm trust login picker input_held`; `source` ∈
+`kind` ∈ `permission question bypass_confirm trust login picker setup input_held`; `source` ∈
 `hook session screen queue`. `input_held` means the input box of an idle session holds text while a
 message is pending or the latest one is unconfirmed; `text` gives the cause and the action to take.
 Native sign-in-required and expired-authentication screens use `kind: "login"` with
 `activity: "needs_you"`, even if an input composer remains visible. These use the same blocked
 notifications and sign-in recovery UI as other login blocks; authentication words in ordinary
 assistant output do not imply a block.
+
+`setup` means agy's first-run setup covers an Antigravity session and takes its typed input. The
+unit reads `activity: "needs_you"`, `options` is empty, `dialog --choose` and `interrupt` send no key,
+and the operator finishes the setup in Terminal. The setup has two pages: a color scheme, then the Terms
+of Service with a consent box for data collection that can already be ticked. agy 1.5.29 records both
+together as `onboardingComplete` and `consumerOnboardingComplete` in
+`<gemini home>/antigravity-cli/cache/onboarding.json`, so finishing it once covers later sessions in that
+account home. No launch flag or environment variable skips it: `--settings` rejects the key, and neither
+`colorScheme` nor `AGY_CLI_THEME` has an effect. Airship never writes that file, not even in an account
+home it creates, because doing so would skip the terms and the data choice on the operator's behalf.
 
 **other** (schema `other`): a pane airship doesn't manage —
 `{id:"default:%7", server, socket, target, session, window, pane_id, pane_pid, command, cwd,
@@ -1031,7 +1041,8 @@ listing. The account home stays on the host and `home` is null.
 id. A matching named account succeeds unchanged. Single-host creation still rejects duplicates.
 
 These commands, account sign-out and both structured sign-in commands share a fan-out error format.
-Each failed host has a `{host,reachable,error}` row. Exit 8 (`partial`) preserves the
+Each failed host has a `{host,reachable,error}` row. A `timeout` row has `reachable: true`;
+only `unreachable` denotes a transport failure. Exit 8 (`partial`) preserves the
 successful rows and indexes failures by host id in `error.details.hosts`. The two reads
 bound each host to eight seconds, including the local host. Each fan-out status probe
 has six seconds including any help command. A timeout leaves that account's login
@@ -1202,6 +1213,15 @@ requires a confirmed signed-out reading. A signed-in host reports `signed_in`,
 an absent runtime reports `not_installed` and an inconclusive probe starts nothing.
 With no active attempt, an inconclusive sign-in write reports `state: unknown`.
 Only `attempt_state` reports the previous outcome.
+Fan-out sign-in starts have a 20-second deadline per host, including the local host,
+covering the six-second status probe and native login startup. The client waits
+45 seconds so completed rows, including started attempts, survive a stalled host.
+Forwarded requests keep the 30-second budget for compatibility with older peers.
+A timed-out host may have started an attempt. If the local start is dropped by the
+deadline while its attempt is being recorded, it can leave a `starting` attempt
+with no sign-in process. This attempt is reported as `failed` after about 30 seconds.
+A repeat returns a live attempt and never starts a second sign-in beside it; a new
+attempt requires a confirmed signed-out reading. Single-host timeouts are unchanged.
 A single host still allows a fresh sign-in on an authorized account. Attempts started
 together have distinct host-specific ids.
 `--attempt`, `--code` and `--cancel` require one host. With `--host all` they fail

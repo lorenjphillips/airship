@@ -164,13 +164,14 @@ struct InboxTests {
             {"name":"folder","blocked":{"kind":"trust","text":"Inspect project"}},
             {"name":"signin","blocked":{"kind":"login","text":false}},
             {"name":"resume-work","blocked":{"kind":"picker"}},
+            {"name":"first-run","blocked":{"kind":"setup"}},
             {"name":"confirm","activity":"idle","blocked":{"kind":"bypass_confirm"}}]}]}
             """#)
         }
         let store = await connect(transport, at: 40)
         let blockers = store.inbox(matching: "").blocked
-        try expectEqual(blockers.count, 5)
-        for (kind, hint) in ["limit":"switch accounts", "trust":"folder", "login":"Sign in", "picker":"conversation", "bypass_confirm":"skipped"] {
+        try expectEqual(blockers.count, 6)
+        for (kind, hint) in ["limit":"switch accounts", "trust":"folder", "login":"Sign in", "picker":"conversation", "setup":"first-run setup", "bypass_confirm":"skipped"] {
             let blocked = try require(blockers.first { $0.unit.blocked?.kind == kind }?.unit.blocked)
             try expectTrue(blocked.guidance.contains(hint))
         }
@@ -178,6 +179,6 @@ struct InboxTests {
         try expectEqual(store.age(of: limit, at: Date(timeIntervalSince1970: 100)), "2m ago")
         try expectTrue(limit.guidance.contains(Date(timeIntervalSince1970: 1800000000).formatted()))
         try expectEqual(store.inbox(matching: "project").blocked.first?.id.unit, "folder")
-        try expectEqual(store.needsCount, 6)
+        try expectEqual(store.needsCount, 7)
     }
 }

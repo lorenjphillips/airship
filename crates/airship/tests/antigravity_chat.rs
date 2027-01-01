@@ -18,20 +18,13 @@ fn append(path: &Path, record: Value) -> TestResult {
     Ok(())
 }
 
-#[test]
-fn a_live_antigravity_session_serves_chat_pages() -> TestResult {
-    let fixture = Fixture::start_with("agy-chat", "250", |root| {
+fn started(tag: &str, script: &dyn Fn(&Path) -> String) -> TestResult<Fixture> {
+    let fixture = Fixture::start_with(tag, "250", |root| {
         let root = root.canonicalize()?;
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin)?;
         let shim = bin.join("agy");
-        std::fs::write(
-            &shim,
-            format!(
-                "#!/bin/sh\nexec '{}' _stub-tui --emulate antigravity \"$@\"\n",
-                env!("CARGO_BIN_EXE_airship")
-            ),
-        )?;
+        std::fs::write(&shim, format!("#!/bin/sh\n{}\n", script(&root)))?;
         std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
         let path = std::env::var("PATH").unwrap_or_default();
         Ok(vec![
@@ -43,29 +36,72 @@ fn a_live_antigravity_session_serves_chat_pages() -> TestResult {
             ),
         ])
     })?;
-    let root = fixture.root.canonicalize()?;
-    let work = root.join("work");
+    let work = fixture.root.canonicalize()?.join("work");
     let work = work.to_str().ok_or("path")?;
     let arguments =
         format!("start probe --host local --runtime antigravity --cwd {work} --prompt hello");
     let arguments: Vec<_> = arguments.split(' ').collect();
     let started = fixture.run(&arguments).ok_or("start")?;
     assert_eq!(started["ok"], true, "{started}");
-    let until = |arguments: &[&str], done: &dyn Fn(&Value) -> bool| -> TestResult<Value> {
-        let begun = Instant::now();
-        loop {
-            let page = fixture.run(arguments).ok_or("transcript")?;
-            if done(&page["data"]) {
-                return Ok(page["data"].clone());
-            }
-            if begun.elapsed() > Duration::from_secs(30) {
-                return Err(format!("transcript did not settle: {page}").into());
-            }
-            std::thread::sleep(Duration::from_millis(50));
+    Ok(fixture)
+}
+
+fn until(
+    fixture: &Fixture,
+    arguments: &[&str],
+    done: &dyn Fn(&Value) -> bool,
+) -> TestResult<Value> {
+    let begun = Instant::now();
+    loop {
+        let page = fixture.run(arguments).ok_or("command")?;
+        if done(&page["data"]) {
+            return Ok(page["data"].clone());
         }
-    };
+        if begun.elapsed() > Duration::from_secs(30) {
+            return Err(format!("{arguments:?} did not settle: {page}").into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn first_run_setup_needs_the_operator_until_it_is_finished() -> TestResult {
+    let screen: Value = serde_json::from_str(include_str!(
+        "../../airship-engine/tests/fixtures/runtimes/screens/antigravity/setup--theme.json"
+    ))?;
+    let screen = screen["screen"].as_str().ok_or("screen")?;
+    let fixture = started("agy-setup", &|root| {
+        format!(
+            "clear\ncat <<'SCREEN'\n{screen}SCREEN\nuntil [ -e '{}' ]; do sleep 0.1; done\nclear\necho ready\nexec sleep 60",
+            root.join("finished").display()
+        )
+    })?;
+    let show = ["show", "probe"];
+    let row = until(&fixture, &show, &|row| {
+        row["unit"]["activity"] == "needs_you"
+    })?;
+    assert_eq!(row["unit"]["blocked"]["kind"], "setup", "{row}");
+    assert_eq!(row["unit"]["reason"], row["unit"]["blocked"]["text"]);
+    let refused = fixture.run(&["interrupt", "probe"]).ok_or("interrupt")?;
+    assert_eq!(refused["error"]["code"], "dialog_open", "{refused}");
+    std::fs::write(fixture.root.join("finished"), b"")?;
+    until(&fixture, &show, &|row| {
+        row["unit"]["blocked"].is_null() && row["unit"]["activity"] != "needs_you"
+    })?;
+    Ok(())
+}
+
+#[test]
+fn a_live_antigravity_session_serves_chat_pages() -> TestResult {
+    let fixture = started("agy-chat", &|_| {
+        format!(
+            "exec '{}' _stub-tui --emulate antigravity \"$@\"",
+            env!("CARGO_BIN_EXE_airship")
+        )
+    })?;
+    let root = fixture.root.canonicalize()?;
     let tail = ["transcript", "probe", "--tail", "20"];
-    let missing = until(&tail, &|page| page["session_id"].is_string())?;
+    let missing = until(&fixture, &tail, &|page| page["session_id"].is_string())?;
     assert_eq!(missing["reason"], "transcript_missing");
     let session = missing["session_id"].as_str().ok_or("session")?;
     let logs = root
@@ -78,16 +114,18 @@ fn a_live_antigravity_session_serves_chat_pages() -> TestResult {
         &path,
         json!({"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"<USER_REQUEST>\nhello\n</USER_REQUEST>"}),
     )?;
-    let page = until(&tail, &|page| page["reason"].is_null())?;
+    let page = until(&fixture, &tail, &|page| page["reason"].is_null())?;
     assert_eq!(page["events"][0]["text"], "hello");
     append(
         &path,
         json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:01Z","model":"fixture-model","content":"Synthetic reply"}),
     )?;
     let cursor = page["cursor"].as_str().ok_or("cursor")?;
-    let delta = until(&["transcript", "probe", "--after", cursor], &|page| {
-        page["events"][0].is_object()
-    })?;
+    let delta = until(
+        &fixture,
+        &["transcript", "probe", "--after", cursor],
+        &|page| page["events"][0].is_object(),
+    )?;
     assert_ne!(delta["reset"], true);
     assert_eq!(delta["events"][0]["text"], "Synthetic reply");
     Ok(())

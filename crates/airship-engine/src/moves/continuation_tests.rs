@@ -217,6 +217,13 @@ fn move_response_budgets_cover_the_service_wait_and_render_boundaries() -> TestR
     use airship_protocol::CommandId;
     use std::time::Duration;
     let arguments = serde_json::Map::new();
+    let response_timeout = |command, arguments: &serde_json::Map<String, Value>| {
+        super::response_timeout(&airship_protocol::ipc::Invocation {
+            command,
+            arguments: arguments.clone(),
+            options: Default::default(),
+        })
+    };
     for command in [
         CommandId::Move,
         CommandId::MoveResume,

@@ -74,7 +74,23 @@ import AppKit
         bounded.toggle(ToolRun.key("old-0"))
         bounded.apply((0..<400).map { tool("new-\($0)") })
         bounded.apply((400..<800).map { tool("new-\($0)") })
-        precondition(bounded.items.count <= 500 && bounded.expanded.isEmpty, "evicted calls kept their run state")
+        let survivor = ToolRun.key(bounded.items[0].id)
+        precondition(bounded.items.count <= 500 && ids(bounded).first == survivor && ids(bounded).count == bounded.items.count + 1, "an open run folded past retention")
+        precondition(bounded.expanded == [survivor], "evicted calls kept their run state")
+        bounded.toggle(survivor)
+        bounded.apply((800..<1200).map { tool("new-\($0)") })
+        precondition(ids(bounded).count == 1 && bounded.expanded.isEmpty, "trimming opened a folded run")
+        bounded.toggle(ids(bounded)[0])
+        bounded.apply([row("end", "user")] + (0..<399).map { tool("next-\($0)") })
+        bounded.apply((399..<800).map { tool("next-\($0)") })
+        precondition(ids(bounded).count == 1 && bounded.expanded.isEmpty, "an evicted run left its state to the next one")
+
+        let back = ChatRunHarness.history((0..<100).map { tool("tail-\($0)") })
+        back.toggle(ToolRun.key("tail-0")); back.browse()
+        for page in 0..<2 {
+            back.prepend(TranscriptPage(session_id: "synthetic", events: (0..<300).map { tool("page-\(page)-\($0)") }))
+        }
+        precondition(back.items.count == 500 && !back.items.contains { $0.id.hasPrefix("tail") } && ids(back).count == 501, "paging back past retention folded an open run")
     }
 
     @MainActor static func find() {
