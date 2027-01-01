@@ -5,7 +5,7 @@ use std::{
     os::unix::fs::MetadataExt,
     path::Path,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde_json::{Value, json};
@@ -25,6 +25,8 @@ const IDLE_SESSIONS: usize = 8;
 const SESSIONS: usize = 64;
 const RECENT: Duration = Duration::from_secs(60);
 const FOLLOWED: usize = 32;
+const TASKS: usize = 256;
+const SETTLED: Duration = Duration::from_secs(2);
 const NOTICES: usize = 128;
 const LISTED: usize = 4096;
 const META: u64 = 64 * 1024;
@@ -154,6 +156,9 @@ struct Task {
 
 struct Live {
     session: String,
+    widest: bool,
+    scanned: Option<SystemTime>,
+    unread: bool,
     tail: Tail,
     parser: Parser,
     prompted: bool,
@@ -191,10 +196,13 @@ fn prompt(record: &Value) -> bool {
 }
 
 impl Live {
-    fn starting(session: &str, offset: u64) -> Self {
+    fn starting(session: &str, length: u64, window: u64) -> Self {
         Self {
             session: session.into(),
-            tail: Tail::starting(offset),
+            widest: window >= length.min(LARGEST),
+            scanned: None,
+            unread: false,
+            tail: Tail::starting(length.saturating_sub(window)),
             parser: Parser::for_transcript(session),
             prompted: false,
             output: 0,
@@ -214,19 +222,15 @@ impl Live {
             && !fresh
             && !self.tail.replaced(&metadata)
             && length - self.tail.offset <= LARGEST;
-        if current {
-            return self.advance(&file, deadline);
+        if !current {
+            *self = Self::starting(&self.session, length, PENDING);
         }
-        for window in [PENDING, LARGEST] {
-            *self = Self::starting(&self.session, length.saturating_sub(window));
-            if !self.advance(&file, deadline)? {
-                return Ok(false);
-            }
-            if self.prompted || length <= window {
-                break;
-            }
+        let mut ready = self.advance(&file, deadline)?;
+        if ready && !self.prompted && !self.widest {
+            *self = Self::starting(&self.session, length, LARGEST);
+            ready = self.advance(&file, deadline)?;
         }
-        Ok(true)
+        Ok(ready)
     }
 
     fn advance(&mut self, file: &File, deadline: Instant) -> std::io::Result<bool> {
@@ -276,11 +280,8 @@ impl Live {
                 status,
             });
         }
-        while self.tasks.len() > FOLLOWED {
-            let settled = self
-                .tasks
-                .iter()
-                .position(|task| self.status(&task.id, &task.status) != Some("running"));
+        if self.tasks.len() > TASKS {
+            let settled = self.tasks.iter().position(|task| !self.active(task));
             self.tasks.remove(settled.unwrap_or(0));
         }
         self.parser.index_checkpoint();
@@ -320,11 +321,22 @@ impl Live {
         self.output = self.output.saturating_add(added);
     }
 
-    fn link(&mut self, directory: &Path) {
+    fn link(&mut self, directory: &Path, deadline: Instant) {
+        let changed = std::fs::metadata(directory).and_then(|found| found.modified());
+        let Ok(changed) = changed else {
+            return;
+        };
+        if self.scanned == Some(changed) {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(directory) else {
             return;
         };
         for entry in entries.take(LISTED).flatten() {
+            if Instant::now() >= deadline {
+                self.unread = true;
+                return;
+            }
             let name = entry.file_name();
             let Some(agent) = name
                 .to_str()
@@ -343,24 +355,43 @@ impl Live {
                 self.links.insert(id, agent.into());
             }
         }
+        self.scanned = Some(changed).filter(|at| at.elapsed().is_ok_and(|age| age >= SETTLED));
     }
 
-    fn follow(&mut self, path: &Path, wanted: &[String], deadline: Instant) {
+    fn follow(&mut self, path: &Path, wanted: &[String], budget: &mut Budget) {
         let directory = path.with_extension("").join("subagents");
         if wanted.iter().any(|id| !self.links.contains_key(id)) {
-            self.link(&directory);
+            self.link(&directory, budget.1);
         }
-        let mut agents = std::mem::take(&mut self.agents);
-        let mut budget = Budget(PENDING, deadline);
         for id in wanted {
             let Some(name) = self.links.get(id) else {
                 continue;
             };
-            let mut agent = agents.remove(id).unwrap_or_default();
+            let agent = self.agents.entry(id.clone()).or_default();
             let source = directory.join(format!("agent-{name}.jsonl"));
-            agent.ready = agent.refresh(&source, &mut budget).unwrap_or(false);
-            self.agents.insert(id.clone(), agent);
+            let read = agent.refresh(&source, budget);
+            self.unread |= matches!(read, Ok(false));
+            agent.ready = read.unwrap_or(false);
         }
+    }
+
+    fn active(&self, task: &Task) -> bool {
+        match self.status(&task.id, &task.status) {
+            Some(status) => status == "running",
+            None => self.unread || task.status == "running",
+        }
+    }
+
+    fn followed(&self) -> Vec<String> {
+        let mut excess = self.tasks.len().saturating_sub(FOLLOWED);
+        let mut kept: Vec<_> = self.tasks.iter().collect();
+        kept.retain(|task| {
+            let dropped = excess > 0 && !self.active(task);
+            excess -= usize::from(dropped);
+            !dropped
+        });
+        let kept = kept.into_iter().skip(excess);
+        kept.map(|task| task.id.clone()).collect()
     }
 
     fn status(&self, id: &str, call: &str) -> Option<&'static str> {
@@ -396,7 +427,7 @@ fn live(path: &Path, session: &str) -> Option<Arc<Mutex<Live>>> {
     let found = sessions.iter().position(|(known, ..)| *known == key);
     let shared = match found.and_then(|index| sessions.remove(index)) {
         Some((.., shared)) => shared,
-        None => Arc::new(Mutex::new(Live::starting(session, 0))),
+        None => Arc::new(Mutex::new(Live::starting(session, 0, PENDING))),
     };
     let now = Instant::now();
     sessions.push_back((key, now, shared.clone()));
@@ -410,6 +441,13 @@ fn live(path: &Path, session: &str) -> Option<Arc<Mutex<Live>>> {
 
 fn print(value: &str) -> String {
     hash(value.as_bytes()).chars().take(PRINT).collect()
+}
+
+fn reported<'a>(seen: Option<&'a str>, id: &str) -> Option<&'a str> {
+    let key = print(id);
+    seen?
+        .split('-')
+        .find_map(|entry| entry.strip_prefix(key.as_str()))
 }
 
 fn task_row(event: &Value) -> Option<(String, String)> {
@@ -432,47 +470,68 @@ pub(crate) fn attach(
     }
     let live = live(path, session)?;
     let mut live = live.lock().ok()?;
-    let deadline = Instant::now() + BUDGET;
+    let deadline = snapshot.started + BUDGET;
+    let seen = seen.filter(|_| !snapshot.reset);
     let ready = live.refresh(path, snapshot.reset, deadline).ok()?;
     if current && ready && live.prompted {
         snapshot.turn_output_tokens = Some(live.output);
     }
-    let mut wanted: Vec<String> = Vec::new();
-    let tasks = live.tasks.iter().rev().filter(|_| current);
-    let ids = tasks
-        .map(|task| &task.id)
-        .chain(rows.iter().rev().map(|(id, _)| id));
-    for id in ids {
+    let mut budget = Budget(PENDING, deadline);
+    let mut wanted = Vec::new();
+    live.unread = false;
+    if current {
+        let tasks: Vec<_> = live
+            .tasks
+            .iter()
+            .rev()
+            .map(|task| task.id.clone())
+            .collect();
+        live.follow(path, &tasks, &mut budget);
+        wanted = live.followed();
+    }
+    let tasks = wanted.len();
+    for (id, _) in rows.iter().rev() {
         if wanted.len() < FOLLOWED && !wanted.contains(id) {
             wanted.push(id.clone());
         }
     }
-    live.follow(path, &wanted, deadline);
+    live.follow(path, &wanted[tasks..], &mut budget);
     for event in &mut snapshot.events {
         if let Some((id, status)) = task_row(event)
+            && (wanted.contains(&id) || reported(seen, &id).is_some())
             && let Some(progress) = live.progress(&id, &status)
         {
             event["tool"]["progress"] = progress;
         }
     }
     if current {
-        updates(path, session, &live, seen, snapshot);
+        updates(path, session, (&live, &wanted), seen, snapshot);
+        if ready && !live.unread {
+            live.tasks.retain(|task| wanted.contains(&task.id));
+        }
     }
+    let Live { tasks, agents, .. } = &mut *live;
+    agents.retain(|id, _| wanted.contains(id) || tasks.iter().any(|task| task.id == *id));
     Some(())
 }
 
-fn updates(path: &Path, session: &str, live: &Live, seen: Option<&str>, snapshot: &mut Snapshot) {
-    let seen = seen.filter(|_| !snapshot.reset);
+fn updates(
+    path: &Path,
+    session: &str,
+    (live, wanted): (&Live, &[String]),
+    seen: Option<&str>,
+    snapshot: &mut Snapshot,
+) {
     let mut mark = String::new();
     for task in &live.tasks {
         if task.start >= snapshot.source.offset {
             continue;
         }
-        let key = print(&task.id);
-        let known = seen.and_then(|seen| {
-            seen.split('-')
-                .find_map(|entry| entry.strip_prefix(key.as_str()))
-        });
+        let known = reported(seen, &task.id);
+        let followed = wanted.contains(&task.id);
+        if !followed && known.is_none() {
+            continue;
+        }
         let row = snapshot
             .events
             .iter()
@@ -482,7 +541,8 @@ fn updates(path: &Path, session: &str, live: &Live, seen: Option<&str>, snapshot
             None => live.progress(&task.id, &task.status),
         };
         let shown = progress.as_ref().map(|value| print(&value.to_string()));
-        let Some(shown) = shown.or_else(|| known.map(str::to_owned)) else {
+        let Some(shown) = shown.or_else(|| known.filter(|_| row.is_none()).map(str::to_owned))
+        else {
             continue;
         };
         if let Some(progress) = progress
@@ -500,8 +560,10 @@ fn updates(path: &Path, session: &str, live: &Live, seen: Option<&str>, snapshot
             event["update_only"] = json!(true);
             snapshot.events.push(event);
         }
-        let separator = if mark.is_empty() { MARK } else { "-" };
-        mark.extend([separator, &key, &shown]);
+        if followed {
+            let separator = if mark.is_empty() { MARK } else { "-" };
+            mark.extend([separator, &print(&task.id), &shown]);
+        }
     }
     if let Some(cursor) = &mut snapshot.cursor {
         cursor.push_str(&mark);
