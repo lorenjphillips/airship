@@ -304,7 +304,9 @@ pub(super) async fn framework_pass(
     scope: Scope,
     actions: &mut Vec<Value>,
     forwarding: &mut super::completions::Forwarding,
-) -> Result<Option<u64>, ErrorRecord> {
+) -> Result<(), ErrorRecord> {
+    use super::completions::{FLOOR, deadline, schedule};
+    use tokio::time::Instant;
     let dry_run = scope == Scope::Plan;
     let prompt = scope == Scope::Completions;
     let snapshot = units::snapshot(service).await?;
@@ -312,7 +314,7 @@ pub(super) async fn framework_pass(
         Ok(framework) => framework,
         Err(failure) => {
             actions.push(json!({"step":"framework","result":"skipped","error":failure}));
-            return Ok(None);
+            return Ok(());
         }
     };
     let checks = framework.document["ticks"]["checks"]
@@ -341,7 +343,6 @@ pub(super) async fn framework_pass(
         .unwrap_or(20)
         .saturating_mul(60);
     let completion_gap = native::completion_gap(&framework.document);
-    let mut retry = None;
     let mut last_sent = json!({});
     let mut submitted = Vec::new();
     let mut activity = None;
@@ -398,10 +399,11 @@ pub(super) async fn framework_pass(
             }
             let forwarded =
                 super::completions::forward(service, &snapshot.units, forwarding, actions).await?;
-            retry = super::completions::sooner(retry, forwarded);
+            schedule(service, forwarded);
         }
         let feedback = native::feedback_check(check);
         let gap = if completion { completion_gap } else { min_gap };
+        let checked = Instant::now();
         let eligible = candidates
             .iter()
             .copied()
@@ -424,7 +426,7 @@ pub(super) async fn framework_pass(
         let inputs = if completion {
             let (inputs, wait) =
                 super::completions::local(service, &snapshot.units, &eligible, &framework).await?;
-            retry = super::completions::sooner(retry, wait);
+            schedule(service, wait.and_then(|seconds| deadline(checked, seconds)));
             inputs
         } else if native::gate_check(check) {
             vec![
@@ -646,7 +648,7 @@ pub(super) async fn framework_pass(
             }
         }
         if completion && sent.len() - before < expected {
-            retry = super::completions::sooner(retry, Some(super::completions::FLOOR));
+            schedule(service, deadline(Instant::now(), FLOOR));
         }
     }
     if dry_run {
@@ -656,7 +658,7 @@ pub(super) async fn framework_pass(
     } else if !prompt {
         collect_status(service).await?;
     }
-    Ok(retry)
+    Ok(())
 }
 
 pub(super) async fn send_framework(

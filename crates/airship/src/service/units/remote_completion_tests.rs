@@ -271,6 +271,7 @@ async fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> Tes
     let source = snapshot(&pair.origin).await.map_err(failure)?;
     let mut forwarding = Default::default();
     let mut actions = Vec::new();
+    let started = tokio::time::Instant::now();
     let retry = session_cmds::completions::forward(
         &pair.origin,
         &source.units,
@@ -280,10 +281,15 @@ async fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> Tes
     .await
     .map_err(failure)?;
     assert_eq!(actions[0]["error"]["code"], "unit_not_found");
-    assert_eq!(retry, None);
+    let due = retry.ok_or("missing settling retry")?;
+    assert!(due >= started + Duration::from_secs(60));
+    assert!(due <= tokio::time::Instant::now() + Duration::from_secs(60));
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(60)).await;
     tokio::time::resume();
+    session_cmds::sweep(&pair.origin, now() + 60)
+        .await
+        .map_err(failure)?;
     actions.clear();
     let retry = session_cmds::completions::forward(
         &pair.origin,

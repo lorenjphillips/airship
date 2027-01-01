@@ -101,6 +101,7 @@ impl Fixture {
             ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
             jobs: Default::default(),
             tick_gate: Default::default(),
+            completion_schedule: Default::default(),
             maintenance: false.into(),
             maintenance_owner: false,
             identity_maintenance: false.into(),

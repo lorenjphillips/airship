@@ -97,6 +97,7 @@ fn host_add_validates_before_rotating_and_commits_the_enrolled_identity()
                     ingress: Arc::new(tokio::sync::Semaphore::new(1024)),
                     jobs: Default::default(),
                     tick_gate: Default::default(),
+                    completion_schedule: Default::default(),
                     maintenance: false.into(),
                     maintenance_owner: false,
                     identity_maintenance: false.into(),

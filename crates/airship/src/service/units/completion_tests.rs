@@ -1,6 +1,6 @@
 use super::super::audit::Background;
-use super::lanes_tests::pair;
-use super::remote_completion_tests::{completed, queue, ready};
+use super::lanes_tests::{Pair, pair};
+use super::remote_completion_tests::{Process, completed, queue, ready};
 use super::start_tests::{Fixture, TestResult, failure, local, run, service};
 use super::*;
 use airship_engine::{
@@ -678,26 +678,35 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
 async fn completion_checks_follow_changes_and_keep_a_floor() {
     let advance = |seconds| tokio::time::advance(Duration::from_secs(seconds));
     let mut schedule = Schedule::default();
-    assert!(!schedule.due(1));
+    let gate = Default::default();
+    let due = |schedule: &mut Schedule, revision| {
+        schedule.observe(revision);
+        schedule.take_due(&gate).is_some()
+    };
+    assert!(!due(&mut schedule, 1));
     advance(59).await;
-    assert!(!schedule.due(2));
+    assert!(!due(&mut schedule, 2));
     advance(1).await;
-    assert!(schedule.due(3));
-    schedule.retry(None);
+    assert!(due(&mut schedule, 3));
     advance(3600).await;
-    assert!(!schedule.due(3));
-    assert!(!schedule.due(4));
+    assert!(!due(&mut schedule, 3));
+    assert!(!due(&mut schedule, 4));
     advance(60).await;
-    assert!(schedule.due(4));
+    assert!(due(&mut schedule, 4));
     for (wait, seconds) in [(20, 20), (1200, 1200), (0, 1)] {
-        schedule.retry(Some(wait));
-        assert!(!schedule.due(4));
+        schedule.retry(wait);
+        assert!(!due(&mut schedule, 4));
         advance(seconds - 1).await;
-        assert!(!schedule.due(4));
+        assert!(!due(&mut schedule, 4));
         advance(1).await;
-        assert!(schedule.due(4));
-        assert!(!schedule.due(4));
+        assert!(due(&mut schedule, 4));
+        assert!(!due(&mut schedule, 4));
     }
+    assert!(!due(&mut schedule, 5));
+    advance(30).await;
+    schedule.retry(180);
+    advance(30).await;
+    assert!(due(&mut schedule, 5));
 }
 
 async fn report(background: &mut Background, service: &Arc<Service>, seconds: u64) -> TestResult {
@@ -759,8 +768,15 @@ async fn completion_pass_sleeps_through_upkeep_and_wakes_on_any_unit_write() -> 
         assert!(!passed(&mut background, &service).await?);
     }
     assert!(queue(&service, &owner).await?.messages.is_empty());
+    let gate = service.tick_gate.lock().await;
     finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
-    assert!(passed(&mut background, &service).await?);
+    let busy = background.completions(&service).await.map_err(failure)?;
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let still_busy = background.completions(&service).await.map_err(failure)?;
+    drop(gate);
+    assert!(background.completions(&service).await.map_err(failure)?);
+    service.jobs.drain().await;
+    assert!(!busy && !still_busy);
     assert_eq!(queue(&service, &owner).await?.messages.len(), 1);
     assert!(!passed(&mut background, &service).await?);
     Ok(())
@@ -905,16 +921,89 @@ async fn rewrite(
     Ok(())
 }
 
-#[tokio::test]
-async fn a_remote_owner_that_resumes_or_reopens_is_served_without_a_restart() -> TestResult {
-    let fixture = Fixture::new()?;
-    let mut pair = pair(&fixture.0).await?;
+async fn remote_owner(root: &Path) -> TestResult<(Pair, Unit, Process)> {
+    let mut pair = pair(root).await?;
     Arc::get_mut(&mut pair.origin)
         .and_then(|service| service.units.as_mut())
         .ok_or("shared origin")?
         .framework = "default".into();
     let peer = Arc::get_mut(&mut pair.peer).ok_or("shared peer")?;
-    let (owner, _process) = ready(peer, &fixture.0).await?;
+    let (owner, process) = ready(peer, root).await?;
+    Ok((pair, owner, process))
+}
+
+async fn waiting_for_full_tick(pair: &Pair, owner: &Unit) -> TestResult<Background> {
+    let mut origin = Background::default();
+    let lane = completed(&pair.origin, "build", &format!("peer:{}", owner.id)).await?;
+    transition(&pair.origin, &lane, "closed").await?;
+    let config = pair.origin.home.join("config.json");
+    let original = std::fs::read(&config)?;
+    let mut disabled: Value = serde_json::from_slice(&original)?;
+    disabled["framework_overrides"] =
+        json!({"ticks":{"checks":[{"id":"lane-done","enabled":false}]}});
+    std::fs::write(&config, serde_json::to_vec(&disabled)?)?;
+    report(&mut origin, &pair.origin, 60).await?;
+    std::fs::write(&config, original)?;
+    Ok(origin)
+}
+
+#[tokio::test]
+async fn a_full_tick_retries_an_unreachable_host_without_another_write() -> TestResult {
+    for fail_status in [false, true] {
+        let fixture = Fixture::new()?;
+        let (pair, owner, _process) = remote_owner(&fixture.0).await?;
+        let mut origin = waiting_for_full_tick(&pair, &owner).await?;
+        if fail_status {
+            let framework = session_cmds::load_framework(&pair.origin, None).map_err(failure)?;
+            let db = rusqlite::Connection::open(pair.origin.home.join("state/control.sqlite3"))?;
+            db.execute(
+                "INSERT INTO framework_jobs(
+                    id,framework,hook,hook_id,scope,phase,policy_revision,deadline,created_at,updated_at
+                 ) VALUES('broken',?1,'status.collect','status','{}','failed',1,0,'invalid',0)",
+                [framework.identity],
+            )?;
+        }
+        let tick = session_cmds::health(&pair.origin, false, false).await;
+        assert_eq!(tick.is_err(), fail_status);
+        pair.connect().await?;
+        super::super::bridge::health::retry_now(&pair.origin, "peer").await;
+        report(&mut origin, &pair.origin, 60).await?;
+        assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
+        pair.peer.jobs.abort().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_tick_retries_when_the_remote_gap_ends_without_another_write() -> TestResult {
+    let fixture = Fixture::new()?;
+    let (pair, owner, _process) = remote_owner(&fixture.0).await?;
+    let mut origin = waiting_for_full_tick(&pair, &owner).await?;
+    pair.connect().await?;
+    let config = pair.peer.home.join("config.json");
+    let mut longer: Value = serde_json::from_slice(&std::fs::read(&config)?)?;
+    longer["framework_overrides"] = json!({"ticks":{"completion_gap_seconds":180}});
+    std::fs::write(config, serde_json::to_vec(&longer)?)?;
+    rewrite(&pair.peer, &owner.id, |state| {
+        state.framework_sent_at = now()
+    })
+    .await?;
+    session_cmds::health(&pair.origin, false, false)
+        .await
+        .map_err(failure)?;
+    rewrite(&pair.peer, &owner.id, |state| state.framework_sent_at = 0).await?;
+    report(&mut origin, &pair.origin, 60).await?;
+    assert!(queue(&pair.peer, &owner).await?.messages.is_empty());
+    report(&mut origin, &pair.origin, 120).await?;
+    assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
+    pair.peer.jobs.abort().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_remote_owner_that_resumes_or_reopens_is_served_without_a_restart() -> TestResult {
+    let fixture = Fixture::new()?;
+    let (pair, owner, _process) = remote_owner(&fixture.0).await?;
     pair.connect().await?;
     let parent = format!("peer:{}", owner.id);
     let finished = async |name: &str| -> TestResult {
@@ -931,15 +1020,22 @@ async fn a_remote_owner_that_resumes_or_reopens_is_served_without_a_restart() ->
     let mut origin = Background::default();
 
     rewrite(&pair.peer, &owner.id, |state| state.disabled = true).await?;
-    finished("paused").await?;
+    for index in 0..13 {
+        finished(&format!("paused-{index}")).await?;
+    }
     report(&mut origin, &pair.origin, 60).await?;
     rewrite(&pair.peer, &owner.id, |state| state.disabled = false).await?;
+    let other = launch(&pair.origin, "unrelated", None, 73).await?;
+    transition(&pair.origin, &other, "closed").await?;
     report(&mut origin, &pair.origin, 3600).await?;
     assert!(sent().await?.is_empty());
     session_cmds::health(&pair.origin, false, false)
         .await
         .map_err(failure)?;
-    assert_eq!(sent().await?, [1]);
+    assert_eq!(sent().await?, [12]);
+    rewrite(&pair.peer, &owner.id, |state| state.framework_sent_at = 0).await?;
+    report(&mut origin, &pair.origin, 60).await?;
+    assert_eq!(sent().await?, [12, 1]);
 
     transition(&pair.peer, &owner, "closed").await?;
     finished("closed").await?;
@@ -952,24 +1048,61 @@ async fn a_remote_owner_that_resumes_or_reopens_is_served_without_a_restart() ->
     launch(&pair.peer, "bystander", None, 73).await?;
     rewrite(&pair.peer, &owner.id, |state| state.framework_sent_at = 0).await?;
     report(&mut origin, &pair.origin, 3600).await?;
-    assert_eq!(sent().await?, [1]);
+    assert_eq!(sent().await?, [12, 1]);
     finished("reopened").await?;
     report(&mut origin, &pair.origin, 60).await?;
-    assert_eq!(sent().await?, [1, 2]);
+    assert_eq!(sent().await?, [12, 1, 2]);
+    pair.peer.jobs.abort().await;
+    Ok(())
+}
+
+async fn settling_behind_a_held_owner(check: Value) -> TestResult {
+    let fixture = Fixture::new()?;
+    let (pair, owner, _process) = remote_owner(&fixture.0).await?;
+    pair.connect().await?;
+    let mut origin = Background::default();
+    let parent = format!("peer:{}", owner.id);
+    let config = pair.peer.home.join("config.json");
+    let original = std::fs::read(&config)?;
+    let mut overrides: Value = serde_json::from_slice(&original)?;
+    overrides["framework_overrides"] = json!({"ticks":{"checks":[check]}});
+    std::fs::write(&config, serde_json::to_vec(&overrides)?)?;
+    let done = completed(&pair.origin, "done", &parent).await?;
+    transition(&pair.origin, &done, "closed").await?;
+    let lane = launch(&pair.origin, "unfinished", Some(&parent), 72).await?;
+    transition(&pair.origin, &lane, "stopped").await?;
+    report(&mut origin, &pair.origin, 60).await?;
+    assert!(queue(&pair.peer, &owner).await?.messages.is_empty());
+    std::fs::write(&config, original)?;
+    report(&mut origin, &pair.origin, 60).await?;
+    assert!(queue(&pair.peer, &owner).await?.messages.is_empty());
+    session_cmds::sweep(&pair.origin, now() + 40)
+        .await
+        .map_err(failure)?;
+    report(&mut origin, &pair.origin, 60).await?;
+    let sent = queue(&pair.peer, &owner).await?.messages;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].text.contains("[done]"));
+    assert!(sent[0].text.contains("[unfinished]"));
+    assert!(sent[0].text.contains("interrupted:"));
     pair.peer.jobs.abort().await;
     Ok(())
 }
 
 #[tokio::test]
+async fn a_settling_lane_wakes_an_owner_after_the_check_is_reenabled() -> TestResult {
+    settling_behind_a_held_owner(json!({"id":"lane-done","enabled":false})).await
+}
+
+#[tokio::test]
+async fn a_settling_lane_wakes_an_owner_after_its_role_is_included() -> TestResult {
+    settling_behind_a_held_owner(json!({"id":"lane-done","applies_to":"lane"})).await
+}
+
+#[tokio::test]
 async fn completions_reach_a_recently_ticked_owner_within_the_completion_gap() -> TestResult {
     let fixture = Fixture::new()?;
-    let mut pair = pair(&fixture.0).await?;
-    Arc::get_mut(&mut pair.origin)
-        .and_then(|service| service.units.as_mut())
-        .ok_or("shared origin")?
-        .framework = "default".into();
-    let peer = Arc::get_mut(&mut pair.peer).ok_or("shared peer")?;
-    let (owner, _process) = ready(peer, &fixture.0).await?;
+    let (pair, owner, _process) = remote_owner(&fixture.0).await?;
     std::fs::write(fixture.0.join("screen"), "❯ unfinished draft\n")?;
     pair.connect().await?;
     let ticked = async |seconds: u64| {
