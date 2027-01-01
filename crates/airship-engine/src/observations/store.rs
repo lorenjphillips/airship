@@ -184,6 +184,22 @@ fn keep(connection: &Connection, fence: &Fence, retain: &[String]) -> Result<boo
     Ok(true)
 }
 
+fn keep_dialog_start(saved: &Value, data: &mut Value) {
+    let saved = &saved["observation"]["blocked"];
+    let blocked = &data["observation"]["blocked"];
+    let identified = blocked["fingerprint"]
+        .as_str()
+        .is_some_and(|fingerprint| !fingerprint.is_empty());
+    if blocked.is_object()
+        && saved["since"].is_number()
+        && saved["kind"] == blocked["kind"]
+        && saved["fingerprint"] == blocked["fingerprint"]
+        && (identified || saved["text"] == blocked["text"])
+    {
+        data["observation"]["blocked"]["since"] = saved["since"].clone();
+    }
+}
+
 pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
         Request::Policy(request) => {
@@ -298,6 +314,9 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 {
                     projection.data["first_input_ready"] = json!(false);
                 }
+            }
+            if let Some(saved) = current {
+                keep_dialog_start(&saved.data, &mut projection.data);
             }
             if let Some(user) = events.iter().rev().find(|event| event.kind == "user") {
                 projection.data["last_user_id"] = json!(user.id);

@@ -64,6 +64,18 @@ fn until(
     }
 }
 
+fn observed(fixture: &Fixture) -> TestResult<u32> {
+    let database = rusqlite::Connection::open_with_flags(
+        fixture.root.join("home/state/control.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    Ok(database.query_row(
+        "SELECT count(*) FROM events WHERE kind='runtime.observed'",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 #[test]
 fn first_run_setup_needs_the_operator_until_it_is_finished() -> TestResult {
     let screen: Value = serde_json::from_str(include_str!(
@@ -84,6 +96,21 @@ fn first_run_setup_needs_the_operator_until_it_is_finished() -> TestResult {
     assert_eq!(row["unit"]["reason"], row["unit"]["blocked"]["text"]);
     let refused = fixture.run(&["interrupt", "probe"]).ok_or("interrupt")?;
     assert_eq!(refused["error"]["code"], "dialog_open", "{refused}");
+    let mut saves = observed(&fixture)?;
+    for window in 0.. {
+        std::thread::sleep(Duration::from_secs(3));
+        let after = observed(&fixture)?;
+        if after == saves {
+            break;
+        }
+        assert!(window < 3, "an unchanged dialog is still saved: {after}");
+        saves = after;
+    }
+    let open = fixture.run(&show).ok_or("show")?;
+    assert_eq!(
+        open["data"]["unit"]["blocked"], row["unit"]["blocked"],
+        "{open}"
+    );
     std::fs::write(fixture.root.join("finished"), b"")?;
     let ready = until(&fixture, &show, &|row| {
         row["unit"]["blocked"].is_null() && row["unit"]["activity"] != "needs_you"

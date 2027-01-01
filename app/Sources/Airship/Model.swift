@@ -259,7 +259,6 @@ struct UnitPermissions: Codable, Equatable {
 }
 
 struct UnitFramework: Codable, Equatable { var chips: [Chip]? }
-
 struct RefreshState: Codable, Equatable { var phase: String?; var cooldown_until: Double? }
 
 struct Blocked: Codable, Equatable {
@@ -269,7 +268,8 @@ struct Blocked: Codable, Equatable {
     var fingerprint: String?
     var since: Double?
     var source: String?
-    var until: Double?; var account: String?
+    var until: Double?
+    var account: String?
 
     var kindLabel: String {
         switch kind {

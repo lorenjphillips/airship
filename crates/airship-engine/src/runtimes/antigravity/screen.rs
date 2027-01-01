@@ -1,27 +1,102 @@
 use crate::runtimes::{Blocked, Observation, ReadAdapter, ReadInput, ReadTurn, claude};
 
 const SETUP: &str = "Antigravity's first-run setup covers this session. Finish agy's setup in Terminal: choose a color scheme, then answer its Terms of Service and data use page.";
-const PAGES: [(&str, &str); 2] = [
-    ("Choose your color scheme:", "Next"),
-    ("Terms of Service & Data Use", "Done"),
+const WELCOME: &str = "WelcometoAntigravityCLI!";
+const FOOTER: &str = "↑/↓Navigate·enter";
+const STATUS_ROWS: usize = 4;
+
+struct Page {
+    heading: &'static str,
+    button: &'static str,
+    body: &'static [&'static str],
+    choices: &'static [&'static str],
+}
+
+const PAGES: [Page; 2] = [
+    Page {
+        heading: "Chooseyourcolorscheme:",
+        button: "Next",
+        body: &[
+            "solarizedlight",
+            "colorblind-friendlylight",
+            "solarizeddark",
+            "colorblind-friendlydark",
+            "tokyonight",
+        ],
+        choices: &[
+            "terminal",
+            "light",
+            "solarized",
+            "colorblind",
+            "dark",
+            "tokyo",
+            "Next",
+            "[Next",
+            "you:",
+        ],
+    },
+    Page {
+        heading: "TermsofService&DataUse",
+        button: "Done",
+        body: &[
+            "AIcodingagentsareknowntohavecertainsecurityrisks",
+            "IagreetohelpimproveAntigravityCLI",
+            "https://antigravity.google/terms",
+            "https://policies.google.com/privacy",
+        ],
+        choices: &["[", "Previous", "Done"],
+    },
 ];
-const FOOTER: &str = "↑/↓ Navigate · enter ";
-const STATUS_ROWS: usize = 2;
+
+fn squeeze(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+fn footer(rows: &[String]) -> Option<usize> {
+    (0..rows.len())
+        .rev()
+        .find(|&start| rows[start].starts_with('↑') && rows[start..].concat().starts_with(FOOTER))
+}
+
+impl Page {
+    fn shows_body(&self, text: &str) -> bool {
+        self.body.iter().any(|part| text.contains(part))
+    }
+
+    fn above_footer(&self, text: &str) -> bool {
+        text.trim_end_matches(']').ends_with(self.button)
+            && (text.contains(self.heading) || self.shows_body(text))
+    }
+
+    fn cut_off_below(&self, rows: &[String], text: &str) -> bool {
+        text.strip_prefix(WELCOME)
+            .unwrap_or(text)
+            .starts_with(self.heading)
+            && self.shows_body(text)
+            && rows
+                .iter()
+                .filter_map(|row| row.strip_prefix('>'))
+                .all(|row| self.choices.iter().any(|choice| row.starts_with(choice)))
+    }
+}
 
 pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
     let screen = claude::screen::visible(frame, false);
     let rows: Vec<_> = screen
         .lines()
-        .map(str::trim)
+        .map(squeeze)
         .filter(|row| !row.is_empty())
         .collect();
-    let footer = rows.iter().rposition(|row| row.starts_with(FOOTER))?;
-    let button = rows[..footer].last()?;
-    let setup = rows.len() - footer - 1 <= STATUS_ROWS
-        && PAGES.iter().any(|(heading, label)| {
-            button.trim_end_matches(']').ends_with(label)
-                && rows[..footer].iter().any(|row| row.starts_with(heading))
-        });
+    let setup = if let Some(footer) = footer(&rows) {
+        let text = rows[..footer].concat();
+        let below = &rows[footer + 1..];
+        below.len() <= STATUS_ROWS
+            && !below.iter().any(|row| row.starts_with('>'))
+            && PAGES.iter().any(|page| page.above_footer(&text))
+    } else {
+        let text = rows.concat();
+        PAGES.iter().any(|page| page.cut_off_below(&rows, &text))
+    };
     setup.then(|| Blocked {
         kind: "setup".into(),
         text: SETUP.into(),
