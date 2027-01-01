@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/sign-out",
+  "title": "Verified native account sign-out per host",
+  "$defs": {
+    "result": {
+      "type": "object",
+      "required": ["host"],
+      "properties": {
+        "host": {"type": "string"},
+        "runtime": {"type": "string"},
+        "account": {"type": "string"},
+        "state": {"enum": ["signed_out", "failed", "unknown", "not_installed"]},
+        "native_exit": {
+          "enum": ["success", "failure", "timed_out", "signalled", "not_installed", "unavailable"]
+        },
+        "reachable": {"type": "boolean"},
+        "error": {"type": "object", "required": ["code", "message"]}
+      },
+      "dependentRequired": {
+        "error": ["reachable"],
+        "reachable": ["error"]
+      },
+      "oneOf": [
+        {"required": ["runtime", "account", "state", "native_exit"]},
+        {"required": ["reachable", "error"], "maxProperties": 3}
+      ],
+      "additionalProperties": false
+    },
+    "data_accounts_sign-out": {
+      "type": "object",
+      "required": ["hosts"],
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/result"}
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$ref": "#/$defs/data_accounts_sign-out"
+}

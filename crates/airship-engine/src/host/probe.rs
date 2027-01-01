@@ -176,7 +176,7 @@ impl Helper {
             .map_err(|_| invalid())?;
         Self::start(server, paths, executable, permit).await
     }
-    async fn open(server: ManagedServer, paths: &Paths, executable: &Path) -> io::Result<Self> {
+    pub async fn open(server: ManagedServer, paths: &Paths, executable: &Path) -> io::Result<Self> {
         static HELPERS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
             std::sync::OnceLock::new();
         let permit = HELPERS

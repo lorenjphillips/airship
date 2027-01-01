@@ -729,16 +729,8 @@ fn aggregate(
             Ok(envelope) => (envelope, true),
             Err(failure) => (Envelope::failure(command.wire(), &host, failure), false),
         };
-        if crate::cli::account_fanout(command) && envelope.error.is_none() {
-            if let Some(row) = envelope.data.as_object_mut() {
-                row.insert("host".into(), json!(host));
-                envelope.data = json!({"hosts":[envelope.data]});
-            } else {
-                envelope.error = Some(error(
-                    "delegation_invalid",
-                    "host omitted its account result",
-                ));
-            }
+        if crate::cli::account_fanout(command) {
+            runtime_cmds::account_host(command, &host, &mut envelope, reachable);
         }
         let has_report = reports && reachable && envelope.data["checks"].is_array();
         if reports && !has_report && envelope.error.is_none() {
@@ -788,7 +780,7 @@ fn aggregate(
                 row["reachable"] = json!(reachable);
                 row["error"] = json!(failure);
                 envelope.data = json!({"hosts":[row]});
-            } else if !reports && data["hosts"].is_array() {
+            } else if !reports && data["hosts"].is_array() && !crate::cli::account_fanout(command) {
                 envelope.data =
                     json!({"hosts":[{"host":host,"reachable":reachable,"error":failure}]});
             }

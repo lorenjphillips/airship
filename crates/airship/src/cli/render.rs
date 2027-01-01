@@ -50,6 +50,7 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
         return envelope.data["prompt"].as_str().unwrap_or_default().into();
     }
     if let Some(hosts) = envelope.data["hosts"].as_array()
+        && (envelope.ok || envelope.exit_code() == 8)
         && catalog::find(&envelope.command).is_some_and(|spec| account_fanout(spec.id))
     {
         return hosts

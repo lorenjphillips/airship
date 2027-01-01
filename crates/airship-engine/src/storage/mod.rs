@@ -13,6 +13,7 @@ pub(crate) use reader::read_decisions;
 #[cfg(test)]
 use reader::{lookup_operation, read_status};
 mod database;
+pub(crate) use database::initialize_schema;
 mod decisions;
 mod dispatch;
 mod maintenance;
@@ -270,6 +271,7 @@ pub enum DbRequest {
     HostProposalPrepare(crate::doctor::proposals::Prepare),
     SettingsProposalApply(crate::config::proposals::Apply),
     SignIn(crate::runtimes::signin::Request),
+    SignOut(crate::runtimes::signout::Request),
     RuntimeCache(crate::runtimes::roster::CacheRequest),
     Providers(crate::runtimes::providers::Request),
     Install(crate::install::Request),
@@ -319,6 +321,7 @@ pub enum DbReply {
     SignIn(
         std::result::Result<crate::runtimes::signin::Reply, airship_protocol::public::ErrorRecord>,
     ),
+    SignOut(Option<crate::runtimes::signout::Outcome>),
     RuntimeCache(Option<serde_json::Value>),
     Providers(
         std::result::Result<
@@ -442,6 +445,7 @@ impl RequestCharge {
                 DbRequest::Canary(request) => request.bytes()?,
                 DbRequest::Server(request) => request.bytes()?,
                 DbRequest::Repos(request) => request.bytes()?,
+                DbRequest::SignOut(request) => request.bytes()?,
                 DbRequest::SignIn(request) => crate::runtimes::signin::bytes(request)?,
                 DbRequest::RuntimeCache(request) => crate::runtimes::roster::cache_bytes(request)?,
                 DbRequest::Providers(request) => crate::runtimes::providers::bytes(request)?,
@@ -653,33 +657,6 @@ fn configure(connection: &Connection, writable: bool) -> Result<()> {
     } else {
         connection.execute_batch("PRAGMA query_only=ON; PRAGMA cache_size=-2048;")?;
     }
-    Ok(())
-}
-
-pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
-    connection.execute_batch(SCHEMA)?;
-    connection.execute_batch(canary::SCHEMA)?;
-    connection.execute_batch(crate::units::store::SCHEMA)?;
-    connection.execute_batch(crate::notifications::SCHEMA)?;
-    connection.execute_batch(crate::units::move_hooks::SCHEMA)?;
-    connection.execute_batch(crate::config::write::SCHEMA)?;
-    connection.execute_batch(crate::config::host_apply::SCHEMA)?;
-    connection.execute_batch(crate::config::permissions::SCHEMA)?;
-    connection.execute_batch(crate::config::identity::SCHEMA)?;
-    connection.execute_batch(crate::runtimes::providers::SCHEMA)?;
-    connection.execute_batch(crate::runtimes::roster::CACHE_SCHEMA)?;
-    connection.execute_batch(crate::runtimes::signin::SCHEMA)?;
-    connection.execute_batch(crate::server::SCHEMA)?;
-    connection.execute_batch(crate::repos::SCHEMA)?;
-    connection.execute_batch(crate::install::SCHEMA)?;
-    connection.execute_batch(crate::install::uninstall::SCHEMA)?;
-    connection.execute_batch(crate::moves::store::SCHEMA)?;
-    connection.execute_batch(crate::framework::jobs::SCHEMA)?;
-    connection.execute_batch(crate::observations::store::SCHEMA)?;
-    connection.execute_batch(crate::sessions::SCHEMA)?;
-    connection.execute_batch(crate::delivery::store::SCHEMA)?;
-    connection.execute_batch(crate::transport::inventory::SCHEMA)?;
-    connection.execute_batch(crate::transport::rename::SCHEMA)?;
     Ok(())
 }
 
