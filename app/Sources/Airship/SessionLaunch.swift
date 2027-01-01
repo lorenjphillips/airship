@@ -21,6 +21,8 @@ struct LaneRequest: Equatable {
     var attempt: LaunchAttempt?
     var requested: (terminal: Bool, prompt: String?) = (false, nil)
     var attachments: [URL] = [] { didSet { edited() } }
+    var preparingAttachments = false
+    var attachmentIssue: AttachmentIssue?
     var busy = false
     var pendingText = ""
     var message = ""
@@ -169,6 +171,12 @@ struct LaneRequest: Equatable {
         saveNewDraft(draft)
     }
 
+    func removeAttachment(_ url: URL, from draft: ThreadDraft) {
+        guard !mock, draft.editable, draft.attachments.contains(url) else { return }
+        draft.attachments.removeAll { $0 == url }
+        chat.drafts.removeCopies([url.path])
+    }
+
     func switchNewDraft(to next: ThreadDraft?) {
         guard pendingSession !== next else { return }
         saveNewDraft(pendingSession)
@@ -218,7 +226,7 @@ struct LaneRequest: Equatable {
 
     @discardableResult func beginLaunch(_ draft: ThreadDraft, terminal: Bool = false, prompt override: String? = nil) -> Task<Void, Never>? {
         let text = draft.text
-        guard draft.opened == nil, !draft.busy, terminal || override != nil || draft.hasText else { return nil }
+        guard draft.opened == nil, !draft.busy, !draft.preparingAttachments, terminal || override != nil || draft.hasText else { return nil }
         if let blocked = threadBlock(draft.target.host) {
             guard !draft.unconfirmed else { return nil }
             draft.requested = (terminal, override); draft.requestedLane = nil
@@ -312,7 +320,7 @@ struct LaneRequest: Equatable {
     }
 
     private func deliverStaged(_ staged: [URL], to target: TermTarget, unit: Unit, showing: Bool, terminal: Bool) async {
-        if showing, acceptsFileDrop(target) { dropFiles(DroppedFiles(urls: staged), on: target); return }
+        if showing, acceptsFileDrop(target) { dropFiles(DroppedFiles(urls: staged), on: target, staged: true); return }
         guard !mock else { return }
         if !terminal { terminalModes[target.id] = false }
         let scope = unit.unit_id.map { target.host + "|unit:" + $0 }
@@ -331,7 +339,7 @@ struct LaneRequest: Equatable {
     }
 
     func canStartLane(_ draft: ThreadDraft) -> Bool {
-        guard draft.editable, canMutate(draft.target.host), !machineRemoved(draft.target.host),
+        guard draft.editable, !draft.preparingAttachments, canMutate(draft.target.host), !machineRemoved(draft.target.host),
               let lane = draft.lane, !lane.role.isEmpty, let role = framework.laneRoles.first(where: { $0.name == lane.role }) else { return false }
         return role.ref?.type == "none" || role.accepts(ref: lane.ref)
     }
@@ -349,7 +357,7 @@ struct LaneRequest: Equatable {
     }
 
     private func beginLane(_ draft: ThreadDraft, _ request: LaneRequest) -> Task<Void, Never>? {
-        guard draft.opened == nil, !draft.busy, canMutate(request.host) else { return nil }
+        guard draft.opened == nil, !draft.busy, !draft.preparingAttachments, canMutate(request.host) else { return nil }
         draft.requestedLane = request
         draft.starting(); draft.message = "Starting lane…"
         saveNewDraft(draft)

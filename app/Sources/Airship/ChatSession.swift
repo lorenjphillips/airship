@@ -35,7 +35,7 @@ import Observation
     init(draftPreferences: UserDefaults = .standard, durableDrafts: Bool = true,
          attachmentDirectory: URL = AirshipPaths.support.appendingPathComponent("ComposerAttachments", isDirectory: true),
          attachmentWorker: AttachmentWorker = AttachmentWorker()) {
-        drafts = ConversationDrafts(defaults: draftPreferences); self.durableDrafts = durableDrafts
+        drafts = ConversationDrafts(defaults: draftPreferences, attachmentDirectory: attachmentDirectory); self.durableDrafts = durableDrafts
         self.attachmentDirectory = attachmentDirectory
         self.attachmentWorker = attachmentWorker
     }

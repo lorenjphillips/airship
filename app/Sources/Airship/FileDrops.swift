@@ -1,13 +1,13 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 
-struct DroppedFiles: Equatable, Sendable {
+struct DroppedFiles: Equatable {
     var urls: [URL] = []
     var images: [Data] = []
-    var isEmpty: Bool { urls.isEmpty && images.isEmpty }
-    var limitIssue: AttachmentIssue? {
-        guard urls.count + images.count <= AttachmentWorker.maxItems else { return .selectionLimit }
+    var promises: [NSFilePromiseReceiver] = []
+    var isEmpty: Bool { urls.isEmpty && images.isEmpty && promises.isEmpty }
+    func limitIssue(providers: Int) -> AttachmentIssue? {
+        guard urls.count + images.count + promises.count + providers <= AttachmentWorker.maxItems else { return .selectionLimit }
         var remaining = AttachmentWorker.maxFileBytes
         for image in images {
             guard image.count <= remaining else { return .selectionLimit }
@@ -19,8 +19,10 @@ struct DroppedFiles: Equatable, Sendable {
 
 enum FileDropDecoder {
     static let selectionType = NSPasteboard.PasteboardType("party.airship.file-selection")
-    static let types: [NSPasteboard.PasteboardType] = [selectionType, .fileURL, .png, .tiff]
-    static let contentTypes: [UTType] = [.fileURL, .png, .tiff]
+    static let promiseTypes = NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+    static let fileTypes = [selectionType, .fileURL] + promiseTypes
+    static let types = fileTypes + [.png, .tiff]
+    static let contentTypes = types.map(\.rawValue)
 
     static func accepts(_ pasteboard: NSPasteboard) -> Bool { pasteboard.availableType(from: types) != nil }
 
@@ -28,6 +30,10 @@ enum FileDropDecoder {
         var urls: [URL] = []
         if let data = pasteboard.data(forType: selectionType), let paths = try? JSONDecoder().decode([String].self, from: data) {
             urls = paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0, isDirectory: false) }
+        }
+        if urls.isEmpty, pasteboard.availableType(from: promiseTypes) != nil,
+           let promises = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver], !promises.isEmpty {
+            return DroppedFiles(promises: promises)
         }
         if urls.isEmpty {
             urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter(\.isFileURL)
@@ -38,17 +44,6 @@ enum FileDropDecoder {
         if let png = pasteboard.data(forType: .png) { return DroppedFiles(images: [png]) }
         if let tiff = pasteboard.data(forType: .tiff) { return DroppedFiles(images: [tiff]) }
         return DroppedFiles()
-    }
-
-    @MainActor static func urls(_ providers: [NSItemProvider]) async -> [URL] {
-        var urls: [URL] = []
-        for provider in providers {
-            let url: URL? = await withCheckedContinuation { continuation in
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
-            }
-            if let url, url.isFileURL, !urls.contains(url) { urls.append(url) }
-        }
-        return urls
     }
 
     static func provider(path: String, selection: Set<String>) -> NSItemProvider {
@@ -139,7 +134,7 @@ struct TerminalDropSurface {
     }
 
     func entered(_ pasteboard: NSPasteboard) -> NSDragOperation {
-        if let draft = store?.pendingSession, draft.editable, pasteboard.availableType(from: [.fileURL, FileDropDecoder.selectionType]) != nil { return .copy }
+        if let draft = store?.pendingSession, draft.editable, pasteboard.availableType(from: FileDropDecoder.fileTypes) != nil { return .copy }
         guard let store, let target = store.terminal, FileDropDecoder.accepts(pasteboard), store.acceptsFileDrop(target) else { return [] }
         store.hoverFileDrop(target.id)
         return .copy
@@ -160,39 +155,26 @@ struct TerminalDropSurface {
 
     func perform(_ providers: [NSItemProvider]) {
         guard let store else { return }
-        let draft = store.pendingSession, target = store.terminal
-        if draft == nil, let target, !store.showsTerminal(target) {
+        if let draft = store.pendingSession, draft.editable {
+            store.dropFiles(DroppedFiles(), on: draft, providers: providers)
+        } else if let target = store.terminal {
             store.dropFiles(DroppedFiles(), on: target, providers: providers)
-            return
-        }
-        guard providers.count <= AttachmentWorker.maxItems else {
-            store.setToast(Toast(message: AttachmentIssue.selectionLimit.message, hint: AttachmentIssue.selectionLimit.hint, error: true))
-            return
-        }
-        let origin = target.map { FileDropDestination($0, store: store) }
-        Task { [weak store] in
-            let urls = await FileDropDecoder.urls(providers)
-            guard let store, !urls.isEmpty else { return }
-            if draft == nil, let origin, !origin.matches(store, surface: surface(origin.attachment.key)) {
-                store.reportMissedDrop(urls.count, on: target)
-                return
-            }
-            store.deliver(urls, draft: draft, target: target)
         }
     }
 
     private func stage(_ pasteboard: NSPasteboard, in draft: ThreadDraft) -> Bool {
-        let urls = FileDropDecoder.read(pasteboard).urls
-        draft.attach(urls)
-        return !urls.isEmpty
+        let files = FileDropDecoder.read(pasteboard)
+        guard !files.isEmpty else { return false }
+        store?.dropFiles(files, on: draft)
+        return true
     }
 
     func attach(_ pasteboard: NSPasteboard) -> Bool {
         if let draft = store?.pendingSession, draft.editable {
-            return pasteboard.availableType(from: [.fileURL]) != nil && stage(pasteboard, in: draft)
+            return pasteboard.availableType(from: FileDropDecoder.fileTypes) != nil && stage(pasteboard, in: draft)
         }
         guard let store, let target = store.terminal, !store.showsTerminal(target), store.canCompose(target),
-              pasteboard.availableType(from: [.fileURL]) != nil || pasteboard.availableType(from: [.string]) == nil else { return false }
+              pasteboard.availableType(from: FileDropDecoder.fileTypes) != nil || pasteboard.availableType(from: [.string]) == nil else { return false }
         let files = FileDropDecoder.read(pasteboard)
         guard !files.isEmpty else { return false }
         store.dropFiles(files, on: target)
@@ -224,35 +206,83 @@ extension AirshipStore {
         dropFiles(DroppedFiles(urls: urls), on: destination)
     }
 
-    func dropFiles(_ files: DroppedFiles, on target: TermTarget, providers: [NSItemProvider] = []) {
+    func dropFiles(_ files: DroppedFiles, on draft: ThreadDraft, providers: [NSItemProvider] = []) {
+        guard !mock, draft.editable, pendingSession === draft else { return }
+        let session = chat, job = AttachmentJob.pending(draft.owner)
+        if let issue = files.limitIssue(providers: providers.count) {
+            draft.attachmentIssue = issue
+            return
+        }
+        guard session.attachmentJobs.start(job) else {
+            draft.attachmentIssue = .busy
+            return
+        }
+        let existing = draft.attachments, directory = session.attachmentDirectory
+        let capture = DropCapture(files, in: directory, remaining: AttachmentWorker.maxFiles - existing.count)
+        draft.preparingAttachments = true
+        Task {
+            defer { session.attachmentJobs.end(job); draft.preparingAttachments = false }
+            let batch = await capture.resolve(providers)
+            let prepared = await session.attachmentWorker.perform {
+                let attached = existing.map { url in
+                    DraftAttachment(path: url.path, name: url.lastPathComponent,
+                                    size: (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0, kind: "file")
+                }
+                return AttachmentWorker.prepare(batch, existing: attached, localFolders: true, directory: directory)
+            }
+            guard pendingSession === draft, draft.editable, draft.attachments == existing else {
+                session.drafts.removeCopies(prepared.files.map(\.path))
+                reportMissedDrop(prepared.files.count, on: nil)
+                return
+            }
+            deliver(prepared.urls, draft: draft, target: nil)
+            draft.attachmentIssue = prepared.failure
+        }
+    }
+
+    func dropFiles(_ files: DroppedFiles, on target: TermTarget, providers: [NSItemProvider] = [], staged: Bool = false) {
         guard acceptsFileDrop(target), !files.isEmpty || !providers.isEmpty else { return }
         guard showsTerminal(target) else {
             let local = inventory.first(where: { $0.id == target.host })?.isLocal == true
-            chat.prepareAttachments(files, target: target, store: self, localFolders: local, providers: providers)
+            chat.prepareAttachments(files, target: target, store: self, localFolders: local, providers: providers, captureDrop: !staged)
             NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
             return
         }
         guard !mock else { return }
         let destination = FileDropDestination(target, store: self)
-        guard !files.images.isEmpty else {
+        if staged || files.urls.contains(where: { $0.path.contains(where: \.isNewline) }) {
             dropTerminalFiles(files.urls, on: target, destination: destination)
             return
         }
-        let job = AttachmentJob.terminal(target.id)
-        let issue = files.limitIssue ?? (chat.attachmentJobs.start(job) ? nil : .busy)
-        if let issue {
+        if let issue = files.limitIssue(providers: providers.count) {
             fileTransfers[target.id] = FileTransfer(message: issue.message, hint: issue.hint, failed: true)
             return
         }
-        fileTransfers[target.id] = FileTransfer(message: "Preparing images…", busy: true)
         let directory = chat.attachmentDirectory, session = chat
+        let job = AttachmentJob.terminal(target.id)
+        guard session.attachmentJobs.start(job) else {
+            setToast(Toast(message: AttachmentIssue.busy.message, hint: AttachmentIssue.busy.hint, error: true))
+            return
+        }
+        let capture = DropCapture(files, in: directory, remaining: AttachmentWorker.maxFiles)
+        if providers.isEmpty && capture.inPlace {
+            session.attachmentJobs.end(job)
+            dropTerminalFiles(files.urls, on: target, destination: destination)
+            return
+        }
+        fileTransfers[target.id] = FileTransfer(message: "Preparing files…", busy: true)
         Task {
             defer { session.attachmentJobs.end(job) }
-            guard let images = await session.attachmentWorker.perform({ AttachmentWorker.saveImages(files.images, in: directory) }) else {
-                fileTransfers[target.id] = FileTransfer(message: AttachmentIssue.image.message, hint: AttachmentIssue.image.hint, failed: true)
+            let batch = await capture.resolve(providers)
+            let prepared = await session.attachmentWorker.perform {
+                AttachmentWorker.prepare(batch, existing: [], localFolders: true, directory: directory)
+            }
+            if let failure = prepared.failure {
+                session.drafts.removeCopies(prepared.files.map(\.path))
+                fileTransfers[target.id] = FileTransfer(message: failure.message, hint: failure.hint, failed: true)
                 return
             }
-            let urls = files.urls + images
+            let urls = prepared.urls
             guard destination.matches(self, surface: fileDrops.surface(target.id)), showsTerminal(target) else {
                 fileTransfers[target.id] = FileTransfer(message: "Files ready for \(target.title)", hint: "The thread changed during preparation. Copy the paths to use them.", command: Shell.join(urls.map(\.path)), copyLabel: "Copy paths")
                 return
@@ -359,7 +389,7 @@ struct FileDropTarget: ViewModifier {
         func dropExited(info: DropInfo) { forwarder.exited() }
         func performDrop(info: DropInfo) -> Bool {
             if forwarder.perform(pasteboard) { return true }
-            let providers = info.itemProviders(for: [.fileURL])
+            let providers = info.itemProviders(for: FileDropDecoder.contentTypes)
             guard !providers.isEmpty else { return false }
             forwarder.perform(providers)
             return true

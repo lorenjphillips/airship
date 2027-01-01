@@ -169,6 +169,14 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         var boundSession: String? = nil
         var binding: ConversationBinding? = nil
         var title: String? = nil
+
+        var retainedPaths: Set<String> {
+            var paths = Set((attachments ?? []).map(\.path))
+            for input in inputs ?? [] where input.fenced || input.canRecoverDraft {
+                paths.formUnion(input.attachments.map(\.path))
+            }
+            return paths
+        }
     }
     struct Recovery: Identifiable {
         let id: String
@@ -194,10 +202,22 @@ struct ConversationInput: Codable, Identifiable, Equatable {
     private var pending: Task<Void, Never>?
     private let writer: DraftWriter
 
-    init(defaults: UserDefaults = .standard) {
+    private let attachmentDirectory: URL?
+
+    init(defaults: UserDefaults = .standard, attachmentDirectory: URL? = nil) {
+        self.attachmentDirectory = attachmentDirectory
         self.defaults = defaults
         writer = DraftWriter(defaults: defaults)
         Self.live.add(self)
+    }
+
+    func removeCopies(_ paths: some Sequence<String>) {
+        guard let attachmentDirectory else { return }
+        for path in paths {
+            let url = URL(fileURLWithPath: path, isDirectory: false)
+            guard url.deletingLastPathComponent().path == attachmentDirectory.path else { continue }
+            _ = unlink(path)
+        }
     }
 
     func configure(durable: Bool) {
@@ -254,6 +274,7 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         guard !expired.isEmpty || seenDirty else { return }
         writer.drain()
         for key in expired {
+            if let draft = decode(key) { removeCopies(draft.retainedPaths) }
             stored.remove(key); seen.removeValue(forKey: key)
             defaults.removeObject(forKey: DraftWriter.storageKey(key))
         }
@@ -304,6 +325,9 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         if let inputs = saved.inputs { saved.inputs = ConversationInput.retained(inputs) }
         if let source, source != key, var draft = load(source), draft.text == matchingText, (draft.attachments ?? []).isEmpty {
             draft.text = ""; store(draft, key: source)
+        }
+        if durable, let prior = load(key), prior.attachments != saved.attachments || prior.inputs != saved.inputs {
+            removeCopies(prior.retainedPaths.subtracting(saved.retainedPaths))
         }
         store(saved, key: key)
     }
