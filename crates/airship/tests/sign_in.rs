@@ -9,6 +9,7 @@ root="$(dirname "$0")/.."
 case "$*" in
   --help) echo "Usage: agy"; exit ;;
   "login --help")
+    test ! -f "$root/legacy" || exit 2
     test ! -f "$root/old" || { echo "--statusline --no-browser-other"; exit; }
     echo "--status --no-browser"; exit ;;
 esac
@@ -75,6 +76,20 @@ fn manual_sign_in_is_scoped_and_verified() -> Result<()> {
         "sign_in_unsupported"
     );
     fs::remove_file(fixture.root.join("old"))?;
+    fs::write(fixture.root.join("legacy"), "")?;
+    let tier = r#"{"options":[{"runtime":"antigravity","model":"synthetic"}]}"#;
+    run(&["tiers", "set", "legacy", tier])?;
+    run(&[
+        "start",
+        "probe",
+        "--tier",
+        "legacy",
+        "--runtime",
+        "antigravity",
+        "--idle",
+        "--dry-run",
+    ])?;
+    fs::remove_file(fixture.root.join("legacy"))?;
     let tools = run(&["runtimes", "ls"])?;
     let agy = tools["runtimes"]
         .as_array()
@@ -109,9 +124,11 @@ fn manual_sign_in_is_scoped_and_verified() -> Result<()> {
     let first = run(&start)?;
     assert_eq!(first["account"], "antigravity:work");
     assert_eq!(first["state"], "starting");
-    let second = command(&start, "default", &[]);
+    let remedy = agy["remedy"].as_str().ok_or("remedy")?;
+    let second = run(&remedy.split_whitespace().skip(1).collect::<Vec<_>>())?;
+    assert_eq!(second["account"], "antigravity:default");
     let id = first["attempt"].as_str().ok_or("work")?;
-    let other = second["data"]["attempt"].as_str().ok_or("default")?;
+    let other = second["attempt"].as_str().ok_or("default")?;
     assert_ne!(id, other);
     let waiting = wait("work", "waiting")?;
     assert_eq!(waiting["manual_code"], true);
@@ -121,6 +138,7 @@ fn manual_sign_in_is_scoped_and_verified() -> Result<()> {
             .is_some_and(|url| url.ends_with("state=work"))
     );
     wait("default", "waiting")?;
+    run(&["_sign-in", "antigravity", other, "--account", "default"])?;
     let code = ["--attempt", id, "--code", "work-code"];
     assert_eq!(
         command(&start, "default", &code)["error"]["code"],

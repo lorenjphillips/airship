@@ -961,8 +961,9 @@ signed-out answer for at most 20 minutes, then unknown. An account read of the d
 account updates only the saved `logged_in`, its `remedy` and the age of that answer. A repeated
 signed-out answer renews that age. The saved version and install state keep the age of the probe that read them.
 
-A move reads the destination's sign-in state again before it starts, with `runtimes sign-in-status`,
-and takes the rest from `models ls`. On its own host the reading gets 10 seconds. Against another
+A move checks the implicit account with `runtimes sign-in-status RUNTIME --account default`
+and takes the rest from `models ls`. If an older host rejects the argument, the move retries
+without it only for this account. On its own host the reading gets 10 seconds. Against another
 host both share a 10-second limit and the reading gets at most 5 seconds. If the runtime is known to
 be signed out, `session.dest_cli` fails, the source session is not stopped and the hint gives the
 sign-in command. If the reading is late, fails or gives no answer, the state is unknown, which is a
@@ -1068,7 +1069,8 @@ no browser callback or credential is forwarded between hosts. Native success als
 a successful native status check. Attempts expire after 10 minutes; terminal state removes
 URLs/device codes. A cancelled flow does not log out a previously authorized account.
 
-Include `--account NAME` on each command for a named account. Attempts are independent.
+Attempts are independent. Include `--account NAME` on each command to keep using the same account
+if the host default changes. An inconclusive probe reports `unknown` even after a successful login.
 The implicit `runtime:default` account retains the original runtime storage key. Named
 accounts use their full id. Up to four login helpers run separately from status probes
 so waiting for browser input cannot consume all probe capacity.

@@ -716,6 +716,7 @@ Agent safe: false. Operator only: false. Internal: true. Output schema: none.
 |---|---|---|
 | `runtime` | true | runtime |
 | `attempt` | true | attempt id |
+| `--account` | false | account for this attempt |
 
 ## models ls
 

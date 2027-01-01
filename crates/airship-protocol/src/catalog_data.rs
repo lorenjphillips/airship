@@ -893,6 +893,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         args: &[
             arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
             arg!("attempt", [], String, "attempt id", required: true),
+            arg!("account", ["--account"], String, "account for this attempt", metavar: Some("NAME")),
         ],
         dry_run: true,
         agent_safe: false,

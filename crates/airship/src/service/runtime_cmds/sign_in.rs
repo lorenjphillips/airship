@@ -349,6 +349,9 @@ pub async fn sign_in(
         else {
             return Err(error("sign_in_changed", "sign-in attempt changed"));
         };
+        if !attempt.active() {
+            return Ok((attempt.public(true, None), None));
+        }
         let worker_key = format!("{}:{}", service.generation, attempt.id);
         let sender = sign_in_workers().lock().await.get(&worker_key).cloned();
         if let Some(sender) = sender {

@@ -205,7 +205,7 @@ pub(super) async fn run_probe(
             &spec.cwd,
         );
         let output = run(help).await?;
-        if output.exit != Some(0) {
+        if matches!(output.exit, None | Some(127)) {
             return Err(std::io::Error::other("login help unavailable"));
         }
         if !signin::supports(&output, flag) {

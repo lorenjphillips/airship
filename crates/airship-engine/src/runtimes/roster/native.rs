@@ -98,7 +98,7 @@ pub fn tool_row(
         super::super::ReadAdapter::Antigravity if logged_in.is_none() => {
             "airship accounts sign-in antigravity:default".to_owned()
         }
-        _ => format!("airship runtimes sign-in {name}"),
+        _ => format!("airship runtimes sign-in {name} --account default"),
     };
     json!({"name":name,"installed":installed,"version":version,"min_version":min_version,"logged_in":logged_in,"remedy":if logged_in==Some(true){Value::Null}else{json!(remedy)},"caps":{"hooks":hooks,"session_id_at_launch":session_id,"refresh_mode":refresh,"exec_mode":exec},"permission_modes":["ask","auto","unattended"]})
 }

@@ -31,13 +31,21 @@ pub(super) async fn runtime_facts(
         } else {
             REMOTE_SIGN_IN_FACTS
         };
-        let request = destination_facts(
-            service,
-            caller,
-            selected,
-            CommandId::RuntimesSignInStatus,
-            json!({"runtime":runtime}),
-        );
+        let command = CommandId::RuntimesSignInStatus;
+        let request = async {
+            let mut status =
+                async |args| destination_facts(service, caller, selected, command, args).await;
+            match status(json!({"runtime":runtime,"account":"default"})).await {
+                Err(e)
+                    if selected != service.host
+                        && e.code == "bad_args"
+                        && e.message == "unknown command argument" =>
+                {
+                    status(json!({"runtime":runtime})).await
+                }
+                result => result,
+            }
+        };
         tokio::time::timeout(limit, Box::pin(request))
             .await
             .ok()

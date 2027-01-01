@@ -242,6 +242,8 @@ impl Attempt {
             "signed_in"
         } else if logged_in == Some(false) && self.state == "signed_in" {
             "signed_out"
+        } else if self.state == "signed_in" {
+            "unknown"
         } else {
             &self.state
         };
@@ -811,7 +813,7 @@ mod attempt_tests {
             ..expired.clone()
         };
         assert_eq!(finished.public(true, Some(false))["state"], "signed_out");
-        assert_eq!(finished.public(true, None)["state"], "signed_in");
+        assert_eq!(finished.public(true, None)["state"], "unknown");
         assert!(expired.progress.url.is_none());
         let rows: i64 =
             connection.query_row("SELECT count(*) FROM runtime_sign_in", [], |row| row.get(0))?;

@@ -299,7 +299,7 @@ async fn runtime_rows(
             },
         )
         .remedy(format!(
-            "airship runtimes sign-in {name} --host {}",
+            "airship runtimes sign-in {name} --host {} --account default",
             service.host
         )),
     );
