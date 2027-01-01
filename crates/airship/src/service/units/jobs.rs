@@ -79,12 +79,32 @@ pub(in crate::service) async fn execute_job(
     service: &Service,
     operation: &str,
 ) -> Result<Value, ErrorRecord> {
+    attempt(service, operation, &mut BTreeSet::new()).await
+}
+
+pub(super) async fn attempt(
+    service: &Service,
+    operation: &str,
+    attempted: &mut BTreeSet<String>,
+) -> Result<Value, ErrorRecord> {
+    if !attempted.insert(operation.to_owned()) {
+        return Err(error("busy", "waiting for the next reconciliation pass"));
+    }
     let context = service
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
-    let saved = snapshot(service).await?;
-    let Some(mut job) = saved
+    if context.pace()?.deferred(operation) {
+        return Err(error("busy", "waiting for the scheduled unit job retry"));
+    }
+    let saved = match snapshot(service).await {
+        Ok(saved) => saved,
+        Err(failure) => {
+            context.pace()?.record(operation, Some(&failure));
+            return Err(failure);
+        }
+    };
+    let Some(job) = saved
         .jobs
         .iter()
         .find(|job| {
@@ -92,15 +112,18 @@ pub(in crate::service) async fn execute_job(
         })
         .cloned()
     else {
-        return match units::request(
+        let reply = units::request(
             &service.writer,
             Request::JobResult {
                 operation: operation.into(),
             },
         )
         .await
-        .map_err(unit_error)?
-        {
+        .map_err(unit_error)?;
+        if matches!(reply, Reply::Complete { .. } | Reply::JobCancelled) {
+            context.pace()?.record(operation, None);
+        }
+        return match reply {
             Reply::Complete { result, .. } => Ok(result),
             Reply::JobCancelled => Err(error("busy", "unit job was retired before it finished")),
             _ => Err(error("internal", "unit job missing")),
@@ -115,17 +138,30 @@ pub(in crate::service) async fn execute_job(
             .map_err(unit_error)?;
         return Err(error("busy", "unit job generation changed"));
     }
-    let mut unit = saved
+    let unit = saved
         .units
         .iter()
         .find(|unit| unit.id == job.unit && unit.operation_id == operation)
         .cloned()
         .ok_or_else(|| error("busy", "unit job generation changed"))?;
+    let result = execute(service, context, job, unit, attempted).await;
+    context.pace()?.record(operation, result.as_ref().err());
+    result
+}
+
+async fn execute(
+    service: &Service,
+    context: &Context,
+    mut job: units::Job,
+    mut unit: units::Unit,
+    attempted: &mut BTreeSet<String>,
+) -> Result<Value, ErrorRecord> {
+    let operation = job.operation.as_str();
     let stops = matches!(job.command.as_str(), "stop" | "close");
     let mut lanes = Value::Null;
     if stops {
         super::super::runners::forget_interruption(service, &unit)?;
-        lanes = super::lanes::stop(service, operation, &unit).await?;
+        lanes = super::lanes::stop(service, operation, &unit, attempted).await?;
     }
     if job.phase == "ready" {
         if matches!(job.command.as_str(), "start" | "restart") {
@@ -180,14 +216,16 @@ pub(in crate::service) async fn execute_job(
         phase(service, operation, "prepared", "stopping").await?;
         job.phase = "stopping".into();
     }
-    if job.phase == "stopping" {
+    if job.phase == "stopping"
+        && !matches!(
+            (job.command.as_str(), unit.phase.as_str()),
+            ("close", "closed") | ("stop", "stopped")
+        )
+    {
         let launcher = context.launcher.clone();
         let saved = unit.clone();
         let close = job.command == "close";
         tokio::task::spawn_blocking(move || {
-            if close && saved.phase == "closed" {
-                return Ok(());
-            }
             if close {
                 launcher.close(&saved)
             } else {
@@ -308,21 +346,25 @@ pub(in crate::service) async fn execute_job(
                     "stopped"
                 } =>
         {
-            let history = history(service, Some(&unit.launch_id)).await?;
-            let history = history
-                .iter()
-                .find(|row| row.unit_id == unit.id && row.launch_id == unit.launch_id)
-                .ok_or_else(|| error("internal", "unit history missing"))?;
+            let request = Request::JobHistory {
+                operation: operation.into(),
+            };
+            let Reply::JobHistory(history) = units::request(&service.writer, request)
+                .await
+                .map_err(unit_error)?
+            else {
+                return Err(error("internal", "unexpected unit history reply"));
+            };
             if job.command == "close" {
-                json!({"history":history.record})
+                json!({"history":history})
             } else {
-                json!({"unit":format!("{}:{}",unit.host,unit.name),"history_id":history.record["id"]})
+                json!({"unit":format!("{}:{}",unit.host,unit.name),"history_id":history["id"]})
             }
         }
         _ => return Err(error("busy", "unit effect remains unconfirmed")),
     };
     if job.command == "close" || stops && super::lanes::may_own_lanes(unit) {
-        super::lanes::reap(service, &job, &unit.id, &mut lanes).await?;
+        super::lanes::reap(service, &job, &unit.id, &mut lanes, attempted).await?;
     }
     for (key, value) in lanes.as_object().into_iter().flatten() {
         if value.as_array().is_some_and(|rows| !rows.is_empty()) {

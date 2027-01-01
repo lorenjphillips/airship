@@ -1,13 +1,56 @@
 use super::*;
+use tokio::time::Instant;
+
+struct Retry {
+    due: Instant,
+    refusals: retry::Delay,
+}
 
 #[derive(Default)]
 pub(super) struct Pace {
     last: Option<std::time::Instant>,
     cause: u64,
     since: Option<std::time::Instant>,
+    retries: BTreeMap<String, Retry>,
+}
+
+impl Context {
+    pub(super) fn pace(&self) -> Result<std::sync::MutexGuard<'_, Pace>, ErrorRecord> {
+        self.reconciled
+            .lock()
+            .map_err(|_| error("internal", "reconciliation clock unavailable"))
+    }
 }
 
 impl Pace {
+    pub(super) fn deferred(&self, operation: &str) -> bool {
+        self.retries
+            .get(operation)
+            .is_some_and(|retry| Instant::now() < retry.due)
+    }
+
+    pub(super) fn record(&mut self, operation: &str, failure: Option<&ErrorRecord>) {
+        let Some(failure) = failure else {
+            self.retries.remove(operation);
+            return;
+        };
+        let tick = lifecycle::tick_period();
+        let retry = self
+            .retries
+            .entry(operation.into())
+            .or_insert_with(|| Retry {
+                due: Instant::now(),
+                refusals: lifecycle::refusal_delay(tick),
+            });
+        let wait = if failure.code == "store_busy" {
+            retry.refusals.next()
+        } else {
+            retry.refusals.reset();
+            tick
+        };
+        retry.due = Instant::now() + wait;
+    }
+
     pub(super) fn due(&mut self, urgency: Urgency, now: std::time::Instant) -> (bool, bool) {
         let urgent = match urgency.waiting {
             None => {
@@ -99,10 +142,16 @@ pub async fn reconcile(service: &Service) -> Result<bool, ErrorRecord> {
         current = snapshot(service).await?;
     }
     let urgent = {
-        let mut pace = context
-            .reconciled
-            .lock()
-            .map_err(|_| error("internal", "reconciliation clock unavailable"))?;
+        let mut pace = context.pace()?;
+        if !pace.retries.is_empty() {
+            let active: BTreeSet<_> = current
+                .jobs
+                .iter()
+                .filter(|job| runnable(job, &current.units))
+                .map(|job| &job.operation)
+                .collect();
+            pace.retries.retain(|id, _| active.contains(id));
+        }
         let (due, urgent) = pace.due(urgency(&current), std::time::Instant::now());
         if !due {
             return Ok(urgent);
@@ -139,9 +188,10 @@ pub async fn reconcile(service: &Service) -> Result<bool, ErrorRecord> {
         );
     }
     let jobs = snapshot(service).await?;
+    let mut attempted = BTreeSet::new();
     let mut refused = None;
     for job in jobs.jobs.iter().filter(|job| runnable(job, &jobs.units)) {
-        if let Err(failure) = execute_job(service, &job.operation).await
+        if let Err(failure) = jobs::attempt(service, &job.operation, &mut attempted).await
             && failure.code == "store_busy"
         {
             refused = Some(failure);

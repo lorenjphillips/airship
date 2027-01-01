@@ -28,6 +28,7 @@ pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<O
             [],
             |row| unsigned(row, 0),
         )?),
+        Request::JobHistory { operation } => job_history(connection.transaction()?, operation)?,
         Request::History(key) => Reply::History(history(connection, 1000, true, key.as_deref())?),
         _ => return Ok(None),
     }))
@@ -61,6 +62,24 @@ pub(super) fn job_result(connection: &Connection, operation: String) -> Result<R
         }
         _ => Ok(Reply::Missing),
     }
+}
+
+fn job_history(transaction: Transaction<'_>, operation: &str) -> Result<Reply> {
+    let query = "WITH current AS (
+        SELECT u.* FROM units u JOIN unit_jobs j ON u.operation_id=j.operation AND u.id=j.unit
+        WHERE j.operation=?1 AND j.phase='stopping' AND
+            ((j.command='stop' AND u.phase='stopped') OR (j.command='close' AND u.phase='closed'))
+    )
+    SELECT h.id,h.host,h.name,h.role,h.runtime,h.cwd,h.session_id,h.started,h.closed,h.model,h.tags,h.unit_id,h.launch_id
+    FROM current u JOIN unit_history h ON h.unit_id=u.id AND h.launch_id=u.launch_id
+    UNION ALL
+    SELECT NULL,host,name,json_extract(spec,'$.role'),json_extract(spec,'$.runtime'),json_extract(spec,'$.cwd'),
+           session_id,started,closed,json_extract(spec,'$.model'),json_extract(spec,'$.tags'),id,launch_id
+    FROM current u WHERE NOT EXISTS (SELECT 1 FROM unit_history h WHERE h.unit_id=u.id AND h.launch_id=u.launch_id)";
+    let row = history_rows(&transaction, query, [operation])?
+        .pop()
+        .ok_or(Error::RevisionChanged)?;
+    Ok(Reply::JobHistory(row.record))
 }
 
 pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
@@ -362,12 +381,21 @@ pub(crate) fn history(
     open: bool,
     key: Option<&str>,
 ) -> Result<Vec<History>> {
-    let mut statement = connection.prepare("SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history h WHERE (?3 IS NULL OR ?3 IN (id,name,launch_id)) AND (?2 OR role<>'lane' OR NOT EXISTS(SELECT 1 FROM units u WHERE u.id=h.unit_id AND u.launch_id=h.launch_id AND u.closed IS NULL)) ORDER BY closed DESC,id DESC LIMIT ?1")?;
+    let query = "SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history h WHERE (?3 IS NULL OR ?3 IN (id,name,launch_id)) AND (?2 OR role<>'lane' OR NOT EXISTS(SELECT 1 FROM units u WHERE u.id=h.unit_id AND u.launch_id=h.launch_id AND u.closed IS NULL)) ORDER BY closed DESC,id DESC LIMIT ?1";
+    history_rows(connection, query, params![limit, open, key])
+}
+
+fn history_rows(
+    connection: &Connection,
+    query: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<History>> {
+    let mut statement = connection.prepare(query)?;
     let mut owners = std::collections::BTreeMap::new();
     let mut history = Vec::new();
     let mut history_bytes = 0;
     let mut delivery_states = std::collections::BTreeMap::new();
-    for row in statement.query_map(params![limit, open, key], |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,String>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let mut row=row?;
+    for row in statement.query_map(args, |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,Option<String>>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":optional_unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let mut row=row?;
         let spec: Option<String> = connection.query_row("SELECT spec FROM unit_launch_specs WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
         let mut parent: Option<Option<String>> = None;
         if let Some(spec) = spec {

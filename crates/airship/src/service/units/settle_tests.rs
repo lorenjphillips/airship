@@ -379,3 +379,352 @@ fn stopping_an_owner_names_open_questions_and_leaves_interrupted_lanes() -> Test
         Ok(())
     })
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failure {
+    Cascade,
+    Stop,
+    Unconfirmed,
+    StopCompletion,
+    CloseCompletion,
+    ParentCompletion,
+}
+
+#[derive(Default)]
+struct Attempts {
+    failed: usize,
+    stops: usize,
+    closes: usize,
+    closed: bool,
+    recovering: bool,
+}
+
+async fn forget(service: &Service, name: &str) -> TestResult {
+    let rows = history(service, Some(name)).await.map_err(failure)?;
+    let id = &rows.first().ok_or("missing history")?.record["id"];
+    let mut caller = session_cmds::service_caller(service).map_err(failure)?;
+    let mut request = lanes::targeting(CommandId::HistoryForget, "");
+    request.arguments = serde_json::from_value(json!({"id":id}))?;
+    let key = super::start_tests::request_key()?;
+    session_cmds::dispatch(service, &mut caller, &request, Some(key))
+        .await
+        .map_err(failure)?;
+    let rows = history(service, Some(name)).await.map_err(failure)?;
+    assert!(rows.is_empty());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn retrying_completion_leaves_forgotten_history_absent() -> TestResult {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    for command in [CommandId::Stop, CommandId::Close] {
+        let fixture = Fixture::new()?;
+        let service = quiet(&fixture.0).await?;
+        let unit = launch(&service, "planner", None, 71).await?;
+        let job = super::lanes_tests::accept_command(&service, command, "planner", false).await?;
+        let refused = AtomicBool::new(false);
+        service
+            .writer
+            .on_submission(Box::new(move |request| match request {
+                DbRequest::Units(Request::Complete { .. }) if !refused.swap(true, SeqCst) => {
+                    Err(storage::Error::StoreBusy)
+                }
+                DbRequest::Units(Request::Transition { .. }) if refused.load(SeqCst) => {
+                    Err(storage::Error::Refused)
+                }
+                _ => Ok(()),
+            }))?;
+        assert!(run_job(&service, &job).await.is_err());
+        forget(&service, "planner").await?;
+        tokio::time::advance(lifecycle::refusal_delay(lifecycle::tick_period()).next()).await;
+        let result = run_job(&service, &job).await.map_err(failure)?;
+        if command == CommandId::Stop {
+            assert_eq!(result.get("history_id"), Some(&Value::Null));
+        } else {
+            assert_eq!(result["history"].get("id"), Some(&Value::Null));
+            assert_eq!(result["history"]["launch_id"], unit.launch_id);
+        }
+        let listed = read(&service, CommandId::HistoryLs, json!({})).await?;
+        assert_eq!(listed["records"], json!([]));
+    }
+    Ok(())
+}
+
+async fn recover_cascade(fault: Failure) -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = quiet(&fixture.0).await?;
+    let owner = launch(&service, "planner", None, 71).await?;
+    let dirty = dirty(&service, "dirty", &owner.id, 72).await?;
+    ended(&service, &dirty, done()).await?;
+    let running = fault != Failure::CloseCompletion;
+    let asking = if running {
+        let lane = launch_with(&service, "asking", Some(&owner.id), 73, |spec| {
+            spec["runner"] = Value::Null;
+            spec["oneshot"] = json!(false);
+            spec["capabilities"] = json!(["ask", "inbox"]);
+        })
+        .await?;
+        let caller = local(service.uid, &service.host, &lane.id, &lane.launch_id)?;
+        service
+            .writer
+            .submit(DbRequest::CreateDecision(CreateDecision {
+                authorization: Authorization::for_caller(&caller, false, None)?,
+                generation: service.generation.clone(),
+                key: RequestKey::generate(now())?,
+                expected_policy_revision: 0,
+                input: DecisionInput {
+                    action: None,
+                    asker: Asker::Unit {
+                        unit: lane.id.clone(),
+                    },
+                    question: "Which port?".into(),
+                    recommendation: "8080".into(),
+                    context: String::new(),
+                    options: Vec::new(),
+                },
+            }))
+            .await?;
+        lane
+    } else {
+        let lane = launch(&service, "asking", Some(&owner.id), 73).await?;
+        ended(&service, &lane, blocked()).await?;
+        lane
+    };
+    for lane in [&dirty, &asking] {
+        super::lanes_tests::complete_start(&service, lane).await?;
+    }
+    let command = if fault == Failure::Cascade {
+        CommandId::Close
+    } else {
+        CommandId::Stop
+    };
+    let job = super::lanes_tests::accept_command(&service, command, "planner", running).await?;
+    let log = Arc::new(std::sync::Mutex::new(Attempts::default()));
+    let capture = log.clone();
+    let parent = job.clone();
+    let probe = move |request: &DbRequest| {
+        let DbRequest::Units(request) = request else {
+            return Ok(());
+        };
+        let mut attempts = capture.lock().map_err(|_| storage::Error::Closed)?;
+        let fail = match request {
+            Request::Transition { unit, phase, .. } if *unit == asking.id && phase == "stopped" => {
+                attempts.stops += 1;
+                matches!(fault, Failure::Stop | Failure::Unconfirmed)
+            }
+            Request::Transition { unit, phase, .. } if *unit == asking.id && phase == "closed" => {
+                attempts.closes += 1;
+                false
+            }
+            Request::Complete { unit, command, .. } if *unit == asking.id => {
+                (command == "stop" && fault == Failure::StopCompletion)
+                    || (command == "close" && fault == Failure::CloseCompletion)
+            }
+            Request::Complete { unit, command, .. } if *unit == dirty.id && command == "close" => {
+                attempts.closed = true;
+                false
+            }
+            Request::Cascade { operation, .. } if *operation == parent => {
+                attempts.closed && fault == Failure::Cascade
+            }
+            Request::Complete { operation, .. } if *operation == parent => {
+                fault == Failure::ParentCompletion
+            }
+            _ => false,
+        };
+        if fail && !attempts.recovering {
+            attempts.failed += 1;
+            return Err(if fault == Failure::Unconfirmed {
+                storage::Error::InvalidRequest("stop_unconfirmed")
+            } else {
+                storage::Error::StoreBusy
+            });
+        }
+        Ok(())
+    };
+    service.writer.on_submission(Box::new(probe.clone()))?;
+    let lookup = Request::JobResult {
+        operation: job.clone(),
+    };
+    let result = || units::request(&service.writer, lookup.clone());
+    let initial = run_job(&service, &job).await;
+    assert!(initial.is_err(), "{fault:?}: {initial:?}");
+    assert_eq!(log.lock().map_err(|_| "attempts")?.failed, 1);
+    assert!(matches!(result().await?, Reply::Missing));
+    let tick = lifecycle::tick_period();
+    let mut delay = lifecycle::refusal_delay(tick);
+    for pass in 1..=3 {
+        reconcile(&service).await.map_err(failure)?;
+        session_cmds::health(&service, true, false)
+            .await
+            .map_err(failure)?;
+        assert_eq!(log.lock().map_err(|_| "attempts")?.failed, pass);
+        assert!(matches!(result().await?, Reply::Missing));
+        if pass == 3 {
+            break;
+        }
+        let wait = if fault == Failure::Unconfirmed {
+            tick
+        } else {
+            delay.next()
+        };
+        tokio::time::advance(wait - Duration::from_millis(1)).await;
+        reconcile(&service).await.map_err(failure)?;
+        assert_eq!(log.lock().map_err(|_| "attempts")?.failed, pass);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let outcome = reconcile(&service).await;
+        if fault == Failure::Unconfirmed {
+            assert!(outcome.map_err(failure)?);
+        } else {
+            assert!(outcome.is_err_and(|record| record.code == "store_busy"));
+        }
+    }
+    if matches!(fault, Failure::StopCompletion | Failure::CloseCompletion) {
+        forget(&service, "asking").await?;
+    }
+    let path = Paths::resolve(&service.home, service.uid)?.database();
+    drop(service);
+    if fault == Failure::CloseCompletion {
+        rusqlite::Connection::open(path)?.execute(
+            "UPDATE operations SET result='{\"command\":\"stop\",\"result\":null}' WHERE id=?1",
+            [&job],
+        )?;
+    } else if fault == Failure::ParentCompletion {
+        rusqlite::Connection::open(path)?.execute_batch(
+            "UPDATE decisions SET status='resolved';
+             UPDATE operations SET result=NULL,payload=NULL WHERE phase='succeeded' AND kind IN ('stop','close');",
+        )?;
+    }
+    let service = quiet(&fixture.0).await?;
+    log.lock().map_err(|_| "attempts")?.recovering = true;
+    service.writer.on_submission(Box::new(probe))?;
+    lanes::remote_pass(&service, &job).await.map_err(failure)?;
+    reconcile(&service).await.map_err(failure)?;
+    let Reply::Complete { result, .. } = units::request(&service.writer, lookup).await? else {
+        return Err("cascade did not recover".into());
+    };
+    assert_eq!(result["reaped_lanes"], json!(["asking", "dirty"]));
+    let asked = json!([{"unit":"destination:asking","reason":"Which port?"}]);
+    assert_eq!(result["asking_lanes"], asked);
+    let rows = history(&service, Some("dirty")).await.map_err(failure)?;
+    let reason = &rows.first().ok_or("missing closed lane")?.record["reason"];
+    assert!(reason.as_str().is_some_and(|reason| !reason.is_empty()));
+    let kept = json!([{"unit":"destination:dirty","reason":reason}]);
+    assert_eq!(result["kept_lanes"], kept);
+    if running {
+        assert_eq!(result["stopped_lanes"], json!(["destination:asking"]));
+    }
+    if fault == Failure::CloseCompletion {
+        let rows = history(&service, Some("asking")).await.map_err(failure)?;
+        assert!(rows.is_empty());
+    }
+    assert_eq!(run_job(&service, &job).await.map_err(failure)?, result);
+    let attempts = log.lock().map_err(|_| "attempts")?;
+    assert_eq!(attempts.closes, 1);
+    if fault == Failure::StopCompletion {
+        assert_eq!(attempts.stops, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_reap_after_closing_lanes_recovers_the_whole_result() -> TestResult {
+    recover_cascade(Failure::Cascade).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_lane_stop_runs_once_per_pass() -> TestResult {
+    recover_cascade(Failure::Stop).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn unconfirmed_lane_stop_waits_for_the_next_pass() -> TestResult {
+    recover_cascade(Failure::Unconfirmed).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_lane_stop_completion_does_not_repeat_the_stop() -> TestResult {
+    recover_cascade(Failure::StopCompletion).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn unflagged_parent_waits_for_closed_lane_completion_and_resumes_from_legacy_rows()
+-> TestResult {
+    recover_cascade(Failure::CloseCompletion).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_parent_completion_recovers_closed_lane_details() -> TestResult {
+    recover_cascade(Failure::ParentCompletion).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_transition_after_not_attempted_recovers_even_without_legacy_history() -> TestResult
+{
+    let fixture = Fixture::new()?;
+    let service = quiet(&fixture.0).await?;
+    let unit = super::completion_tests::begin(&service, "inert", None, |_| {}).await?;
+    transition(&service, &unit, "launch_unknown").await?;
+    let job = super::lanes_tests::accept(&service, "inert", false).await?;
+    let refuse = |request: &DbRequest| {
+        if matches!(request, DbRequest::Units(Request::Transition { phase, .. }) if phase == "stopped")
+        {
+            return Err(storage::Error::StoreBusy);
+        }
+        Ok(())
+    };
+    service.writer.on_submission(Box::new(refuse))?;
+    assert!(run_job(&service, &job).await.is_err());
+    let rows = history(&service, Some("inert")).await.map_err(failure)?;
+    assert_eq!(rows.len(), 1);
+    let path = Paths::resolve(&service.home, service.uid)?.database();
+    drop(service);
+    rusqlite::Connection::open(path)?.execute("DELETE FROM unit_history WHERE name='inert'", [])?;
+    let service = quiet(&fixture.0).await?;
+    service.writer.on_submission(Box::new(refuse))?;
+    let result = run_job(&service, &job).await.map_err(failure)?;
+    let rows = history(&service, Some("inert")).await.map_err(failure)?;
+    assert_eq!(result.get("history_id"), Some(&Value::Null));
+    assert!(rows.is_empty());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_workspace_occupied_after_queueing_uses_the_close_diagnostic() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = quiet(&fixture.0).await?;
+    let owner = launch(&service, "planner", None, 71).await?;
+    let path = service.home.join("workspace");
+    let lane = launch_with(&service, "build", Some(&owner.id), 72, |spec| {
+        spec["worktree"] = json!({"source":"/fixture/source","path":path,"branch":"topic",
+            "base":"main","disposable":true,"git":"/usr/bin/false","common":service.home,"common_identity":[1,2]});
+    }).await?;
+    ended(&service, &lane, done()).await?;
+    super::lanes_tests::complete_start(&service, &lane).await?;
+    assert!(units::worktree::unsaved(&service.home, &lane)?.is_none());
+    let job = super::lanes_tests::accept(&service, "planner", true).await?;
+    let note = units::LaneNotes { asking: None };
+    let close = Request::Cascade {
+        operation: job.clone(),
+        reap: Some(BTreeMap::from([(lane.id.clone(), note)])),
+    };
+    units::request(&service.writer, close).await?;
+    drop(service);
+    let service = quiet(&fixture.0).await?;
+    std::fs::create_dir(&path)?;
+    std::fs::write(path.join("draft"), "unsaved")?;
+    launch_with(&service, "other", None, 73, |spec| {
+        spec["cwd"] = json!(path)
+    })
+    .await?;
+    let result = run_job(&service, &job).await.map_err(failure)?;
+    let rows = history(&service, Some("build")).await.map_err(failure)?;
+    let reason = &rows.first().ok_or("missing lane history")?.record["reason"];
+    assert!(reason.as_str().is_some_and(|reason| !reason.is_empty()));
+    assert_eq!(
+        result["kept_lanes"],
+        json!([{"unit":"destination:build","reason":reason}])
+    );
+    assert_eq!(std::fs::read_to_string(path.join("draft"))?, "unsaved");
+    Ok(())
+}

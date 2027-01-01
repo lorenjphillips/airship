@@ -1,6 +1,6 @@
 use super::*;
 use crate::async_util::join_all;
-use units::{Unit, lineage};
+use units::{LaneNotes, Unit, lineage};
 
 const HOST_WAIT: Duration = Duration::from_secs(3);
 const STOP_WAIT: Duration = Duration::from_secs(20);
@@ -164,10 +164,21 @@ pub(super) async fn preview(service: &Service, invocation: &Invocation) -> Outco
     Err(failure)
 }
 
-type Local = (Vec<String>, Vec<String>);
+struct Local {
+    lanes: Vec<String>,
+    left: Vec<String>,
+    reaped: BTreeMap<String, Option<LaneNotes>>,
+    kept: Vec<Value>,
+}
+
 type Cascade<'a> = std::pin::Pin<Box<dyn Future<Output = Result<Local, ErrorRecord>> + Send + 'a>>;
 
-fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Vec<String>) -> Cascade<'a> {
+fn cascade<'a>(
+    service: &'a Service,
+    operation: &'a str,
+    reap: Option<BTreeMap<String, LaneNotes>>,
+    attempted: &'a mut BTreeSet<String>,
+) -> Cascade<'a> {
     Box::pin(async move {
         for _ in 0..PASSES {
             let request = Request::Cascade {
@@ -175,20 +186,39 @@ fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Vec<String>) -> C
                 reap: reap.clone(),
             };
             let Reply::Cascade {
+                blocked,
                 pending,
                 lanes,
                 left,
+                reaped,
+                kept,
             } = units::request(&service.writer, request)
                 .await
                 .map_err(unit_error)?
             else {
                 return Err(error("internal", "unexpected lane cascade reply"));
             };
-            if pending.is_empty() {
-                return Ok((lanes, left));
+            if !blocked && pending.is_empty() {
+                return Ok(Local {
+                    lanes,
+                    left,
+                    reaped,
+                    kept: kept.into_iter().map(|(name,reason)| json!({"unit":format!("{}:{name}",service.host),"reason":reason})).collect(),
+                });
             }
+            let mut failed = None;
             for child in pending {
-                let _ = execute_job(service, &child).await;
+                if let Err(failure) = jobs::attempt(service, &child, attempted).await
+                    && (failed.is_none() || failure.code == "store_busy")
+                {
+                    failed = Some(failure);
+                }
+            }
+            if let Some(failure) = failed {
+                return Err(failure);
+            }
+            if blocked {
+                break;
             }
         }
         Err(error("busy", "waiting for this unit's lanes to stop"))
@@ -305,7 +335,12 @@ async fn stop_remote(
     Ok(())
 }
 
-pub(super) async fn stop(service: &Service, operation: &str, owner: &Unit) -> Outcome {
+pub(super) async fn stop(
+    service: &Service,
+    operation: &str,
+    owner: &Unit,
+    attempted: &mut BTreeSet<String>,
+) -> Outcome {
     let mut result = json!({});
     if may_own_lanes(owner) {
         let context = service
@@ -317,13 +352,15 @@ pub(super) async fn stop(service: &Service, operation: &str, owner: &Unit) -> Ou
             .outcome(operation)?
             .ok_or_else(|| error("busy", "waiting for this unit's lanes on other hosts"))?;
     }
-    let (stopped, left) = cascade(service, operation, Vec::new()).await?;
+    let local = cascade(service, operation, None, attempted).await?;
     let qualified = |name: String| format!("{}:{name}", service.host);
-    let stopped = stopped.into_iter().map(|name| json!(qualified(name)));
-    let left = left
+    let stopped = local.lanes.into_iter().map(|name| json!(qualified(name)));
+    let left = local
+        .left
         .into_iter()
         .map(|name| json!({"unit":qualified(name),"reason":RUNNING}));
-    let local: [(&str, Vec<Value>); 2] = [
+    let local: [(&str, Vec<Value>); 3] = [
+        ("kept_lanes", local.kept),
         ("stopped_lanes", stopped.collect()),
         ("left_lanes", left.collect()),
     ];
@@ -340,37 +377,42 @@ pub(super) async fn reap(
     job: &units::Job,
     owner: &str,
     result: &mut Value,
+    attempted: &mut BTreeSet<String>,
 ) -> Result<(), ErrorRecord> {
     let saved = snapshot(service).await?;
     let askers = super::settle::askers(service).await?;
-    let (mut finished, mut kept) = (Vec::new(), Vec::new());
-    let (mut interrupted, mut asking) = (Vec::new(), Vec::new());
+    let mut finished = BTreeMap::new();
+    let mut interrupted = Vec::new();
+    let row = |lane: &Unit, reason: &str| json!({"unit":format!("{}:{}",lane.host,lane.name),"reason":reason});
     for lane in lineage::lanes(&saved.units, owner) {
         if lane.phase != "stopped" {
             continue;
         }
-        let row =
-            |reason: &str| json!({"unit":format!("{}:{}",lane.host,lane.name),"reason":reason});
         if !job.with_lanes && !super::settle::finished(service, &saved, lane).await? {
-            interrupted.push(row(units::lane::INTERRUPTED));
+            interrupted.push(row(lane, units::lane::INTERRUPTED));
             continue;
         }
-        if let Some(held) = super::settle::question(service, lane, &askers).await? {
-            asking.push(row(&held.message));
-        }
-        if let Some(reason) = unsaved(service, lane, true).await? {
-            kept.push(row(&reason));
-        }
-        finished.push(lane.id.clone());
+        let asking = super::settle::question(service, lane, &askers)
+            .await?
+            .map(|held| held.message);
+        finished.insert(lane.id.clone(), LaneNotes { asking });
     }
-    let mut reaped = Vec::new();
-    if !finished.is_empty() {
-        (reaped, _) = cascade(service, &job.operation, finished)
-            .await
-            .unwrap_or_default();
+    let mut local = cascade(service, &job.operation, Some(finished), attempted).await?;
+    let mut asking = Vec::new();
+    for lane in &saved.units {
+        let question = match local.reaped.remove(&lane.id) {
+            None => continue,
+            Some(Some(notes)) => notes.asking,
+            Some(None) => super::settle::question(service, lane, &askers)
+                .await?
+                .map(|held| held.message),
+        };
+        if let Some(question) = question {
+            asking.push(row(lane, &question));
+        }
     }
-    result["reaped_lanes"] = json!(reaped);
-    result["kept_lanes"] = json!(kept);
+    result["reaped_lanes"] = json!(local.lanes);
+    result["kept_lanes"] = json!(local.kept);
     result["interrupted_lanes"] = json!(interrupted);
     result["asking_lanes"] = json!(asking);
     Ok(())

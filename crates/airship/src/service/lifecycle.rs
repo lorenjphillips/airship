@@ -148,10 +148,7 @@ async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>>>(
     let mut lanes: Option<tokio::task::AbortHandle> = None;
     let mut starting = true;
     let idle = tick * 4;
-    let mut delay = retry::Delay::new(
-        (idle * 2).max(Duration::from_secs(1)),
-        Duration::from_secs(8),
-    );
+    let mut delay = refusal_delay(tick);
     let mut wait = tick;
     while let Right(()) = race(stop.changed(), tokio::time::sleep(wait)).await {
         airship_engine::awake::observe();
@@ -547,7 +544,14 @@ fn health_intervals(home: &Path) -> Result<(Duration, Duration), ErrorRecord> {
     ))
 }
 
-fn tick_period() -> Duration {
+pub(super) fn refusal_delay(tick: Duration) -> retry::Delay {
+    retry::Delay::new(
+        (tick * 8).max(Duration::from_secs(1)),
+        Duration::from_secs(8),
+    )
+}
+
+pub(super) fn tick_period() -> Duration {
     Duration::from_millis(
         std::env::var("AIRSHIP_TICK_MS")
             .ok()

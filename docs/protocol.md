@@ -530,6 +530,18 @@ that controller remains in the inventory. A configured alias that fails is still
   workspace stays on disk, and its history row says why in `reason`. `asking_lanes` lists each closed lane that
   still had a question, with the question as `reason`; `history ls` keeps it in `result.blocked`. Interrupted lanes
   stay open and are listed in `interrupted_lanes`, unless `--with-lanes` is given.
+- The parent waits for its local stop and close jobs. A lane waiting for acceptance or held by a move
+  keeps the parent pending while its siblings proceed. If a lane has an unfinished intent but its job
+  is missing or cancelled, the service leaves the lane open and reports the failure in `kept_lanes`.
+  Each child gets at most one attempt per pass. Health checks and urgent passes honor the same retry
+  deadline, including the increasing delay after a store refusal.
+- A stop or close records history with its terminal state. `history forget` remains available while
+  completion is pending. If the row is missing, a retry rebuilds the result from the saved unit
+  without repeating the launcher action or writing history. The stop result has a null `history_id`,
+  and the close result has a null `history.id`. Forgotten records stay out of `history ls`.
+- The service keeps each question from the time it queues a lane close until the parent completes.
+  Workspace reasons come from committed close diagnostics. Older operations without saved questions
+  report any still outstanding.
 - An unsaved lane whose owner is already gone is held for one hour, then closed the same way. An owner on another
   host counts as gone only when that host answers that it closed there and did not move. An unreachable host, or an
   owner with no record, does not.

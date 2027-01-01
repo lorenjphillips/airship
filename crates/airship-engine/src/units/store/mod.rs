@@ -403,7 +403,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             .map(|step| Reply::Runner(step.map(Box::new)));
     }
     if let Request::Cascade { operation, reap } = request {
-        return cascade::apply(connection, &operation, &reap, now);
+        return cascade::apply(connection, &operation, reap.as_ref(), now);
     }
     if let Some(reply) = read::answer(connection, &request)? {
         return Ok(reply);
@@ -511,7 +511,11 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             )?;
             transaction.execute("UPDATE units SET phase='stopped',session_id=?2,revision=revision+1,diagnostic='Launch was not attempted' WHERE id=?1",params![unit,saved.spec.launch.resume_id])?;
             transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [&unit])?;
-            if saved.phase != "stop_intent" {
+            if saved.phase == "stop_intent" {
+                let mut saved = saved;
+                saved.session_id = saved.spec.launch.resume_id.clone();
+                archive(&transaction, &saved, now)?;
+            } else {
                 transaction.execute(
                     "UPDATE unit_jobs SET phase='finished' WHERE operation=?1",
                     [&saved.operation_id],
@@ -1143,6 +1147,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::Replay { .. }
         | Request::Requested { .. }
         | Request::Recents
+        | Request::JobHistory { .. }
         | Request::JobResult { .. }
         | Request::PendingJobs
         | Request::Launch { .. }

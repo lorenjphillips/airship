@@ -135,9 +135,18 @@ fn stopping_an_orchestrator_marks_its_three_lanes_and_admits_no_more() -> Result
     ));
     let cascade = Request::Cascade {
         operation: stopping.operation_id.clone(),
-        reap: Vec::new(),
+        reap: None,
     };
-    let Reply::Cascade { pending, lanes, .. } = apply(&mut db, cascade, 1003)? else {
+    db.execute(
+        "INSERT INTO move_reservations VALUES('move','two',1004)",
+        [],
+    )?;
+    let Reply::Cascade { blocked, lanes, .. } = apply(&mut db, cascade.clone(), 1003)? else {
+        return Err(Error::Closed);
+    };
+    assert!(blocked);
+    assert_eq!(lanes, ["nested", "one"]);
+    let Reply::Cascade { pending, lanes, .. } = apply(&mut db, cascade, 1004)? else {
         return Err(Error::Closed);
     };
     assert_eq!(pending.len(), 3);
@@ -163,8 +172,9 @@ fn stop_accepted_without_the_flag_never_stops_a_lane_that_came_back() -> Result<
             "UPDATE units SET phase=?1 WHERE id=?2",
             params![phase, lane.id],
         )?;
-        for reap in [Vec::new(), vec![lane.id.clone()]] {
-            let asked = reap.is_empty();
+        let notes = LaneNotes { asking: None };
+        for reap in [None, Some(BTreeMap::from([(lane.id.clone(), notes)]))] {
+            let asked = reap.is_none();
             let cascade = Request::Cascade {
                 operation: stopping.operation_id.clone(),
                 reap,
