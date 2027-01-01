@@ -644,3 +644,34 @@ async fn orphaned_stops_leave_named_lanes_and_do_not_hold_the_parent() -> TestRe
     assert_eq!(run_job(&service, &job).await.map_err(failure)?, result);
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_move_launch_holds_the_parent_until_the_lease_is_released() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = quiet(&fixture.0).await?;
+    let owner = launch(&service, "planner", None, 71).await?;
+    started(&service, "moving", &owner.id, 72).await?;
+    started(&service, "other", &owner.id, 73).await?;
+    let job = accept(&service, "planner", true).await?;
+    let path = Paths::resolve(&service.home, service.uid)?.database();
+    drop(service);
+    rusqlite::Connection::open(&path)?.execute_batch(
+        "INSERT INTO move_unit_leases SELECT id,'move',launch_id,'destination',revision FROM units WHERE name='moving';
+         UPDATE units SET phase='launch_intent' WHERE name='moving';",
+    )?;
+    let service = quiet(&fixture.0).await?;
+    assert!(run_job(&service, &job).await.is_err());
+    assert_eq!(phase(&service, "other").await?, "stopped");
+    assert_eq!(phase(&service, "planner").await?, "stop_intent");
+    assert_eq!(phase(&service, "moving").await?, "launch_intent");
+    drop(service);
+    rusqlite::Connection::open(path)?.execute_batch(
+        "UPDATE units SET phase='live' WHERE name='moving';
+         DELETE FROM move_unit_leases WHERE move_id='move';",
+    )?;
+    let service = quiet(&fixture.0).await?;
+    let result = run_job(&service, &job).await.map_err(failure)?;
+    assert_eq!(result["reaped_lanes"], json!(["moving", "other"]));
+    assert!(result.get("kept_lanes").is_none());
+    Ok(())
+}

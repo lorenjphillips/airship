@@ -509,9 +509,9 @@ impl Request {
             | Self::Recents
             | Self::PendingJobs
             | Self::Launch { .. }
+            | Self::JobHistory { .. }
             | Self::JobResult { .. } => false,
             Self::NotAttempted { .. }
-            | Self::JobHistory { .. }
             | Self::ExpireAccepted
             | Self::Cascade { .. }
             | Self::BindSession { .. }
@@ -546,6 +546,7 @@ impl Request {
             | Self::Recents
             | Self::PendingJobs
             | Self::Launch { .. }
+            | Self::JobHistory { .. }
             | Self::JobResult { .. } => false,
             Self::Begin(begin) => !begin.dry_run,
             _ => true,

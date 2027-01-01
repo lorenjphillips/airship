@@ -478,9 +478,6 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match request {
-        Request::JobHistory { operation } => {
-            return read::job_history(transaction, &operation, now);
-        }
         Request::NotAttempted {
             unit,
             launch,
@@ -1150,6 +1147,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::Replay { .. }
         | Request::Requested { .. }
         | Request::Recents
+        | Request::JobHistory { .. }
         | Request::JobResult { .. }
         | Request::PendingJobs
         | Request::Launch { .. }

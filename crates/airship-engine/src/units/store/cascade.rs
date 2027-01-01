@@ -88,6 +88,17 @@ pub(super) fn apply(
         } else if lane.phase == "stopped" || !accepted["cascade"].is_null() {
             continue;
         }
+        if reap.is_none() && accepted[1]["arguments"]["with_lanes"] != true {
+            left.push(lane.name.clone());
+            continue;
+        }
+        match super::super::move_hooks::admit(&transaction, &lane.name, now) {
+            Err(Error::InvalidRequest("unit_moving")) => {
+                blocked = true;
+                continue;
+            }
+            result => result?,
+        }
         let phase: Option<String> = transaction.query_row(
             "SELECT phase FROM unit_jobs WHERE operation=?1 AND unit=?2 AND phase NOT IN ('finished','cancelled')",
             params![lane.operation_id, lane.id], |row| row.get(0)
@@ -98,10 +109,6 @@ pub(super) fn apply(
             changed = true;
             continue;
         }
-        if reap.is_none() && accepted[1]["arguments"]["with_lanes"] != true {
-            left.push(lane.name.clone());
-            continue;
-        }
         if let Some(phase) = phase {
             if phase == "accepted" {
                 blocked = true;
@@ -109,13 +116,6 @@ pub(super) fn apply(
                 pending.insert(lane.operation_id.clone());
             }
             continue;
-        }
-        match super::super::move_hooks::admit(&transaction, &lane.name, now) {
-            Err(Error::InvalidRequest("unit_moving")) => {
-                blocked = true;
-                continue;
-            }
-            result => result?,
         }
         let child = format!("op-{}", random_hex(16)?);
         let spec = serde_json::to_string(&lane.spec)?;

@@ -537,8 +537,8 @@ that controller remains in the inventory. A configured alias that fails is still
   deadline, including the increasing delay after a store refusal.
 - A stop or close records history with its terminal state. `history forget` remains available while
   completion is pending. If the row is missing, a retry rebuilds the result from the saved unit
-  without repeating the launcher action. A stop records a new `history_id`. A close leaves the
-  forgotten record out of the history list.
+  without repeating the launcher action or writing history. The stop result has a null `history_id`,
+  and the close result has a null `history.id`. Forgotten records stay out of `history ls`.
 - The service keeps each question from the time it queues a lane close until the parent completes.
   Workspace reasons come from committed close diagnostics. Older operations without saved questions
   report any still outstanding.

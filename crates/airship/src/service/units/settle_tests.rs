@@ -399,6 +399,57 @@ struct Attempts {
     recovering: bool,
 }
 
+async fn forget(service: &Service, name: &str) -> TestResult {
+    let rows = history(service, Some(name)).await.map_err(failure)?;
+    let id = &rows.first().ok_or("missing history")?.record["id"];
+    let mut caller = session_cmds::service_caller(service).map_err(failure)?;
+    let mut request = lanes::targeting(CommandId::HistoryForget, "");
+    request.arguments = serde_json::from_value(json!({"id":id}))?;
+    let key = super::start_tests::request_key()?;
+    session_cmds::dispatch(service, &mut caller, &request, Some(key))
+        .await
+        .map_err(failure)?;
+    let rows = history(service, Some(name)).await.map_err(failure)?;
+    assert!(rows.is_empty());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn retrying_completion_leaves_forgotten_history_absent() -> TestResult {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    for command in [CommandId::Stop, CommandId::Close] {
+        let fixture = Fixture::new()?;
+        let service = quiet(&fixture.0).await?;
+        let unit = launch(&service, "planner", None, 71).await?;
+        let job = super::lanes_tests::accept_command(&service, command, "planner", false).await?;
+        let refused = AtomicBool::new(false);
+        service
+            .writer
+            .on_submission(Box::new(move |request| match request {
+                DbRequest::Units(Request::Complete { .. }) if !refused.swap(true, SeqCst) => {
+                    Err(storage::Error::StoreBusy)
+                }
+                DbRequest::Units(Request::Transition { .. }) if refused.load(SeqCst) => {
+                    Err(storage::Error::Refused)
+                }
+                _ => Ok(()),
+            }))?;
+        assert!(run_job(&service, &job).await.is_err());
+        forget(&service, "planner").await?;
+        tokio::time::advance(lifecycle::refusal_delay(lifecycle::tick_period()).next()).await;
+        let result = run_job(&service, &job).await.map_err(failure)?;
+        if command == CommandId::Stop {
+            assert_eq!(result.get("history_id"), Some(&Value::Null));
+        } else {
+            assert_eq!(result["history"].get("id"), Some(&Value::Null));
+            assert_eq!(result["history"]["launch_id"], unit.launch_id);
+        }
+        let listed = read(&service, CommandId::HistoryLs, json!({})).await?;
+        assert_eq!(listed["records"], json!([]));
+    }
+    Ok(())
+}
+
 async fn recover_cascade(fault: Failure) -> TestResult {
     let fixture = Fixture::new()?;
     let service = quiet(&fixture.0).await?;
@@ -529,17 +580,7 @@ async fn recover_cascade(fault: Failure) -> TestResult {
         }
     }
     if matches!(fault, Failure::StopCompletion | Failure::CloseCompletion) {
-        let rows = history(&service, Some("asking")).await.map_err(failure)?;
-        let id = &rows.first().ok_or("missing history")?.record["id"];
-        let mut caller = session_cmds::service_caller(&service).map_err(failure)?;
-        let mut request = lanes::targeting(CommandId::HistoryForget, "");
-        request.arguments = serde_json::from_value(json!({"id":id}))?;
-        let key = super::start_tests::request_key()?;
-        session_cmds::dispatch(&service, &mut caller, &request, Some(key))
-            .await
-            .map_err(failure)?;
-        let rows = history(&service, Some("asking")).await.map_err(failure)?;
-        assert!(rows.is_empty());
+        forget(&service, "asking").await?;
     }
     let path = Paths::resolve(&service.home, service.uid)?.database();
     drop(service);
@@ -643,10 +684,8 @@ async fn refused_transition_after_not_attempted_recovers_even_without_legacy_his
     service.writer.on_submission(Box::new(refuse))?;
     let result = run_job(&service, &job).await.map_err(failure)?;
     let rows = history(&service, Some("inert")).await.map_err(failure)?;
-    assert_eq!(
-        result["history_id"],
-        rows.first().ok_or("no restored history")?.record["id"]
-    );
+    assert_eq!(result.get("history_id"), Some(&Value::Null));
+    assert!(rows.is_empty());
     Ok(())
 }
 
