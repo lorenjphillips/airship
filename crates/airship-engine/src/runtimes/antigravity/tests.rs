@@ -312,6 +312,11 @@ fn first_run_setup_is_found_in_short_and_narrow_terminals() -> Result<(), Box<dy
             for other in [
                 format!("{page}\n────\n>\n────\n? for shortcuts\n"),
                 format!("{page}\n────\n> Draft\n────\n"),
+                format!("{page}\n────\n> dark\n────\n"),
+                format!("{page}\n> dark mode please\n"),
+                format!("{page}\n> Next, run tests\n"),
+                format!("{page}\n> Done, continue\n"),
+                format!("{page}\n> [x] item\n"),
             ] {
                 assert!(!found(&other), "{other}");
             }
@@ -363,6 +368,8 @@ fn first_run_setup_needs_the_operator_only_while_it_covers_the_screen()
         assert_eq!(again.fingerprint, blocked.fingerprint);
         for other in [
             format!("{frame}\n────\n>\n────\n? for shortcuts\n"),
+            format!("{frame}\n╭────╮\n│ >  │\n╰────╯\n"),
+            format!("{frame}\n────\n!\n────\n"),
             frame.replace("[Next]", "").replace("[Done]", ""),
             frame
                 .replace("Choose your color scheme:", "Color Scheme")

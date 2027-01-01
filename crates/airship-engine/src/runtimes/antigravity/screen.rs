@@ -3,7 +3,9 @@ use crate::runtimes::{Blocked, Observation, ReadAdapter, ReadInput, ReadTurn, cl
 const SETUP: &str = "Antigravity's first-run setup covers this session. Finish agy's setup in Terminal: choose a color scheme, then answer its Terms of Service and data use page.";
 const WELCOME: &str = "WelcometoAntigravityCLI!";
 const FOOTER: &str = "↑/↓Navigate·enter";
+const CONSENT: &str = "Yes,Iagree";
 const STATUS_ROWS: usize = 4;
+const LABEL_ROWS: usize = 4;
 
 struct Page {
     heading: &'static str,
@@ -26,13 +28,15 @@ const PAGES: [Page; 2] = [
         choices: &[
             "terminal",
             "light",
-            "solarized",
-            "colorblind",
+            "solarizedlight",
+            "colorblind-friendlylight",
             "dark",
-            "tokyo",
+            "solarizeddark",
+            "colorblind-friendlydark",
+            "tokyonight",
             "Next",
-            "[Next",
-            "you:",
+            "[Next]",
+            "you:addagreetingfunction",
         ],
     },
     Page {
@@ -44,7 +48,14 @@ const PAGES: [Page; 2] = [
             "https://antigravity.google/terms",
             "https://policies.google.com/privacy",
         ],
-        choices: &["[", "Previous", "Done"],
+        choices: &[
+            "Previous",
+            "[Previous]",
+            "Previous[Done]",
+            "[Previous][Done]",
+            "Done",
+            "[Done]",
+        ],
     },
 ];
 
@@ -58,7 +69,29 @@ fn footer(rows: &[String]) -> Option<usize> {
         .find(|&start| rows[start].starts_with('↑') && rows[start..].concat().starts_with(FOOTER))
 }
 
+fn border(row: &str) -> bool {
+    row.starts_with("---") || row.starts_with(|cell| "─━═│┃║╭┌╔╰└╚├▔▁▀▄".contains(cell))
+}
+
+fn consent(text: &str) -> bool {
+    text.strip_prefix('[')
+        .and_then(|text| text.split_once(']'))
+        .is_some_and(|(_, label)| label.starts_with(CONSENT))
+}
+
 impl Page {
+    fn chooses(&self, rows: &[String]) -> bool {
+        if rows.get(1).is_some_and(|row| row.starts_with('─')) {
+            return false;
+        }
+        let mut text = String::new();
+        rows.iter().take(LABEL_ROWS).any(|row| {
+            text.push_str(row.split('│').next().unwrap_or_default());
+            text.strip_prefix('>')
+                .is_some_and(|text| self.choices.contains(&text) || consent(text))
+        })
+    }
+
     fn shows_body(&self, text: &str) -> bool {
         self.body.iter().any(|part| text.contains(part))
     }
@@ -73,10 +106,9 @@ impl Page {
             .unwrap_or(text)
             .starts_with(self.heading)
             && self.shows_body(text)
-            && rows
-                .iter()
-                .filter_map(|row| row.strip_prefix('>'))
-                .all(|row| self.choices.iter().any(|choice| row.starts_with(choice)))
+            && (0..rows.len())
+                .filter(|&row| rows[row].starts_with('>'))
+                .all(|row| self.chooses(&rows[row..]))
     }
 }
 
@@ -91,7 +123,7 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
         let text = rows[..footer].concat();
         let below = &rows[footer + 1..];
         below.len() <= STATUS_ROWS
-            && !below.iter().any(|row| row.starts_with('>'))
+            && !below.iter().any(|row| row.starts_with('>') || border(row))
             && PAGES.iter().any(|page| page.above_footer(&text))
     } else {
         let text = rows.concat();
