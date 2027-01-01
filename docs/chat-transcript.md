@@ -69,6 +69,18 @@ For Codex scripts, the completed item and script output share one row. When both
 
 If the call falls outside the reader’s 8 MiB pending window, both adapters request a fresh tail on an unmatched result. This uses the existing reset path and keeps recovery within the normal tail read budget.
 
+## Claude agent progress and turn output (issue 556)
+
+Claude Code 2.1.358 writes each agent to `<session>/subagents/agent-<id>.jsonl`. The `toolUseId` in the matching `.meta.json` names the parent call, so progress attaches by call identity and never by description or order. Missing or unreadable files leave `progress` out.
+
+A process-wide cache holds the read position in the main transcript and in the agent files for the 8 most recently read sessions. Each read follows at most 32 agents. When more exist, finished agents give way first. A read parses at most 8 MiB of agent records and shares the existing 1.5 s budget. An agent whose file is not read to its end reports no progress until a later read catches up. A cold cache starts 8 MiB before the end of the main transcript and extends to 64 MiB only to find the last user prompt. An agent launched before that range gets no live updates after a service restart, but a page containing its call still shows its progress.
+
+The cursor ends with an 8-digit fingerprint of each agent's last reported progress. Follow compares it with the current progress and re-emits only changed calls, rebuilt from the call and its latest result. The cache therefore holds no delivery state: followers advance independently and a service restart repeats nothing. Agent files do not wake a follower, so progress arrives with the existing one second poll. This also limits updates from a busy agent.
+
+The agent's own transcript decides its status. If its last record leaves it running, a later task notification, or a failed or interrupted parent call, settles it. New agent records after that notification mean it was resumed. An agent that dies with its session and never gets a notification stays `running`.
+
+`turn_output_tokens` counts each native message once, although Claude repeats the usage on every record of a message. Only user prompts restart the count. Tool results, task notifications, interruptions and compaction summaries do not.
+
 ## Codex message identity (issues 152 and 153)
 
 A completed `UserMessage` can be the only record of a prompt. Chat keeps the first visible record's native ID (or byte offset), timestamp and source offset so the queue and attachment lookup can use the original receipt. Within a turn, each response pairs with at most one completed item with the same text. Repeated records of the same form remain distinct. Without a shared turn ID, text alone cannot pair prompts. Receipt validation and delivery confirmation remain independent of display pairing.
