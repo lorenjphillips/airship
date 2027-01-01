@@ -378,7 +378,7 @@ pub(in crate::service) async fn dispatch_settled(
         ));
     }
     if let Some(spec) = &spec {
-        super::super::runtime_cmds::launchable(spec)?;
+        super::super::runtime_cmds::launchable(service, spec)?;
     }
     let name = if let Some(name) = start_name {
         name
@@ -506,7 +506,6 @@ pub(in crate::service) async fn dispatch_settled(
             session: current.session_id.clone(),
         };
         let mut saved = current.spec;
-        super::super::runtime_cmds::launchable(&saved)?;
         if let Some(pending) =
             super::super::observations::policy::pending(service, &origin.unit).await?
         {
@@ -533,6 +532,8 @@ pub(in crate::service) async fn dispatch_settled(
         saved.launch.prompt = None;
         if let Some(selector) = option(invocation, "account") {
             super::account_switch(service, &mut saved, &origin, &selector, dry_run).await?;
+        } else {
+            super::super::runtime_cmds::launchable(service, &saved)?;
         }
         saved.inputs.runtime_capabilities = context
             .runtimes

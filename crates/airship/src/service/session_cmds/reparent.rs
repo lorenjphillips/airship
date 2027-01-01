@@ -90,6 +90,7 @@ pub(super) async fn reparent_existing(
         .at_policy(super::super::framework::policy(service).await?);
     let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
     let _guard = context.gate.lock().await;
+    super::super::runtime_cmds::launchable(service, &spec)?;
     caller
         .revalidate(
             &NativeProcessInspector,

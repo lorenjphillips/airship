@@ -209,6 +209,7 @@ pub(in crate::service) async fn service_at(
         observers: Default::default(),
         framework: "none".into(),
         gate: Default::default(),
+        signing_out: Default::default(),
         move_input_gate: Default::default(),
         inputs: Default::default(),
         lane_passes: Default::default(),

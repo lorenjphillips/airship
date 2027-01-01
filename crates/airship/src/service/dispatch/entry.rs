@@ -63,6 +63,11 @@ async fn dispatch_with(
         .await
         .map_err(|failure| error("internal", failure.to_string()))?;
     }
+    if invocation.command == CommandId::AccountsSignOut {
+        reply
+            .warnings
+            .extend(runtime_cmds::sign_out_warning(&reply.data));
+    }
     Ok(reply)
 }
 

@@ -357,7 +357,6 @@ pub(super) async fn launch_unit(
     let saved: airship_engine::units::Unit = serde_json::from_value(source.spec["unit"].clone())
         .map_err(|failure| error("internal", failure.to_string()))?;
     let mut spec = saved.spec.clone();
-    super::super::runtime_cmds::launchable(&spec)?;
     if !rollback {
         spec.worktree = None;
         let landed = original::landed(service, &source.binding.id)?;
@@ -538,6 +537,7 @@ pub(super) async fn launch_unit(
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    super::super::runtime_cmds::launchable(service, &spec)?;
     let runtime = context.runtimes.get(&spec.runtime).or_else(|| {
         spec.runner
             .as_ref()

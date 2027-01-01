@@ -12,6 +12,7 @@
         "account": {"type": "string"},
         "state": {"enum": ["signed_out", "failed", "unknown", "not_installed"]},
         "native_exit": {
+          "description": "A signed_out result with any exit other than success adds native_sign_out_failed to the envelope warnings for this host and account.",
           "enum": ["success", "failure", "timed_out", "signalled", "not_installed", "unavailable"]
         },
         "reachable": {"type": "boolean"},

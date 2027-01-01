@@ -332,7 +332,7 @@ async fn users(service: &Service, account: &Account) -> Result<Vec<String>, Erro
         .collect())
 }
 
-async fn finish(service: &Service, receipt: Option<Receipt>) -> Result<(), ErrorRecord> {
+pub(super) async fn finish(service: &Service, receipt: Option<Receipt>) -> Result<(), ErrorRecord> {
     let Some(operation) = receipt.and_then(|receipt| receipt.job) else {
         return Ok(());
     };
@@ -369,6 +369,7 @@ async fn sign_in(
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
+    super::sign_out::available(context, &account.id)?;
     let name = format!("signin-{}-{}", account.runtime, account.name);
     let target = format!("{}:{name}", service.host);
     let reply = json!({"unit":name,"target":target,"account":account.id});
@@ -546,6 +547,7 @@ pub async fn accounts(
                 .get(text(invocation, "id"))
                 .map_err(failure)?
                 .clone();
+            super::sign_out::available(context, &account.id)?;
             let users = users(service, &account).await?;
             if !users.is_empty() {
                 return Err(error(

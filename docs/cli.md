@@ -694,7 +694,7 @@ Agent safe: false. Operator only: true. Internal: false. Output schema: sign-out
 | Argument | Required | Meaning |
 |---|---|---|
 | `id` | true | account id (runtime:name) |
-| `--force` | false | sign out even while live units use the account |
+| `--force` | false | cancel pending sign-in and sign out even while live units use the account |
 
 ## accounts sign-in
 
