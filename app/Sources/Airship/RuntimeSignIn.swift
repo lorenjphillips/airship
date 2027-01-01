@@ -7,6 +7,7 @@ struct RuntimeSignInState: Codable, Equatable {
     var installed: Bool?
     var logged_in: Bool?
     var state: String?
+    var attempt_state: String?
     var attempt: String?
     var expires_at: Double?
     var url: String?
@@ -16,6 +17,7 @@ struct RuntimeSignInState: Codable, Equatable {
     var email: String?
 
     var active: Bool { ["starting", "waiting", "cancelling"].contains(state ?? "") }
+    var signedIn: Bool? { logged_in ?? (state == "signed_in" ? true : state == "signed_out" ? false : nil) }
     var label: String {
         switch state {
         case "signed_in": return "Signed in"
@@ -35,7 +37,7 @@ struct RuntimeSignInState: Codable, Equatable {
         let allowed = ["claude.ai": "/oauth/authorize", "console.anthropic.com": "/oauth/authorize",
                        "platform.claude.com": "/oauth/authorize", "claude.com": "/cai/oauth/authorize",
                        "auth.openai.com": "/codex/device", "accounts.google.com": "/o/oauth2/auth"]
-        guard let host = parsed.host, allowed[host] == parsed.path else { return nil }
+        guard let host = parsed.percentEncodedHost, allowed[host] == parsed.percentEncodedPath else { return nil }
         if host == "accounts.google.com" {
             func values(_ name: String) -> [String?] { (parsed.queryItems ?? []).filter { $0.name == name }.map(\.value) }
             guard values("redirect_uri") == ["https://antigravity.google/oauth-callback"], values("response_type") == ["code"] else { return nil }
@@ -69,8 +71,8 @@ struct SignInEffects {
     private(set) var terminalHost = ""
     @ObservationIgnored var effects = SignInEffects()
     @ObservationIgnored var pause: Duration = .seconds(2)
-    @ObservationIgnored var anotherDefault = false
-    @ObservationIgnored private var passesDefault: Bool?
+    private(set) var answeredAt: Date?
+    @ObservationIgnored private var omitsAccount = false
     @ObservationIgnored private var observedAttempt: String?
     @ObservationIgnored private var arriving = false
     @ObservationIgnored private var opened = false
@@ -111,7 +113,7 @@ struct SignInEffects {
     func start(_ cli: any CLIRunner, mock: Bool, terminal: Bool = false) async {
         guard !busy else { return }
         stop()
-        completedAt = nil; failure = nil; welcome = false; copied = false; opened = false; cancelled = false; terminalUnit = nil
+        completedAt = nil; failure = nil; welcome = false; copied = false; opened = false; cancelled = false; omitsAccount = false; terminalUnit = nil
         if mock {
             guard !terminal else { return }
             let device = runtime == "codex"
@@ -149,16 +151,21 @@ struct SignInEffects {
         if await request("sign-in", ["--attempt", attempt] + (code.map { ["--code", $0] } ?? ["--cancel"]), cli: cli) != .applied { cancelled = false }
     }
 
-    func settleTerminal(_ cli: any CLIRunner, completed: Bool) async {
-        await read(cli, quiet: true)
-        if completed, snapshot?.state == "signed_in" { completedAt = Date().timeIntervalSince1970 }
+    func settleTerminal(_ cli: any CLIRunner, completed: Bool, account: RuntimeAccount?) async {
+        guard !busy else { return }
+        let outcome = await request("sign-in-status", quiet: true, cli: cli)
+        guard completed, !busy, snapshot?.active != true else { return }
+        if outcome != .applied || snapshot?.signedIn == nil, account?.signed_in == true {
+            snapshot = RuntimeSignInState(runtime: runtime, logged_in: true, state: "signed_in", email: account?.email)
+        }
+        if snapshot?.state == "signed_in" { completedAt = Date().timeIntervalSince1970 }
     }
 
     func show(_ state: RuntimeSignInState?) { snapshot = state; welcome = state?.state == "signed_in" }
     func stop() { following?.cancel(); following = nil }
 
     private func command(_ verb: String, _ rest: [String] = []) -> [String] {
-        ["runtimes", verb, runtime] + (account != "default" || (passesDefault ?? anotherDefault) ? ["--account", account] : []) + rest
+        ["runtimes", verb, runtime] + (omitsAccount ? [] : ["--account", account]) + rest
     }
 
     private func otherAccount(_ result: Envelope) -> Bool {
@@ -169,18 +176,17 @@ struct SignInEffects {
         generation += 1
         let turn = generation, target = host.isEmpty ? nil : host
         var args = command(verb, rest)
+        let asked = Date()
         var result = await cli.run(args, host: target)
-        if account == "default", rest.isEmpty, turn == generation {
-            let named = args.contains("--account")
-            if named ? result.code == "bad_args" : otherAccount(result) {
-                passesDefault = !named
-                args = command(verb)
-                result = await cli.run(args, host: target)
-            }
+        if account == "default", !omitsAccount, rest.isEmpty, result.code == "bad_args", turn == generation {
+            omitsAccount = true
+            args = command(verb)
+            result = await cli.run(args, host: target)
         }
         guard turn == generation else { return .replaced }
         if result.succeeded, !otherAccount(result), let next = result.data(as: RuntimeSignInState.self) {
             failure = nil
+            answeredAt = asked
             apply(next, cli: cli)
             return .applied
         }
@@ -188,7 +194,13 @@ struct SignInEffects {
         if quiet { return .failed }
         stop()
         failure = result.succeeded ? .local("internal", "Could not read sign-in state", hint: "Check that this machine runs the current Airship.") : result
-        failedCommand = args.contains("--code") ? command("sign-in-status") : args
+        failedCommand = args
+        if let code = CLIArgs.code(in: args) {
+            func safe(_ text: String?) -> String? { text.flatMap { $0.contains(code) || $0.contains("--code") ? nil : $0 } }
+            failure = .local(result.code ?? "internal", safe(failure?.error?.message) ?? "Could not confirm the code",
+                             hint: safe(failure?.error?.hint) ?? "Check the sign-in state before trying another code.")
+            failedCommand = command("sign-in-status")
+        }
         return .failed
     }
 
@@ -203,11 +215,13 @@ struct SignInEffects {
         }
         defer { observedAttempt = nil; arriving = false; cancelled = false }
         guard wasActive else { return }
-        if cancelled { snapshot?.state = "cancelled" }
-        else if next.state == "signed_in" {
-            if let attempt = next.attempt, attempt == observedAttempt { completedAt = Date().timeIntervalSince1970 }
-            finish()
-        } else if ["signed_out", "unknown", nil].contains(next.state) { snapshot?.state = "failed" }
+        let now = Date().timeIntervalSince1970, watched = next.attempt != nil && next.attempt == observedAttempt
+        let unsettled = ["signed_in", "signed_out", "unknown", nil].contains(next.state)
+        if watched, let own = next.attempt_state { snapshot?.state = own }
+        else if cancelled { snapshot?.state = "cancelled" }
+        else if unsettled, let end = next.expires_at, end <= now { snapshot?.state = "expired" }
+        else if unsettled, next.state != "signed_in" { snapshot?.state = "failed" }
+        if watched, snapshot?.state == "signed_in" { completedAt = now; finish() }
     }
 
     private func arrive(_ next: RuntimeSignInState) {
@@ -270,10 +284,9 @@ struct SignInPane {
         let name = account.map(AccountID.name).flatMap { $0.isEmpty ? nil : $0 } ?? main ?? "default"
         let key = host + "|" + AccountID.make(runtime: runtime, name: name)
         let model = runtimeSignIns[key] ?? RuntimeSignInModel(host: host, runtime: runtime, account: name)
-        model.anotherDefault = main.map { $0 != "default" } ?? false
         if runtimeSignIns[key] == nil {
             if !mock {
-                model.effects = SignInEffects(open: { NSWorkspace.shared.open($0) }, copy: copyText, signedIn: { [weak self] in await self?.reloadAccount($0) })
+                model.effects = SignInEffects(open: { NSWorkspace.shared.open($0) }, copy: copyText, signedIn: { [weak self] in await self?.reloadAccount($0)?.email })
             }
             runtimeSignIns[key] = model
         }
@@ -308,19 +321,19 @@ struct SignInPane {
                 openAccounts(host: host)
             }
             Task {
-                await pane.model.settleTerminal(cli, completed: unit?.activity == "done")
-                _ = await reloadAccount(pane.model)
+                let account = await reloadAccount(pane.model)
+                await pane.model.settleTerminal(cli, completed: unit?.activity == "done", account: account)
             }
         }
     }
 
-    private func reloadAccount(_ model: RuntimeSignInModel) async -> String? {
+    private func reloadAccount(_ model: RuntimeSignInModel) async -> RuntimeAccount? {
         refresh()
         let host = model.host.isEmpty ? inventory.first(where: \.isLocal)?.id ?? "" : model.host
         guard !host.isEmpty else { return nil }
-        await launchCatalog.readAccounts(runner: cli, host: host, since: Date(), probe: true)
+        let result = await launchCatalog.readAccounts(runner: cli, host: host, since: Date(), probe: true)
         refreshLaunchCatalog(force: true)
-        return launchCatalog.snapshot.account(host: host, id: model.id)?.email
+        return result?.succeeded == false ? nil : launchCatalog.snapshot.account(host: host, id: model.id)
     }
 }
 

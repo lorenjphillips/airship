@@ -215,6 +215,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
     private(set) var snapshot = LaunchSnapshot()
     private(set) var loadedAt: Date?
     private(set) var refreshing = false
+    private(set) var accountsListedAt: [String: Date] = [:]
     @ObservationIgnored private(set) var requested = false
     private(set) var revision = 0
     @ObservationIgnored private let cache: URL?
@@ -310,6 +311,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
             self.accountReads[host] = nil
             if let fresh = result.data(as: AccountsData.self), fresh.accounts != nil {
                 if fresh.complete != false { self.accountsReadAt[host] = started }
+                self.accountsListedAt[host] = started
                 var next = self.snapshot
                 next.merge(accounts: fresh, host: host)
                 self.replace(next)
@@ -352,6 +354,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
             var next = snapshot
             next.restrict(to: members)
             accountsReadAt = accountsReadAt.filter { members.contains($0.key) }
+            accountsListedAt = accountsListedAt.filter { members.contains($0.key) }
             replace(next)
         }
         let known = Set(request.inventory).union(snapshot.hosts.compactMap(\.host))

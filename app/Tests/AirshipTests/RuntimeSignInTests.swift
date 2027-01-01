@@ -66,10 +66,10 @@ import XCTest
         await model.update(runner, mock: false, code: "browser-code#current-state")
         await model.update(runner, mock: false)
         XCTAssertEqual(runner.calls, [
-            ["runtimes", "sign-in", "claude", "--host", "box-a", "--json"],
-            ["runtimes", "sign-in-status", "claude", "--host", "box-a", "--json"],
-            ["runtimes", "sign-in", "claude", "--attempt", "current-attempt", "--code", "browser-code#current-state", "--host", "box-a", "--json"],
-            ["runtimes", "sign-in", "claude", "--attempt", "current-attempt", "--cancel", "--host", "box-a", "--json"]
+            ["runtimes", "sign-in", "claude", "--account", "default", "--host", "box-a", "--json"],
+            ["runtimes", "sign-in-status", "claude", "--account", "default", "--host", "box-a", "--json"],
+            ["runtimes", "sign-in", "claude", "--account", "default", "--attempt", "current-attempt", "--code", "browser-code#current-state", "--host", "box-a", "--json"],
+            ["runtimes", "sign-in", "claude", "--account", "default", "--attempt", "current-attempt", "--cancel", "--host", "box-a", "--json"]
         ])
     }
 
@@ -80,7 +80,7 @@ import XCTest
         runner.result = .local("sign_in_changed", "This attempt ended", hint: "Check sign-in status")
         await model.update(runner, mock: false, code: "browser-code#current-state")
         XCTAssertEqual(model.failure?.error?.message, "This attempt ended")
-        XCTAssertEqual(model.failedCommand, ["runtimes", "sign-in-status", "claude"])
+        XCTAssertEqual(model.failedCommand, ["runtimes", "sign-in-status", "claude", "--account", "default"])
         XCTAssertFalse(Shell.join(model.failedCommand).contains("browser-code"))
     }
 

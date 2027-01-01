@@ -76,7 +76,7 @@ struct AccountsSettings: View {
     private func row(_ account: RuntimeAccount) -> some View {
         let id = account.id ?? ""
         let model = store.runtimeSignIn(host: host, runtime: account.runtime ?? "", account: account.displayName)
-        let standing = account.standing(model)
+        let standing = account.standing(model, listedAt: store.launchCatalog.accountsListedAt[host])
         return VStack(alignment: .leading, spacing: Space.x6) {
             HStack(spacing: Space.x8) {
                 ProviderLogo(brand: ComposerLabels.brand(account.runtime ?? ""))
@@ -134,7 +134,7 @@ struct AccountsSettings: View {
     private func actions(_ account: RuntimeAccount, model: RuntimeSignInModel, standing: RuntimeAccount.Standing) -> [AMenuItem] {
         let id = account.id ?? ""
         var items: [AMenuItem] = []
-        if !standing.needsSignIn, model.phase == .idle { items.append(AMenuItem("Sign in again") { store.startSignIn(model) }) }
+        if !standing.needsSignIn, standing != .notInstalled, model.phase == .idle { items.append(AMenuItem("Sign in again") { store.startSignIn(model) }) }
         if account.default != true { items.append(AMenuItem("Make default", subtitle: "Use for new threads on this machine") { run(AccountCommands.makeDefault(id), tag: "default:" + id, row: id) }) }
         if account.home != nil { items.append(AMenuItem("Remove…", destructive: true, separatorBefore: !items.isEmpty) { removing = id; failure = nil; failed = nil }) }
         return items
@@ -169,22 +169,24 @@ struct AccountsSettings: View {
 
 extension RuntimeAccount {
     enum Standing: String {
-        case signingIn = "Signing in", signedOut = "Signed out", unknown = "Not checked", limited = "Limit reached", signedIn = "Signed in"
+        case signingIn = "Signing in", signedOut = "Signed out", unknown = "Not checked", notInstalled = "Not installed", limited = "Limit reached", signedIn = "Signed in"
         var needsSignIn: Bool { self == .signedOut || self == .unknown }
         var tone: Tone {
             switch self {
             case .signingIn: return .info
             case .signedOut: return .warn
-            case .unknown: return .neutral
+            case .unknown, .notInstalled: return .neutral
             case .limited: return .bad
             case .signedIn: return .ok
             }
         }
     }
 
-    @MainActor func standing(_ model: RuntimeSignInModel, at now: Double = Date().timeIntervalSince1970) -> Standing {
+    @MainActor func standing(_ model: RuntimeSignInModel, listedAt: Date? = nil, at now: Double = Date().timeIntervalSince1970) -> Standing {
         if model.snapshot?.active == true { return .signingIn }
-        guard let signed = model.phase == .done ? true : signed_in ?? model.snapshot?.logged_in else { return .unknown }
+        if model.snapshot?.state == "not_installed" { return .notInstalled }
+        let known = model.snapshot?.signedIn, newer = model.answeredAt.map { $0 > listedAt ?? .distantPast } == true
+        guard let signed = model.phase == .done ? true : newer ? known ?? signed_in : signed_in ?? known else { return .unknown }
         return !signed ? .signedOut : exhausted(at: now) ? .limited : .signedIn
     }
 }

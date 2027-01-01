@@ -266,6 +266,11 @@ enum CLIArgs {
         return nil
     }
 
+    static func code(in args: [String]) -> String? {
+        if let index = args.firstIndex(of: "--code"), index + 1 < args.count { return args[index + 1] }
+        return args.first { $0.hasPrefix("--code=") }.map { String($0.dropFirst("--code=".count)) }
+    }
+
     static func missingResult(_ result: ShellResult, args: [String]) -> Envelope {
         let mutations: Set<String> = ["start", "lane", "send", "stop", "close", "restart", "refresh", "rename", "set", "auto", "answer", "dialog", "queue", "interrupt", "adopt", "upload", "move", "evacuate", "init"]
         let head = args.prefix(2).joined(separator: " ")
@@ -281,7 +286,10 @@ enum CLIArgs {
             failure.error?.details = .object(details)
             return failure
         }
-        return .local(result.timedOut ? "timeout" : "internal", result.timedOut ? "The CLI timed out" : result.err.split(separator: "\n").last.map(String.init) ?? "The CLI returned no result", hint: "airship " + Shell.join(args), command: command(args))
+        let secret = code(in: args) ?? ""
+        let shown = args.map { $0 == secret ? "REDACTED" : $0.hasPrefix("--code=") ? "--code=REDACTED" : $0 }
+        let err = secret.isEmpty ? result.err : result.err.replacingOccurrences(of: secret, with: "REDACTED")
+        return .local(result.timedOut ? "timeout" : "internal", result.timedOut ? "The CLI timed out" : err.split(separator: "\n").last.map(String.init) ?? "The CLI returned no result", hint: "airship " + Shell.join(shown), command: command(args))
     }
 
     static func command(_ args: [String]) -> String {
