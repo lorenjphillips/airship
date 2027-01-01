@@ -11,7 +11,10 @@ fn launch(db: &mut Connection, name: &str, role: &str, parent: Option<&str>) -> 
         return Err(Error::Closed);
     };
     db.execute("UPDATE units SET phase='live' WHERE id=?1", [&unit.id])?;
-    db.execute("UPDATE unit_jobs SET phase='finished'", [])?;
+    db.execute(
+        "UPDATE unit_jobs SET phase='finished' WHERE operation=?1",
+        [&unit.operation_id],
+    )?;
     Ok(*unit)
 }
 
@@ -21,6 +24,92 @@ fn stop(with_lanes: bool) -> Result<Request> {
     request.spec = None;
     request.payload = serde_json::json!({"arguments":{"with_lanes":with_lanes}});
     Ok(Request::Begin(Box::new(request)))
+}
+
+#[test]
+fn closed_job_history_does_not_crowd_out_stops_expiry_or_replay() -> Result<()> {
+    let mut db = database()?;
+    let original = begin_request("archived")?;
+    let Reply::Accepted { unit: old, .. } =
+        apply(&mut db, Request::Begin(Box::new(original.clone())), 1000)?
+    else {
+        return Err(Error::Closed);
+    };
+    db.execute_batch(
+        "UPDATE units SET phase='closed', closed=1001, operation_id='history-10001';
+         DELETE FROM unit_reservations;
+         UPDATE unit_jobs SET phase='finished';
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+         INSERT INTO operations
+         SELECT 'generation','history-'||i,'history-'||i,1000,'fixture','hash',NULL,'stop',
+                'succeeded','confirmed',1,'{}',1000,1001,NULL,0 FROM n;
+         INSERT INTO unit_jobs
+         SELECT o.id,u.id,'stop',u.launch_id,u.spec,'finished'
+         FROM operations o CROSS JOIN units u WHERE o.id LIKE 'history-%';",
+    )?;
+    launch(&mut db, "planner", "lane", None)?;
+    let Reply::Accepted { unit, .. } = apply(&mut db, stop(false)?, 1002)? else {
+        return Err(Error::Closed);
+    };
+    apply(
+        &mut db,
+        Request::Transition {
+            unit: unit.id.clone(),
+            operation: unit.operation_id.clone(),
+            phase: "stopped".into(),
+            diagnostic: None,
+        },
+        1003,
+    )?;
+    apply(
+        &mut db,
+        Request::Complete {
+            unit: unit.id,
+            operation: unit.operation_id,
+            command: "stop".into(),
+            result: serde_json::json!({}),
+        },
+        1003,
+    )?;
+    let inert = Request::Begin(Box::new(begin_request("inert")?));
+    let Reply::Accepted { unit: pending, .. } = apply(&mut db, inert.clone(), 1004)? else {
+        return Err(Error::Closed);
+    };
+    let saved = snapshot(&db)?;
+    assert!(
+        saved
+            .jobs
+            .iter()
+            .any(|job| job.operation == pending.operation_id && job.phase == "accepted")
+    );
+    apply(&mut db, Request::ExpireAccepted, 87401)?;
+    let saved = snapshot(&db)?;
+    let stopped = lineage::stopped(&saved.units);
+    assert_eq!(stopped.len(), 1);
+    assert!(lineage::stop_requested(&saved, stopped[0]));
+    assert_eq!(saved.jobs.len(), 1);
+    assert!(matches!(
+        apply(&mut db, Request::PendingJobs, 87401)?,
+        Reply::PendingJobs(1)
+    ));
+    assert!(matches!(
+        apply(&mut db, inert, 87402),
+        Err(Error::IdempotencyConflict("key_expired"))
+    ));
+    let Reply::Accepted {
+        unit, replay: true, ..
+    } = apply(&mut db, Request::Begin(Box::new(original)), 87402)?
+    else {
+        return Err(Error::Closed);
+    };
+    assert_eq!(unit.id, old.id);
+    assert_eq!(unit.operation_id, old.operation_id);
+    db.execute(
+        "UPDATE unit_jobs SET phase='ready' WHERE operation LIKE 'history-%'",
+        [],
+    )?;
+    assert!(matches!(snapshot(&db), Err(Error::StoreBusy)));
+    Ok(())
 }
 
 #[test]

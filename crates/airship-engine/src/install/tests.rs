@@ -604,6 +604,10 @@ fn uninstall_fences_writer_jobs_and_releases_owner_without_dropping_handle() -> 
     apply(&writer, fixture.request())?;
     remove(&writer, true, false)?;
     assert!(matches!(
+        writer.submit_blocking(DbRequest::Units(crate::units::Request::PendingJobs))?,
+        DbReply::Units(crate::units::Reply::PendingJobs(0))
+    ));
+    assert!(matches!(
         writer.submit_blocking(DbRequest::RotateGeneration),
         Err(storage::Error::StoreBusy)
     ));
@@ -632,6 +636,10 @@ fn uninstall_maintenance_keeps_authority_reads_available_after_restart() -> Test
     assert!(matches!(
         maintenance.submit_blocking(DbRequest::Units(crate::units::Request::VerificationRoots))?,
         DbReply::Units(crate::units::Reply::VerificationRoots(roots)) if roots.is_empty()
+    ));
+    assert!(matches!(
+        maintenance.submit_blocking(DbRequest::Units(crate::units::Request::PendingJobs))?,
+        DbReply::Units(crate::units::Reply::PendingJobs(0))
     ));
     assert!(matches!(
         maintenance.submit_blocking(DbRequest::UnitsRevision)?,

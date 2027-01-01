@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS unit_launch_specs(launch TEXT PRIMARY KEY REFERENCES 
 CREATE TABLE IF NOT EXISTS runner_steps(unit TEXT NOT NULL REFERENCES units(id),key TEXT NOT NULL,revision INTEGER NOT NULL,launch TEXT NOT NULL REFERENCES unit_launches(id),unfinished INTEGER NOT NULL,payload TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(unit,key,revision));
 CREATE TABLE IF NOT EXISTS unit_stop_evidence(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_jobs(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,command TEXT NOT NULL,launch TEXT NOT NULL,spec TEXT NOT NULL,phase TEXT NOT NULL); CREATE INDEX IF NOT EXISTS unit_jobs_launch ON unit_jobs(launch);
+CREATE INDEX IF NOT EXISTS unit_jobs_unfinished ON unit_jobs(operation) WHERE phase NOT IN ('finished','cancelled');
 CREATE TABLE IF NOT EXISTS units(id TEXT PRIMARY KEY,name TEXT NOT NULL,host TEXT NOT NULL,spec TEXT NOT NULL,launch_id TEXT NOT NULL,session_id TEXT,pane TEXT,phase TEXT NOT NULL,diagnostic TEXT,revision INTEGER NOT NULL,started INTEGER NOT NULL,closed INTEGER,operation_id TEXT NOT NULL);
 CREATE TRIGGER IF NOT EXISTS prune_provisional_titles AFTER UPDATE ON units BEGIN
  DELETE FROM conversation_titles WHERE unit=NEW.id AND key LIKE 'launch:%' AND (NEW.closed IS NOT NULL OR key NOT LIKE 'launch:'||NEW.launch_id||':%');

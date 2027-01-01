@@ -882,10 +882,11 @@ fn expired_inert_jobs_release_capacity_and_cannot_be_armed_or_replayed() -> Resu
         1000,
     )?;
     apply(&mut connection, Request::ExpireAccepted, 87400)?;
-    assert_eq!(snapshot(&connection)?.jobs[0].phase, "accepted");
+    let pending = snapshot(&connection)?;
+    assert_eq!(pending.jobs[0].phase, "accepted");
     apply(&mut connection, Request::ExpireAccepted, 87401)?;
     let saved = snapshot(&connection)?;
-    assert_eq!(saved.jobs[0].phase, "cancelled");
+    assert!(saved.jobs.is_empty());
     assert_eq!(saved.units[0].phase, "closed");
     let count: u64 = connection.query_row("SELECT count(*) FROM unit_reservations", [], |row| {
         unsigned(row, 0)
@@ -895,7 +896,7 @@ fn expired_inert_jobs_release_capacity_and_cannot_be_armed_or_replayed() -> Resu
         apply(
             &mut connection,
             Request::JobPhase {
-                operation: saved.jobs[0].operation.clone(),
+                operation: pending.jobs[0].operation.clone(),
                 from: "accepted".into(),
                 phase: "ready".into()
             },
@@ -976,24 +977,18 @@ fn accepted_lifecycle_expiry_restores_live_or_stopped_and_never_cancels_ready() 
             )?;
             apply(&mut connection, Request::ExpireAccepted, 173802)?;
             let saved = snapshot(&connection)?;
-            assert_eq!(
-                saved
-                    .jobs
-                    .iter()
-                    .find(|job| job.operation == next.operation_id)
-                    .ok_or(Error::NotFound)?
-                    .phase,
-                "ready"
-            );
-            assert_eq!(
-                saved
-                    .jobs
-                    .iter()
-                    .find(|job| job.operation == admitted.operation_id)
-                    .ok_or(Error::NotFound)?
-                    .phase,
-                "cancelled"
-            );
+            let ready = saved
+                .jobs
+                .iter()
+                .find(|job| job.operation == next.operation_id);
+            assert_eq!(ready.map(|job| job.phase.as_str()), Some("ready"));
+            let expired = Request::JobResult {
+                operation: admitted.operation_id,
+            };
+            assert!(matches!(
+                apply(&mut connection, expired, 173802)?,
+                Reply::JobCancelled
+            ));
         }
     }
     Ok(())
@@ -1921,6 +1916,12 @@ fn close_archives_unsettled_queue_without_retargeting_or_confirming_it() -> Resu
         assert_eq!(snapshot.units[0].session_id, unit.session_id);
         assert_eq!(snapshot.units[0].launch_id, unit.launch_id);
         assert_eq!(snapshot.units[0].phase, "closed");
+        assert!(
+            snapshot
+                .jobs
+                .iter()
+                .any(|job| job.operation == closing.operation_id)
+        );
         let record = &recorded(&connection)?[0].record;
         assert_eq!(record["unit_id"], unit.id);
         assert_eq!(record["delivery_unsettled"], status == "pending");

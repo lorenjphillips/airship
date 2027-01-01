@@ -485,17 +485,19 @@ pub(crate) async fn run_inner(
     let pending_operations = if maintenance_owner {
         0
     } else {
+        use airship_engine::units::{Reply, Request, request};
         service
             .writer
             .submit(DbRequest::Maintain)
             .await
             .map_err(storage_error)?;
-        units::snapshot(&service)
-            .await?
-            .jobs
-            .iter()
-            .filter(|job| job.phase != "finished")
-            .count()
+        let Reply::PendingJobs(count) = request(&service.writer, Request::PendingJobs)
+            .await
+            .map_err(storage_error)?
+        else {
+            return Err(error("internal", "unexpected pending job count reply"));
+        };
+        count
     };
     drop(service);
     Ok(

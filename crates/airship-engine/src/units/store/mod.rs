@@ -81,18 +81,20 @@ fn accepted(
         return Err(Error::IdempotencyConflict("key_expired"));
     }
     if let Some(result) = result.filter(|_| phase == "succeeded") {
-        let stored: Value = serde_json::from_str(&result)?;
-        return Ok(Reply::Complete {
-            operation_id: id,
-            result: stored["result"].clone(),
-        });
+        return read::complete(id, &result);
     }
+    let job_unit: Option<String> = connection
+        .query_row(
+            "SELECT unit FROM unit_jobs WHERE operation=?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .optional()?;
     let snapshot = snapshot(connection)?;
-    let job = snapshot.jobs.iter().find(|job| job.operation == id);
     let mut unit = snapshot
         .units
         .into_iter()
-        .find(|unit| unit.operation_id == id || job.is_some_and(|job| job.unit == unit.id))
+        .find(|unit| unit.operation_id == id || job_unit.as_ref() == Some(&unit.id))
         .ok_or(Error::NotFound)?;
     unit.operation_id = id.clone();
     let launch = snapshot
@@ -440,16 +442,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         return Ok(Reply::Recents(crate::projects::recents(connection)?));
     }
     if let Request::JobResult { operation } = request {
-        let result: String = connection.query_row(
-            "SELECT result FROM operations WHERE id=?1 AND phase='succeeded'",
-            [&operation],
-            |row| row.get(0),
-        )?;
-        let stored: Value = serde_json::from_str(&result)?;
-        return Ok(Reply::Complete {
-            operation_id: operation,
-            result: stored["result"].clone(),
-        });
+        return read::job_result(connection, operation);
     }
     if let Request::ReadStopEvidence { launch } = request {
         let payload: Option<String> = connection
@@ -1157,6 +1150,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::Requested { .. }
         | Request::Recents
         | Request::JobResult { .. }
+        | Request::PendingJobs
         | Request::Read
         | Request::History(_)
         | Request::View => return Err(Error::InvalidRequest("request")),

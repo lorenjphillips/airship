@@ -749,7 +749,11 @@ async fn a_launch_that_never_ran_and_an_expired_stop_each_wake_the_completion_pa
     stop.arguments.insert("with_lanes".into(), json!(false));
     let key = super::start_tests::request_key()?;
     let accepted = dispatch(&service, &mut caller, &stop, Some(key)).await;
-    accepted.map_err(failure)?;
+    let operation = accepted
+        .map_err(failure)?
+        .1
+        .and_then(|receipt| receipt.job)
+        .ok_or("missing stop job")?;
     let mut background = Background::default();
     assert!(passed(&mut background, &service).await?);
     assert!(!passed(&mut background, &service).await?);
@@ -779,6 +783,8 @@ async fn a_launch_that_never_ran_and_an_expired_stop_each_wake_the_completion_pa
     units::request(&service.writer, Request::ExpireAccepted).await?;
     assert!(passed(&mut background, &service).await?);
     assert_eq!(queue(&service, &stopping).await?.messages.len(), 1);
+    let expired = execute_job(&service, &operation).await;
+    assert!(expired.is_err_and(|failure| failure.code == "busy"));
     Ok(())
 }
 
@@ -1218,6 +1224,7 @@ fn orchestrator_close_reports_its_lanes_then_stops_and_reaps_them() -> TestResul
         assert_eq!(result["kept_lanes"].as_array().map(Vec::len), Some(1));
         let saved = snapshot(&service).await.map_err(failure)?;
         assert!(saved.units.iter().all(|unit| unit.closed.is_some()));
+        assert_eq!(run_job(&service, &job).await.map_err(failure)?, result);
         Ok(())
     })
 }

@@ -6,9 +6,44 @@ pub(super) fn answer(connection: &Connection, request: &Request) -> Result<Optio
     Ok(Some(match request {
         Request::VerificationRoots => Reply::VerificationRoots(verification_roots(connection)?),
         Request::Read => Reply::Snapshot(std::sync::Arc::new(snapshot(connection)?)),
+        Request::PendingJobs => Reply::PendingJobs(connection.query_row(
+            "SELECT count(*) FROM unit_jobs WHERE phase<>'finished'",
+            [],
+            |row| unsigned(row, 0),
+        )?),
         Request::History(key) => Reply::History(history(connection, 1000, true, key.as_deref())?),
         _ => return Ok(None),
     }))
+}
+
+pub(super) fn complete(operation_id: String, result: &str) -> Result<Reply> {
+    let stored: Value = serde_json::from_str(result)?;
+    Ok(Reply::Complete {
+        operation_id,
+        result: stored["result"].clone(),
+    })
+}
+
+pub(super) fn job_result(connection: &Connection, operation: String) -> Result<Reply> {
+    let phase: Option<String> = connection
+        .query_row(
+            "SELECT phase FROM unit_jobs WHERE operation=?1",
+            [&operation],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match phase.as_deref() {
+        Some("cancelled") => Ok(Reply::JobCancelled),
+        Some("finished") => {
+            let result: String = connection.query_row(
+                "SELECT result FROM operations WHERE id=?1 AND phase='succeeded'",
+                [&operation],
+                |row| row.get(0),
+            )?;
+            complete(operation, &result)
+        }
+        _ => Ok(Reply::Missing),
+    }
 }
 
 pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
@@ -150,7 +185,22 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
     launches.sort_unstable_by(|(left, first), (right, second)| {
         (left, &first.id).cmp(&(right, &second.id))
     });
-    let mut statement = connection.prepare("SELECT operation,unit,command,launch,spec,phase,CASE WHEN command IN ('stop','close') AND phase NOT IN ('finished','cancelled') THEN COALESCE((SELECT json_extract(CAST(o.payload AS TEXT),'$[1].arguments.with_lanes') FROM operations o WHERE o.id=operation),0) ELSE 0 END FROM unit_jobs ORDER BY operation LIMIT 10001")?;
+    let mut statement = connection.prepare(
+        "SELECT operation,unit,command,launch,spec,phase,
+                CASE WHEN command IN ('stop','close') AND phase NOT IN ('finished','cancelled')
+                     THEN COALESCE((SELECT json_extract(CAST(o.payload AS TEXT),'$[1].arguments.with_lanes')
+                                    FROM operations o WHERE o.id=operation),0)
+                     ELSE 0 END
+         FROM unit_jobs WHERE operation IN (
+             SELECT operation FROM unit_jobs WHERE phase NOT IN ('finished','cancelled')
+             UNION ALL
+             SELECT u.operation_id FROM units u JOIN unit_jobs j ON j.operation=u.operation_id
+             WHERE u.closed IS NULL AND (
+                 (u.phase='stopped' AND j.command='stop' AND json_extract(u.spec,'$.role')='lane')
+                 OR (j.phase='cancelled' AND u.phase NOT IN ('stopped','stop_intent','restart_intent'))
+             )
+         ) ORDER BY operation LIMIT 10001",
+    )?;
     let mut jobs = Vec::new();
     let mut job_bytes = 0;
     for row in statement.query_map([], |row| {

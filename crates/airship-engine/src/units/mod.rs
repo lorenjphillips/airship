@@ -241,6 +241,7 @@ pub enum Request {
     JobResult {
         operation: String,
     },
+    PendingJobs,
     Requested {
         request: String,
     },
@@ -326,6 +327,8 @@ pub enum Reply {
     Session(session_ops::Reply),
     Runner(Option<Box<steps::Step>>),
     Missing,
+    JobCancelled,
+    PendingJobs(u64),
     StopEvidence(Value),
     Cascade {
         pending: Vec<String>,
@@ -480,6 +483,7 @@ impl Request {
             | Self::Replay { .. }
             | Self::Requested { .. }
             | Self::Recents
+            | Self::PendingJobs
             | Self::JobResult { .. } => false,
             Self::NotAttempted { .. }
             | Self::ExpireAccepted
@@ -514,6 +518,7 @@ impl Request {
             | Self::Replay { .. }
             | Self::Requested { .. }
             | Self::Recents
+            | Self::PendingJobs
             | Self::JobResult { .. } => false,
             Self::Begin(begin) => !begin.dry_run,
             _ => true,
@@ -534,6 +539,7 @@ impl Request {
             | Self::View
             | Self::VerificationRoots
             | Self::Recents
+            | Self::PendingJobs
             | Self::ExpireAccepted
             | Self::RetireJobs => 0,
             Self::Requested { request } => request.len(),

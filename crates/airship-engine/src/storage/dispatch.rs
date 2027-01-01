@@ -22,6 +22,7 @@ impl Database {
                     | DbRequest::Install(_)
                     | DbRequest::Units(
                         crate::units::Request::Read
+                            | crate::units::Request::PendingJobs
                             | crate::units::Request::History(_)
                             | crate::units::Request::View
                             | crate::units::Request::VerificationRoots
@@ -65,6 +66,7 @@ impl Database {
                     | DbRequest::UninstallHandoff
                     | DbRequest::Units(
                         crate::units::Request::Read
+                            | crate::units::Request::PendingJobs
                             | crate::units::Request::History(_)
                             | crate::units::Request::View
                             | crate::units::Request::VerificationRoots

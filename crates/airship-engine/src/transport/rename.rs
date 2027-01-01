@@ -488,6 +488,11 @@ mod tests {
                 controller_writer.submit_blocking(DbRequest::UnitsRevision)?,
                 DbReply::UnitsRevision(_)
             ));
+            assert!(matches!(
+                controller_writer
+                    .submit_blocking(DbRequest::Units(crate::units::Request::PendingJobs))?,
+                DbReply::Units(crate::units::Reply::PendingJobs(0))
+            ));
             assert!(request(&controller_writer, Request::ActivateRename("box-a".into())).is_err());
             assert!(
                 controller_writer
