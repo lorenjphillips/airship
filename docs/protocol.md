@@ -31,6 +31,30 @@ Schema id: `airship/v1`. Discover command arguments in the generated [CLI refere
   commands that cannot plan, such as `accounts add`, `checkpoint capture` and the internal
   `_move` steps, reject the flag.
 
+For `lane`, put role flags after the role and any reference. A bare flag means
+true. The next word supplies its value if it does not start with a dash. Use
+`--FLAG=VALUE` for values starting with a dash. Give each role flag once.
+For example, `airship lane build 7 --draft` requests a draft PR, and
+`airship lane gate --prs 12,13` gates the merge of both PRs.
+
+In a service invocation, `arguments.flags` maps names without leading dashes
+to values, as in `{"role":"gate","flags":{"prs":["12","13"]}}`. The target
+host checks its active role declaration before running the resolver. A `bool`
+accepts a boolean or the string `true` or `false`. A `text` value stays a
+string. A `list` accepts an array of strings or comma-separated text with
+items trimmed in both forms. Empty or whitespace-only items are invalid.
+The resolver and runner receive the typed values and declared
+defaults alongside the existing launch arguments in `flags`. Catalog options
+keep their normal meaning. Unknown options and invalid role flag values return
+`bad_args` (exit 2) naming the option.
+
+Each role declares its flags as an array of objects with a unique `name` and
+a `type` of `bool`, `text` or `list`. Names match `^[a-z][a-z0-9-]{0,31}$`
+and cannot reuse lane arguments or global options. A `default` must be a JSON
+boolean, string or array of nonempty strings matching the declared type.
+A missing or null default leaves the flag absent. Invalid declarations return
+`framework_invalid` identifying the role and flag.
+
 For `lane` and `lane run`, remote placement sends the caller's working directory
 as `~/relative/path` when it falls under either the configured account home or
 the physical path of that home. The selected host expands it against
@@ -407,6 +431,24 @@ that controller remains in the inventory. A configured alias that fails is still
   local lane is marked stopping in one transaction before any is killed, so none sends a late report, and that
   repeats until no local lane runs. The result lists `stopped_lanes`, and `unreachable_hosts` whose lanes were not
   checked and do not block the stop.
+- Close keeps the worktree and its caches when another open unit works there, even if stopped.
+- Closing a resumable unit keeps its managed worktree. In a retained worktree, close removes a directory
+  only when Git ignores it, it has no tracked files and its regular `CACHEDIR.TAG` starts with the standard
+  signature line. Candidates are direct children of the worktree or of one of its immediate subdirectories.
+  Cleanup checks directory identities, stays on one device and never follows symlinks. Discovery stops at
+  16,384 entries, 32 findings or a ten-second budget. Removal is limited to one million entries and 64
+  directory levels. The close result's `history.reason` gives the retention reason and cache outcomes,
+  including allocated file bytes removed. Shared storage and snapshots can affect actual free space.
+- A plain `lane run --worktree` uses the same unsaved-work check on every close path, even after its
+  terminal disappears. Ignored output alone does not keep a disposable worktree or its temporary branch.
+  Uncommitted work and unpublished commits keep the worktree. Only plain lanes keep a disposable
+  worktree if the scan of ignored directories finds a `.git` entry or cannot finish within two seconds,
+  one million entries and 64 directory levels. Cache removal also skips directories containing a `.git` entry
+  or whose scan is incomplete.
+- On a running host, `doctor` warns in `storage.worktrees` about managed worktrees without an open owner.
+  The check includes the last known owner and close reason when available. It inspects at most 1,024 entries
+  across the two managed path layouts and lists up to 32 worktrees within 500 ms. It reports incomplete
+  scans and neither runs Git nor measures directory sizes.
 - Stopping a recorded launch without a terminal reports the failed step. A terminal read failure may use
   verified terminal evidence to complete the stop; if that also fails, the read failure is reported.
   Process-tree confirmation and stopped-state persistence failures return directly because terminal

@@ -1693,6 +1693,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         args: &[
             arg!("role", [], String, "framework role", required: true, dynamic_choices: Some("roles")),
             arg!("ref", [], String, "the role's reference (issue, PR, text)", nargs: Some("?")),
+            arg!("flags", [], Flags, "After the role and optional ref, use --FLAG for true. Use --FLAG VALUE or --FLAG=VALUE for text, booleans and comma-separated lists. Run airship role ls --json on the target host to see declared flags."),
             arg!("tier", ["--tier"], String, "model tier", dynamic_choices: Some("tiers"), metavar: Some("T")),
             arg!(
                 "runtime", ["--runtime"], String, "agent runtime", dynamic_choices: Some("runtimes"),
@@ -1709,8 +1710,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         ],
         dry_run: true,
         output_schema: Some("unit"),
-        exits: &[0, 3, 4, 6, 7, 14],
-        passthrough: true,
+        exits: &[0, 2, 3, 4, 6, 7, 14],
     },
     command! {
         LaneRun, ["lane", "run"], "lanes", Write, Auto,

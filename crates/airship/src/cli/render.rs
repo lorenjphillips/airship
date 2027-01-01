@@ -10,12 +10,8 @@ pub fn render_with_args(
     {
         let (role, reference) = resolve(args)
             .ok()
-            .and_then(|(spec, tail)| {
-                command_parser(spec)
-                    .try_get_matches_from(parser_arguments(spec, tail))
-                    .ok()
-            })
-            .map(|matches| {
+            .and_then(|(spec, tail)| arguments::parse(spec, tail).ok())
+            .map(|(matches, _)| {
                 (
                     strings(&matches, "role").join(" "),
                     one_line(&json!(strings(&matches, "ref").join(" "))),

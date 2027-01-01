@@ -92,11 +92,11 @@ fn lane_launch_text_identifies_the_task_and_preserves_json() {
     );
     for (args, expected) in [
         (
-            vec!["lane", "review", "12", "--host", "worker-host"],
+            vec!["lane", "review", "12", "--strict", "--host", "worker-host"],
             "worker-host:lane-1234abcd  review 12",
         ),
         (
-            vec!["--host", "worker-host", "lane", "review"],
+            vec!["--host", "worker-host", "lane", "review", "--labels", "a,b"],
             "worker-host:lane-1234abcd  review",
         ),
     ] {

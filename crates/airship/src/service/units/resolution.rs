@@ -1,3 +1,4 @@
+mod flags;
 use super::*;
 use airship_engine::framework::commands as tiers;
 
@@ -49,6 +50,7 @@ pub(super) fn resolve(
             "runner roles must use the lane command",
         ));
     }
+    let mut flags = flags::resolve(invocation, role)?;
     if host_config["accepts"]
         .as_array()
         .is_some_and(|accepts| !accepts.iter().any(|value| value == kind))
@@ -186,7 +188,7 @@ pub(super) fn resolve(
         } else {
             start_cwd(invocation).unwrap_or_else(|| ".".into())
         };
-        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":caller_cwd,"delegated":authority.delegated,"repo":{}}}});
+        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":flags,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":caller_cwd,"delegated":authority.delegated,"repo":{}}}});
         resolved = super::super::framework::dispatch(
             &authority.launcher.writer,
             &context,
@@ -220,6 +222,7 @@ pub(super) fn resolve(
                 "invalid role resolver field",
             ));
         }
+        flags.insert("tier".into(), value.clone());
         invocation.arguments.insert("tier".into(), value.clone());
     }
     let workspace = super::super::worktrees::resolver_request(
@@ -538,7 +541,7 @@ pub(super) fn resolve(
             directory: entry.directory.display().to_string(),
             login_shell,
             failure,
-            specification: json!({"role":requested,"kind":kind,"ref":text(invocation,"ref"),"flags":invocation.arguments,"vars":resolved["vars"],"runtime":runtime,"model":model,"effort":effort,"tier":tier,"ctx_limit":null,"settings":framework.values,"framework":framework.identity,"repo":resolved["repo"],"branch":resolved["branch"],"base":resolved["base"]}),
+            specification: json!({"role":requested,"kind":kind,"ref":text(invocation,"ref"),"flags":flags,"vars":resolved["vars"],"runtime":runtime,"model":model,"effort":effort,"tier":tier,"ctx_limit":null,"settings":framework.values,"framework":framework.identity,"repo":resolved["repo"],"branch":resolved["branch"],"base":resolved["base"]}),
         })
     } else {
         None
