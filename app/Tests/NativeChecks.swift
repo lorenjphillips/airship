@@ -78,7 +78,7 @@ final class NativeChecks {
     }
 
     static let regressions = ["ViewerIntegrationHarness", "RenderStateHarness", "AppDataHarness", "TranscriptRecoveryHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ReconnectHarness", "ConversationLifecycleHarness", "ComposerStateHarness", "ShellLayoutHarness"]
-    static let shared = ["AttachmentPreparationHarness", "ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness", "ChatRunHarness", "ChatLayoutHarness"]
+    static let shared = ["AttachmentPreparationHarness", "ProtocolHarness", "RuntimeSignInHarness", "AccountMachinesHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness", "ChatRunHarness", "ChatLayoutHarness"]
 
     func concurrently(_ jobs: [() throws -> Void]) throws {
         let queue = OperationQueue()
