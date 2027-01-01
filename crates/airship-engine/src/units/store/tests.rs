@@ -1,5 +1,7 @@
-use super::read::verification_roots;
 use super::*;
+fn verification_roots(db: &Connection) -> Result<Vec<crate::identity::ManagedRoot>> {
+    read::verification_roots(db, &RootQuery::Pids(vec![42]))
+}
 use crate::operations::InspectionScope;
 mod cascade;
 mod conversation_cost;

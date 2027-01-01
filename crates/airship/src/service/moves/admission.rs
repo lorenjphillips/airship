@@ -182,10 +182,7 @@ pub(super) async fn admit_move(
                 test_fault(service, &id, moves::Phase::Reserve, "before")?;
                 #[cfg(debug_assertions)]
                 admission_fault::before_reserve(service, &saved).await?;
-                let (managed, helper_roots) = service.with_helpers(caller.peer()).await?;
-                caller
-                    .revalidate_with_helpers(&NativeProcessInspector, &managed, &helper_roots)
-                    .map_err(|failure| error(failure.code(), failure.to_string()))?;
+                service.revalidate(caller, CallerCheck::Helpers).await?;
                 if !reserve(service, create).await? {
                     drop(_guard);
                     if tokio::time::Instant::now() >= deadline {

@@ -39,7 +39,7 @@ pub(super) async fn ensure(
             "service recovery requires --operator",
         ));
     }
-    let (own, _) = service::admit_run(home, host, &crate::inspector::NativeProcessInspector)?;
+    let own = service::admit_run(home, host, &crate::inspector::NativeProcessInspector)?;
     match connect(home).await {
         Ok((_, generation, connected_host)) => {
             if connected_host != host {

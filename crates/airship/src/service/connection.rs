@@ -49,22 +49,19 @@ pub(super) async fn connection(
 ) -> io::Result<()> {
     let peer = PeerCredentials::from_stream(&stream)?;
     let connecting = service.connections.enter("connect", requests::SLOW);
-    let verified = async {
-        let (launch_roots, helper_roots) = service.with_helpers(Some(peer)).await?;
-        identity::verify_local_with_helpers(
-            peer,
-            &NativeProcessInspector,
-            &launch_roots,
-            &helper_roots,
-        )
-        .map_err(|failure| {
+    let check = |managed: ManagedRoots<'_>, helpers: &[identity::HelperRoot]| {
+        let result =
+            identity::verify_local_with_helpers(peer, &NativeProcessInspector, &managed, helpers);
+        result.map_err(|failure| {
             error(
                 failure.code(),
                 "service caller identity could not be verified",
             )
         })
-    }
-    .await;
+    };
+    let verified = service
+        .with_peer(Some(peer), true, &service.host, check)
+        .await;
     drop(connecting);
     let mut caller = match verified {
         Ok(caller) => caller,
@@ -223,15 +220,10 @@ pub(super) async fn connection(
                 return Err(io::Error::other("unknown subscription view"));
             }
             if caller.verified() {
-                caller
-                    .revalidate(
-                        &NativeProcessInspector,
-                        &service
-                            .peer_scope(caller.peer())
-                            .await
-                            .map_err(|failure| io::Error::other(failure.message))?,
-                    )
-                    .map_err(io::Error::other)?;
+                service
+                    .revalidate(&mut caller, CallerCheck::Local)
+                    .await
+                    .map_err(|failure| io::Error::other(failure.message))?;
             }
             let authorization = read_authorization(&caller);
             let reply = service

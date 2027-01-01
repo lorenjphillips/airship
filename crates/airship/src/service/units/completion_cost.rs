@@ -92,7 +92,7 @@ impl Reads {
                     Request::Read => {
                         probe.snapshots.fetch_add(1, Relaxed);
                     }
-                    Request::VerificationRoots => {
+                    Request::VerificationRoots(_) => {
                         probe.verification.fetch_add(1, Relaxed);
                     }
                     Request::Session(op) => {

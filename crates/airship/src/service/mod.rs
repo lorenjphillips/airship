@@ -198,7 +198,18 @@ fn cursor(value: EngineCursor) -> Cursor {
 }
 
 fn scope<'a>(host: &'a str, uid: u32, roots: &'a [ManagedRoot]) -> ManagedRoots<'a> {
-    ManagedRoots::new(host, uid, roots)
+    ManagedRoots {
+        lookup: None,
+        origin_host: host,
+        owner_uid: uid,
+        roots,
+    }
+}
+
+enum CallerCheck {
+    Local,
+    Helpers,
+    Mutation,
 }
 
 struct Service {
@@ -298,78 +309,79 @@ impl Service {
             "connections": self.connections.count.load(std::sync::atomic::Ordering::Acquire),
         })
     }
-    async fn peer_scope(
+    async fn with_peer<T>(
         &self,
         peer: Option<PeerCredentials>,
-    ) -> Result<ManagedRoots<'_>, ErrorRecord> {
-        let (managed, _) = self.checked_scope(peer, false, || async { Ok(()) }).await?;
-        Ok(managed)
+        helpers: bool,
+        origin: &str,
+        mut check: impl FnMut(ManagedRoots<'_>, &[identity::HelperRoot]) -> Result<T, ErrorRecord>,
+    ) -> Result<T, ErrorRecord> {
+        let sample = peer.map(|peer| identity::inspect_ancestry(peer, &NativeProcessInspector));
+        let mut lookup = identity::PeerLookup::new(sample.as_ref());
+        loop {
+            let roots = self.current_roots(&lookup.pids).await?;
+            let helpers = if helpers {
+                framework::roots(self).await?
+            } else {
+                Arc::default()
+            };
+            let mut managed = scope(origin, self.uid, &roots);
+            managed.lookup = Some(&lookup);
+            let result = check(managed, &helpers);
+            if !lookup.retry() {
+                return result;
+            }
+        }
     }
-
-    async fn with_helpers(
+    async fn verify(
         &self,
-        peer: Option<PeerCredentials>,
-    ) -> Result<(ManagedRoots<'_>, Arc<Vec<identity::HelperRoot>>), ErrorRecord> {
-        self.checked_scope(peer, true, || async { Ok(()) }).await
+        peer: PeerCredentials,
+        origin: &str,
+        helpers: bool,
+    ) -> Result<VerifiedCaller, ErrorRecord> {
+        self.with_peer(Some(peer), helpers, origin, |managed, helpers| {
+            identity::verify_local_with_helpers(peer, &NativeProcessInspector, &managed, helpers)
+                .map_err(|e| error(e.code(), e.to_string()))
+        })
+        .await
     }
-
-    #[cfg(test)]
-    async fn current_roots(&self) -> Result<Vec<ManagedRoot>, ErrorRecord> {
-        self.current_roots_checked(|| async { Ok(()) }).await
+    async fn revalidate(
+        &self,
+        caller: &mut VerifiedCaller,
+        check: CallerCheck,
+    ) -> Result<(), ErrorRecord> {
+        let helpers = !matches!(check, CallerCheck::Local);
+        let peer = caller.evidence().ok().map(|e| e.peer);
+        self.with_peer(peer, helpers, &self.host, |managed, helpers| {
+            let inspector = &NativeProcessInspector;
+            match check {
+                CallerCheck::Local => caller.revalidate(inspector, &managed),
+                CallerCheck::Helpers => {
+                    caller.revalidate_with_helpers(inspector, &managed, helpers)
+                }
+                CallerCheck::Mutation => caller.admit_with_helpers(inspector, &managed, helpers),
+            }
+            .map_err(|e| error(e.code(), e.to_string()))
+        })
+        .await
     }
-    #[cfg(test)]
+    async fn current_roots(&self, pids: &[u32]) -> Result<Vec<ManagedRoot>, ErrorRecord> {
+        self.current_roots_checked(pids, || async { Ok(()) }).await
+    }
     async fn current_roots_checked<F, Fut>(
         &self,
-        after_read: F,
+        pids: &[u32],
+        mut after_read: F,
     ) -> Result<Vec<ManagedRoot>, ErrorRecord>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<(), ErrorRecord>>,
     {
-        let (managed, _) = self.checked_scope(None, false, after_read).await?;
-        Ok(managed.roots.into_owned())
-    }
-
-    async fn checked_scope<F, Fut>(
-        &self,
-        peer: Option<PeerCredentials>,
-        helpers: bool,
-        mut after_read: F,
-    ) -> Result<(ManagedRoots<'_>, Arc<Vec<identity::HelperRoot>>), ErrorRecord>
-    where
-        F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = Result<(), ErrorRecord>>,
-    {
-        let read_helpers = || async {
-            if helpers {
-                framework::roots(self).await
-            } else {
-                Ok(Arc::default())
-            }
-        };
         if let Some(context) = &self.units {
             let deadline = tokio::time::Instant::now() + OWNERSHIP_DEADLINE;
             loop {
-                let sample = peer.map(|peer| {
-                    let evidence = identity::inspect_ancestry(peer, &NativeProcessInspector);
-                    let keys = storage::ProcessKeys::new(&evidence, &NativeProcessInspector);
-                    (evidence, keys)
-                });
-                let keys = sample
-                    .as_ref()
-                    .map(|(_, keys)| keys.clone())
-                    .unwrap_or_default();
-                if let Some((roots, matched)) =
-                    self.stable_roots(context, keys, &mut after_read).await?
-                {
-                    let mut managed = scope(&self.host, self.uid, &[]);
-                    managed.roots = roots.into();
-                    let helpers = read_helpers().await?;
-                    if sample.is_none_or(|(before, keys)| {
-                        managed.confirm_peer(&before, &keys, &NativeProcessInspector, matched)
-                    }) {
-                        return Ok((managed, helpers));
-                    }
+                if let Some(roots) = self.stable_roots(context, pids, &mut after_read).await? {
+                    return Ok(roots);
                 }
                 let now = tokio::time::Instant::now();
                 if now >= deadline {
@@ -385,38 +397,33 @@ impl Service {
             failure.hint = Some("Retry after service reconciliation completes.".into());
             Err(failure)
         } else {
-            let mut managed = scope(&self.host, self.uid, &[]);
-            managed.roots = std::borrow::Cow::Owned(
-                self.roots
-                    .read()
-                    .map_err(|_| error("internal", "launch roots unavailable"))?
-                    .clone(),
-            );
-            Ok((managed, read_helpers().await?))
+            self.roots
+                .read()
+                .map(|roots| roots.clone())
+                .map_err(|_| error("internal", "launch roots unavailable"))
         }
     }
     async fn stable_roots<F, Fut>(
         &self,
         context: &units::Context,
-        keys: storage::ProcessKeys,
+        pids: &[u32],
         after_read: &mut F,
-    ) -> Result<Option<(Vec<ManagedRoot>, bool)>, ErrorRecord>
+    ) -> Result<Option<Vec<ManagedRoot>>, ErrorRecord>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<(), ErrorRecord>>,
     {
         let mut authority = context.authority.lock().await;
-        let request = DbRequest::CheckClosedLaunch(keys);
-        let DbReply::ClosedLaunch { revision, matched } =
-            self.writer.submit(request).await.map_err(storage_error)?
-        else {
-            return Err(error("internal", "unexpected authority revision"));
-        };
-        if let Some((_, roots)) = authority.as_ref().filter(|(saved, _)| *saved == revision) {
-            return Ok(Some((roots.clone(), matched)));
+        let revision = self.units_revision().await?;
+        if let Some((_, _, roots)) = authority
+            .as_ref()
+            .filter(|(saved, key, _)| *saved == revision && key == pids)
+        {
+            return Ok(Some(roots.clone()));
         }
         let launcher = context.launcher.clone();
-        let roots = tokio::task::spawn_blocking(move || launcher.verification_roots())
+        let query = airship_engine::units::RootQuery::Pids(pids.to_vec());
+        let roots = tokio::task::spawn_blocking(move || launcher.verification_roots(query))
             .await
             .map_err(|failure| error("internal", failure.to_string()))?
             .map_err(storage_error)?;
@@ -424,8 +431,8 @@ impl Service {
         if self.units_revision().await? != revision {
             return Ok(None);
         }
-        *authority = Some((revision, roots.clone()));
-        Ok(Some((roots, matched)))
+        *authority = Some((revision, pids.to_vec(), roots.clone()));
+        Ok(Some(roots))
     }
     async fn units_revision(&self) -> Result<u64, ErrorRecord> {
         match self.writer.submit(DbRequest::UnitsRevision).await {

@@ -4,7 +4,9 @@ const SAVED_SPEC_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<Option<Reply>> {
     Ok(Some(match request {
-        Request::VerificationRoots => Reply::VerificationRoots(verification_roots(connection)?),
+        Request::VerificationRoots(query) => {
+            Reply::VerificationRoots(verification_roots(connection, query)?)
+        }
         Request::Read => Reply::Snapshot(std::sync::Arc::new(snapshot(connection)?)),
         Request::Launch { unit, launch: id } => {
             let transaction = connection.transaction()?;
@@ -16,7 +18,7 @@ pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<O
                     |row| row.get(0),
                 )?;
             let record = LaunchRecord {
-                unit: self::unit(&transaction, unit)?,
+                unit: select_units(&transaction, "id=?1", [unit])?.pop(),
                 launch,
                 other_owner,
             };
@@ -80,10 +82,6 @@ fn job_history(transaction: Transaction<'_>, operation: &str) -> Result<Reply> {
         .pop()
         .ok_or(Error::RevisionChanged)?;
     Ok(Reply::JobHistory(row.record))
-}
- 
-pub(super) fn unit(connection: &Connection, id: &str) -> Result<Option<Unit>> {
-    Ok(select_units(connection, "id=?1", [id])?.pop())
 }
 
 pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
@@ -448,32 +446,44 @@ fn history_rows(
 
 pub(super) fn verification_roots(
     connection: &Connection,
+    query: &RootQuery,
 ) -> Result<Vec<crate::identity::ManagedRoot>> {
+    let (launches, value) = match query {
+        RootQuery::Pids(pids) => (
+            "SELECT launch_id FROM launch_roots WHERE pid IN (SELECT value FROM json_each(?1))
+             UNION SELECT launch FROM unit_stop_pids WHERE pid IN (SELECT value FROM json_each(?1) UNION ALL SELECT -1)",
+            serde_json::to_string(pids)?,
+        ),
+        RootQuery::Launch(id) => ("SELECT ?1", id.clone()),
+    };
+    let roots = storage::select_roots(connection, &format!("launch_id IN ({launches})"), [&value])?;
+    let owners: Vec<_> = roots.iter().map(|root| &root.unit_id).collect();
     let mut unit_states = std::collections::BTreeMap::new();
     let mut statement = connection.prepare(
-        "SELECT id,launch_id,phase FROM units INDEXED BY units_active_name WHERE closed IS NULL LIMIT 10001",
+        "SELECT id,launch_id,closed IS NOT NULL,phase FROM units WHERE id IN (SELECT value FROM json_each(?1)) LIMIT 10001",
     )?;
     let mut bytes = 0;
-    for row in statement.query_map([], |row| {
+    for row in statement.query_map([serde_json::to_string(&owners)?], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
+            row.get::<_, bool>(2)?,
+            row.get::<_, String>(3)?,
         ))
     })? {
-        let (id, launch, phase) = row?;
+        let (id, launch, closed, phase) = row?;
         bytes += id.len() + launch.len() + phase.len();
         if unit_states.len() >= 10000 || bytes > 8 * 1024 * 1024 {
             return Err(Error::StoreBusy);
         }
-        unit_states.insert(id, (launch, phase));
+        unit_states.insert(id, (launch, closed, phase));
     }
-    let roots = storage::verification_launches(connection)?;
-    let mut statement = connection
-        .prepare("SELECT launch,payload FROM unit_stop_evidence WHERE launch IN (SELECT launch_id FROM verification_launches) LIMIT 10001")?;
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT launch,payload FROM unit_stop_evidence WHERE launch IN ({launches}) LIMIT 10001"
+    ))?;
     let mut evidence = std::collections::BTreeMap::new();
     let mut bytes = 0;
-    for row in statement.query_map([], |row| {
+    for row in statement.query_map([value], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })? {
         let (launch, payload) = row?;
@@ -503,8 +513,9 @@ pub(super) fn verification_roots(
                     }
                 }
             }
-            if let Some((launch, phase)) = unit_states.get(&saved.unit_id)
+            if let Some((launch, closed, phase)) = unit_states.get(&saved.unit_id)
                 && (launch != &saved.launch_id
+                    || *closed
                     || !matches!(phase.as_str(), "live" | "stop_intent" | "restart_intent"))
             {
                 root.launch_id.clear();

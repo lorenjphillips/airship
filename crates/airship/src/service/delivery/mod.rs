@@ -615,10 +615,7 @@ fn input_gate(
     }
 }
 async fn revalidate(service: &Service, caller: &mut VerifiedCaller) -> Result<(), ErrorRecord> {
-    let (managed, helper_roots) = service.with_helpers(caller.peer()).await?;
-    caller
-        .revalidate_with_helpers(&NativeProcessInspector, &managed, &helper_roots)
-        .map_err(|failure| error(failure.code(), failure.to_string()))
+    service.revalidate(caller, CallerCheck::Helpers).await
 }
 
 #[path = "../delivery_move.rs"]

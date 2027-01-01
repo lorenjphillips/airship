@@ -15,7 +15,6 @@ use storage::{Error, Result, db, optional_unsigned, unsigned};
 mod cascade;
 mod schema;
 pub use schema::SCHEMA;
-pub(crate) use schema::START_MATCH;
 
 fn event(transaction: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Result<()> {
     transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'unit.changed',id,revision,'public',?2,?3 FROM units WHERE id=?4", params![random_hex(16)?,serde_json::json!({"phase":phase}).to_string(),db(now)?,unit])?;
@@ -619,9 +618,11 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             root,
             evidence,
         } => {
-            let saved = read::unit(&transaction, &unit)?
-                .filter(|row| {
-                    row.launch_id == launch
+            let saved = read::select_units(&transaction, "id=?1", [&unit])?
+                .into_iter()
+                .find(|row| {
+                    row.id == unit
+                        && row.launch_id == launch
                         && row.revision == revision
                         && row.session_id == expected
                         && row.spec.runtime == runtime
@@ -1139,7 +1140,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::Session(_)
         | Request::Runner(_)
         | Request::Begin(_)
-        | Request::VerificationRoots
+        | Request::VerificationRoots(_)
         | Request::ReadStopEvidence { .. }
         | Request::Replay { .. }
         | Request::Requested { .. }

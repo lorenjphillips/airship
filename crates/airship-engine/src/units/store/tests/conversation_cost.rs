@@ -156,7 +156,7 @@ fn verification_skips_closed_owners_and_their_steps() -> Result<()> {
     db.execute_batch(
         "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10001)
          INSERT INTO units SELECT 'past-'||i,'past','host',spec,'past-'||i,NULL,NULL,'closed',NULL,1,1,2,operation_id FROM ids CROSS JOIN units;
-         INSERT INTO launch_roots SELECT launch_id,id,42,'ticks:2','fixture',1000,1000,'[null,false,false]',1 FROM units WHERE closed IS NOT NULL;
+         INSERT INTO launch_roots SELECT launch_id,id,43,'ticks:2','fixture',1000,1000,'[null,false,false]',1 FROM units WHERE closed IS NOT NULL;
          INSERT INTO unit_launches(id,operation_id,unit_id,phase,root_launch,created_at)
          SELECT launch_id,operation_id,id,'released',launch_id,1 FROM units WHERE closed IS NOT NULL;
          INSERT INTO unit_stop_evidence SELECT launch_id,'[]' FROM units WHERE closed IS NOT NULL;
@@ -164,5 +164,54 @@ fn verification_skips_closed_owners_and_their_steps() -> Result<()> {
     )?;
     db.progress_handler(10000, Some(|| true))?;
     assert_eq!(verification_roots(&db)?, [root.managed()?]);
+    Ok(())
+}
+
+#[test]
+fn candidates_parse_launch_and_detached_starts_and_reject_unindexable_payloads() -> Result<()> {
+    let mut db = database()?;
+    let unit = live(&mut db, "fixture")?;
+    let mut root =
+        storage::load_launch_root(&db, &unit.id, &unit.launch_id)?.ok_or(Error::Closed)?;
+    db.execute_batch("UPDATE units SET phase='closed',closed=1")?;
+    let candidates = |pid| read::verification_roots(&db, &RootQuery::Pids(vec![pid]));
+    for (start, canonical) in [
+        ("ticks:+0002", Some("ticks:2")),
+        ("time:0002:+003", Some("time:2:3")),
+        ("Ticks:2", None),
+        ("ticks:++2", None),
+        ("time:2:3abc", None),
+        ("ticks:18446744073709551616", None),
+    ] {
+        db.execute_batch("DELETE FROM unit_stop_evidence")?;
+        db.execute("UPDATE launch_roots SET native_start=?1", [start])?;
+        if canonical.is_none() {
+            assert!(candidates(42).is_err());
+            db.execute_batch("UPDATE launch_roots SET native_start='ticks:1'")?;
+        }
+        root.native_start = start.into();
+        root.pid = 43;
+        let payload = serde_json::json!([{"root":root,"parent":42,"group":1,"session":1}]);
+        db.execute(
+            "INSERT OR REPLACE INTO unit_stop_evidence VALUES(?1,?2)",
+            params![unit.launch_id, payload.to_string()],
+        )?;
+        if let Some(expected) = canonical {
+            root.native_start = expected.into();
+            let member = root.managed()?;
+            let roots = candidates(43)?;
+            assert_eq!(roots, candidates(42)?);
+            assert!(roots[0].launch_id.is_empty());
+            assert_eq!(roots[0].process.start, member.process.start);
+            assert_eq!(roots[0].known_descendants, [member.process]);
+        } else {
+            assert!(candidates(43).is_err());
+        }
+        assert!(candidates(44)?.is_empty());
+    }
+    for payload in ["{", "[{}]", r#"[{"root":{"pid":"42"}}]"#] {
+        db.execute("UPDATE unit_stop_evidence SET payload=?1", [payload])?;
+        assert!(matches!(candidates(44), Err(Error::Json(_))));
+    }
     Ok(())
 }

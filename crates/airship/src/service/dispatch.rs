@@ -111,10 +111,7 @@ async fn dispatch_inner(
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
         } else {
-            let (managed, helper_roots) = service.with_helpers(caller.peer()).await?;
-            caller
-                .revalidate_with_helpers(&NativeProcessInspector, &managed, &helper_roots)
-                .map_err(|e| error(e.code(), e.to_string()))?;
+            service.revalidate(caller, CallerCheck::Helpers).await?;
         }
     }
     if matches!(caller.principal(), Principal::Helper { .. }) {
@@ -269,10 +266,7 @@ async fn dispatch_inner(
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
         } else {
-            let (managed, helper_roots) = service.with_helpers(caller.peer()).await?;
-            caller
-                .admit_with_helpers(&NativeProcessInspector, &managed, &helper_roots)
-                .map_err(|e| error(e.code(), e.to_string()))?;
+            service.revalidate(caller, CallerCheck::Mutation).await?;
         }
     }
     if matches!(

@@ -200,6 +200,12 @@ pub enum SessionEvidence {
     ClearingHook,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RootQuery {
+    Pids(Vec<u32>),
+    Launch(String),
+}
+
 #[derive(Clone, Debug)]
 pub enum Request {
     Conversation {
@@ -272,7 +278,7 @@ pub enum Request {
         launch: String,
         evidence: Value,
     },
-    VerificationRoots,
+    VerificationRoots(RootQuery),
     History(Option<String>),
     Begin(Box<Begin>),
     Read,
@@ -503,7 +509,7 @@ impl Request {
             | Self::History(_)
             | Self::View
             | Self::ReadStopEvidence { .. }
-            | Self::VerificationRoots
+            | Self::VerificationRoots(_)
             | Self::Replay { .. }
             | Self::Requested { .. }
             | Self::Recents
@@ -540,7 +546,7 @@ impl Request {
             | Self::History(_)
             | Self::View
             | Self::ReadStopEvidence { .. }
-            | Self::VerificationRoots
+            | Self::VerificationRoots(_)
             | Self::Replay { .. }
             | Self::Requested { .. }
             | Self::Recents
@@ -567,11 +573,12 @@ impl Request {
             Self::Capacity
             | Self::Read
             | Self::View
-            | Self::VerificationRoots
             | Self::Recents
             | Self::PendingJobs
             | Self::ExpireAccepted
             | Self::RetireJobs => 0,
+            Self::VerificationRoots(RootQuery::Pids(pids)) => pids.len() * 4,
+            Self::VerificationRoots(RootQuery::Launch(id)) => id.len(),
             Self::Requested { request } => request.len(),
             Self::History(key) => key.as_ref().map_or(0, String::len),
             Self::Cascade { operation, reap } => operation.len() + serde_json::to_vec(reap)?.len(),

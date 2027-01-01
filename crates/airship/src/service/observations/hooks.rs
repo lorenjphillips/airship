@@ -154,12 +154,7 @@ pub async fn hook(
             .is_some()
         && invocation.options.get("dry_run") != Some(&Value::Bool(true))
     {
-        caller
-            .revalidate(
-                &NativeProcessInspector,
-                &service.peer_scope(caller.peer()).await?,
-            )
-            .map_err(|failure| error(failure.code(), failure.to_string()))?;
+        service.revalidate(caller, CallerCheck::Local).await?;
         let root = snapshot
             .launches
             .iter()
@@ -286,12 +281,7 @@ pub async fn hook(
             })
             .map_err(|e| error("internal", e.to_string()))?;
     }
-    caller
-        .revalidate(
-            &NativeProcessInspector,
-            &service.peer_scope(caller.peer()).await?,
-        )
-        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    service.revalidate(caller, CallerCheck::Local).await?;
     let screen_attention = projection.data["observation"]["blocked"].is_object()
         || projection.data["observation"]["turn_active"] == true
         || (event == "SessionStart" && projection.data["complete"] != true)

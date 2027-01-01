@@ -168,7 +168,8 @@ impl VerifiedCaller {
             self.invalidate(Refusal::Spent);
             return Err(CallerUnverified);
         }
-        self.privileged_used = true;
-        self.revalidate_with_helpers(inspector, managed, helpers)
+        let result = self.revalidate_with_helpers(inspector, managed, helpers);
+        self.privileged_used = !managed.retrying();
+        result
     }
 }

@@ -1837,7 +1837,7 @@ fn launch_roots_read_only_preserves_old_schema_and_clock() -> TestResult {
     let entries = std::fs::read_dir(fixture.paths.home().join("state"))?.count();
     fixture.clock.set(fixture.clock.now() + 1000);
     assert_eq!(
-        read_launch_roots(fixture.paths.home(), root.uid)?,
+        read_launch_roots(fixture.paths.home(), root.uid, &[root.pid])?,
         vec![root]
     );
     assert_eq!(std::fs::read(fixture.paths.database())?, before);
@@ -1873,7 +1873,7 @@ fn identity_reads_checkpointed_database_without_shared_memory() -> TestResult {
     let before = std::fs::read(fixture.paths.database())?;
     let entries = std::fs::read_dir(fixture.paths.home().join("state"))?.count();
     let uid = std::fs::metadata(fixture.paths.home())?.uid();
-    assert!(read_launch_roots(fixture.paths.home(), uid)?.is_empty());
+    assert!(read_launch_roots(fixture.paths.home(), uid, &[42])?.is_empty());
     assert!(read_helper_roots(fixture.paths.home(), uid)?.is_empty());
     assert_eq!(std::fs::read(fixture.paths.database())?, before);
     assert!(!shm.exists());
@@ -1916,7 +1916,7 @@ fn identity_reads_preserve_offline_wal_and_exclude_a_writer() -> TestResult {
         ],
     )?;
     assert_eq!(
-        read_launch_roots(source.paths.home(), root.uid)?,
+        read_launch_roots(source.paths.home(), root.uid, &[root.pid])?,
         vec![root.clone()]
     );
     let target = Fixture::new()?;
@@ -1925,7 +1925,7 @@ fn identity_reads_preserve_offline_wal_and_exclude_a_writer() -> TestResult {
     let before = std::fs::read(target.paths.database())?;
     let wal = std::fs::read(target.paths.wal())?;
     assert!(!wal.is_empty());
-    assert!(read_launch_roots(target.paths.home(), root.uid).is_err());
+    assert!(read_launch_roots(target.paths.home(), root.uid, &[root.pid]).is_err());
     assert_eq!(std::fs::read(target.paths.database())?, before);
     assert_eq!(std::fs::read(target.paths.wal())?, wal);
     assert!(
@@ -1940,7 +1940,7 @@ fn identity_reads_preserve_offline_wal_and_exclude_a_writer() -> TestResult {
         target.paths.home().join("state/control.sqlite3-shm"),
     )?;
     assert_eq!(
-        read_launch_roots(target.paths.home(), root.uid)?,
+        read_launch_roots(target.paths.home(), root.uid, &[root.pid])?,
         vec![root]
     );
     let (_reader, _idle) = identity_reader(target.paths.home(), &target.paths.database())?;

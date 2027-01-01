@@ -77,8 +77,8 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         reconcile(&service).await.map_err(|failure| io::Error::other(failure.message))?;
         let DbReply::UnitsRevision(after) = service.writer.submit(DbRequest::UnitsRevision).await? else { return Err("revision missing".into()); };
         assert_eq!(before, after);
-        assert!(service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?.is_empty());
-        assert!(service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?.is_empty());
+        assert!(service.current_roots(&[42]).await.map_err(|failure| io::Error::other(failure.message))?.is_empty());
+        assert!(service.current_roots(&[42]).await.map_err(|failure| io::Error::other(failure.message))?.is_empty());
         let caller = identity::verify_local(PeerCredentials { uid, gid: uid, pid: Some(42) }, &super::super::status_tests::Inspector(uid), &scope("fixture", uid, &[]))?;
         let authorization = Authorization::for_caller(&caller, false, Some("fixture"))?;
         let generation = service.status().await.map_err(|failure| io::Error::other(failure.message))?.cursor.generation;
@@ -110,12 +110,12 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         assert!(!runnable(&job, &closed));
         job.command = "close".into();
         assert!(runnable(&job, &closed));
-        let live = service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?;
+        let live = service.current_roots(&[42]).await.map_err(|failure| io::Error::other(failure.message))?;
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].launch_id, unit.launch_id);
-        assert_eq!(service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?, live);
+        assert_eq!(service.current_roots(&[42]).await.map_err(|failure| io::Error::other(failure.message))?, live);
         units::request(&service.writer, Request::Transition { unit: unit.id.clone(), operation: unit.operation_id.clone(), phase: "launch_unknown".into(), diagnostic: None }).await?;
-        let revoked = service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?;
+        let revoked = service.current_roots(&[42]).await.map_err(|failure| io::Error::other(failure.message))?;
         assert_eq!(revoked.len(), 1);
         assert!(revoked[0].launch_id.is_empty());
         Ok(())

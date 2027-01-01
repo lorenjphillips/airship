@@ -215,7 +215,12 @@ mod tests {
             known_descendants: Vec::new(),
         };
         let roots = [root];
-        let managed = ManagedRoots::new("box-a", 1000, &roots);
+        let managed = ManagedRoots {
+            lookup: None,
+            origin_host: "box-a",
+            owner_uid: 1000,
+            roots: &roots,
+        };
         let caller = identity::verify_local(
             PeerCredentials {
                 uid: 1000,

@@ -56,19 +56,18 @@ struct Conversation {
 
 impl Conversation {
     async fn new() -> TestResult<Self> {
-        let fixture = Fixture::new()?;
-        let started = now();
-        let service = service_at(&fixture.0, "destination", Arc::new(Fixed(started))).await?;
-        Self::start(fixture, started, service, Some(SESSION)).await
+        Self::with_history(false).await
     }
-
-    async fn start(
-        fixture: Fixture,
-        started: u64,
-        mut service: Service,
-        session: Option<&str>,
-    ) -> TestResult<Self> {
+    async fn with_history(history: bool) -> TestResult<Self> {
+        let root = std::env::temp_dir().join(airship_engine::operations::random_hex(8)?);
+        fs::create_dir(&root)?;
+        let fixture = Fixture(root);
         let root = &fixture.0;
+        let started = now();
+        let mut service = service_at(root, "destination", Arc::new(Fixed(started))).await?;
+        if history {
+            service = launch_history::seed(service, started, root).await?;
+        }
         let client = root.join("tmux");
         fs::write(&client, TERMINAL)?;
         fs::set_permissions(&client, fs::Permissions::from_mode(0o755))?;
@@ -98,7 +97,7 @@ impl Conversation {
             .read_adapters
             .insert("stub".into(), ReadAdapter::Claude);
         let unit = begin(&service, "probe", None, |spec| {
-            spec["launch"]["session_id"] = json!(session);
+            spec["launch"]["session_id"] = json!((!history).then_some(SESSION));
         })
         .await?;
         fs::write(root.join("launch"), &unit.launch_id)?;
@@ -121,6 +120,20 @@ impl Conversation {
         )
         .await?;
         let unit = find_unit(&service, &unit.id).await.map_err(failure)?;
+        let unit = if history {
+            let evidence = engine_units::SessionEvidence::StartingTranscript {
+                path: transcript.display().to_string(),
+                device: 1,
+                inode: 2,
+            };
+            let root = LaunchRoot::from_managed(&managed, service.uid, started);
+            observations::bind_session(&service, &unit, SESSION, root, evidence)
+                .await
+                .map_err(failure)?;
+            find_unit(&service, &unit.id).await.map_err(failure)?
+        } else {
+            unit
+        };
         Ok(Self {
             service: Arc::new(service),
             fixture,
@@ -266,7 +279,11 @@ async fn disconnected_send_recovers_only_after_the_same_request_is_acknowledged(
                     pid: Some(process.identity.pid),
                 },
                 &NativeProcessInspector,
-                &scope(&service.host, service.uid, &service.current_roots().await?),
+                &scope(
+                    &service.host,
+                    service.uid,
+                    &service.current_roots(&[process.identity.pid]).await?,
+                ),
             )
             .map_err(|failure| error(failure.code(), failure.to_string()))?;
             crate::service::dispatch(service, &mut caller, invocation, Some(key.clone()), None)

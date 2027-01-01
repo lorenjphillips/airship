@@ -185,13 +185,13 @@ impl Launcher {
             other => self.probe_unavailable(unit, &other.to_string()),
         }
     }
-    pub fn verification_roots(&self) -> storage::Result<Vec<ManagedRoot>> {
-        let mut roots = self.roots.write().map_err(|_| storage::Error::Closed)?;
-        let Reply::VerificationRoots(current) = self.request(Request::VerificationRoots)? else {
+    pub fn verification_roots(&self, query: RootQuery) -> storage::Result<Vec<ManagedRoot>> {
+        let _guard = self.roots.read().map_err(|_| storage::Error::Closed)?;
+        let Reply::VerificationRoots(current) = self.request(Request::VerificationRoots(query))?
+        else {
             return Err(storage::Error::Closed);
         };
-        *roots = current;
-        Ok(roots.clone())
+        Ok(current)
     }
     fn adoption(&self, unit: &Unit) -> storage::Result<Option<tmux::Adoption>> {
         match self.request(Request::Session(Box::new(
@@ -274,7 +274,7 @@ impl Launcher {
                 .verify_process(pane, &root.managed()?.process)
                 .map_err(terminal_failure)?;
             self.recover(unit, root)?;
-            self.verification_roots()?;
+            self.verification_roots(RootQuery::Launch(unit.launch_id.clone()))?;
             return Ok(());
         }
         let process = NativeProcessInspector.inspect(pane.pid)?;
@@ -314,7 +314,7 @@ impl Launcher {
                     root,
                 })?;
             }
-            roots.retain(|root| root.process != managed.process);
+            roots.clear();
             roots.push(managed);
         }
         if release {

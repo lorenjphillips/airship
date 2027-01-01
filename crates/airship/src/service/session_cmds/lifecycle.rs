@@ -133,12 +133,7 @@ async fn start_saved(
     .map_err(|e| error(&e.code, e.message))?;
     let key = key.ok_or_else(|| error("idempotency_conflict", "request key is required"))?;
     let policy = super::super::framework::policy(service).await?;
-    caller
-        .revalidate(
-            &NativeProcessInspector,
-            &service.peer_scope(caller.peer()).await?,
-        )
-        .map_err(|e| error(e.code(), e.to_string()))?;
+    service.revalidate(caller, CallerCheck::Local).await?;
     let authorization = Authorization::for_caller(caller, false, None)
         .map_err(failure)?
         .at_policy(policy);

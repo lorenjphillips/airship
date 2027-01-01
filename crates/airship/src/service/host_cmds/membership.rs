@@ -82,14 +82,7 @@ pub(in crate::service) async fn mesh(
             };
             let answer = Box::pin(async {
                 let peer = peer.clone()?;
-                let (managed, helper_roots) = service.with_helpers(Some(peer)).await?;
-                let mut caller = identity::verify_local_with_helpers(
-                    peer,
-                    &NativeProcessInspector,
-                    &managed,
-                    &helper_roots,
-                )
-                .map_err(|e| error(e.code(), e.to_string()))?;
+                let mut caller = service.verify(peer, &service.host, true).await?;
                 if caller.principal() != principal {
                     return Err(error("caller_unverified", "mesh caller changed"));
                 }
@@ -264,10 +257,7 @@ pub(in crate::service) async fn revalidate_mutation(
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
     } else {
-        let (managed, helper_roots) = service.with_helpers(caller.peer()).await?;
-        caller
-            .revalidate_with_helpers(&NativeProcessInspector, &managed, &helper_roots)
-            .map_err(|e| error(e.code(), e.to_string()))?;
+        service.revalidate(caller, CallerCheck::Helpers).await?;
     }
     if caller.restrictions().read_only {
         return Err(error(

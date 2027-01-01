@@ -163,14 +163,7 @@ pub(super) async fn resolve(
                     .acquire_owned()
                     .await
                     .map_err(|failure| error("internal", failure.to_string()))?;
-                let (managed, helper_roots) = service.with_helpers(Some(peer)).await?;
-                let mut caller = identity::verify_local_with_helpers(
-                    peer,
-                    &NativeProcessInspector,
-                    &managed,
-                    &helper_roots,
-                )
-                .map_err(|failure| error(failure.code(), failure.to_string()))?;
+                let mut caller = service.verify(peer, &service.host, true).await?;
                 if caller.principal() != &principal {
                     return Err(error("caller_unverified", "discovery caller changed"));
                 }

@@ -98,7 +98,7 @@ pub(crate) fn admit_run(
     home: &Path,
     host: &str,
     inspector: &impl ProcessInspector,
-) -> Result<(airship_engine::identity::ProcessSnapshot, Vec<ManagedRoot>), ErrorRecord> {
+) -> Result<airship_engine::identity::ProcessSnapshot, ErrorRecord> {
     let own = inspector
         .inspect(std::process::id())
         .map_err(|e| error("caller_unverified", e.to_string()))?;
@@ -112,33 +112,44 @@ pub(crate) fn admit_run(
     provisional
         .require_verified()
         .map_err(|e| error(e.code(), e.to_string()))?;
-    let mut evidence = provisional
-        .evidence()
-        .map_err(|e| error(e.code(), e.to_string()))?
-        .clone();
-    for _ in 0..6 {
-        let keys = storage::ProcessKeys::new(&evidence, inspector);
-        let roots = storage::read_peer_roots(home, own.identity.uid, &keys)
+    let caller = verify_offline(peer, inspector, host, Some(home), true)?;
+    external(&caller)?;
+    Ok(own)
+}
+
+pub(super) fn verify_offline(
+    peer: PeerCredentials,
+    inspector: &impl ProcessInspector,
+    host: &str,
+    home: Option<&Path>,
+    helpers: bool,
+) -> Result<VerifiedCaller, ErrorRecord> {
+    let Some(home) = home else {
+        return identity::verify_local(peer, inspector, &scope(host, peer.uid, &[]))
+            .map_err(|e| error(e.code(), e.to_string()));
+    };
+    let sample = identity::inspect_ancestry(peer, inspector);
+    let mut lookup = identity::PeerLookup::new(Some(&sample));
+    loop {
+        let roots = storage::read_launch_roots(home, peer.uid, &lookup.pids)
             .map_err(|failure| error("caller_unverified", failure.to_string()))?
             .iter()
             .map(|root| root.managed())
             .collect::<storage::Result<Vec<_>>>()
             .map_err(storage_error)?;
-        let helpers = storage::read_helper_roots(home, own.identity.uid)
-            .map_err(|failure| error("caller_unverified", failure.to_string()))?;
-        let mut managed = scope(host, own.identity.uid, &roots);
-        if managed.confirm_peer(&evidence, &keys, inspector, false) {
-            let caller = identity::verify_local_with_helpers(peer, inspector, &managed, &helpers)
-                .map_err(|e| error(e.code(), e.to_string()))?;
-            external(&caller)?;
-            return Ok((own, roots));
+        let helpers = if helpers {
+            storage::read_helper_roots(home, peer.uid)
+                .map_err(|failure| error("caller_unverified", failure.to_string()))?
+        } else {
+            Vec::new()
+        };
+        let mut managed = scope(host, peer.uid, &roots);
+        managed.lookup = Some(&lookup);
+        let result = identity::verify_local_with_helpers(peer, inspector, &managed, &helpers);
+        if !lookup.retry() {
+            return result.map_err(|e| error(e.code(), e.to_string()));
         }
-        evidence = identity::inspect_ancestry(peer, inspector);
     }
-    Err(error(
-        "caller_unverified",
-        identity::Refusal::Changed.message(),
-    ))
 }
 
 async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>>>(
@@ -261,7 +272,7 @@ pub(crate) async fn run_inner(
     dry_run: bool,
     maintenance_owner: bool,
 ) -> Result<Value, ErrorRecord> {
-    let (own, roots) = admit_run(home, &config.host, &NativeProcessInspector)?;
+    let own = admit_run(home, &config.host, &NativeProcessInspector)?;
     airship_engine::migrate::selector::admission(home, own.identity.uid).map_err(storage_error)?;
     if dry_run {
         match std::fs::File::open(home) {
@@ -374,7 +385,7 @@ pub(crate) async fn run_inner(
         .await
         .map_err(storage_error)?;
     let (stop, mut shutdown) = watch::channel(false);
-    let roots = Arc::new(std::sync::RwLock::new(roots));
+    let roots = Arc::new(std::sync::RwLock::new(Vec::new()));
     let unit_context = units::initialize(
         paths.clone(),
         writer.clone(),

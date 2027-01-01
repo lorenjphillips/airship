@@ -38,6 +38,8 @@ use std::{
     sync::RwLock,
 };
 
+type Authority = (u64, Vec<u32>, Vec<ManagedRoot>);
+
 pub struct Context {
     pub observers: super::observations::Observers,
     pub launcher: Launcher,
@@ -51,7 +53,7 @@ pub struct Context {
     pub(super) finished: std::sync::Mutex<settle::Checked>,
     reconciled: std::sync::Mutex<reconciliation::Pace>,
     audit: Arc<std::sync::Mutex<super::audit::Stable>>,
-    pub(super) authority: tokio::sync::Mutex<Option<(u64, Vec<ManagedRoot>)>>,
+    pub(super) authority: tokio::sync::Mutex<Option<Authority>>,
     snapshot: tokio::sync::Mutex<Option<(u64, Arc<Snapshot>)>>,
     list: RwLock<list::Cache>,
     pub runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>>,

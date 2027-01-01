@@ -1,14 +1,15 @@
 use std::{cell::RefCell, collections::BTreeMap};
 
 use super::*;
-
 mod reliability;
 
+#[derive(Default)]
 struct FakeInspector {
     processes: BTreeMap<u32, ProcessSnapshot>,
     reads: RefCell<BTreeMap<u32, usize>>,
     change: Option<(u32, ProcessSnapshot)>,
     change_after: usize,
+    missing: Option<(u32, usize)>,
     denied: Option<u32>,
     full_denied: Option<u32>,
     commands: BTreeMap<u32, String>,
@@ -25,13 +26,8 @@ impl FakeInspector {
                 (30, snapshot(30, 20)),
             ]
             .into(),
-            reads: RefCell::new(BTreeMap::new()),
-            change: None,
             change_after: 2,
-            denied: None,
-            full_denied: None,
-            commands: BTreeMap::new(),
-            command_change: None,
+            ..Default::default()
         }
     }
 }
@@ -44,6 +40,9 @@ impl FakeInspector {
         let mut reads = self.reads.borrow_mut();
         let count = reads.entry(pid).or_default();
         *count += 1;
+        if self.missing == Some((pid, *count)) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         if let Some((changed_pid, changed)) = &self.change
             && *changed_pid == pid
             && *count > self.change_after
@@ -117,7 +116,12 @@ fn root(pid: u32, unit: &str) -> ManagedRoot {
 }
 
 fn managed(roots: &[ManagedRoot]) -> ManagedRoots<'_> {
-    ManagedRoots::new("test-host", 501, roots)
+    ManagedRoots {
+        lookup: None,
+        origin_host: "test-host",
+        owner_uid: 501,
+        roots,
+    }
 }
 
 #[test]

@@ -142,35 +142,65 @@ pub struct ManagedRoot {
 pub struct ManagedRoots<'a> {
     pub origin_host: &'a str,
     pub owner_uid: u32,
-    pub roots: std::borrow::Cow<'a, [ManagedRoot]>,
-    checked_peer: Option<Box<PeerEvidence>>,
-    closed_launch: bool,
+    pub roots: &'a [ManagedRoot],
+    pub lookup: Option<&'a PeerLookup>,
 }
 
-impl<'a> ManagedRoots<'a> {
-    pub fn new(origin_host: &'a str, owner_uid: u32, roots: &'a [ManagedRoot]) -> Self {
+impl ManagedRoots<'_> {
+    fn retrying(&self) -> bool {
+        self.lookup
+            .is_some_and(|lookup| lookup.more.get().is_some())
+    }
+}
+
+pub struct PeerLookup {
+    original: Option<ProcessIdentity>,
+    pub pids: Vec<u32>,
+    more: std::sync::OnceLock<Vec<u32>>,
+    remaining: u8,
+}
+
+impl PeerEvidence {
+    fn pids(&self) -> Vec<u32> {
+        let boundaries = self.other_accounts.iter().chain(&self.boundary);
+        let ancestry = self.ancestry.iter().map(|p| p.identity.pid);
+        ancestry.chain(boundaries.map(|p| p.identity.pid)).collect()
+    }
+    fn process(&self) -> Option<&ProcessIdentity> {
+        self.ancestry.first().map(|p| &p.identity)
+    }
+}
+
+impl PeerLookup {
+    pub fn new(sample: Option<&PeerEvidence>) -> Self {
         Self {
-            origin_host,
-            owner_uid,
-            roots: roots.into(),
-            checked_peer: None,
-            closed_launch: false,
+            original: sample.and_then(PeerEvidence::process).cloned(),
+            pids: sample.map(PeerEvidence::pids).unwrap_or_default(),
+            more: Default::default(),
+            remaining: 2,
         }
     }
-
-    pub fn confirm_peer(
-        &mut self,
-        before: &PeerEvidence,
-        keys: &crate::storage::ProcessKeys,
-        inspector: &impl ProcessInspector,
-        closed_launch: bool,
-    ) -> bool {
-        let evidence = inspect_ancestry(before.peer, inspector);
-        if evidence != *before || crate::storage::ProcessKeys::new(&evidence, inspector) != *keys {
-            return false;
+    fn check(&self, fresh: &PeerEvidence) -> Result<(), Refusal> {
+        if self.original.is_none() || fresh.process() != self.original.as_ref() {
+            return Err(Refusal::PeerUnavailable);
         }
-        self.checked_peer = Some(Box::new(evidence));
-        self.closed_launch = closed_launch;
+        let pids = fresh.pids();
+        if pids.iter().any(|pid| !self.pids.contains(pid)) {
+            if self.remaining > 0 {
+                self.more.get_or_init(|| pids);
+            }
+            return Err(Refusal::Changed);
+        }
+        Ok(())
+    }
+    pub fn retry(&mut self) -> bool {
+        let Some(more) = self.more.take() else {
+            return false;
+        };
+        self.remaining -= 1;
+        self.pids.extend(more);
+        self.pids.sort_unstable();
+        self.pids.dedup();
         true
     }
 }
@@ -451,12 +481,12 @@ pub fn verify_local(
     if peer.uid != managed.owner_uid {
         return Err(CallerUnverified);
     }
-    let evidence = match &managed.checked_peer {
-        Some(checked) if checked.peer == peer => *checked.clone(),
-        Some(_) => return Err(CallerUnverified),
-        None => inspect_ancestry(peer, inspector),
+    let evidence = inspect_ancestry(peer, inspector);
+    let outcome = match managed.lookup.map(|lookup| lookup.check(&evidence)) {
+        Some(Err(_)) if managed.retrying() => return Err(CallerUnverified),
+        Some(Err(refusal)) => Err(refusal),
+        _ => classify(&evidence, inspector, managed),
     };
-    let outcome = classify(&evidence, inspector, managed);
     let mut caller = VerifiedCaller {
         origin_host: managed.origin_host.into(),
         principal: Principal::Unverified {
@@ -514,9 +544,6 @@ fn classify(
     if evidence.coverage != Coverage::Complete {
         return Err(Refusal::AncestryUnreadable);
     }
-    if managed.closed_launch {
-        return Err(Refusal::ManagedLaunch);
-    }
     for boundary in evidence
         .other_accounts
         .iter()
@@ -534,7 +561,7 @@ fn classify(
     let mut bindings = Vec::new();
     for snapshot in &evidence.ancestry {
         let mut at_depth = Vec::new();
-        for root in managed.roots.iter() {
+        for root in managed.roots {
             let direct = recorded(&root.process, &snapshot.identity);
             let mut detached = false;
             for known in &root.known_descendants {
@@ -612,9 +639,6 @@ impl VerifiedCaller {
     pub fn restrictions(&self) -> &Restrictions {
         &self.restrictions
     }
-    pub fn peer(&self) -> Option<PeerCredentials> {
-        self.evidence().ok().map(|e| e.peer)
-    }
     pub fn evidence(&self) -> Result<&PeerEvidence, CallerUnverified> {
         match &self.evidence {
             VerificationEvidence::Local(evidence) => Ok(evidence),
@@ -678,6 +702,7 @@ impl VerifiedCaller {
         }
         let current = verify_local(self.evidence()?.peer, inspector, managed);
         match current {
+            _ if managed.retrying() => Err(CallerUnverified),
             Ok(current)
                 if current.verified()
                     && self.principal == current.principal
@@ -707,8 +732,9 @@ impl VerifiedCaller {
             self.invalidate(Refusal::Spent);
             return Err(CallerUnverified);
         }
-        self.privileged_used = true;
-        self.revalidate(inspector, managed)
+        let result = self.revalidate(inspector, managed);
+        self.privileged_used = !managed.retrying();
+        result
     }
 }
 

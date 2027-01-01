@@ -318,7 +318,6 @@ impl Launcher {
                 }
             }
         }
-        self.verification_roots()?;
         Ok(())
     }
 }

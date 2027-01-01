@@ -17,7 +17,6 @@ impl Database {
                 &request,
                 DbRequest::ReadStatus
                     | DbRequest::UnitsRevision
-                    | DbRequest::CheckClosedLaunch(_)
                     | DbRequest::Maintain
                     | DbRequest::Install(_)
                     | DbRequest::Units(
@@ -26,7 +25,7 @@ impl Database {
                             | crate::units::Request::Launch { .. }
                             | crate::units::Request::History(_)
                             | crate::units::Request::View
-                            | crate::units::Request::VerificationRoots
+                            | crate::units::Request::VerificationRoots(_)
                     )
                     | DbRequest::Framework(
                         crate::framework::jobs::Request::Policy
@@ -61,7 +60,6 @@ impl Database {
                 &request,
                 DbRequest::ReadStatus
                     | DbRequest::UnitsRevision
-                    | DbRequest::CheckClosedLaunch(_)
                     | DbRequest::Maintain
                     | DbRequest::Install(_)
                     | DbRequest::UninstallHandoff
@@ -71,7 +69,7 @@ impl Database {
                             | crate::units::Request::Launch { .. }
                             | crate::units::Request::History(_)
                             | crate::units::Request::View
-                            | crate::units::Request::VerificationRoots
+                            | crate::units::Request::VerificationRoots(_)
                     )
                     | DbRequest::Framework(
                         crate::framework::jobs::Request::Policy
@@ -603,14 +601,6 @@ impl Database {
                     register_launch_root(&mut self.connection, root, self.clock.now())
                         .map(|()| DbReply::LaunchRootRegistered),
                 );
-            }
-            DbRequest::CheckClosedLaunch(keys) => {
-                reply.send(keys.closed_launch(&self.connection).map(|matched| {
-                    DbReply::ClosedLaunch {
-                        revision: self.revision().units,
-                        matched,
-                    }
-                }));
             }
             DbRequest::ReadStatus => reader.submit(ReadJob::Status {
                 now: self.clock.now(),

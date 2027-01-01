@@ -163,7 +163,6 @@ fn sweep_due(swept: Option<tokio::time::Instant>) -> bool {
 pub(super) struct Stable {
     eligible: Option<(u64, Option<Arc<Snapshot>>)>,
     unleased: Option<u64>,
-    roots_revision: Option<u64>,
     pub(super) panes: Option<(std::time::Instant, Arc<Vec<Pane>>, u64)>,
 }
 
@@ -267,10 +266,6 @@ impl Stable {
                 }
             }
             self.panes = Some((checked, Arc::new(panes), revision));
-        }
-        if self.roots_revision != Some(revision) {
-            launcher.verification_roots()?;
-            self.roots_revision = Some(revision);
         }
         Ok(true)
     }

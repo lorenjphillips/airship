@@ -325,19 +325,17 @@ async fn background_caller(service: &Service) -> Result<VerifiedCaller, ErrorRec
     let own = NativeProcessInspector
         .inspect(std::process::id())
         .map_err(|e| error("caller_unverified", e.to_string()))?;
-    let peer = PeerCredentials {
-        uid: own.identity.uid,
-        gid: own.gid,
-        pid: Some(own.identity.pid),
-    };
-    let (launch_roots, helper_roots) = service.with_helpers(Some(peer)).await?;
-    let caller = identity::verify_local_with_helpers(
-        peer,
-        &NativeProcessInspector,
-        &launch_roots,
-        &helper_roots,
+    let caller = Service::verify(
+        service,
+        PeerCredentials {
+            uid: own.identity.uid,
+            gid: own.gid,
+            pid: Some(own.identity.pid),
+        },
+        &service.host,
+        true,
     )
-    .map_err(|e| error(e.code(), e.to_string()))?;
+    .await?;
     external(&caller)?;
     Ok(caller)
 }
