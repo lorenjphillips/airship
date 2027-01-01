@@ -84,17 +84,15 @@ pub(in crate::service) async fn execute_job(
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let saved = snapshot(service).await?;
-    let mut job = saved
+    let Some(mut job) = saved
         .jobs
         .iter()
-        .find(|job| job.operation == operation)
-        .ok_or_else(|| error("internal", "unit job missing"))?
-        .clone();
-    if job.phase == "cancelled" {
-        return Err(error("busy", "unit job was retired before it finished"));
-    }
-    if job.phase == "finished" {
-        let Reply::Complete { result, .. } = units::request(
+        .find(|job| {
+            job.operation == operation && !matches!(job.phase.as_str(), "finished" | "cancelled")
+        })
+        .cloned()
+    else {
+        return match units::request(
             &service.writer,
             Request::JobResult {
                 operation: operation.into(),
@@ -102,11 +100,12 @@ pub(in crate::service) async fn execute_job(
         )
         .await
         .map_err(unit_error)?
-        else {
-            return Err(error("internal", "operation missing"));
+        {
+            Reply::Complete { result, .. } => Ok(result),
+            Reply::JobCancelled => Err(error("busy", "unit job was retired before it finished")),
+            _ => Err(error("internal", "unit job missing")),
         };
-        return Ok(result);
-    }
+    };
     if job.phase == "accepted" {
         return Err(error("busy", "operation awaits acceptance delivery"));
     }
