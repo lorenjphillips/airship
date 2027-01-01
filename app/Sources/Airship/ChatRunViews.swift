@@ -64,7 +64,7 @@ struct ProgressNoteRow: View {
             VStack(alignment: .leading, spacing: Space.x4) {
                 MessageText(content: .markdown(item.markdown, MarkdownStyle(tone: "text2")), query: query, active: active,
                             lines: folds && !expanded && active == nil ? ProgressNote.previewLines : 0)
-                if folds { AButton(expanded ? "Show less" : "Show more", kind: .quiet, size: .sm, action: onToggle) }
+                if folds && active == nil { AButton(expanded ? "Show less" : "Show more", kind: .quiet, size: .sm, action: onToggle) }
             }
         }
     }
