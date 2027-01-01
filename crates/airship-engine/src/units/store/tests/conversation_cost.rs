@@ -151,33 +151,8 @@ fn snapshot_orders_units_by_name_and_launches_by_creation_time_with_id_ties() ->
 #[test]
 fn verification_skips_closed_owners_and_their_steps() -> Result<()> {
     let mut db = database()?;
-    let start = begin_request("current")?;
-    let Reply::Accepted { unit, .. } = apply(&mut db, Request::Begin(Box::new(start)), 1000)?
-    else {
-        return Err(Error::Closed);
-    };
-    let root = LaunchRoot {
-        launch_id: unit.launch_id.clone(),
-        unit_id: unit.id.clone(),
-        pid: 42,
-        native_start: "ticks:1".into(),
-        boot_id: "fixture".into(),
-        uid: 1000,
-        gid: 1000,
-        capabilities: None,
-        oneshot: false,
-        read_only: false,
-        created_at: 1001,
-    };
-    apply(
-        &mut db,
-        Request::Receipt {
-            launch: unit.launch_id.clone(),
-            pane: "%1".into(),
-            root: root.clone(),
-        },
-        1001,
-    )?;
+    let unit = live(&mut db, "current")?;
+    let root = storage::load_launch_root(&db, &unit.id, &unit.launch_id)?.ok_or(Error::Closed)?;
     db.execute_batch(
         "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10001)
          INSERT INTO units SELECT 'past-'||i,'past','host',spec,'past-'||i,NULL,NULL,'closed',NULL,1,1,2,operation_id FROM ids CROSS JOIN units;

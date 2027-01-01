@@ -615,12 +615,9 @@ fn input_gate(
     }
 }
 async fn revalidate(service: &Service, caller: &mut VerifiedCaller) -> Result<(), ErrorRecord> {
+    let (managed, helper_roots) = service.with_helpers(caller.peer()).await?;
     caller
-        .revalidate_with_helpers(
-            &NativeProcessInspector,
-            &service.caller_scope(caller).await?,
-            &framework::roots(service).await?,
-        )
+        .revalidate_with_helpers(&NativeProcessInspector, &managed, &helper_roots)
         .map_err(|failure| error(failure.code(), failure.to_string()))
 }
 

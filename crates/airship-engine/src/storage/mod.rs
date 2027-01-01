@@ -3,7 +3,7 @@ use roots::identity_reader;
 mod roots;
 use roots::register_launch_root;
 pub use roots::{LaunchRoot, ProcessKeys, read_helper_roots, read_peer_roots};
-pub(crate) use roots::{launch_root, load_launch_root};
+pub(crate) use roots::{launch_root, load_launch_root, verification_launches};
 #[cfg(test)]
 pub(crate) use roots::{load_launch_roots, read_launch_roots};
 mod reader;

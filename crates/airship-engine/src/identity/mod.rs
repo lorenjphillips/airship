@@ -139,16 +139,12 @@ pub struct ManagedRoot {
     pub known_descendants: Vec<ProcessIdentity>,
 }
 
-pub struct CheckedPeer {
-    pub evidence: PeerEvidence,
-    pub closed_launch: bool,
-}
-
 pub struct ManagedRoots<'a> {
     pub origin_host: &'a str,
     pub owner_uid: u32,
     pub roots: std::borrow::Cow<'a, [ManagedRoot]>,
-    pub checked_peer: Option<Box<CheckedPeer>>,
+    checked_peer: Option<Box<PeerEvidence>>,
+    closed_launch: bool,
 }
 
 impl<'a> ManagedRoots<'a> {
@@ -158,7 +154,24 @@ impl<'a> ManagedRoots<'a> {
             owner_uid,
             roots: roots.into(),
             checked_peer: None,
+            closed_launch: false,
         }
+    }
+
+    pub fn confirm_peer(
+        &mut self,
+        before: &PeerEvidence,
+        keys: &crate::storage::ProcessKeys,
+        inspector: &impl ProcessInspector,
+        closed_launch: bool,
+    ) -> bool {
+        let evidence = inspect_ancestry(before.peer, inspector);
+        if evidence != *before || crate::storage::ProcessKeys::new(&evidence, inspector) != *keys {
+            return false;
+        }
+        self.checked_peer = Some(Box::new(evidence));
+        self.closed_launch = closed_launch;
+        true
     }
 }
 
@@ -439,7 +452,7 @@ pub fn verify_local(
         return Err(CallerUnverified);
     }
     let evidence = match &managed.checked_peer {
-        Some(checked) if checked.evidence.peer == peer => checked.evidence.clone(),
+        Some(checked) if checked.peer == peer => *checked.clone(),
         Some(_) => return Err(CallerUnverified),
         None => inspect_ancestry(peer, inspector),
     };
@@ -501,11 +514,7 @@ fn classify(
     if evidence.coverage != Coverage::Complete {
         return Err(Refusal::AncestryUnreadable);
     }
-    if managed
-        .checked_peer
-        .as_ref()
-        .is_some_and(|peer| peer.closed_launch)
-    {
+    if managed.closed_launch {
         return Err(Refusal::ManagedLaunch);
     }
     for boundary in evidence
@@ -602,6 +611,9 @@ impl VerifiedCaller {
     }
     pub fn restrictions(&self) -> &Restrictions {
         &self.restrictions
+    }
+    pub fn peer(&self) -> Option<PeerCredentials> {
+        self.evidence().ok().map(|e| e.peer)
     }
     pub fn evidence(&self) -> Result<&PeerEvidence, CallerUnverified> {
         match &self.evidence {

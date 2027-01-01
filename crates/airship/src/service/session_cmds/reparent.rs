@@ -94,7 +94,7 @@ pub(super) async fn reparent_existing(
     caller
         .revalidate(
             &NativeProcessInspector,
-            &service.caller_scope(caller).await?,
+            &service.peer_scope(caller.peer()).await?,
         )
         .map_err(|e| error(e.code(), e.to_string()))?;
     let reply = session_ops::request(

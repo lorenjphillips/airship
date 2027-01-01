@@ -275,22 +275,25 @@ rejection also includes `host`. Dry-run slot preflight `detail` includes `host` 
 - Text matching `(?i)\[\s*answer\b` is refused (6 `answer_forgery`) everywhere except core's
   own answer relay, which writes `[answer <id>] Q: … — A: …` byte-exact.
 
-The service checks the following evidence for a local caller. A refused match anywhere
-in the ancestry prevents fallback to external authority. At one depth, matches must agree
-on the unit and launch. The nearest match sets the principal and all matches narrow its
-permissions.
+The service checks local callers against the following evidence. A refused match anywhere
+in the ancestry prevents fallback to external authority. Unit matches at one depth must
+agree on the unit and launch. The nearest unit match identifies the unit. A verified
+framework helper takes precedence, and all matching restrictions apply.
 
-| Evidence | Rows that can identify a unit | Refusal or exclusion |
+| Evidence | When it applies | Refusal or exclusion |
 |---|---|---|
 | Launch root | `launch_roots` with the current `units.launch_id` of an open unit in `live`, `stop_intent` or `restart_intent`. A standalone registration with no unit row keeps its restrictions. | A matching closed, replaced, stopped or otherwise inactive launch refuses the caller. |
 | Stop evidence | Members in `unit_stop_evidence.payload` for that root's launch can identify a detached descendant. The root process must still verify. | Members inherit the same refusals. Evidence without a root grants nothing. |
 | Step root | The latest `runner_steps` revision per unit and key must be unfinished, on the current open launch and have an execution with a root and `stopped=false`. Its members count too. | The same three active phases qualify. A match in `launch_unknown` refuses. Other phases, closed units, replaced launches and stopped executions contribute no step evidence. |
-| Launch receipt | A receipt records the process in `launch_roots`, links `unit_launches.root_launch` and makes only the current open launch live. | A receipt for an old launch cannot restore its authority. Neither a launch identifier nor a client PID alone grants authority. |
+| Launch receipt | A matching receipt records the process in `launch_roots` and links `unit_launches.root_launch`. It makes the owner's current open launch live even from `stopped`. | A closed or replaced launch cannot regain authority from a receipt. Neither a launch identifier nor a client PID alone grants authority. |
+| Adopted root | An adopted process follows the launch root rules until release. | Release closes the unit, clears `root_launch` and deletes the root. That process no longer matches through the adoption. |
+| Framework helper | A running `framework_jobs` root with a verified process, current policy, valid scope and unexpired deadline identifies a helper for that job. | An exact inactive match, a conflicting active identity or matches for different jobs refuse the caller. Inactive roots with a reused PID are ignored. |
 
 At the same units revision as the open roots, the service checks the sampled ancestry
-against indexed launch and stop identities of closed units. At an account boundary, if
-the start time cannot be read, a matching boot and PID suffice for refusal. Offline
-service startup checks the operator against direct launch roots and framework helpers.
+against indexed launch and stop identities of closed units. Start times compare by numeric
+value. At an account boundary, if the start time cannot be read, a matching boot and PID
+suffice for refusal. Offline startup checks direct launch roots and framework helpers.
+Both paths reinspect ancestry after the reads and repeat the lookup if evidence changed.
 
 ## 7. Shared objects
 

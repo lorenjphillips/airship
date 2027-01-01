@@ -217,11 +217,12 @@ where
                 let started = tokio::time::Instant::now();
                 changes.borrow_and_update();
                 let result = async {
+                    let (managed, helper_roots) = service.with_helpers(Some(peer)).await?;
                     let mut caller = identity::verify_local_with_helpers(
                         peer,
                         &NativeProcessInspector,
-                        &service.peer_scope(peer).await?,
-                        &framework::roots(&service).await?,
+                        &managed,
+                        &helper_roots,
                     )
                     .map_err(|failure| error(failure.code(), failure.to_string()))?;
                     if caller.principal() != &principal {

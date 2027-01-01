@@ -112,28 +112,33 @@ pub(crate) fn admit_run(
     provisional
         .require_verified()
         .map_err(|e| error(e.code(), e.to_string()))?;
-    let evidence = provisional
+    let mut evidence = provisional
         .evidence()
         .map_err(|e| error(e.code(), e.to_string()))?
         .clone();
-    let keys = storage::ProcessKeys::new(&evidence, inspector);
-    let roots = storage::read_peer_roots(home, own.identity.uid, &keys)
-        .map_err(|failure| error("caller_unverified", failure.to_string()))?
-        .iter()
-        .map(|root| root.managed())
-        .collect::<storage::Result<Vec<_>>>()
-        .map_err(storage_error)?;
-    let helpers = storage::read_helper_roots(home, own.identity.uid)
-        .map_err(|failure| error("caller_unverified", failure.to_string()))?;
-    let mut managed = scope(host, own.identity.uid, &roots);
-    managed.checked_peer = Some(Box::new(identity::CheckedPeer {
-        evidence,
-        closed_launch: false,
-    }));
-    let caller = identity::verify_local_with_helpers(peer, inspector, &managed, &helpers)
-        .map_err(|e| error(e.code(), e.to_string()))?;
-    external(&caller)?;
-    Ok((own, roots))
+    for _ in 0..6 {
+        let keys = storage::ProcessKeys::new(&evidence, inspector);
+        let roots = storage::read_peer_roots(home, own.identity.uid, &keys)
+            .map_err(|failure| error("caller_unverified", failure.to_string()))?
+            .iter()
+            .map(|root| root.managed())
+            .collect::<storage::Result<Vec<_>>>()
+            .map_err(storage_error)?;
+        let helpers = storage::read_helper_roots(home, own.identity.uid)
+            .map_err(|failure| error("caller_unverified", failure.to_string()))?;
+        let mut managed = scope(host, own.identity.uid, &roots);
+        if managed.confirm_peer(&evidence, &keys, inspector, false) {
+            let caller = identity::verify_local_with_helpers(peer, inspector, &managed, &helpers)
+                .map_err(|e| error(e.code(), e.to_string()))?;
+            external(&caller)?;
+            return Ok((own, roots));
+        }
+        evidence = identity::inspect_ancestry(peer, inspector);
+    }
+    Err(error(
+        "caller_unverified",
+        identity::Refusal::Changed.message(),
+    ))
 }
 
 async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>>>(

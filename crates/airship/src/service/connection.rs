@@ -50,12 +50,12 @@ pub(super) async fn connection(
     let peer = PeerCredentials::from_stream(&stream)?;
     let connecting = service.connections.enter("connect", requests::SLOW);
     let verified = async {
-        let managed = service.peer_scope(peer).await?;
+        let (launch_roots, helper_roots) = service.with_helpers(Some(peer)).await?;
         identity::verify_local_with_helpers(
             peer,
             &NativeProcessInspector,
-            &managed,
-            &framework::roots(&service).await?,
+            &launch_roots,
+            &helper_roots,
         )
         .map_err(|failure| {
             error(
@@ -227,7 +227,7 @@ pub(super) async fn connection(
                     .revalidate(
                         &NativeProcessInspector,
                         &service
-                            .caller_scope(&caller)
+                            .peer_scope(caller.peer())
                             .await
                             .map_err(|failure| io::Error::other(failure.message))?,
                     )

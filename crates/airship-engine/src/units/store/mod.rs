@@ -15,6 +15,7 @@ use storage::{Error, Result, db, optional_unsigned, unsigned};
 mod cascade;
 mod schema;
 pub use schema::SCHEMA;
+pub(crate) use schema::START_MATCH;
 
 fn event(transaction: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Result<()> {
     transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'unit.changed',id,revision,'public',?2,?3 FROM units WHERE id=?4", params![random_hex(16)?,serde_json::json!({"phase":phase}).to_string(),db(now)?,unit])?;

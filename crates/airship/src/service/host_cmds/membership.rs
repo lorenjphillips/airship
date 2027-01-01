@@ -82,11 +82,12 @@ pub(in crate::service) async fn mesh(
             };
             let answer = Box::pin(async {
                 let peer = peer.clone()?;
+                let (managed, helper_roots) = service.with_helpers(Some(peer)).await?;
                 let mut caller = identity::verify_local_with_helpers(
                     peer,
                     &NativeProcessInspector,
-                    &service.peer_scope(peer).await?,
-                    &framework::roots(service).await?,
+                    &managed,
+                    &helper_roots,
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
                 if caller.principal() != principal {
@@ -263,12 +264,9 @@ pub(in crate::service) async fn revalidate_mutation(
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
     } else {
+        let (managed, helper_roots) = service.with_helpers(caller.peer()).await?;
         caller
-            .revalidate_with_helpers(
-                &NativeProcessInspector,
-                &service.caller_scope(caller).await?,
-                &framework::roots(service).await?,
-            )
+            .revalidate_with_helpers(&NativeProcessInspector, &managed, &helper_roots)
             .map_err(|e| error(e.code(), e.to_string()))?;
     }
     if caller.restrictions().read_only {

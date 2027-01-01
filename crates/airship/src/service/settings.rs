@@ -27,7 +27,7 @@ pub(super) async fn service_caller(service: &Service) -> Result<VerifiedCaller, 
     let caller = identity::verify_local(
         peer,
         &NativeProcessInspector,
-        &service.peer_scope(peer).await?,
+        &service.peer_scope(Some(peer)).await?,
     )
     .map_err(|e| error(e.code(), e.to_string()))?;
     external(&caller)?;

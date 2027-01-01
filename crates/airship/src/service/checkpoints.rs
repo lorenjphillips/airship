@@ -330,11 +330,12 @@ async fn background_caller(service: &Service) -> Result<VerifiedCaller, ErrorRec
         gid: own.gid,
         pid: Some(own.identity.pid),
     };
+    let (launch_roots, helper_roots) = service.with_helpers(Some(peer)).await?;
     let caller = identity::verify_local_with_helpers(
         peer,
         &NativeProcessInspector,
-        &service.peer_scope(peer).await?,
-        &framework::roots(service).await?,
+        &launch_roots,
+        &helper_roots,
     )
     .map_err(|e| error(e.code(), e.to_string()))?;
     external(&caller)?;

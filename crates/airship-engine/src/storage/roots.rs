@@ -1,5 +1,6 @@
 use super::*;
 use crate::identity::{NativeStartIdentity, PeerEvidence, ProcessInspector};
+use crate::units::store::START_MATCH;
 
 const LAUNCH_ROOT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -207,11 +208,15 @@ pub fn read_peer_roots(
     let mut roots = Vec::new();
     let mut bytes = 0;
     for (pid, boot, start) in &keys.0 {
-        let mut statement = transaction.prepare_cached(if start.is_some() {
-            "SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots WHERE pid=?1 AND boot_id=?2 AND native_start=?3 ORDER BY launch_id LIMIT 10001"
+        let filter = if start.is_some() {
+            START_MATCH
         } else {
-            "SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots WHERE pid=?1 AND boot_id=?2 AND ?3 IS NULL LIMIT 1"
-        })?;
+            "?3 IS NULL LIMIT 1"
+        };
+        let mut statement = transaction.prepare_cached(&format!(
+            "SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at
+             FROM launch_roots WHERE pid=?1 AND boot_id=?2 AND {filter}"
+        ))?;
         let mut rows = statement.query(params![pid, boot, start])?;
         while let Some(row) = rows.next()? {
             if roots.len() >= 10000 {
@@ -303,7 +308,18 @@ pub(crate) fn load_launch_root(
 
 #[cfg(test)]
 pub(crate) fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoot>> {
-    let mut statement = connection.prepare("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots ORDER BY launch_id LIMIT 10001")?;
+    select_roots(connection, "")
+}
+
+pub(crate) fn verification_launches(connection: &Connection) -> Result<Vec<LaunchRoot>> {
+    select_roots(
+        connection,
+        "WHERE launch_id IN (SELECT launch_id FROM verification_launches)",
+    )
+}
+
+fn select_roots(connection: &Connection, filter: &str) -> Result<Vec<LaunchRoot>> {
+    let mut statement = connection.prepare(&format!("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots {filter} ORDER BY launch_id LIMIT 10001"))?;
     let mut rows = statement.query([])?;
     let mut roots = Vec::new();
     let mut bytes = 0;
@@ -341,7 +357,8 @@ pub fn read_helper_roots(
     }
 }
 
-pub struct ProcessKeys(Vec<(u32, String, Option<String>)>);
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ProcessKeys(pub(super) Vec<(u32, String, Option<String>)>);
 
 impl ProcessKeys {
     pub fn new(evidence: &PeerEvidence, inspector: &impl ProcessInspector) -> Self {
@@ -371,7 +388,7 @@ impl ProcessKeys {
     pub(super) fn closed_launch(&self, connection: &Connection) -> Result<bool> {
         for (pid, boot, start) in &self.0 {
             let filter = if start.is_some() {
-                "p.native_start=?3"
+                START_MATCH
             } else {
                 "?3 IS NULL"
             };
@@ -380,7 +397,7 @@ impl ProcessKeys {
                    SELECT 1 FROM launch_roots p CROSS JOIN units u ON u.id=p.unit_id
                    WHERE p.pid=?1 AND p.boot_id=?2 AND {filter} AND u.closed IS NOT NULL
                    UNION ALL
-                   SELECT 1 FROM unit_stop_processes p CROSS JOIN launch_roots r ON r.launch_id=p.launch
+                   SELECT 1 FROM unit_stop_processes p CROSS JOIN (SELECT launch_id,unit_id FROM launch_roots) r ON r.launch_id=p.launch
                    CROSS JOIN units u ON u.id=r.unit_id
                    WHERE p.pid=?1 AND p.boot_id=?2 AND {filter} AND u.closed IS NOT NULL
                 )"

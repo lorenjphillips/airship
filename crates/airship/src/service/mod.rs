@@ -298,15 +298,19 @@ impl Service {
             "connections": self.connections.count.load(std::sync::atomic::Ordering::Acquire),
         })
     }
-    async fn caller_scope(&self, caller: &VerifiedCaller) -> Result<ManagedRoots<'_>, ErrorRecord> {
-        match caller.evidence() {
-            Ok(evidence) => self.peer_scope(evidence.peer).await,
-            Err(_) => Ok(scope(&self.host, self.uid, &[])),
-        }
+    async fn peer_scope(
+        &self,
+        peer: Option<PeerCredentials>,
+    ) -> Result<ManagedRoots<'_>, ErrorRecord> {
+        let (managed, _) = self.checked_scope(peer, false, || async { Ok(()) }).await?;
+        Ok(managed)
     }
 
-    async fn peer_scope(&self, peer: PeerCredentials) -> Result<ManagedRoots<'_>, ErrorRecord> {
-        self.checked_scope(Some(peer), || async { Ok(()) }).await
+    async fn with_helpers(
+        &self,
+        peer: Option<PeerCredentials>,
+    ) -> Result<(ManagedRoots<'_>, Arc<Vec<identity::HelperRoot>>), ErrorRecord> {
+        self.checked_scope(peer, true, || async { Ok(()) }).await
     }
 
     #[cfg(test)]
@@ -322,27 +326,50 @@ impl Service {
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<(), ErrorRecord>>,
     {
-        Ok(self
-            .checked_scope(None, after_read)
-            .await?
-            .roots
-            .into_owned())
+        let (managed, _) = self.checked_scope(None, false, after_read).await?;
+        Ok(managed.roots.into_owned())
     }
 
     async fn checked_scope<F, Fut>(
         &self,
         peer: Option<PeerCredentials>,
+        helpers: bool,
         mut after_read: F,
-    ) -> Result<ManagedRoots<'_>, ErrorRecord>
+    ) -> Result<(ManagedRoots<'_>, Arc<Vec<identity::HelperRoot>>), ErrorRecord>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<(), ErrorRecord>>,
     {
+        let read_helpers = || async {
+            if helpers {
+                framework::roots(self).await
+            } else {
+                Ok(Arc::default())
+            }
+        };
         if let Some(context) = &self.units {
             let deadline = tokio::time::Instant::now() + OWNERSHIP_DEADLINE;
             loop {
-                if let Some(managed) = self.stable_roots(context, peer, &mut after_read).await? {
-                    return Ok(managed);
+                let sample = peer.map(|peer| {
+                    let evidence = identity::inspect_ancestry(peer, &NativeProcessInspector);
+                    let keys = storage::ProcessKeys::new(&evidence, &NativeProcessInspector);
+                    (evidence, keys)
+                });
+                let keys = sample
+                    .as_ref()
+                    .map(|(_, keys)| keys.clone())
+                    .unwrap_or_default();
+                if let Some((roots, matched)) =
+                    self.stable_roots(context, keys, &mut after_read).await?
+                {
+                    let mut managed = scope(&self.host, self.uid, &[]);
+                    managed.roots = roots.into();
+                    let helpers = read_helpers().await?;
+                    if sample.is_none_or(|(before, keys)| {
+                        managed.confirm_peer(&before, &keys, &NativeProcessInspector, matched)
+                    }) {
+                        return Ok((managed, helpers));
+                    }
                 }
                 let now = tokio::time::Instant::now();
                 if now >= deadline {
@@ -365,43 +392,28 @@ impl Service {
                     .map_err(|_| error("internal", "launch roots unavailable"))?
                     .clone(),
             );
-            Ok(managed)
+            Ok((managed, read_helpers().await?))
         }
     }
     async fn stable_roots<F, Fut>(
         &self,
         context: &units::Context,
-        peer: Option<PeerCredentials>,
+        keys: storage::ProcessKeys,
         after_read: &mut F,
-    ) -> Result<Option<ManagedRoots<'_>>, ErrorRecord>
+    ) -> Result<Option<(Vec<ManagedRoot>, bool)>, ErrorRecord>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<(), ErrorRecord>>,
     {
         let mut authority = context.authority.lock().await;
-        let mut managed = scope(&self.host, self.uid, &[]);
-        let revision = if let Some(peer) = peer {
-            let evidence = identity::inspect_ancestry(peer, &NativeProcessInspector);
-            let keys = storage::ProcessKeys::new(&evidence, &NativeProcessInspector);
-            let DbReply::ClosedLaunch { revision, matched } = self
-                .writer
-                .submit(DbRequest::CheckClosedLaunch(keys))
-                .await
-                .map_err(storage_error)?
-            else {
-                return Err(error("internal", "unexpected authority revision"));
-            };
-            managed.checked_peer = Some(Box::new(identity::CheckedPeer {
-                evidence,
-                closed_launch: matched,
-            }));
-            revision
-        } else {
-            self.units_revision().await?
+        let request = DbRequest::CheckClosedLaunch(keys);
+        let DbReply::ClosedLaunch { revision, matched } =
+            self.writer.submit(request).await.map_err(storage_error)?
+        else {
+            return Err(error("internal", "unexpected authority revision"));
         };
         if let Some((_, roots)) = authority.as_ref().filter(|(saved, _)| *saved == revision) {
-            managed.roots = roots.clone().into();
-            return Ok(Some(managed));
+            return Ok(Some((roots.clone(), matched)));
         }
         let launcher = context.launcher.clone();
         let roots = tokio::task::spawn_blocking(move || launcher.verification_roots())
@@ -413,8 +425,7 @@ impl Service {
             return Ok(None);
         }
         *authority = Some((revision, roots.clone()));
-        managed.roots = roots.into();
-        Ok(Some(managed))
+        Ok(Some((roots, matched)))
     }
     async fn units_revision(&self) -> Result<u64, ErrorRecord> {
         match self.writer.submit(DbRequest::UnitsRevision).await {

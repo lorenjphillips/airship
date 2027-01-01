@@ -157,7 +157,7 @@ pub async fn hook(
         caller
             .revalidate(
                 &NativeProcessInspector,
-                &service.caller_scope(caller).await?,
+                &service.peer_scope(caller.peer()).await?,
             )
             .map_err(|failure| error(failure.code(), failure.to_string()))?;
         let root = snapshot
@@ -289,7 +289,7 @@ pub async fn hook(
     caller
         .revalidate(
             &NativeProcessInspector,
-            &service.caller_scope(caller).await?,
+            &service.peer_scope(caller.peer()).await?,
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
     let screen_attention = projection.data["observation"]["blocked"].is_object()

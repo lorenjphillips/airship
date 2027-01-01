@@ -276,3 +276,46 @@ fn unit_and_authority_reads_never_use_a_table_the_unit_revision_ignores() -> Res
         Ok(())
     })
 }
+
+#[test]
+fn existing_launch_and_stop_starts_match_by_value_before_and_after_indexing() -> Result<()> {
+    with_database(|database| {
+        let uid = std::fs::metadata(database.paths.home())?.uid();
+        let paths = Paths::resolve(&database.paths.home().join("legacy"), uid)?;
+        let db = Connection::open(paths.database())?;
+        db.execute_batch(SCHEMA)?;
+        db.execute_batch(
+            "CREATE TABLE units(id TEXT PRIMARY KEY,name TEXT,closed INTEGER);
+             CREATE TABLE unit_stop_evidence(launch TEXT PRIMARY KEY,payload TEXT);
+             INSERT INTO units VALUES('unit','unit',1);",
+        )?;
+        let keys = |pid, start: &str| ProcessKeys(vec![(pid, "boot".into(), Some(start.into()))]);
+        let cases = [("ticks:0002", "ticks:2"), ("time:+0002:00003", "time:2:3")];
+        for (saved, start) in cases {
+            db.execute("INSERT INTO launch_roots VALUES(?1,'unit',42,?1,'boot',501,20,'[null,false,false]',1)", [saved])?;
+            let mut root = read_peer_roots(paths.home(), uid, &keys(42, start))?
+                .pop()
+                .ok_or(Error::Closed)?;
+            root.pid = 43;
+            let members = serde_json::json!([{"root":root,"parent":42,"group":1,"session":1}]);
+            db.execute(
+                "INSERT INTO unit_stop_evidence VALUES(?1,?2)",
+                params![saved, members.to_string()],
+            )?;
+        }
+        for _ in 0..2 {
+            db.execute_batch(crate::units::store::SCHEMA)?;
+            for (_, start) in cases {
+                assert!(keys(42, start).closed_launch(&db)?);
+                assert!(keys(43, start).closed_launch(&db)?);
+                assert_eq!(
+                    read_peer_roots(paths.home(), uid, &keys(42, start))?.len(),
+                    1
+                );
+            }
+            assert!(!keys(42, "ticks:3").closed_launch(&db)?);
+            assert!(!keys(43, "time:2:4").closed_launch(&db)?);
+        }
+        Ok(())
+    })
+}

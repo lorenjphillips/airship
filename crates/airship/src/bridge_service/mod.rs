@@ -314,7 +314,7 @@ pub(super) async fn forward_with_context(
         ));
     }
     let rotated_caller = if let Some(origin) = alternate_origin {
-        let mut managed = service.caller_scope(caller).await?;
+        let (mut managed, helper_roots) = service.with_helpers(caller.peer()).await?;
         managed.origin_host = &origin;
         let mut verified = identity::verify_local_with_helpers(
             caller
@@ -323,7 +323,7 @@ pub(super) async fn forward_with_context(
                 .peer,
             &NativeProcessInspector,
             &managed,
-            &framework::roots(service).await?,
+            &helper_roots,
         )
         .map_err(|e| error(e.code(), e.to_string()))?;
         external(&verified)?;
@@ -635,11 +635,12 @@ async fn fanout(
                     .acquire_owned()
                     .await
                     .map_err(|e| error("internal", e.to_string()))?;
+                let (managed, helper_roots) = service.with_helpers(Some(peer)).await?;
                 let mut caller = identity::verify_local_with_helpers(
                     peer,
                     &NativeProcessInspector,
-                    &service.peer_scope(peer).await?,
-                    &framework::roots(&service).await?,
+                    &managed,
+                    &helper_roots,
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
                 if caller.principal() != &principal {

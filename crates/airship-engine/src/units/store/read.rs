@@ -449,57 +449,69 @@ fn history_rows(
 pub(super) fn verification_roots(
     connection: &Connection,
 ) -> Result<Vec<crate::identity::ManagedRoot>> {
+    let mut unit_states = std::collections::BTreeMap::new();
     let mut statement = connection.prepare(
-        "SELECT r.launch_id,r.unit_id,r.pid,r.native_start,r.boot_id,r.uid,r.gid,r.restrictions,r.created_at,
-                u.launch_id,u.phase,s.payload
-         FROM launch_roots r
-         LEFT JOIN units u ON u.id=r.unit_id
-         LEFT JOIN unit_stop_evidence s ON s.launch=r.launch_id
-         WHERE r.launch_id IN (
-           SELECT a.launch_id FROM units o INDEXED BY units_active_name
-           CROSS JOIN launch_roots a ON a.unit_id=o.id WHERE o.closed IS NULL
-           UNION ALL SELECT launch_id FROM standalone_roots
-         ) AND u.closed IS NULL ORDER BY r.launch_id LIMIT 10001",
+        "SELECT id,launch_id,phase FROM units INDEXED BY units_active_name WHERE closed IS NULL LIMIT 10001",
     )?;
-    let mut rows = statement.query([])?;
-    let mut current = Vec::new();
-    let mut root_bytes = 0;
-    let mut stop_bytes = 0;
-    while let Some(row) = rows.next()? {
-        if current.len() >= 10000 {
+    let mut bytes = 0;
+    for row in statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })? {
+        let (id, launch, phase) = row?;
+        bytes += id.len() + launch.len() + phase.len();
+        if unit_states.len() >= 10000 || bytes > 8 * 1024 * 1024 {
             return Err(Error::StoreBusy);
         }
-        let saved = storage::launch_root(row, 0, &mut root_bytes)?;
-        let mut root = saved.managed()?;
-        if let Some(payload) = row.get::<_, Option<String>>(11)? {
-            stop_bytes += payload.len();
-            if stop_bytes > 8 * 1024 * 1024 {
-                return Err(Error::StoreBusy);
-            }
-            for member in
-                serde_json::from_str::<Vec<super::super::launch::SavedStopMember>>(&payload)?
-            {
-                if member.root.unit_id != saved.unit_id || member.root.launch_id != saved.launch_id
-                {
-                    return Err(Error::SchemaMismatch);
-                }
-                let process = member.root.managed()?.process;
-                if process != root.process {
-                    root.known_descendants.push(process);
-                }
-            }
-        }
-        if let Some(launch) = row.get::<_, Option<String>>(9)?
-            && (launch != saved.launch_id
-                || !matches!(
-                    row.get::<_, String>(10)?.as_str(),
-                    "live" | "stop_intent" | "restart_intent"
-                ))
-        {
-            root.launch_id.clear();
-        }
-        current.push(root);
+        unit_states.insert(id, (launch, phase));
     }
+    let roots = storage::verification_launches(connection)?;
+    let mut statement = connection
+        .prepare("SELECT launch,payload FROM unit_stop_evidence WHERE launch IN (SELECT launch_id FROM verification_launches) LIMIT 10001")?;
+    let mut evidence = std::collections::BTreeMap::new();
+    let mut bytes = 0;
+    for row in statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })? {
+        let (launch, payload) = row?;
+        bytes += payload.len();
+        if bytes > 8 * 1024 * 1024 || evidence.len() >= 10000 {
+            return Err(Error::StoreBusy);
+        }
+        evidence.insert(
+            launch,
+            serde_json::from_str::<Vec<super::super::launch::SavedStopMember>>(&payload)?,
+        );
+    }
+    let mut current = roots
+        .into_iter()
+        .map(|saved| {
+            let mut root = saved.managed()?;
+            if let Some(members) = evidence.get(&saved.launch_id) {
+                for member in members {
+                    if member.root.unit_id != saved.unit_id
+                        || member.root.launch_id != saved.launch_id
+                    {
+                        return Err(Error::SchemaMismatch);
+                    }
+                    let process = member.root.managed()?.process;
+                    if process != root.process {
+                        root.known_descendants.push(process);
+                    }
+                }
+            }
+            if let Some((launch, phase)) = unit_states.get(&saved.unit_id)
+                && (launch != &saved.launch_id
+                    || !matches!(phase.as_str(), "live" | "stop_intent" | "restart_intent"))
+            {
+                root.launch_id.clear();
+            }
+            Ok(root)
+        })
+        .collect::<Result<Vec<_>>>()?;
     current.extend(super::super::steps::verification_roots(connection)?);
     Ok(current)
 }

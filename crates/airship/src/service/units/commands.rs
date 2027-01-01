@@ -364,12 +364,9 @@ pub(in crate::service) async fn dispatch_settled(
         workspace = Some(super::super::worktrees::fetch(service, name, spec, request).await?);
     }
     let _guard = context.gate.lock().await;
+    let (managed, helper_roots) = service.with_helpers(caller.peer()).await?;
     caller
-        .revalidate_with_helpers(
-            &NativeProcessInspector,
-            &service.caller_scope(caller).await?,
-            &super::super::framework::roots(service).await?,
-        )
+        .revalidate_with_helpers(&NativeProcessInspector, &managed, &helper_roots)
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
     if super::super::framework::policy(service).await? != policy_revision {
         return Err(error(
@@ -545,7 +542,7 @@ pub(in crate::service) async fn dispatch_settled(
     caller
         .revalidate(
             &NativeProcessInspector,
-            &service.caller_scope(caller).await?,
+            &service.peer_scope(caller.peer()).await?,
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
     let authorization = Authorization::for_caller(caller, false, None)

@@ -1,4 +1,16 @@
-pub const SCHEMA: &str = "
+macro_rules! normalized_start {
+    () => {
+        "CASE substr(native_start,1,6)
+           WHEN 'ticks:' THEN 'ticks:'||coalesce(nullif(ltrim(substr(native_start,7),'+0'),''),'0')
+           ELSE 'time:'||coalesce(nullif(ltrim(substr(native_start,6,instr(substr(native_start,6),':')-1),'+0'),''),'0')
+                ||':'||cast(substr(native_start,6+instr(substr(native_start,6),':')) AS INTEGER)
+         END"
+    };
+}
+
+pub(crate) const START_MATCH: &str = concat!(normalized_start!(), "=?3");
+
+pub const SCHEMA: &str = concat!("
 CREATE TABLE IF NOT EXISTS conversation_titles(unit TEXT NOT NULL,key TEXT NOT NULL,manual TEXT,runtime TEXT,generated TEXT,local TEXT,first_user TEXT,first_reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0,epoch INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(unit,key));
 UPDATE conversation_titles SET first_user=NULL,first_reply=NULL,attempts=2;
 CREATE INDEX IF NOT EXISTS conversation_title_rate ON conversation_titles(next_at);
@@ -30,7 +42,7 @@ CREATE TRIGGER IF NOT EXISTS delete_provisional_titles AFTER DELETE ON units BEG
  DELETE FROM conversation_titles WHERE unit=OLD.id AND key LIKE 'launch:%';
 END;
 CREATE INDEX IF NOT EXISTS launch_roots_unit ON launch_roots(unit_id);
-CREATE INDEX IF NOT EXISTS launch_roots_process ON launch_roots(pid,boot_id,native_start);
+CREATE INDEX IF NOT EXISTS launch_root_identity ON launch_roots(pid,boot_id,", normalized_start!(), ");
 CREATE TABLE IF NOT EXISTS standalone_roots AS
  SELECT launch_id FROM launch_roots r WHERE NOT EXISTS(SELECT 1 FROM units WHERE id=r.unit_id);
 CREATE UNIQUE INDEX IF NOT EXISTS standalone_launch ON standalone_roots(launch_id);
@@ -47,12 +59,15 @@ END;
 CREATE TRIGGER IF NOT EXISTS standalone_unowned AFTER DELETE ON units BEGIN
  INSERT INTO standalone_roots SELECT launch_id FROM launch_roots WHERE unit_id=OLD.id;
 END;
+CREATE VIEW IF NOT EXISTS verification_launches AS
+ SELECT r.launch_id FROM units u INDEXED BY units_active_name CROSS JOIN launch_roots r ON r.unit_id=u.id WHERE u.closed IS NULL
+ UNION ALL SELECT launch_id FROM standalone_roots;
 CREATE VIEW IF NOT EXISTS stop_processes AS
  SELECT s.launch, json_extract(m.value,'$.root.pid') AS pid, json_extract(m.value,'$.root.boot_id') AS boot_id,
         json_extract(m.value,'$.root.native_start') AS native_start
  FROM unit_stop_evidence s CROSS JOIN json_each(s.payload) m;
 CREATE TABLE IF NOT EXISTS unit_stop_processes AS SELECT * FROM stop_processes;
-CREATE INDEX IF NOT EXISTS stop_process ON unit_stop_processes(pid,boot_id,native_start);
+CREATE INDEX IF NOT EXISTS stop_identity ON unit_stop_processes(pid,boot_id,", normalized_start!(), ");
 CREATE INDEX IF NOT EXISTS stop_launch ON unit_stop_processes(launch);
 CREATE TRIGGER IF NOT EXISTS stop_insert AFTER INSERT ON unit_stop_evidence BEGIN
  INSERT INTO unit_stop_processes SELECT * FROM stop_processes WHERE launch=NEW.launch;
@@ -74,4 +89,4 @@ CREATE TABLE IF NOT EXISTS unit_reservations(unit_id TEXT PRIMARY KEY REFERENCES
 CREATE TABLE IF NOT EXISTS launch_recents(cwd TEXT PRIMARY KEY,runtime TEXT NOT NULL,account TEXT NOT NULL,model TEXT,effort TEXT,uses INTEGER NOT NULL,last_used INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS launch_requests(request TEXT PRIMARY KEY,operation TEXT NOT NULL,created_at INTEGER NOT NULL);
 INSERT OR IGNORE INTO unit_conversation_generations SELECT l.unit_id,1 FROM unit_session_bindings b JOIN unit_launches l ON l.id=b.launch WHERE b.evidence='\"ClearingHook\"' GROUP BY l.unit_id;
-";
+");
