@@ -217,23 +217,18 @@ extension AirshipStore {
             draft.attachmentIssue = .busy
             return
         }
-        let directory = session.attachmentDirectory
-        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles - draft.attachments.count)
+        let capture = DropCapture(files, providers: providers, in: session.attachmentFolder, attached: draft.attachments.map(\.path))
         draft.preparingAttachments = true
         Task {
             defer { session.attachmentJobs.end(job); draft.preparingAttachments = false }
-            var prepared = PreparedAttachments(overflow: await capture.resolve()), existing: [URL]
-            repeat {
-                let prior = prepared, current = draft.attachments
-                existing = current
-                prepared = await session.attachmentWorker.perform {
-                    let attached = current.map { url in
-                        DraftAttachment(path: url.path, name: url.lastPathComponent,
-                                        size: (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0, kind: "file")
-                    }
-                    return AttachmentWorker.resume(prior, existing: attached, directory: directory)
+            let prepared = await session.prepare(capture, localFolders: true) {
+                pendingSession === draft && draft.editable ? draft.attachments : nil
+            } describe: { urls in
+                urls.map { url in
+                    DraftAttachment(path: url.path, name: url.lastPathComponent,
+                                    size: (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0, kind: "file")
                 }
-            } while pendingSession === draft && draft.editable && draft.attachments != existing && !prepared.overflow.isEmpty
+            }
             guard pendingSession === draft, draft.editable else {
                 session.drafts.removeCopies(prepared.files.map(\.path))
                 reportMissedDrop(prepared.files.count, on: nil)
@@ -262,13 +257,13 @@ extension AirshipStore {
             fileTransfers[target.id] = FileTransfer(message: issue.message, hint: issue.hint, failed: true)
             return nil
         }
-        let directory = chat.attachmentDirectory, session = chat
+        let session = chat, folder = session.attachmentFolder
         let job = AttachmentJob.terminal(target.id)
         guard session.attachmentJobs.start(job) else {
             setToast(Toast(message: AttachmentIssue.busy.message, hint: AttachmentIssue.busy.hint, error: true))
             return nil
         }
-        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles)
+        let capture = DropCapture(files, providers: providers, in: folder)
         if providers.isEmpty && capture.inPlace {
             session.attachmentJobs.end(job)
             dropTerminalFiles(files.urls, on: target, destination: destination)
@@ -279,7 +274,7 @@ extension AirshipStore {
             defer { session.attachmentJobs.end(job); sweepAttachments() }
             let batch = await capture.resolve()
             let prepared = await session.attachmentWorker.perform {
-                AttachmentWorker.prepare(batch, existing: [], localFolders: true, directory: directory, terminal: true)
+                AttachmentWorker.prepare(batch, existing: [], localFolders: true, directory: folder.copies, terminal: true)
             }
             if let failure = prepared.failure {
                 session.drafts.removeCopies(prepared.files.map(\.path))

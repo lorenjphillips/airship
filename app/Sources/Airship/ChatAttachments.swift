@@ -129,16 +129,26 @@ extension ChatSession {
             store.setToast(Toast(message: issue.message, hint: issue.hint, error: true))
             return nil
         }
-        let directory = attachmentDirectory
-        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles - existing.count, access: access)
+        let capture = DropCapture(files, providers: providers, in: attachmentFolder, attached: existing.map(\.path), access: access)
         return Task {
             defer { attachmentJobs.end(job) }
-            let selection = await capture.resolve()
-            let prepared = await attachmentWorker.perform {
-                AttachmentWorker.prepare(selection, existing: existing, localFolders: localFolders, directory: directory)
-            }
+            let prepared = await prepare(capture, localFolders: localFolders) { attachments(for: target, scope: scope) } describe: { $0 }
             applyAttachments(prepared, target: target, scope: scope)
             return prepared.files.count
+        }
+    }
+
+    func prepare<Item: Equatable & Sendable>(_ capture: DropCapture, localFolders: Bool, attached: () -> [Item]?,
+                                             describe: @escaping @Sendable ([Item]) -> [DraftAttachment]) async -> PreparedAttachments {
+        let directory = attachmentFolder.copies, dropped = capture.attached
+        var prepared = PreparedAttachments(overflow: await capture.resolve()), current = attached() ?? []
+        while true {
+            let prior = prepared, existing = current
+            prepared = await attachmentWorker.perform {
+                AttachmentWorker.resume(prior, attached: dropped, existing: describe(existing), localFolders: localFolders, directory: directory)
+            }
+            guard !prepared.overflow.isEmpty, let next = attached(), next != current else { return prepared }
+            current = next
         }
     }
 

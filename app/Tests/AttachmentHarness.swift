@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import CryptoKit
+import os
 
 @MainActor private final class RemoteAttachmentRunner: CLIRunner {
     nonisolated let path: String? = "/synthetic/airship"
@@ -41,6 +42,35 @@ import CryptoKit
     }
     func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { preconditionFailure("No detached process") }
 }
+private struct HeldWork: Sendable {
+    private let queue = DispatchQueue(label: "synthetic.staging")
+    private let submitted = OSAllocatedUnfairLock(initialState: 0)
+    var waiting: Int { submitted.withLock { $0 } }
+
+    func submit(_ work: @escaping @Sendable () -> Void) {
+        queue.async(execute: work)
+        submitted.withLock { $0 += 1 }
+    }
+    func hold() {
+        queue.suspend()
+        submitted.withLock { $0 = 0 }
+    }
+    func release() { queue.resume() }
+}
+
+private final class HeldProvider: NSItemProvider {
+    private let file: URL
+    private var completion: ((NSItemProviderReading?, Error?) -> Void)?
+    init(_ file: URL) { self.file = file; super.init() }
+
+    override func loadObject(ofClass type: NSItemProviderReading.Type,
+                             completionHandler: @escaping (NSItemProviderReading?, Error?) -> Void) -> Progress {
+        completion = completionHandler
+        return Progress()
+    }
+    func finish() { completion?(file as NSURL, nil); completion = nil }
+}
+
 @main struct AttachmentHarness {
     @MainActor static func main() async throws {
         _ = NSApplication.shared; NSApp.setActivationPolicy(.prohibited)
@@ -318,21 +348,21 @@ import CryptoKit
             try Data(name.utf8).write(to: url)
             return url
         }
-        let queue = DispatchQueue(label: "synthetic.staging")
+        let work = HeldWork()
         let store = AirshipStore(env: [:], runner: AttachmentRunner(), preferences: preferences)
         defer { store.shutdown() }
-        store.chat = ChatSession(draftPreferences: preferences, attachmentDirectory: root.appendingPathComponent("copies"), attachmentWorker: AttachmentWorker(queue: queue))
+        store.chat = ChatSession(draftPreferences: preferences, attachmentDirectory: root.appendingPathComponent("copies"), attachmentWorker: AttachmentWorker(submit: work.submit))
         store.inventory = [InventoryHost(id: "box-a", local: true)]
         store.frames["box-a"] = HostStatus(id: "box-a", units: [])
         let draft = ThreadDraft(LaunchTarget(host: "box-a"))
         store.pendingSession = draft
         func drop(_ urls: [URL], removing removed: [URL]) async throws {
-            queue.suspend()
+            work.hold()
             store.dropFiles(DroppedFiles(urls: urls), on: draft)
-            try await Task.sleep(for: .milliseconds(50))
+            try await until { work.waiting == 1 }
             precondition(draft.preparingAttachments)
             for url in removed { store.removeAttachment(url, from: draft) }
-            queue.resume()
+            work.release()
             try await until { !draft.preparingAttachments }
         }
         let existing = try (0..<9).map { try file("kept-\($0).md") }
@@ -359,18 +389,42 @@ import CryptoKit
         store.frames["box-a"]?.reachable = true
         store.removeAttachment(draft.attachments[0], from: draft)
         precondition(draft.attachmentIssue == nil && store.threadNote(draft) == .upload, "Removing a file clears the warning")
+
+        let providers = [draft.attachments[0], try file("provided.md")].map(HeldProvider.init)
+        store.dropFiles(DroppedFiles(), on: draft, providers: providers)
+        store.removeAttachment(draft.attachments[0], from: draft)
+        for provider in providers { provider.finish() }
+        try await until { !draft.preparingAttachments }
+        precondition(names() == (existing[4...] + dropped[0..<3]).map(\.lastPathComponent) + ["provided.md"] && draft.attachmentIssue == nil,
+                     "A file removed while its provider loads stays removed")
+
         draft.attachmentIssue = .limit
         draft.text = "Review these files"
         await store.launchDraft(draft)
         precondition(draft.attempt != nil && draft.attachmentIssue == nil, "A launch clears the warning")
         store.pendingSession = nil
         preferences.removeObject(forKey: AirshipStore.draftKey)
+
+        let target = TermTarget(host: "box-a", target: "limits", title: "limits"), chat = store.chat
+        store.frames[target.host] = HostStatus(id: target.host, units: [Unit(name: target.target, role: "agent", activity: "idle")])
+        store.openTerminal(target.host, target.target)
+        let full = try (0..<10).map { try file("chat-\($0).md") }
+        chat.draftAttachments = full.map { DraftAttachment(path: $0.path, name: $0.lastPathComponent, size: 1, kind: "file") }
+        work.hold()
+        store.dropFiles(DroppedFiles(urls: [try file("chat-new.md")]), on: target)
+        try await until { work.waiting == 1 }
+        chat.draftAttachments.removeFirst()
+        work.release()
+        try await until { !chat.preparingAttachments }
+        precondition(chat.draftAttachments.map(\.name) == full[1...].map(\.lastPathComponent) + ["chat-new.md"] && chat.attachmentFailure == nil,
+                     "A removal in chat makes room for a file first refused by a limit")
         print("Attachment removal during preparation and warning checks passed")
     }
     @MainActor static func sweeping() async throws {
         let suite = "airship-sweep-" + UUID().uuidString, preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
-        let root = try scratch("sweep"), manager = FileManager.default, copies = root.appendingPathComponent("copies")
+        let root = try scratch("sweep"), manager = FileManager.default, shared = root.appendingPathComponent("copies")
+        let owner = "party.airship.first", copies = AttachmentFolder(shared: shared, owner: owner).copies
         defer { try? manager.removeItem(at: root) }
         try manager.createDirectory(at: copies, withIntermediateDirectories: true)
         func age(_ url: URL) throws { try manager.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -AttachmentSweep.age - 60)], ofItemAtPath: url.path) }
@@ -382,9 +436,9 @@ import CryptoKit
             return url
         }
         func exists(_ url: URL) -> Bool { manager.fileExists(atPath: url.path) }
-        func open(_ directory: URL) -> AirshipStore {
+        func open(_ directory: URL, owner: String = owner, preferences: UserDefaults = preferences) -> AirshipStore {
             let store = AirshipStore(env: [:], runner: AttachmentRunner(), preferences: preferences)
-            store.chat = ChatSession(draftPreferences: preferences, attachmentDirectory: directory)
+            store.chat = ChatSession(draftPreferences: preferences, attachmentDirectory: directory, attachmentOwner: owner)
             return store
         }
         func item(_ url: URL) -> DraftAttachment { DraftAttachment(path: url.path, name: url.lastPathComponent, size: 1, kind: "file") }
@@ -400,7 +454,7 @@ import CryptoKit
         try manager.createSymbolicLink(at: staged.appendingPathComponent("linked"), withDestinationURL: outside.deletingLastPathComponent())
         try age(staged); try age(unknown)
 
-        let earlier = open(copies)
+        let earlier = open(shared)
         earlier.chat.drafts.configure(durable: true)
         earlier.chat.drafts.put(.init(text: "Unsent", attachments: [item(drafted)]), key: "box-a|unit:one")
         var input = ConversationInput(text: "Queued", attachments: [item(queued)], command: ["send"])
@@ -411,14 +465,30 @@ import CryptoKit
         earlier.shutdown()
         earlier.chat.drafts.flush()
 
-        let store = open(copies)
+        let otherSuite = suite + "-other", otherPreferences = UserDefaults(suiteName: otherSuite)!
+        defer { otherPreferences.removePersistentDomain(forName: otherSuite) }
+        let other = open(shared, owner: "party.airship.second", preferences: otherPreferences)
+        defer { other.shutdown() }
+        let theirs = try file("theirs.png", in: other.chat.attachmentFolder.copies), theirsBefore = try file("theirs before.png", in: shared)
+        let before = try file("before.png", in: shared), unclaimed = try file("unclaimed.png", in: shared)
+        other.chat.drafts.configure(durable: true)
+        other.chat.drafts.put(.init(text: "Unsent", attachments: [item(theirs), item(theirsBefore)]), key: "box-a|unit:one")
+        other.chat.drafts.flush()
+
+        let store = open(shared)
         defer { store.shutdown() }
         store.launchFiles[UUID()] = [launching.path]
         let removed = await store.sweepAttachments()?.value
         precondition(removed == 2 && !exists(orphan) && !exists(staged), "An old unreferenced copy and a crashed staging folder are removed")
         precondition([drafted, queued, thread, launching].allSatisfy(exists), "Saved drafts, queued sends and launches keep their files after a restart")
         precondition([fresh, active, unknown, link, outside].allSatisfy(exists), "Recent files, unknown folders and anything outside the directory stay")
+        precondition([theirs, theirsBefore, before, unclaimed].allSatisfy(exists), "Another build's copies and files directly in the shared folder are never swept")
         precondition(store.sweepAttachments() == nil, "Sweeps keep a floor interval")
+        let theirOrphan = try file("their orphan.png", in: other.chat.attachmentFolder.copies)
+        let theirRemoved = await other.sweepAttachments()?.value
+        precondition(theirRemoved == 1 && !exists(theirOrphan) && [theirs, theirsBefore, before, unclaimed, drafted].allSatisfy(exists), "Every build sweeps its own copies")
+        other.chat.drafts.put(.init(text: "Unsent", attachments: [item(theirs)]), key: "box-a|unit:one")
+        precondition(!exists(theirsBefore) && exists(theirs), "A draft still releases a copy saved directly in the shared folder")
 
         let extra = try (0...AttachmentSweep.maxRemovals).map { try file("extra-\($0).png", in: copies) }
         let later = Date(timeIntervalSinceNow: AttachmentSweep.interval + 1)
@@ -440,17 +510,26 @@ import CryptoKit
         let late = try file("late.png", in: copies)
         let key = DraftWriter.storageKey("box-a|unit:one"), saved = preferences.data(forKey: key)
         preferences.set(Data("unreadable".utf8), forKey: key)
-        let guarded = open(copies)
+        let guarded = open(shared)
         defer { guarded.shutdown() }
         precondition(guarded.sweepAttachments() == nil && exists(late), "An unreadable draft stops the sweep")
         preferences.set(saved, forKey: key)
+        precondition(guarded.sweepAttachments() == nil, "A refused sweep keeps the floor interval")
+        _ = await guarded.sweepAttachments(now: later)?.value
+        precondition(!exists(late) && [drafted, queued, thread].allSatisfy(exists), "The next sweep runs once the draft is readable and the interval has passed")
 
-        let alias = root.appendingPathComponent("alias")
+        let alias = root.appendingPathComponent("alias"), linked = root.appendingPathComponent("linked")
+        let beyond = AttachmentFolder(shared: outside.deletingLastPathComponent(), owner: owner).copies
+        let protected = try file("precious.png", in: beyond)
         try manager.createSymbolicLink(at: alias, withDestinationURL: outside.deletingLastPathComponent())
-        let redirected = open(alias)
-        defer { redirected.shutdown() }
-        let followed = await redirected.sweepAttachments()?.value
-        precondition(followed == 0 && exists(outside), "A redirected attachment directory is never swept")
+        try manager.createDirectory(at: linked, withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: AttachmentFolder(shared: linked, owner: owner).copies, withDestinationURL: beyond)
+        for directory in [alias, linked] {
+            let redirected = open(directory)
+            defer { redirected.shutdown() }
+            let followed = await redirected.sweepAttachments()?.value
+            precondition(followed == 0 && exists(outside) && exists(protected), "A redirected attachment directory is never swept")
+        }
         print("Attachment sweep checks passed")
     }
     @MainActor static func until(_ predicate: () -> Bool) async throws {

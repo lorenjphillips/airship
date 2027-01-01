@@ -30,15 +30,15 @@ import Observation
     let drafts: ConversationDrafts
     let durableDrafts: Bool
     nonisolated static var defaultAttachmentDirectory: URL { AirshipPaths.support.appendingPathComponent("ComposerAttachments", isDirectory: true) }
-    let attachmentDirectory: URL
+    let attachmentFolder: AttachmentFolder
     let attachmentWorker: AttachmentWorker
     let attachmentJobs = AttachmentJobs()
     @ObservationIgnored var sweptAt: Date?
     init(draftPreferences: UserDefaults = .standard, durableDrafts: Bool = true,
-         attachmentDirectory: URL = ChatSession.defaultAttachmentDirectory,
+         attachmentDirectory: URL = ChatSession.defaultAttachmentDirectory, attachmentOwner: String = AppIdentity.preferencesDomain,
          attachmentWorker: AttachmentWorker = AttachmentWorker()) {
-        drafts = ConversationDrafts(defaults: draftPreferences, attachmentDirectory: attachmentDirectory); self.durableDrafts = durableDrafts
-        self.attachmentDirectory = attachmentDirectory
+        attachmentFolder = AttachmentFolder(shared: attachmentDirectory, owner: attachmentOwner)
+        drafts = ConversationDrafts(defaults: draftPreferences, attachmentFolder: attachmentFolder); self.durableDrafts = durableDrafts
         self.attachmentWorker = attachmentWorker
     }
     private(set) var draftTarget: String?

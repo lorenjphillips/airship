@@ -55,20 +55,25 @@ struct AttachmentWorker: Sendable {
     static let maxDraftBytes = 50 * 1024 * 1024
     static let maxFiles = 10
     private static let maxPixels = 24 * 1024 * 1024
-    let queue: DispatchQueue
+    private let submit: @Sendable (@escaping @Sendable () -> Void) -> Void
 
     init(queue: DispatchQueue = DispatchQueue(label: "airship.attachments", qos: .userInitiated)) {
-        self.queue = queue
+        self.init { work in queue.async(execute: work) }
     }
+
+    init(submit: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void) { self.submit = submit }
 
     func perform<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: work()) }
+            submit { continuation.resume(returning: work()) }
         }
     }
 
-    static func resume(_ prior: PreparedAttachments, existing: [DraftAttachment], directory: URL) -> PreparedAttachments {
-        var next = prepare(prior.overflow, existing: existing + prior.files, localFolders: true, directory: directory)
+    static func resume(_ prior: PreparedAttachments, attached: Set<String>, existing: [DraftAttachment], localFolders: Bool, directory: URL) -> PreparedAttachments {
+        let removed = attached.subtracting(existing.map(\.path))
+        var selection = prior.overflow
+        selection.sources.removeAll { removed.contains($0.url.path) }
+        var next = prepare(selection, existing: existing + prior.files, localFolders: localFolders, directory: directory)
         next.files = prior.files + next.files
         next.folders = prior.folders + next.folders
         next.urls = prior.urls + next.urls

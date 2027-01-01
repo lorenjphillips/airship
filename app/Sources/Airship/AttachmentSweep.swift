@@ -1,18 +1,38 @@
 import Foundation
 import Darwin
 
+struct AttachmentFolder: Sendable {
+    let shared: URL
+    let copies: URL
+
+    init(shared: URL, owner: String) {
+        self.shared = shared
+        copies = shared.appendingPathComponent(owner + ".copies", isDirectory: true)
+    }
+
+    func contains(_ url: URL) -> Bool {
+        url.path.hasPrefix(shared.path + "/")
+            || url.resolvingSymlinksInPath().path.hasPrefix(shared.resolvingSymlinksInPath().path + "/")
+    }
+
+    func releases(_ path: String) -> Bool {
+        [shared.path, copies.path].contains(URL(fileURLWithPath: path, isDirectory: false).deletingLastPathComponent().path)
+    }
+}
+
 struct AttachmentSweep: Sendable {
     static let age: TimeInterval = 30 * 86_400
     static let interval: TimeInterval = 3600
     static let maxEntries = 10_000
     static let maxRemovals = 200
 
-    let directory: URL
+    let folder: AttachmentFolder
     let cutoff: Date
     let references: Set<String>
 
     func run() -> Int {
-        guard status(directory.path).map({ $0.st_mode & S_IFMT == S_IFDIR }) == true,
+        let directory = folder.copies
+        guard [folder.shared, directory].allSatisfy({ status($0.path).map { $0.st_mode & S_IFMT == S_IFDIR } == true }),
               let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil, options: .skipsSubdirectoryDescendants) else { return 0 }
         let root = directory.resolvingSymlinksInPath()
         let kept = referencedNames(root)
@@ -28,7 +48,7 @@ struct AttachmentSweep: Sendable {
     private func referencedNames(_ root: URL) -> Set<String> {
         var names = Set<String>()
         for path in references {
-            for (path, parent) in [(path, directory.path), (URL(fileURLWithPath: path, isDirectory: false).resolvingSymlinksInPath().path, root.path)]
+            for (path, parent) in [(path, folder.copies.path), (URL(fileURLWithPath: path, isDirectory: false).resolvingSymlinksInPath().path, root.path)]
             where path.hasPrefix(parent + "/") {
                 if let name = path.dropFirst(parent.count + 1).split(separator: "/").first { names.insert(String(name)) }
             }
@@ -55,17 +75,16 @@ struct AttachmentSweep: Sendable {
 
 extension AirshipStore {
     @discardableResult func sweepAttachments(now: Date = Date()) -> Task<Int, Never>? {
-        let session = chat, directory = session.attachmentDirectory
-        guard !mock, session.durableDrafts, session.sweptAt.map({ now.timeIntervalSince($0) >= AttachmentSweep.interval }) != false,
-              directory != ChatSession.defaultAttachmentDirectory || AppIdentity.ownsSupport,
-              savedDraft() != nil || sessionPreferences.object(forKey: Self.draftKey) == nil else { return nil }
+        let session = chat
+        guard !mock, session.durableDrafts, session.sweptAt.map({ now.timeIntervalSince($0) >= AttachmentSweep.interval }) != false else { return nil }
+        session.sweptAt = now
+        guard savedDraft() != nil || sessionPreferences.object(forKey: Self.draftKey) == nil else { return nil }
         session.drafts.configure(durable: true)
         guard var references = session.drafts.referencedPaths() else { return nil }
         for (_, unit) in units {
             for message in unit.queue?.messages ?? [] { references.formUnion((message.attachments ?? []).compactMap(\.host_path)) }
         }
-        session.sweptAt = now
-        let sweep = AttachmentSweep(directory: directory, cutoff: now.addingTimeInterval(-AttachmentSweep.age), references: references)
+        let sweep = AttachmentSweep(folder: session.attachmentFolder, cutoff: now.addingTimeInterval(-AttachmentSweep.age), references: references)
         return Task { await session.attachmentWorker.perform { sweep.run() } }
     }
 }
