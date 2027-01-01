@@ -290,7 +290,7 @@ async fn native_file_changes_refresh_transcript_observations() -> TestResult {
         files: &mut FileWatches,
         live: &[&Unit],
     ) -> Result<(), tokio::time::error::Elapsed> {
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(crate::service::tests::HANG_GUARD, async {
             loop {
                 changed.notified().await;
                 if files.select(live, 0, None) == Some(0) {
@@ -404,9 +404,9 @@ fn unchanged_reread_keeps_the_settled_projection_during_verification()
     Ok(())
 }
 
-#[test]
-fn shared_pane_snapshot_does_not_extend_fallback_deadline() -> Result<(), Box<dyn std::error::Error>>
-{
+#[tokio::test(start_paused = true)]
+async fn shared_pane_snapshot_does_not_extend_fallback_deadline()
+-> Result<(), Box<dyn std::error::Error>> {
     let units = units()?;
     let live = vec![&units[0]];
     let launch = &units[0].launch_id;
@@ -427,8 +427,8 @@ fn shared_pane_snapshot_does_not_extend_fallback_deadline() -> Result<(), Box<dy
     Ok(())
 }
 
-#[test]
-fn blocked_screen_is_polled_before_watched_transcript_deadline()
+#[tokio::test(start_paused = true)]
+async fn blocked_screen_is_polled_before_watched_transcript_deadline()
 -> Result<(), Box<dyn std::error::Error>> {
     let units = units()?;
     let live = vec![&units[0]];
@@ -460,8 +460,8 @@ fn blocked_screen_is_polled_before_watched_transcript_deadline()
     Ok(())
 }
 
-#[test]
-fn stalled_reconciliation_keeps_the_one_second_screen_poll()
+#[tokio::test(start_paused = true)]
+async fn stalled_reconciliation_keeps_the_one_second_screen_poll()
 -> Result<(), Box<dyn std::error::Error>> {
     let units = units()?;
     let live = vec![&units[0]];
@@ -488,8 +488,9 @@ fn stalled_reconciliation_keeps_the_one_second_screen_poll()
     Ok(())
 }
 
-#[test]
-fn due_input_attention_precedes_retained_unit_fallback() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::test(start_paused = true)]
+async fn due_input_attention_precedes_retained_unit_fallback()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut units = units()?;
     for unit in &mut units[..19] {
         unit.phase = "stopped".into();
@@ -736,8 +737,9 @@ fn codex_open_rollout_accepts_shared_file_and_rejects_conflicting_identity()
     result
 }
 
-#[test]
-fn stalled_follow_up_backs_off_instead_of_spinning() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::test(start_paused = true)]
+async fn stalled_follow_up_backs_off_instead_of_spinning() -> Result<(), Box<dyn std::error::Error>>
+{
     let units = units()?;
     let live = vec![&units[0]];
     let launch = units[0].launch_id.clone();

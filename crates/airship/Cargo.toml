@@ -39,6 +39,7 @@ workspace = true
 
 [dev-dependencies]
 airship-engine = { path = "../airship-engine", features = ["test-support"] }
+rustix = { version = "=1.1.6", default-features = false, features = ["net"] }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 portable-pty = "=0.9.0"
 tokio = { version = "=1.54.1", default-features = false, features = ["test-util"] }

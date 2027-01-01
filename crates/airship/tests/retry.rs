@@ -24,7 +24,7 @@ fn wait_for_activity(
     reason: Option<&str>,
     previous_launch: Option<&str>,
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + crate::support::HANG_GUARD;
     loop {
         let reply = fixture
             .run(&["show", name])

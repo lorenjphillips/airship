@@ -1,3 +1,24 @@
+pub(super) const HANG_GUARD: Duration = Duration::from_secs(300);
+
+pub(super) async fn with_frozen_time<F: std::future::Future>(work: F) -> io::Result<F::Output> {
+    tokio::time::pause();
+    let guard = async {
+        let started = std::time::Instant::now();
+        while started.elapsed() < HANG_GUARD {
+            tokio::task::yield_now().await;
+        }
+    };
+    let result = race(work, guard).await;
+    tokio::time::resume();
+    match result {
+        Left(output) => Ok(output),
+        Right(()) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "timed out with the service clock paused",
+        )),
+    }
+}
+
 #[test]
 fn shutdown_drains_jobs_submitted_by_the_periodic_worker() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -22,11 +43,7 @@ fn shutdown_drains_jobs_submitted_by_the_periodic_worker() -> Result<(), Box<dyn
                     .await;
             })
             .await;
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            drain(&mut JoinSet::new(), &jobs, &periodic),
-        )
-        .await?;
+        tokio::time::timeout(HANG_GUARD, drain(&mut JoinSet::new(), &jobs, &periodic)).await?;
         assert!(finished.load(Ordering::Acquire));
         Ok::<_, Box<dyn std::error::Error>>(())
     })

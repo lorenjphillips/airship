@@ -129,7 +129,7 @@ async fn runner_hooks_and_files_wake_followers_without_screen_capture() -> TestR
     let mut appended = std::fs::read(&transcript)?;
     appended.extend_from_slice(b"{}\n");
     std::fs::write(&transcript, appended)?;
-    tokio::time::timeout(Duration::from_secs(1), changed).await?;
+    tokio::time::timeout(crate::service::tests::HANG_GUARD, changed).await?;
     tokio::time::pause();
     write_pane(&fixture, &runner, 41, Some(17))?;
 

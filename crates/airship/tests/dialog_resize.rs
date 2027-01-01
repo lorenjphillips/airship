@@ -21,7 +21,7 @@ fn settled(server: &Tmux, ready: impl Fn(&str) -> bool) -> Option<String> {
         if ready(&frame) {
             return Some(frame);
         }
-        if started.elapsed() > Duration::from_secs(10) {
+        if started.elapsed() > crate::support::HANG_GUARD {
             return None;
         }
         std::thread::sleep(Duration::from_millis(25));

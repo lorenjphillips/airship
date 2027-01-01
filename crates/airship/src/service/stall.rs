@@ -42,7 +42,11 @@ impl Stall {
     }
 
     pub(super) fn progress(&self) {
-        self.marks().progress = Instant::now();
+        self.progress_at(Instant::now());
+    }
+
+    fn progress_at(&self, at: Instant) {
+        self.marks().progress = at;
     }
 
     pub(super) fn harm(&self) {
@@ -53,9 +57,9 @@ impl Stall {
         self.marks().restarting
     }
 
-    fn since(&self, limit: Duration) -> Option<(Instant, bool)> {
+    fn since(&self, at: Instant, limit: Duration) -> Option<(Instant, bool)> {
         let marks = self.marks();
-        (marks.progress.elapsed() >= limit).then_some((
+        (at.duration_since(marks.progress) >= limit).then_some((
             marks.progress,
             marks.harm.is_some_and(|harm| harm > marks.progress),
         ))
@@ -135,22 +139,28 @@ fn answers(home: &Path) -> bool {
     }
 }
 
+fn poll_until_stopped(ended: mpsc::Receiver<()>) -> impl Fn(Duration) -> Option<Instant> {
+    move |poll| {
+        (ended.recv_timeout(poll) == Err(mpsc::RecvTimeoutError::Timeout)).then(Instant::now)
+    }
+}
+
 fn watch(
     service: &Weak<Service>,
     managed: bool,
-    ended: &mpsc::Receiver<()>,
+    mut next_poll: impl FnMut(Duration) -> Option<Instant>,
     [limit, poll, grace]: [Duration; 3],
     answers: impl Fn(&Path) -> bool,
     exit: impl FnOnce(),
 ) {
     let started = Instant::now();
     let mut reported = None;
-    while ended.recv_timeout(poll) == Err(mpsc::RecvTimeoutError::Timeout) {
+    while let Some(at) = next_poll(poll) {
         let Some(service) = service.upgrade() else {
             return;
         };
         let stall = &service.connections.stall;
-        let Some((since, harmed)) = stall.since(limit) else {
+        let Some((since, harmed)) = stall.since(at, limit) else {
             continue;
         };
         if !harmed && service.connections.slow().is_empty() && answers(&service.home) {
@@ -196,9 +206,14 @@ pub(super) fn guard(service: &Arc<Service>) -> io::Result<mpsc::SyncSender<()>> 
         .name("service-stall".into())
         .spawn(move || {
             let times = [STALL, POLL, GRACE];
-            watch(&watched, managed, &ended, times, answers, || {
-                std::process::exit(1)
-            });
+            watch(
+                &watched,
+                managed,
+                poll_until_stopped(ended),
+                times,
+                answers,
+                || std::process::exit(1),
+            );
         })?;
     Ok(alive)
 }

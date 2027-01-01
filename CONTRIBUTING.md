@@ -9,8 +9,13 @@ export PATH="$HOME/.cargo/bin:$PATH"
 AIRSHIP_TEST_NO_SERVICES=1 make check </dev/null
 ```
 
-Cargo defaults to four test threads; `make test` uses eight and raises its soft
-open-file limit to at least 4096. Explicit `RUST_TEST_THREADS` values are preserved.
+Cargo and `make test` default to four test threads and honor `RUST_TEST_THREADS`.
+Use `RUST_TEST_THREADS=8` to stress test isolation. `make test` raises the soft
+open-file limit to at least 4096.
+
+Use paused Tokio time to test deadlines and intervals. For external work, wait for
+an observable change and use a wall-clock guard to catch hangs. Keep fixtures
+alive until the test explicitly releases them.
 
 Run focused tests for the crates you change while you work. `make check-full` adds the slow service
 tests, including the soak test; it runs after merges.

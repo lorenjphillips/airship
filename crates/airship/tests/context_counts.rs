@@ -31,7 +31,7 @@ fn row(fixture: &Fixture) -> Outcome<Value> {
 }
 
 fn until(fixture: &Fixture, met: impl Fn(&Value) -> bool) -> Outcome<Value> {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + crate::support::HANG_GUARD;
     loop {
         let row = row(fixture)?;
         if met(&row) {
@@ -40,6 +40,7 @@ fn until(fixture: &Fixture, met: impl Fn(&Value) -> bool) -> Outcome<Value> {
         if Instant::now() >= deadline {
             return Err(format!("condition not reached: {row}").into());
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

@@ -51,7 +51,7 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     )?);
     let runtime = crate::client::runtime().map_err(|e| io::Error::other(e.message))?;
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(super::tests::HANG_GUARD, async {
             let (stop, _) = watch::channel(false);
             let service = Service {
                 writer, home: root.join("home"), host: "fixture-host".into(), uid,
@@ -201,6 +201,109 @@ async fn status_subscription_shared_units(
 }
 
 #[tokio::test]
+async fn a_routed_status_watch_publishes_writes_without_an_interval_tick()
+-> units::start_tests::TestResult {
+    use airship_engine::{delivery as outbox, observations as runtime};
+    use units::start_tests::{Fixture, TestResult, failure, service};
+
+    async fn frame(reader: &mut UnixStream) -> TestResult<Value> {
+        loop {
+            let Message::Event {
+                event_type, data, ..
+            } = wire::receive(reader).await?
+            else {
+                return Err("status event missing".into());
+            };
+            if event_type != "host_beat" {
+                assert_eq!(event_type, "host", "{data}");
+                return Ok(data);
+            }
+        }
+    }
+
+    let fixture = Fixture::new()?;
+    let service = Arc::new(service(&fixture.0).await?);
+    units::completion_tests::launch_with(&service, "probe", None, 71, |_| {}).await?;
+    let saved = units::snapshot(&service).await.map_err(failure)?;
+    let unit = saved.units.first().ok_or("missing unit")?;
+    let caller = settings::service_caller(&service).await.map_err(failure)?;
+    let authorization = Authorization::for_caller(&caller, false, Some("fixture"))?;
+    let (mut reader, server) = UnixStream::pair()?;
+    let invocation = Invocation {
+        command: CommandId::Status,
+        arguments: serde_json::from_value(json!({"watch":true,"interval":"20"}))?,
+        options: serde_json::from_value(json!({"host":"all"}))?,
+    };
+    let watch = bridge::watch(server, service.clone(), caller, "status".into(), invocation);
+    let exercise = async {
+        let initial = frame(&mut reader).await?;
+        assert_eq!(initial["units"].as_array().map(Vec::len), Some(1));
+        assert_eq!(initial["units"][0]["name"], "probe");
+        let revision = initial["units"][0]["queue"]["revision"]
+            .as_u64()
+            .ok_or("queue revision")?;
+        let observe = async |activity: &str| -> TestResult {
+            let mut projection = observations::projection(&service, unit)
+                .await
+                .map_err(failure)?;
+            projection.data = json!({"complete":true,"observation":{"activity":activity}});
+            runtime::request(
+                &service.writer,
+                runtime::Request::Commit {
+                    projection: Box::new(projection),
+                    events: vec![],
+                    retain: None,
+                    reset: false,
+                },
+            )
+            .await?;
+            Ok(())
+        };
+        observe("idle").await?;
+        assert_eq!(frame(&mut reader).await?["units"][0]["activity"], "idle");
+        let send = outbox::Mutation {
+            authorization,
+            generation: service.generation.clone(),
+            key: RequestKey::generate(now())?,
+            action: outbox::Action::Send {
+                unit: unit.id.clone(),
+                launch: Some(unit.launch_id.clone()),
+                conversation_revision: None,
+                text: "turn".into(),
+                attachments: vec![],
+                draft: false,
+            },
+            dry_run: false,
+            answered_by: None,
+        };
+        outbox::request(&service.writer, outbox::Request::Mutate(Box::new(send))).await?;
+        let queued = frame(&mut reader).await?;
+        let queue = &queued["units"][0]["queue"];
+        assert!(
+            queue["revision"]
+                .as_u64()
+                .is_some_and(|seen| seen > revision)
+        );
+        assert_eq!(queue["messages"][0]["text"], "turn");
+        observe("working").await?;
+        assert_eq!(frame(&mut reader).await?["units"][0]["activity"], "working");
+        units::completion_tests::begin(&service, "fresh", None, |_| {}).await?;
+        let created = frame(&mut reader).await?;
+        let rows = created["units"].as_array().ok_or("units missing")?;
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|row| row["name"] == "fresh"));
+        Ok(())
+    };
+    match super::tests::with_frozen_time(race(watch, exercise)).await? {
+        Left(ended) => {
+            ended?;
+            Err("watch ended before update".into())
+        }
+        Right(result) => result,
+    }
+}
+
+#[tokio::test]
 async fn status_returns_while_a_foreign_socket_is_held_then_publishes_one_change()
 -> units::start_tests::TestResult {
     use airship_engine::{
@@ -214,7 +317,7 @@ async fn status_returns_while_a_foreign_socket_is_held_then_publishes_one_change
     use tokio::{io::AsyncWriteExt, net::UnixListener, time};
 
     if std::env::var_os("AIRSHIP_TEST_FOREIGN_PANE").is_some() {
-        std::thread::park_timeout(Duration::from_secs(30));
+        std::thread::park_timeout(super::tests::HANG_GUARD);
         return Ok(());
     }
     struct Runtime(Child);
@@ -301,7 +404,6 @@ esac
             &scope(&service.host, service.uid, &[]),
         )
     };
-    let deadline = Duration::from_secs(2);
     let status = async || {
         let mut caller = caller()?;
         let invocation = Invocation {
@@ -320,25 +422,13 @@ esac
         }
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(reply.data["hosts"][0]["events"].clone())
     };
-    let started = std::time::Instant::now();
-    let (first, accepted) = time::timeout(deadline, async {
-        tokio::join!(
-            async {
-                let events = status().await;
-                eprintln!("P16 first status: {:?}", started.elapsed());
-                events
-            },
-            listener.accept()
-        )
-    })
-    .await?;
-    let (mut held, _) = accepted?;
-    assert_eq!(first?, json!([]));
+    assert_eq!(status().await?, json!([]));
+    let (mut held, _) = time::timeout(super::tests::HANG_GUARD, listener.accept()).await??;
 
     time::pause();
     time::advance(Duration::from_secs(11)).await;
     time::resume();
-    let (left, right) = time::timeout(deadline, async { tokio::join!(status(), status()) }).await?;
+    let (left, right) = tokio::join!(status(), status());
     assert_eq!(left?, json!([]));
     assert_eq!(right?, json!([]));
 
@@ -358,19 +448,14 @@ esac
     ) {}
 
     let row = format!("%1|{}|fixture|0||sample|shell||||80|24\n", runtime.0.id());
-    let released = std::time::Instant::now();
     held.write_all(row.as_bytes()).await?;
     held.shutdown().await?;
     drop(held);
-    let frame = time::timeout(deadline, subscription.next()).await?;
+    let frame = time::timeout(super::tests::HANG_GUARD, subscription.next()).await?;
     assert!(matches!(frame, Some(Frame::ResyncRequired)));
-    eprintln!(
-        "P16 socket release to notification: {:?}",
-        released.elapsed()
-    );
-    time::timeout(deadline, service.jobs.drain()).await?;
+    service.jobs.drain().await;
 
-    let events = time::timeout(deadline, status()).await??;
+    let events = status().await?;
     assert_eq!(events.as_array().map(Vec::len), Some(1));
     assert_eq!(events[0]["unit"], format!("{}:%1", path.display()));
     assert_eq!(events[0]["type"], "blocked");

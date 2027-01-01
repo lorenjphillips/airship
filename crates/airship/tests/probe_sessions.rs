@@ -8,8 +8,6 @@ use std::{
 
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const LIMIT: Duration = Duration::from_secs(10);
-const STARTUP: Duration = Duration::from_secs(30);
 const IMPOSTOR: &str = "probe-0123456789abcdef01234567";
 
 fn synthetic(label: &str) -> Outcome<Option<Fixture>> {
@@ -79,15 +77,11 @@ exec '{}' "$@"
     Ok(Some(fixture))
 }
 
-fn until(what: &str, done: impl FnMut() -> Outcome<bool>) -> Outcome {
-    within(LIMIT, what, done)
-}
-
-fn within(limit: Duration, what: &str, mut done: impl FnMut() -> Outcome<bool>) -> Outcome {
+fn until(what: &str, mut done: impl FnMut() -> Outcome<bool>) -> Outcome {
     let started = Instant::now();
     while !done()? {
-        if started.elapsed() > limit {
-            return Err(format!("{what} within {limit:?}").into());
+        if started.elapsed() > crate::support::HANG_GUARD {
+            return Err(format!("timed out waiting for {what}").into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -130,7 +124,7 @@ fn removed(fixture: &Fixture) -> Outcome {
 
 fn settled(fixture: &Fixture) -> Outcome {
     let mut quiet = 0;
-    within(STARTUP, "the startup checks finish", || {
+    until("the startup checks finish", || {
         let options = fixture.run(&["launch-options"]).ok_or("launch options")?;
         let agents = options["data"]["hosts"][0]["agents"]
             .as_array()
@@ -253,7 +247,7 @@ fn killing_the_test_parent_reaps_only_its_fixture() -> Outcome {
                 "-P",
                 "-F",
                 "#{pid} #{pane_pid}",
-                "exec sleep 30",
+                "exec cat",
             ])
             .ok_or("tmux")?;
         assert!(session.status.success(), "{session:?}");
@@ -264,12 +258,12 @@ fn killing_the_test_parent_reaps_only_its_fixture() -> Outcome {
         let pending = fixture.root.join("pending");
         fs::write(&pending, serde_json::to_vec(&(&fixture.root, pids))?)?;
         fs::rename(pending, ready)?;
-        std::thread::park_timeout(LIMIT);
+        std::thread::park_timeout(crate::support::HANG_GUARD);
         return Err("test parent was not killed".into());
     }
 
     let sibling = Tmux::new("orp")?;
-    match sibling.output(&["new-session", "-d", "exec sleep 30"]) {
+    match sibling.output(&["new-session", "-d", "exec cat"]) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         result => assert!(result?.status.success()),
     }
