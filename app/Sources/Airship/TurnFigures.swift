@@ -18,6 +18,13 @@ extension TranscriptTool {
     }
 }
 
+extension TranscriptEvent {
+    func isNewer(thanPaged page: TranscriptEvent) -> Bool {
+        guard page.tool?.state(live: true) == "running", let state = tool?.state(live: true) else { return false }
+        return state != "running" || (tool?.progress?.steps ?? 0) >= (page.tool?.progress?.steps ?? 0)
+    }
+}
+
 enum TurnFigures {
     static func tokens(_ count: Int) -> String {
         func rounded(_ unit: Int) -> Int { count / unit + (count % unit >= unit / 2 ? 1 : 0) }

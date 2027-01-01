@@ -296,13 +296,13 @@ final class ChatPreparation: @unchecked Sendable {
             if earlier, let index = held.firstIndex(where: { $0.id == event.id }) {
                 let completion = held.remove(at: index)
                 deferredBytes -= completion.payloadBytes
-                if event.tool?.status == "running" { event = completion; event.update_only = nil }
+                if completion.isNewer(thanPaged: event) { event = completion; event.update_only = nil }
             }
             if let index = indices[event.id] {
                 if earlier {
                     additions.append(items[index])
                     changed = true
-                    if event.tool?.status == "running", let status = items[index].event.tool?.status, status != "running" { continue }
+                    if items[index].event.isNewer(thanPaged: event) { continue }
                 }
                 if !items[index].event.sameContent(as: event) { rhythmChanged = rhythmChanged || items[index].kind != event.kind; items[index].update(event); preparations += 1; changed = true }
             } else if !earlier && (browsing || event.update_only == true) {

@@ -218,6 +218,34 @@ import AppKit
         precondition(!chat.agentsLive(Unit(activity: "working")), "an agent runs in an earlier conversation")
     }
 
+    static func agentPaging() throws {
+        func progress(_ steps: Int, _ status: String) -> String { #"{"steps":\#(steps),"latest":"step \#(steps)","status":"\#(status)"}"# }
+        let started = try agent("a", "ok", progress(3, "running")), further = try agent("a", "ok", progress(7, "running"))
+        let finished = try agent("a", "ok", progress(9, "ok")), failed = try agent("a", "ok", progress(9, "error"))
+        let waiting = try agent("a", "running", progress(3, "running")), returned = try agent("a", "ok", nil)
+        let cases: [(String, page: TranscriptEvent, update: TranscriptEvent, kept: TranscriptEvent)] = [
+            ("a finished agent", started, finished, finished), ("a failed agent", started, failed, failed),
+            ("an agent further along", started, further, further), ("an agent under a running call", waiting, further, further),
+            ("a returned call", waiting, returned, returned),
+            ("a newer page", further, started, further), ("a finished page", finished, further, finished)
+        ]
+        for (name, page, update, kept) in cases {
+            for onScreen in [false, true] {
+                let history = history([row("u", "user")] + (onScreen ? [started] : []))
+                history.browse()
+                var event = update
+                event.update_only = true
+                history.receive([event])
+                precondition(history.items.count == (onScreen ? 2 : 1) && history.pending == 0)
+                history.prepend(TranscriptPage(session_id: "synthetic", events: [page]))
+                let place = "\(name), \(onScreen ? "on screen" : "held")"
+                precondition(history.items.map(\.id) == ["a", "u"], "paging misplaced \(place)")
+                precondition(history.items[0].event.tool == kept.tool, "paging lost the newest progress of \(place)")
+                precondition(history.deferredBytes == 0, "paging kept a deferred update for \(place)")
+            }
+        }
+    }
+
     static func figures() throws {
         for (count, text) in [(1, "1"), (999, "999"), (1000, "1.0k"), (1049, "1.0k"), (1050, "1.1k"), (57_912, "57.9k"), (200_000, "200.0k"),
                               (999_949, "999.9k"), (999_950, "1.0M"), (1_000_000, "1.0M"), (1_250_000, "1.3M"), (Int.max, "9223372036854.8M")] {
@@ -265,6 +293,7 @@ import AppKit
         notes()
         tally()
         try agents()
+        try agentPaging()
         try figures()
         print("Tool runs group, open, count and reveal matches; long notes fold")
     }
