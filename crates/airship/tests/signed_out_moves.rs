@@ -285,7 +285,7 @@ fn an_unknown_sign_in_only_warns_and_a_named_account_is_judged_on_its_own() -> O
         let checked = fixture
             .run(&["move", "check", account, "--to", "local"])
             .ok_or("check")?;
-        let check = runtime_check(&checked["data"])?;
+        let check = runtime_check(&checked["data"]).map_err(|e| format!("{e} reply={checked}"))?;
         assert_eq!(check["level"], level, "{checked}");
         let shown = check["remedy"].as_str().ok_or("remedy")?;
         assert!(shown.contains(remedy), "{shown}");

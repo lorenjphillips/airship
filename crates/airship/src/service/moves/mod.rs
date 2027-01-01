@@ -218,8 +218,6 @@ async fn move_root(
             && current.closed.is_none()
             && current.phase == "live"
             && current.launch_id == saved.launch_id
-            && current.revision == saved.revision
-            && current.conversation_revision == saved.conversation_revision
     }) {
         return Err(error(
             "preflight_failed",

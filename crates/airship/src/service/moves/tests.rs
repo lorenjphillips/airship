@@ -393,11 +393,28 @@ async fn move_process_check_rejects_a_changed_or_closed_source() -> units::start
         },
     )
     .await?;
-    assert!(move_root(&service, &saved).await.is_err());
+    assert_eq!(move_root(&service, &saved).await.map_err(failure)?.pid, 41);
     let current = unit(&service, &started.id).await.map_err(failure)?;
-    move_root(&service, &current).await.map_err(failure)?;
+    let mut changed = current.clone();
+    changed.conversation_revision += 1;
+    assert_eq!(
+        move_root(&service, &changed).await.map_err(failure)?.pid,
+        41
+    );
+    let other = launch_with(&service, "other", None, 42, |_| {}).await?;
+    let mut stale = current.clone();
+    stale.launch_id = other.launch_id;
+    assert!(
+        move_root(&service, &stale)
+            .await
+            .is_err_and(|error| error.code == "preflight_failed")
+    );
     transition(&service, &current, "closed").await?;
-    assert!(move_root(&service, &current).await.is_err());
+    assert!(
+        move_root(&service, &current)
+            .await
+            .is_err_and(|error| error.code == "preflight_failed")
+    );
     Ok(())
 }
 
