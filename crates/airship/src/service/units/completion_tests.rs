@@ -647,31 +647,35 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
 async fn completion_checks_follow_changes_and_keep_a_floor() {
     let advance = |seconds| tokio::time::advance(Duration::from_secs(seconds));
     let mut schedule = Schedule::default();
-    assert!(!schedule.due(1));
+    let gate = Default::default();
+    let due = |schedule: &mut Schedule, revision| {
+        schedule.observe(revision);
+        schedule.take_due(&gate).is_some()
+    };
+    assert!(!due(&mut schedule, 1));
     advance(59).await;
-    assert!(!schedule.due(2));
+    assert!(!due(&mut schedule, 2));
     advance(1).await;
-    assert!(schedule.due(3));
-    schedule.retry(None);
+    assert!(due(&mut schedule, 3));
     advance(3600).await;
-    assert!(!schedule.due(3));
-    assert!(!schedule.due(4));
+    assert!(!due(&mut schedule, 3));
+    assert!(!due(&mut schedule, 4));
     advance(60).await;
-    assert!(schedule.due(4));
+    assert!(due(&mut schedule, 4));
     for (wait, seconds) in [(20, 20), (1200, 1200), (0, 1)] {
-        schedule.retry(Some(wait));
-        assert!(!schedule.due(4));
+        schedule.retry(wait);
+        assert!(!due(&mut schedule, 4));
         advance(seconds - 1).await;
-        assert!(!schedule.due(4));
+        assert!(!due(&mut schedule, 4));
         advance(1).await;
-        assert!(schedule.due(4));
-        assert!(!schedule.due(4));
+        assert!(due(&mut schedule, 4));
+        assert!(!due(&mut schedule, 4));
     }
-    assert!(!schedule.due(5));
+    assert!(!due(&mut schedule, 5));
     advance(30).await;
-    schedule.retry(Some(180));
+    schedule.retry(180);
     advance(30).await;
-    assert!(schedule.due(5));
+    assert!(due(&mut schedule, 5));
 }
 
 async fn report(background: &mut Background, service: &Arc<Service>, seconds: u64) -> TestResult {
@@ -733,8 +737,15 @@ async fn completion_pass_sleeps_through_upkeep_and_wakes_on_any_unit_write() -> 
         assert!(!passed(&mut background, &service).await?);
     }
     assert!(queue(&service, &owner).await?.messages.is_empty());
+    let gate = service.tick_gate.lock().await;
     finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
-    assert!(passed(&mut background, &service).await?);
+    let busy = background.completions(&service).await.map_err(failure)?;
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let still_busy = background.completions(&service).await.map_err(failure)?;
+    drop(gate);
+    assert!(background.completions(&service).await.map_err(failure)?);
+    service.jobs.drain().await;
+    assert!(!busy && !still_busy);
     assert_eq!(queue(&service, &owner).await?.messages.len(), 1);
     assert!(!passed(&mut background, &service).await?);
     Ok(())
@@ -892,17 +903,28 @@ async fn waiting_for_full_tick(pair: &Pair, owner: &Unit) -> TestResult<Backgrou
 
 #[tokio::test]
 async fn a_full_tick_retries_an_unreachable_host_without_another_write() -> TestResult {
-    let fixture = Fixture::new()?;
-    let (pair, owner, _process) = remote_owner(&fixture.0).await?;
-    let mut origin = waiting_for_full_tick(&pair, &owner).await?;
-    session_cmds::health(&pair.origin, false, false)
-        .await
-        .map_err(failure)?;
-    pair.connect().await?;
-    super::super::bridge::health::retry_now(&pair.origin, "peer").await;
-    report(&mut origin, &pair.origin, 60).await?;
-    assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
-    pair.peer.jobs.abort().await;
+    for fail_status in [false, true] {
+        let fixture = Fixture::new()?;
+        let (pair, owner, _process) = remote_owner(&fixture.0).await?;
+        let mut origin = waiting_for_full_tick(&pair, &owner).await?;
+        if fail_status {
+            let framework = session_cmds::load_framework(&pair.origin, None).map_err(failure)?;
+            let db = rusqlite::Connection::open(pair.origin.home.join("state/control.sqlite3"))?;
+            db.execute(
+                "INSERT INTO framework_jobs(
+                    id,framework,hook,hook_id,scope,phase,policy_revision,deadline,created_at,updated_at
+                 ) VALUES('broken',?1,'status.collect','status','{}','failed',1,0,'invalid',0)",
+                [framework.identity],
+            )?;
+        }
+        let tick = session_cmds::health(&pair.origin, false, false).await;
+        assert_eq!(tick.is_err(), fail_status);
+        pair.connect().await?;
+        super::super::bridge::health::retry_now(&pair.origin, "peer").await;
+        report(&mut origin, &pair.origin, 60).await?;
+        assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
+        pair.peer.jobs.abort().await;
+    }
     Ok(())
 }
 

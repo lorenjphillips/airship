@@ -354,12 +354,16 @@ that controller remains in the inventory. A configured alias that fails is still
   the service stopped is never replayed, because its outcome is unknown.
 - The default `lane-done` check reports current-launch completions to their owning orchestrator, including
   owners on another host. Unit changes such as a launch, stop, restart, finish, move, session change or
-  `title` command schedule a pass in 60 seconds. An earlier deadline stands, so lanes that finish close
-  together can share a message. Startup also checks for unreported results. Storage maintenance, framework
+  `title` command schedule a pass 60 seconds after the service observes the change, even during a tick.
+  The earliest deadline stands, so lanes that finish close together can share a message. If a tick is
+  still running at the deadline, the next background poll after it finishes can run the pass.
+  Startup also checks for unreported results. Storage maintenance, framework
   bookkeeping, automatic title updates, alias and orphaned-job retirement, health counters, report marks,
   message delivery and observations leave the schedule unchanged.
-  A full tick that reaches the enabled check runs it regardless of the schedule. Health processing can
-  end earlier, for example if a unit revision changes. Both kinds of pass schedule completion retries.
+  A full tick that reaches the enabled check looks again for eligible unreported results, including
+  reports the change-driven pass missed, regardless of the schedule or remote holds. Health processing
+  can end earlier, for example if a unit revision changes. Both kinds of pass record retry deadlines
+  during the completion check. A later check or status collection can fail without losing the retry.
   Each pass groups local results by owner and splits them into hook requests within the 1 MiB limit,
   including settings and space for hook state. Each owner receives at most 12 results in one message.
   Each entry leads with the framework role and reference, then status and short summary,
@@ -400,7 +404,8 @@ that controller remains in the inventory. A configured alias that fails is still
   leaves the source result eligible; receipts are never evicted to make room for a duplicate wake.
 - Lane completions wait for `ticks.completion_gap_seconds` (default 60, at least 60) after the last framework
   message to that owner, not for `ticks.min_gap_minutes`. The check, the receiving host and queue admission use the
-  same value. When the gap defers a result, the pass schedules a retry for the end of the gap.
+  same value. When the gap defers a result, the retry is due at the end of the gap. Time spent on
+  later checks counts toward that wait.
   The check's own `every_minutes` does not apply to `lane-done`. The full tick uses
   `tick.every_minutes`. Other checks keep `ticks.min_gap_minutes` and their own intervals.
 - The default `idle`, `stall` and `gate-due` checks are timed nudges. The first nudge of each kind keeps

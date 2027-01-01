@@ -57,6 +57,7 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 writer, home: root.join("home"), host: "fixture-host".into(), uid,
                 roots: Default::default(), units: None, generation: String::new(), stop,
                 ingress: Arc::new(Semaphore::new(1024)), jobs: Default::default(), tick_gate: Default::default(),
+                completion_schedule: Default::default(),
                 maintenance: false.into(), maintenance_owner: false, identity_maintenance: false.into(),
                 upgrade_maintenance: false.into(), connections: Default::default(), uninstall: Default::default(),
             };
@@ -418,6 +419,7 @@ fn memo_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             ingress: Arc::new(Semaphore::new(1024)),
             jobs: Default::default(),
             tick_gate: Default::default(),
+            completion_schedule: Default::default(),
             maintenance: false.into(),
             maintenance_owner: false,
             identity_maintenance: false.into(),

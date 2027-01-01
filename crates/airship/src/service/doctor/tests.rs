@@ -78,6 +78,7 @@ fn receipt_service(home: &Path, uid: u32) -> Result<Service, Box<dyn std::error:
         ingress: Arc::new(Semaphore::new(1024)),
         jobs: Default::default(),
         tick_gate: Default::default(),
+        completion_schedule: Default::default(),
         maintenance: std::sync::atomic::AtomicBool::new(false),
         maintenance_owner: false,
         identity_maintenance: std::sync::atomic::AtomicBool::new(false),

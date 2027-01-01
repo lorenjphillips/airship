@@ -5,7 +5,7 @@ pub(in crate::service) async fn health(
     fast: bool,
     dry_run: bool,
 ) -> Result<Value, ErrorRecord> {
-    let Ok(mut tick) = service.tick_gate.try_lock() else {
+    let Ok(mut forwarding) = service.tick_gate.try_lock() else {
         return Ok(json!({"host":service.host,"fast":fast,"skipped":true,"actions":[]}));
     };
     if !dry_run {
@@ -169,11 +169,7 @@ pub(in crate::service) async fn health(
         } else {
             framework_jobs::Scope::Every
         };
-        let retry =
-            boxed(|| framework_pass(service, scope, &mut actions, &mut tick.forwarding)).await?;
-        if !dry_run {
-            tick.schedule.retry(retry);
-        }
+        boxed(|| framework_pass(service, scope, &mut actions, &mut forwarding)).await?;
     }
     if !dry_run && !fast {
         retire_aliases(service).await?;

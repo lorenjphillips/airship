@@ -16,7 +16,7 @@ pub(super) struct Background {
     delivery: Option<(u64, bool)>,
     tags: Option<(u64, bool)>,
     notices: Option<u64>,
-    reporting: Option<oneshot::Receiver<Option<u64>>>,
+    reporting: Option<oneshot::Receiver<()>>,
 }
 
 async fn pending(
@@ -56,27 +56,32 @@ impl Background {
         service: &Arc<Service>,
     ) -> Result<bool, ErrorRecord> {
         let revision = super::units::revision(service).await?.completions;
-        let Ok(mut tick) = service.tick_gate.try_lock() else {
-            return Ok(true);
-        };
-        if let Some(reporting) = &mut self.reporting {
-            let retry = match reporting.try_recv() {
-                Ok(retry) => retry,
-                Err(TryRecvError::Empty) => return Ok(true),
-                Err(TryRecvError::Closed) => Some(60),
+        let mut forwarding = {
+            let mut schedule = service
+                .completion_schedule
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            schedule.observe(revision);
+            if let Some(reporting) = &mut self.reporting {
+                match reporting.try_recv() {
+                    Ok(()) => {}
+                    Err(TryRecvError::Empty) => return Ok(true),
+                    Err(TryRecvError::Closed) => schedule.retry(completions::FLOOR),
+                }
+                self.reporting = None;
+            }
+            let Some(forwarding) = schedule.take_due(&service.tick_gate) else {
+                return Ok(false);
             };
-            self.reporting = None;
-            tick.schedule.retry(retry);
-        }
-        if !tick.schedule.due(revision) {
-            return Ok(false);
-        }
-        drop(tick);
+            forwarding
+        };
         let (finished, reporting) = oneshot::channel();
         self.reporting = Some(reporting);
         let worker = service.clone();
         let pass = async move {
-            let _ = finished.send(completions::pass(&worker).await);
+            completions::pass(&worker, &mut forwarding).await;
+            drop(forwarding);
+            let _ = finished.send(());
         };
         service.jobs.spawn(pass).await;
         Ok(true)
@@ -329,6 +334,7 @@ mod tests {
             ingress: Arc::new(Semaphore::new(1024)),
             jobs: Default::default(),
             tick_gate: Default::default(),
+            completion_schedule: Default::default(),
             maintenance: false.into(),
             maintenance_owner: false,
             identity_maintenance: false.into(),

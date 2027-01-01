@@ -8,13 +8,7 @@ use std::{
 };
 use tokio::time::Instant;
 
-pub(super) const FLOOR: u64 = 60;
-
-#[derive(Default)]
-pub(in crate::service) struct Tick {
-    pub(in crate::service) schedule: Schedule,
-    pub(super) forwarding: Forwarding,
-}
+pub(in crate::service) const FLOOR: u64 = 60;
 
 #[derive(Default)]
 pub(in crate::service) struct Schedule {
@@ -23,28 +17,49 @@ pub(in crate::service) struct Schedule {
 }
 
 impl Schedule {
-    pub(in crate::service) fn due(&mut self, revision: u64) -> bool {
+    pub(in crate::service) fn observe(&mut self, revision: u64) {
         if self.seen != revision {
             self.seen = revision;
-            self.retry(Some(FLOOR));
+            self.retry(FLOOR);
         }
-        if self.due.is_none_or(|due| Instant::now() < due) {
-            return false;
-        }
-        self.due = None;
-        true
     }
 
-    pub(in crate::service) fn retry(&mut self, seconds: Option<u64>) {
-        if let Some(wait) = seconds
-            && let Some(due) = Instant::now().checked_add(Duration::from_secs(wait.max(1)))
-        {
-            self.due = Some(self.due.map_or(due, |prior| prior.min(due)));
+    pub(in crate::service) fn take_due(
+        &mut self,
+        gate: &Arc<tokio::sync::Mutex<Forwarding>>,
+    ) -> Option<tokio::sync::OwnedMutexGuard<Forwarding>> {
+        if Instant::now() < self.due? {
+            return None;
         }
+        let forwarding = gate.clone().try_lock_owned().ok()?;
+        self.due = None;
+        Some(forwarding)
+    }
+
+    pub(in crate::service) fn retry(&mut self, seconds: u64) {
+        self.merge(deadline(Instant::now(), seconds));
+    }
+
+    fn merge(&mut self, due: Option<Instant>) {
+        self.due = sooner(self.due, due);
     }
 }
 
-pub(super) fn sooner(first: Option<u64>, second: Option<u64>) -> Option<u64> {
+pub(super) fn deadline(start: Instant, seconds: u64) -> Option<Instant> {
+    start.checked_add(Duration::from_secs(seconds.max(1)))
+}
+
+pub(super) fn schedule(service: &Service, due: Option<Instant>) {
+    if due.is_some() {
+        service
+            .completion_schedule
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .merge(due);
+    }
+}
+
+fn sooner<T: Ord>(first: Option<T>, second: Option<T>) -> Option<T> {
     first.into_iter().chain(second).min()
 }
 
@@ -55,19 +70,18 @@ pub(super) fn held(last: u64, gap: u64) -> u64 {
     last.saturating_add(gap).saturating_sub(now())
 }
 
-pub(in crate::service) async fn pass(service: &Service) -> Option<u64> {
-    let mut tick = service.tick_gate.lock().await;
+pub(in crate::service) async fn pass(service: &Service, forwarding: &mut Forwarding) {
+    let scope = super::framework_jobs::Scope::Completions;
+    let mut actions = Vec::new();
     if service
         .maintenance
         .load(std::sync::atomic::Ordering::Acquire)
+        || boxed(|| framework_pass(service, scope, &mut actions, forwarding))
+            .await
+            .is_err()
     {
-        return Some(FLOOR);
+        schedule(service, deadline(Instant::now(), FLOOR));
     }
-    let scope = super::framework_jobs::Scope::Completions;
-    let mut actions = Vec::new();
-    boxed(|| framework_pass(service, scope, &mut actions, &mut tick.forwarding))
-        .await
-        .unwrap_or(Some(FLOOR))
 }
 
 #[derive(Default)]
@@ -296,7 +310,7 @@ pub(in crate::service) async fn forward(
     units: &[Unit],
     forwarding: &mut Forwarding,
     actions: &mut Vec<Value>,
-) -> Result<Option<u64>, ErrorRecord> {
+) -> Result<Option<Instant>, ErrorRecord> {
     let mut routes = BTreeMap::new();
     for lane in units {
         if let Some(parent) = lane.spec.parent.as_deref()
@@ -312,11 +326,11 @@ pub(in crate::service) async fn forward(
             return false;
         }
         if let Deferral::Wait(start, seconds) = delay {
-            let left = seconds.saturating_sub(start.elapsed().as_secs());
-            if left == 0 {
+            let due = deadline(*start, *seconds);
+            if due.is_some_and(|at| at <= Instant::now()) {
                 return false;
             }
-            retry = sooner(retry, Some(left));
+            retry = sooner(retry, due);
         }
         true
     });
@@ -327,6 +341,9 @@ pub(in crate::service) async fn forward(
         })
         .collect::<BTreeSet<_>>();
     let Results { rows, settling } = completion_rows(service, units, &owners, true).await?;
+    if settling {
+        retry = sooner(retry, deadline(Instant::now(), FLOOR));
+    }
     let mut waiting = BTreeMap::<_, Vec<Value>>::new();
     for (parent, lanes) in rows {
         waiting.entry(routes[parent]).or_default().extend(lanes);
@@ -346,7 +363,7 @@ pub(in crate::service) async fn forward(
         forwarding.cursor = (offset + 8) % batches.len();
     }
     let attempt = Duration::from_secs(5) / batches.len().div_ceil(8).max(1) as u32;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let cutoff = tokio::time::Instant::now() + Duration::from_secs(5);
     for chunk in batches.chunks(8) {
         let mut pending = Vec::new();
         for ((host, owner), rows) in chunk {
@@ -363,7 +380,7 @@ pub(in crate::service) async fn forward(
                     )
                     .await
                 };
-                let until = deadline.min(tokio::time::Instant::now() + attempt);
+                let until = cutoff.min(tokio::time::Instant::now() + attempt);
                 let response = tokio::time::timeout_at(until, request).await;
                 ((*host, *owner), *rows, response)
             }));
@@ -394,7 +411,7 @@ pub(in crate::service) async fn forward(
                         let refused = Deferral::Held(offered(all.iter()));
                         forwarding.deferred.insert(destination, refused);
                     } else {
-                        retry = sooner(retry, Some(FLOOR));
+                        retry = sooner(retry, deadline(Instant::now(), FLOOR));
                     }
                     actions.push(json!({"step":"framework","check":"lane-done","host":host,
                     "result":"deferred","error":failure}));
@@ -415,12 +432,13 @@ pub(in crate::service) async fn forward(
                 .map(|(id, launch)| (id.to_owned(), launch.to_owned()))
                 .collect::<Vec<_>>();
             let progressed = !receipts.is_empty();
+            let received = Instant::now();
             let delay = if let Some(wait) = accepted["retry_after_s"].as_u64() {
-                retry = sooner(retry, Some(wait));
-                Some(Deferral::Wait(Instant::now(), wait))
+                retry = sooner(retry, deadline(received, wait));
+                Some(Deferral::Wait(received, wait))
             } else if progressed && all.len() > rows.len() {
-                retry = sooner(retry, Some(FLOOR));
-                Some(Deferral::Wait(Instant::now(), FLOOR))
+                retry = sooner(retry, deadline(received, FLOOR));
+                Some(Deferral::Wait(received, FLOOR))
             } else if receipts.len() < rows.len() {
                 let refused = all.iter().filter(|row| !taken(row));
                 Some(Deferral::Held(offered(refused)))
@@ -437,7 +455,7 @@ pub(in crate::service) async fn forward(
             }
         }
     }
-    Ok(sooner(retry, settling.then_some(FLOOR)))
+    Ok(retry)
 }
 
 pub(in crate::service) async fn receive(
