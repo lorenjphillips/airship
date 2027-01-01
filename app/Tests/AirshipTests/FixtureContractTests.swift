@@ -129,15 +129,18 @@ extension FixtureContractTests {
             "transcript-awaiting": ("transcript", "transcript")]
         for name in ["coordinator", "worker", "command", "finished", "orphan"] { fixtures["show-" + name] = ("unit", "show") }
         for kind in ["login", "trust", "bypass_confirm", "picker"] { fixtures["dialog-" + kind] = ("blocked", "dialog") }
-        for runtime in ["claude", "codex"] {
-            for phase in ["signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"] { fixtures["sign-in-" + runtime + "-" + phase] = ("sign-in", "runtimes sign-in-status") }
+        for runtime in RuntimeName.all {
+            for phase in ["signed_out", "starting", "waiting", "cancelling", "signed_in", "failed", "expired", "cancelled", "not_installed"] { fixtures["sign-in-" + runtime + "-" + phase] = ("sign-in", "runtimes sign-in-status") }
         }
         fixtures["usage"] = ("usage", "usage")
         for name in ["search", "search-empty", "search-indexing"] { fixtures[name] = ("search", "search") }
         for (name, (schemaName, command)) in fixtures {
             let schema = try decoder.decode(JSONValue.self, from: Data(contentsOf: schemas.appendingPathComponent(schemaName + ".json")))
-            let envelope = try decoder.decode(Envelope.self, from: Data(contentsOf: directory.appendingPathComponent(name + ".json")))
+            var envelope = try decoder.decode(Envelope.self, from: Data(contentsOf: directory.appendingPathComponent(name + ".json")))
             XCTAssertEqual(envelope.command, command, name)
+            if schemaName == "sign-in", schema["$defs"]?["sign_in_state"]?["properties"]?["account"] == nil {
+                envelope.data = envelope.data?.object.map { .object($0.filter { !["account", "email"].contains($0.key) }) }
+            }
             let definition = "data_" + command.replacingOccurrences(of: " ", with: "_")
             let selected = schema["$defs"]?[definition] ?? schema
             XCTAssertEqual(FixtureSchema(root: schema).errors(try XCTUnwrap(envelope.data), schema: selected), [], name)

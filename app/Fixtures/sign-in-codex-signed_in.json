@@ -7,6 +7,7 @@
     "installed": true,
     "logged_in": true,
     "state": "signed_in",
+    "email": "work@example.com",
     "attempt": null,
     "expires_at": null,
     "url": null,

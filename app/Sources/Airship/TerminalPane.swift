@@ -21,7 +21,7 @@ struct TerminalPane: View {
         VStack(spacing: 0) {
             if let unit = store.unitForDisplay(term),
                unit.blocked?.kind == "login", let runtime = unit.runtime {
-                RuntimeSignInView(host: term.host, runtime: runtime, target: unit.commandTarget, loginBlocked: true, blockedSince: unit.blocked?.since, blockedFingerprint: unit.blocked?.fingerprint)
+                RuntimeSignInView(host: term.host, runtime: runtime, account: unit.blocked?.account ?? unit.account, target: unit.commandTarget, loginBlocked: true, blockedSince: unit.blocked?.since, blockedFingerprint: unit.blocked?.fingerprint)
                     .padding(.horizontal, Space.x12).padding(.vertical, Space.x4)
             }
             if let unit = store.unitForDisplay(term), let blocked = unit.blocked, blocked.kind == "limit" {

@@ -293,7 +293,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
     }
 
     @discardableResult
-    func readAccounts(runner: any CLIRunner, host: String, since: Date) async -> Envelope? {
+    func readAccounts(runner: any CLIRunner, host: String, since: Date, probe: Bool = false) async -> Envelope? {
         while !Task.isCancelled {
             let since = max(since, accountsChangedAt)
             if let read = accountsReadAt[host], read >= since { return nil }
@@ -305,7 +305,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
         cancelRestoration()
         let started = Date()
         let read = Task { [weak self] in
-            let result = await runner.run(["accounts", "ls"], host: host, timeout: 8)
+            let result = await runner.run(["accounts", "ls"] + (probe ? ["--refresh"] : []), host: host, timeout: probe ? 15 : 8)
             guard let self, !Task.isCancelled else { return result }
             self.accountReads[host] = nil
             if let fresh = result.data(as: AccountsData.self), fresh.accounts != nil {

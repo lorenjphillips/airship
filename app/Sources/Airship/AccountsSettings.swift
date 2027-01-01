@@ -18,6 +18,7 @@ struct AccountsSettings: View {
     @State private var failure: Envelope?
     @State private var failed: String?
     @State private var removing: String?
+    @State private var menu: String?
     @State private var command = ""
     @State private var form = AccountForm()
 
@@ -43,10 +44,7 @@ struct AccountsSettings: View {
             }
             ForEach(runtimes, id: \.self) { runtime in
                 VStack(alignment: .leading, spacing: Space.x8) {
-                    HStack(spacing: Space.x6) {
-                        ProviderLogo(brand: ComposerLabels.brand(runtime))
-                        Text(RuntimeName.label(runtime)).textStyle(.heading).foregroundStyle(P.text)
-                    }
+                    Text(RuntimeName.label(runtime)).textStyle(.heading).foregroundStyle(P.text)
                     let rows = accounts.filter { $0.runtime == runtime }
                     if rows.isEmpty {
                         Text("No accounts reported on this machine.").textStyle(.small).foregroundStyle(P.text3)
@@ -70,30 +68,37 @@ struct AccountsSettings: View {
             }
         }
         .onChange(of: host) { _, _ in
-            hostOpen = false; removing = nil; failure = nil; failed = nil
+            hostOpen = false; removing = nil; menu = nil; failure = nil; failed = nil
         }
         .task(id: host) { if store.settingsOpen || store.mock { reload() } }
     }
 
     private func row(_ account: RuntimeAccount) -> some View {
         let id = account.id ?? ""
-        let exhausted = account.exhausted()
+        let model = store.runtimeSignIn(host: host, runtime: account.runtime ?? "", account: account.displayName)
+        let standing = account.standing(model)
         return VStack(alignment: .leading, spacing: Space.x6) {
             HStack(spacing: Space.x8) {
-                Text(account.displayName).textStyle(.bodyMedium).foregroundStyle(P.text)
-                if account.default == true { AChip("Default") }
-                if account.signed_in == false { AChip("Signed out", tone: .warn) }
-                if exhausted { AChip(ComposerLabels.reset(account.exhausted_until) ?? "Limit reached", tone: .bad) }
-                Spacer(minLength: Space.x8)
-                AButton(account.signed_in == false ? "Sign in" : "Sign in again", kind: account.signed_in == false ? .primary : .quiet, size: .sm, loading: busy == "sign-in:" + id,
-                        help: "Open this account's sign-in in a terminal") { signIn(account) }
-                if account.default != true {
-                    AButton("Make default", kind: .quiet, size: .sm, loading: busy == "default:" + id, help: "Use for new threads on this machine") { run(AccountCommands.makeDefault(id), tag: "default:" + id) }
+                ProviderLogo(brand: ComposerLabels.brand(account.runtime ?? ""))
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: Space.x6) {
+                        Text(account.displayName).textStyle(.bodyMedium).foregroundStyle(P.text)
+                        if account.default == true { Text("Default").textStyle(.caption).foregroundStyle(P.text3) }
+                    }
+                    if !account.identity.isEmpty { Text(account.identity).textStyle(.caption).foregroundStyle(P.text2).textSelection(.enabled) }
                 }
-                if account.home != nil {
-                    AButton("Remove", kind: .quiet, size: .sm, loading: busy == "rm:" + id, help: "Remove this account and its sign-in from this machine") { removing = id; failure = nil; failed = nil }
+                Spacer(minLength: Space.x8)
+                AChip(standing == .limited ? ComposerLabels.reset(account.exhausted_until) ?? "Limit reached" : standing.rawValue, tone: standing.tone)
+                if standing.needsSignIn, model.phase == .idle {
+                    AButton("Sign in", kind: .primary, size: .sm, loading: model.busy, help: "Sign in to this account on " + store.label(host)) { store.startSignIn(model) }
+                }
+                let items = actions(account, model: model, standing: standing)
+                if !items.isEmpty {
+                    AIconButton(.more, help: "More actions for " + account.displayName) { menu = id }
+                        .popover(isPresented: Binding(get: { menu == id }, set: { if !$0, menu == id { menu = nil } }), arrowEdge: .bottom) { AMenu(items: items) { menu = nil } }
                 }
             }
+            if model.phase != .idle { SignInFlow(model: model) }
             if removing == id {
                 HStack(alignment: .center, spacing: Space.x8) {
                     Text(AccountCommands.removalPrompt(name: account.displayName, runtime: RuntimeName.label(account.runtime ?? ""), machine: store.label(host)))
@@ -110,7 +115,6 @@ struct AccountsSettings: View {
             if let failure, failed == id {
                 ErrorBlock(message: failure.error?.message ?? "Account command failed", hint: failure.error?.hint ?? AccountCommands.removalHint(code: failure.code), command: command)
             }
-            if !account.identity.isEmpty { Text(account.identity).textStyle(.caption).foregroundStyle(P.text2).textSelection(.enabled) }
             ForEach(Array((account.windows ?? []).enumerated()), id: \.offset) { _, window in
                 HStack(spacing: Space.x8) {
                     Text(window.id ?? "window").textStyle(.caption).foregroundStyle(P.text3).frame(width: Space.scaled(28), alignment: .leading)
@@ -124,6 +128,16 @@ struct AccountsSettings: View {
         .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
         .stroked(P.border, radius: Radius.r3)
         .disabled(busy != nil)
+        .task(id: host + "|" + id) { if !store.mock { await model.read(store.cli, quiet: true) } }
+    }
+
+    private func actions(_ account: RuntimeAccount, model: RuntimeSignInModel, standing: RuntimeAccount.Standing) -> [AMenuItem] {
+        let id = account.id ?? ""
+        var items: [AMenuItem] = []
+        if !standing.needsSignIn, model.phase == .idle { items.append(AMenuItem("Sign in again") { store.startSignIn(model) }) }
+        if account.default != true { items.append(AMenuItem("Make default", subtitle: "Use for new threads on this machine") { run(AccountCommands.makeDefault(id), tag: "default:" + id, row: id) }) }
+        if account.home != nil { items.append(AMenuItem("Remove…", destructive: true, separatorBefore: !items.isEmpty) { removing = id; failure = nil; failed = nil }) }
+        return items
     }
 
     private func reload() { store.refreshLaunchCatalog(force: true) }
@@ -151,23 +165,27 @@ struct AccountsSettings: View {
             }
         }
     }
+}
 
-    private func signIn(_ account: RuntimeAccount) {
-        guard busy == nil, let id = account.id, !host.isEmpty else { return }
-        busy = "sign-in:" + id; failure = nil; failed = nil; removing = nil
-        let target = host
-        Task {
-            let args = AccountCommands.signIn(id)
-            let result = await store.cli.run(args, host: target, timeout: 60)
-            busy = nil
-            guard result.succeeded, let unit = result.data?["unit"]?.string, !unit.isEmpty else {
-                guard store.accountsHost == target else { return }
-                command = "airship " + Shell.join(CLIArgs.full(args, host: target))
-                failure = result.succeeded ? .local("sign_in_response", "The sign-in terminal did not report its name", hint: "Refresh, then open it from the sidebar.") : result
-                return
+extension RuntimeAccount {
+    enum Standing: String {
+        case signingIn = "Signing in", signedOut = "Signed out", unknown = "Not checked", limited = "Limit reached", signedIn = "Signed in"
+        var needsSignIn: Bool { self == .signedOut || self == .unknown }
+        var tone: Tone {
+            switch self {
+            case .signingIn: return .info
+            case .signedOut: return .warn
+            case .unknown: return .neutral
+            case .limited: return .bad
+            case .signedIn: return .ok
             }
-            store.openSignIn(host: target, unit: unit)
         }
+    }
+
+    @MainActor func standing(_ model: RuntimeSignInModel, at now: Double = Date().timeIntervalSince1970) -> Standing {
+        if model.snapshot?.active == true { return .signingIn }
+        guard let signed = model.phase == .done ? true : signed_in ?? model.snapshot?.logged_in else { return .unknown }
+        return !signed ? .signedOut : exhausted(at: now) ? .limited : .signedIn
     }
 }
 
@@ -197,11 +215,13 @@ struct AccountSwitchFailure {
         return nil
     }
 
-    func openSignIn(host: String, unit: String) {
+    func openSignIn(_ model: RuntimeSignInModel, finished: Set<String>, unit: String) {
+        let host = model.terminalHost, key = host + "|" + unit
+        signInPanes[key] = SignInPane(model: model, finished: finished, previous: terminal?.id == key ? signInPanes[key]?.previous : terminal)
         refresh()
         settingsOpen = false
         if !mock { ShellSettingsWindow.shared.set(open: false, store: self); ShellState.shared.mainWindow?.makeKeyAndOrderFront(nil) }
-        terminalModes[host + "|" + unit] = true
+        terminalModes[key] = true
         ShellState.shared.selection = .unit(host: host, name: unit)
         ShellState.shared.terminalAutofocus = true
         openTerminal(host, unit, title: "Sign in")
