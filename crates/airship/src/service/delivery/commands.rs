@@ -112,7 +112,7 @@ pub(super) async fn transcript(
     let observed = (selected_session == unit.session_id)
         .then(|| source(&projection))
         .flatten()
-        .map(|source| std::path::PathBuf::from(source.path));
+        .and_then(|source| adapter.chat_path(source.path.into()));
     let config = adapter.config_home(&unit.spec.launch.env);
     let cwd = std::path::PathBuf::from(&unit.spec.cwd);
     let paths = service

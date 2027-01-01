@@ -2,6 +2,7 @@ mod launch;
 pub mod screen;
 pub mod session;
 pub(super) mod signin;
+pub mod transcript;
 pub mod usage;
 
 use super::{AdapterError, ExecEvent, LaunchPlan, LaunchSpec, ReadAdapter, Runtime, RuntimeRead};
@@ -56,3 +57,5 @@ impl Runtime for Antigravity {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transcript_tests;

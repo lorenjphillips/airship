@@ -859,3 +859,42 @@ fn retained_commands_replace_scripts_across_index_passes() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn antigravity_sessions_are_indexed_and_pair_results_across_passes() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.unit_runtime("unit", "agy-session", "antigravity")?;
+    let logs = fixture
+        .root
+        .join(".gemini/antigravity-cli/brain/agy-session/.system_generated/logs");
+    fs::create_dir_all(&logs)?;
+    let path = logs.join("transcript.jsonl");
+    fs::File::create(&path)?;
+    let call = json!({"name":"run_command","args":{"CommandLine":"\"synthetic\""}});
+    let records = [
+        json!({"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>needle</USER_REQUEST>"}),
+        json!({"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[call,call]}),
+        json!({"step_index":3,"type":"GENERIC","content":"second","exit_code":1}),
+        json!({"step_index":2,"type":"GENERIC","content":"first"}),
+        json!({"step_index":4,"type":"GENERIC","content":"unpaired"}),
+    ];
+    let mut page = Value::Null;
+    for record in records {
+        fixture.append(&path, record)?;
+        page = fixture.transcript("agy-session", 20, "", "", "")?;
+    }
+    let results: Vec<_> = page["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|event| event["tool"]["result"]["text"].as_str())
+        .collect();
+    assert_eq!(
+        results,
+        [None, Some("first"), Some("second"), Some("unpaired")]
+    );
+    assert_eq!(page["events"][2]["tool"]["status"], "error");
+    let found = fixture.search("needle", 10, "")?;
+    assert_eq!(found["results"].as_array().map(Vec::len), Some(1));
+    Ok(())
+}

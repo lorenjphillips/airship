@@ -335,7 +335,7 @@ impl ReadAdapter {
         session: &str,
     ) -> crate::storage::Result<Option<std::path::PathBuf>> {
         let valid = match self {
-            Self::Antigravity => return Ok(None),
+            Self::Antigravity => super::antigravity::session::valid_id(session),
             Self::Claude => claude::session::valid_id(session),
             Self::Codex => codex::session::valid_id(session),
         };
@@ -343,7 +343,7 @@ impl ReadAdapter {
             return Err(crate::storage::Error::DeliveryCode("invalid_value"));
         }
         match self {
-            Self::Antigravity => Ok(None),
+            Self::Antigravity => Ok(super::antigravity::transcript::path(config, session)),
             Self::Claude => Ok(claude::session::transcript(config, session, cwd, None)),
             Self::Codex => {
                 let deadline = std::time::Instant::now() + Duration::from_millis(250);

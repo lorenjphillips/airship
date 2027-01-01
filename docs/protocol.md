@@ -790,8 +790,9 @@ are still reported and compared.
 airship transcript <unit> [--host H] [--tail N] [--before CURSOR] [--follow] [--full EVENT_ID] --json
 ```
 
-- Reads the unit's runtime session file (Claude `projects/<key>/<session>.jsonl`, Codex `rollout-*.jsonl`;
-  the runtime adapters already locate both) and normalizes it. Read-only. `agent_safe`, scope `remote`
+- Reads the unit's runtime session file (Claude `projects/<key>/<session>.jsonl`, Codex `rollout-*.jsonl`,
+  Antigravity `antigravity-cli/brain/<session>/.system_generated/logs/transcript_full.jsonl`, or
+  `transcript.jsonl` beside it when that is absent; the runtime adapters locate each) and normalizes it. Read-only. `agent_safe`, scope `remote`
   (forwarded to the unit's host like `peek`), `AIRSHIP_CLIENT` honoured.
 - After verifying the Codex rollout header, the live observer assembles each JSONL record
   across reads of at most 1 MiB. The record may occupy up to 16 MiB including its newline,
