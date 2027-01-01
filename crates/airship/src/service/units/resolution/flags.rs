@@ -52,7 +52,7 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
-    fn delegated_lane_flags_are_checked_and_saved_on_the_target() -> TestResult {
+    fn delegated_lane_flags_and_resolved_vars_are_saved_on_the_target() -> TestResult {
         run(async {
             let fixture = Fixture::new()?;
             let service = service(&fixture.0).await?;
@@ -73,10 +73,19 @@ mod tests {
             fs::create_dir_all(&dir)?;
             fs::write(dir.join("run"), "#!/bin/sh\nexit 0\n")?;
             fs::set_permissions(dir.join("run"), fs::Permissions::from_mode(0o755))?;
+            fs::write(
+                dir.join("resolve"),
+                r#"#!/bin/sh
+cat >/dev/null
+printf '%s' '{"api":1,"ok":true,"result":{"vars":{"default_branch":"main"}}}'
+"#,
+            )?;
+            fs::set_permissions(dir.join("resolve"), fs::Permissions::from_mode(0o755))?;
             let mut framework = json!({
                 "api":1,"name":"sample","summary":"Synthetic framework","version":"1.0.0",
                 "requires_core":">=1.0,<2",
-                "roles":{"inspect":{"kind":"lane","runtime":"stub","run":"run","flags":[
+                "roles":{"gate":{"kind":"lane","runtime":"stub","resolve":"resolve","run":"run"},
+                    "inspect":{"kind":"lane","runtime":"stub","run":"run","flags":[
                     {"name":"strict","type":"bool","default":true},
                     {"name":"label","type":"text","default":null},
                     {"name":"paths","type":"list"}
@@ -140,6 +149,21 @@ mod tests {
                     assert_eq!(runner.specification["flags"][key], *value);
                 }
             }
+            let mut gate = invocation(&fixture.0);
+            gate.command = CommandId::Lane;
+            gate.arguments["role"] = json!("gate");
+            gate.arguments.insert("ref".into(), json!("main"));
+            submit(&gate).await?.map_err(failure)?;
+            let saved = snapshot(&service).await.map_err(failure)?;
+            let runner = saved
+                .units
+                .iter()
+                .find(|unit| unit.name == "child")
+                .and_then(|unit| unit.spec.runner.as_ref())
+                .ok_or("missing gate runner")?;
+            assert_eq!(runner.specification["ref"], "main");
+            assert_eq!(runner.specification["vars"]["default_branch"], "main");
+
             framework["roles"]["inspect"]["flags"][0]["default"] = json!("yes");
             fs::write(dir.join("framework.json"), framework.to_string())?;
             let mut call = invocation(&fixture.0);

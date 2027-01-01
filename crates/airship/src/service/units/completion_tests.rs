@@ -225,7 +225,21 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
         })
         .await?;
         let _running = launch_with(&first, "running", Some(&other.id), 76, gate).await?;
-        for (lane, status) in [(&red, "failed"), (&green, "done"), (&prefix, "done")] {
+        let named_fetch = fetched - 1;
+        let named = launch_with(&first, "named", Some(&owner.id), 77, |spec| {
+            gate(spec);
+            spec["worktree"]["default_fetch_started"] = json!(named_fetch);
+            let runner = &mut spec["runner"]["specification"];
+            runner["ref"] = json!("main");
+            runner["vars"] = json!({"default_branch":"main"});
+        })
+        .await?;
+        for (lane, status) in [
+            (&red, "failed"),
+            (&green, "done"),
+            (&prefix, "done"),
+            (&named, "done"),
+        ] {
             finish(
                 &first,
                 lane,
@@ -310,13 +324,30 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             .map_err(failure)?;
             assert_eq!(live["main_gates"], input["main_gates"]);
         }
+        let named = saved
+            .units
+            .iter()
+            .find(|unit| unit.id == named.id)
+            .ok_or("missing named gate")?;
+        let counted = session_cmds::gate_input(
+            &service,
+            std::slice::from_ref(named),
+            &[&owner],
+            &framework,
+            &json!({}),
+        )
+        .await
+        .map_err(failure)?;
+        assert_eq!(counted["main_gates"], json!({&owner.id:named_fetch}));
         let mut legacy = green.clone();
-        legacy
-            .spec
-            .worktree
-            .as_mut()
-            .ok_or("intent")?
-            .default_fetch_started = None;
+        let mut unverified = named.clone();
+        for lane in [&mut legacy, &mut unverified] {
+            lane.spec
+                .worktree
+                .as_mut()
+                .ok_or("intent")?
+                .default_fetch_started = None;
+        }
         let mut late = green.clone();
         late.spec
             .worktree
@@ -325,7 +356,7 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             .default_fetch_started = Some(green.started + 1);
         let invalid = session_cmds::gate_input(
             &service,
-            &[stale, foreign, legacy, late],
+            &[stale, foreign, legacy, late, unverified],
             &[&owner],
             &framework,
             &json!({}),
