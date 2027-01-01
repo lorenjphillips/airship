@@ -109,6 +109,11 @@ import AppKit
         precondition(history.expanded.isEmpty && find.matches == found, "find changed saved state or its own matches")
         precondition(history.rowID("c") == first && history.rowID("c", revealing: "a") == "c" && history.rowID("b") == "b" && history.rowID("u") == "u")
         precondition(history.folds("c") && !history.folds("r"))
+        history.toggle(second, revealing: "d"); history.toggle("d", revealing: "d")
+        precondition(history.expanded.isEmpty, "a click on a run or call that find holds open saved it as open")
+        history.toggle(second)
+        history.toggle(second, revealing: "d")
+        precondition(history.expanded.isEmpty && history.folds("d"), "a click on an open run that find also holds did not close it")
     }
 
     static func summaries() {

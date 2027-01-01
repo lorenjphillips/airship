@@ -272,8 +272,8 @@ final class ChatPreparation: @unchecked Sendable {
         revision += 1
     }
 
-    func toggle(_ id: String) {
-        let change = disclosure(id)
+    func toggle(_ id: String, revealing event: String? = nil) {
+        let change = disclosure(id, revealing: event)
         if change.open { expanded.subtract(change.keys) } else { expanded.formUnion(change.keys) }
     }
 

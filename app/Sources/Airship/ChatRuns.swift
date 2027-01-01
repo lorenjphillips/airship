@@ -119,11 +119,11 @@ extension ChatHistory {
         run(containing: event).map { !isOpen($0, revealing: nil) } ?? false
     }
 
-    func disclosure(_ id: String) -> (open: Bool, keys: Set<String>) {
+    func disclosure(_ id: String, revealing revealed: String? = nil) -> (open: Bool, keys: Set<String>) {
         let event = ToolRun.event(id), run = run(containing: event)
-        if ToolRun.names(id), let run { return (isOpen(run, revealing: nil), Set(run.calls.map { ToolRun.key($0.id) })) }
+        if ToolRun.names(id), let run { return (isOpen(run, revealing: revealed), Set(run.calls.map { ToolRun.key($0.id) })) }
         let single = run == nil && items.contains { $0.id == event && $0.kind == "tool" }
-        return (expanded.contains(event), single ? [event, ToolRun.key(event)] : [event])
+        return (event == revealed || expanded.contains(event), single ? [event, ToolRun.key(event)] : [event])
     }
 
     var turnToolCalls: Int {

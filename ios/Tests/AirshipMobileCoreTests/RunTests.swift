@@ -42,6 +42,13 @@ final class RunTests {
         var exited = tool("b")
         exited.tool?.result = .init(exit: 2)
         try expectEqual(ids(try timeline([tool("a"), exited])), [ToolRun.key("a"), "b"])
+
+        var browsing = try timeline([tool("a"), tool("b", "shell", "running"), row("r", "assistant")])
+        browsing.browse(at: "r")
+        try browsing.apply(page([tool("b", "shell", "error"), tool("c")]), for: .after("next"))
+        try expectEqual(ids(browsing), [ToolRun.key("a"), "b", "r"])
+        try expectEqual(browsing.pendingCount, 1)
+        try expectEqual(browsing.rows().first, .run(ToolRun([tool("a"), tool("b", "shell", "error")]), open: false))
     }
 
     func testDisclosure() throws {
@@ -59,6 +66,15 @@ final class RunTests {
         history.toggle(key)
         try expectEqual(Array(ids(history).suffix(2)), ["u", key])
         try expectEqual(history.expanded, ["b"])
+
+        var replaced = try timeline([tool("a"), tool("b"), tool("c")])
+        replaced.toggle(key)
+        try replaced.apply(page([tool("b"), tool("c"), tool("d"), row("r", "assistant"), tool("e"), tool("f")]), for: .tail)
+        try expectEqual(ids(replaced), [ToolRun.key("b"), "b", "c", "d", "r", ToolRun.key("e")])
+        var other = page([tool("b"), tool("c")])
+        other.session_id = "other"
+        try replaced.apply(other, for: .tail)
+        try expectEqual(ids(replaced), [ToolRun.key("b")])
 
         var grown = try timeline([tool("a")])
         grown.toggle("a")
@@ -125,6 +141,19 @@ final class RunTests {
         try expectTrue(detail.folds("d") && !detail.folds("r"))
         try expectEqual(detail.rows.map(\.id), folded)
         try expectEqual(detail.position, .message(second))
+
+        detail.revealMatch(find.current)
+        detail.toggle(second)
+        detail.toggle("d")
+        try expectEqual(detail.timeline?.expanded, [])
+        try expectEqual(detail.rows.map(\.id), ["u", first, "b", "r", second, "d", "e"])
+        detail.revealMatch(nil)
+        try expectEqual(detail.rows.map(\.id), folded)
+        detail.toggle(second)
+        detail.revealMatch(find.current)
+        detail.toggle(second)
+        detail.revealMatch(nil)
+        try expectEqual(detail.rows.map(\.id), folded)
         detail.beginScroll()
         detail.proximity(atBottom: false)
         detail.visible(first)

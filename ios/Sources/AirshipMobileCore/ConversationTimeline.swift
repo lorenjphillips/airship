@@ -34,9 +34,9 @@ public struct ConversationTimeline: Sendable {
         return pending.reduce(metadata + eventBytes + (expanded.count + whole.count + failedFull.count) * 64) { $0 + $1.utf8.count }
     }
 
-    mutating func toggle(_ id: String) {
+    mutating func toggle(_ id: String, revealing event: String? = nil) {
         guard events.contains(where: { $0.id == ToolRun.event(id) && ($0.kind == "thinking" || $0.kind == "tool") }) else { return }
-        let change = disclosure(id)
+        let change = disclosure(id, revealing: event)
         if change.open { expanded.subtract(change.keys) } else { expanded.formUnion(change.keys) }
     }
 
