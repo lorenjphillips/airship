@@ -451,7 +451,7 @@ pub(in crate::service) async fn inspect_preflight(
             .await
             .map_err(|failure| error("internal", failure.to_string()))?;
     let framework = move_framework(service, &saved)?;
-    let tree = if native_failure.is_none() {
+    let tree = if native_failure.is_none() && saved.phase == "live" {
         let root = move_root(service, &saved).await?;
         tokio::task::spawn_blocking(move || {
             let managed = root.managed().map_err(storage_error)?;
