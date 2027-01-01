@@ -40,11 +40,13 @@ extension View {
     }
 
     @MainActor func measureChatRows(in chat: ChatSession, scroll: ChatScroll, page: @escaping () -> Void) -> some View {
-        backgroundPreferenceValue(ChatRows.self) { rows in
+        let browsing = chat.history.browsing
+        return backgroundPreferenceValue(ChatRows.self) { rows in
             GeometryReader { proxy in
-                let extent = ChatExtent(proxy, rows: rows)
-                ChatMeasurement(value: extent, initial: true) { [history = chat.history] _, extent in
+                let extent = ChatExtent(proxy, rows: rows, revision: browsing ? chat.history.revision : nil)
+                ChatMeasurement(value: extent, initial: true) { [history = chat.history] view, _, extent in
                     guard history === chat.history else { return }
+                    if history.browsing { scroll.hold(extent, in: view.enclosingScrollView) }
                     scroll.extent = extent
                     scroll.moved(to: extent.region, history: history, page: page)
                 }
@@ -59,25 +61,57 @@ struct ChatExtent: Equatable {
     let short: Bool
     let visibleRows: [String]
     let first: String?
+    var place = ChatPlace()
+}
+
+struct ChatPlace: Equatable {
+    var revision = 0
+    var offset: CGFloat = 0
+    var tops: [String: CGFloat] = [:]
+    var lead: String?
+    var held: String?
+
+    func shift(to next: ChatPlace) -> CGFloat? {
+        guard revision != next.revision, let lead, let held, lead != held,
+              let start = tops[lead], let end = tops[held], let nextStart = next.tops[lead], let nextEnd = next.tops[held] else { return nil }
+        let growth = (nextEnd - nextStart) - (end - start), scrolled = next.offset - offset
+        guard abs(growth) > 0.5 else { return nil }
+        let shift = [0, growth].contains { abs(scrolled - $0) <= 2 } ? nextEnd - end - scrolled : growth
+        return abs(shift) > 0.01 ? shift : nil
+    }
+}
+
+extension ChatPlace {
+    init(_ rows: [(id: String, frame: CGRect)], offset: CGFloat, revision: Int) {
+        let rows = rows.sorted { $0.frame.minY < $1.frame.minY }
+        self.revision = revision
+        self.offset = offset
+        tops = Dictionary(rows.map { ($0.id, $0.frame.minY) }, uniquingKeysWith: { first, _ in first })
+        lead = rows.first?.id
+        held = rows.first { $0.frame.maxY - offset >= min(Space.scaled(48), $0.frame.height * 2 / 3) }?.id
+    }
 }
 
 extension ChatExtent {
-    init(_ proxy: GeometryProxy, rows: ChatRows.Value) {
+    init(_ proxy: GeometryProxy, rows: ChatRows.Value, revision: Int?) {
         let viewport = proxy.bounds(of: .scrollView(axis: .vertical)) ?? .zero
         let geometry = ScrollGeometry(contentOffset: viewport.origin, contentSize: proxy.size, contentInsets: EdgeInsets(), containerSize: viewport.size)
         region = ChatScrollRegion(geometry)
         height = proxy.size.height
         short = height - viewport.maxY > 12
-        var visible: [String] = [], anchor: String?
+        var visible: [String] = [], anchor: String?, placed: [(id: String, frame: CGRect)] = []
         for row in rows {
             let frame = proxy[row.bounds]
-            guard frame.height > 0, frame.intersects(viewport) else { continue }
+            guard frame.height > 0 else { continue }
+            placed.append((row.id, frame))
+            guard frame.intersects(viewport) else { continue }
             let fraction = frame.intersection(viewport).height / frame.height
             if fraction >= 0.000_001 { visible.append(row.id) }
             if fraction >= 0.01, anchor == nil { anchor = row.id }
         }
         visibleRows = visible
         first = anchor
+        if let revision { place = ChatPlace(placed, offset: viewport.minY, revision: revision) }
     }
 }
 
@@ -93,6 +127,14 @@ final class ChatScroll {
     var extent: ChatExtent?
     var visibleRows: [String] { extent?.visibleRows ?? [] }
     private var pinned: (epoch: Int, tail: String?)?
+
+    @MainActor func hold(_ next: ChatExtent, in scroll: NSScrollView?) {
+        guard let shift = extent?.place.shift(to: next.place), let clip = scroll?.contentView else { return }
+        var target = clip.bounds
+        target.origin.y += shift
+        clip.scroll(to: clip.constrainBoundsRect(target).origin)
+        scroll?.reflectScrolledClipView(clip)
+    }
 
     @MainActor private func hasVisibleRows(in chat: ChatSession) -> Bool {
         visibleRows.contains { chat.rowID($0) == $0 }
@@ -270,7 +312,7 @@ final class ChatScroll {
 struct ChatMeasurement<Value: Equatable>: NSViewRepresentable {
     let value: Value
     var initial = false
-    let action: (Value, Value) -> Void
+    let action: (NSView, Value, Value) -> Void
 
     @MainActor final class Coordinator {
         var previous: Value?
@@ -291,13 +333,13 @@ struct ChatMeasurement<Value: Equatable>: NSViewRepresentable {
         if coordinator.pending != nil { coordinator.pending = self; return }
         guard coordinator.previous != value else { return }
         coordinator.pending = self
-        Task { @MainActor [weak coordinator] in
-            guard let coordinator, let next = coordinator.pending else { return }
+        Task { @MainActor [weak coordinator, weak view] in
+            guard let coordinator, let view, let next = coordinator.pending else { return }
             coordinator.pending = nil
             guard coordinator.previous != next.value else { return }
             let previous = coordinator.previous ?? next.value
             coordinator.previous = next.value
-            next.action(previous, next.value)
+            next.action(view, previous, next.value)
         }
     }
 
@@ -321,7 +363,7 @@ struct ChatRevisionObserver: View {
     var body: some View {
         GeometryReader { viewport in
             let change = Change(revision: history.revision, inputs: inputs, notice: notice, viewport: viewport.size)
-            ChatMeasurement(value: change) { previous, next in
+            ChatMeasurement(value: change) { _, previous, next in
                 let revised = previous.revision != next.revision
                 if revised || (next.viewport.width > 0 && next.viewport.height > 0) {
                     action(revised, previous.viewport != next.viewport)

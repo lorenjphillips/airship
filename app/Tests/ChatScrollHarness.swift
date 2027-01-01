@@ -23,6 +23,19 @@ enum ChatScrollHarness {
         precondition(ChatLayout.heightChange(from: height, to: .infinity) == nil)
         precondition(ChatLayout.heightChange(from: height, to: .nan) == nil)
 
+        func place(_ revision: Int, _ offset: CGFloat, showing: CGFloat = 10, _ height: CGFloat = 46) -> ChatPlace {
+            let top = 1000 - 46 + showing - 10
+            return ChatPlace([("reader", CGRect(x: 0, y: top + height, width: 720, height: 97)), ("above", CGRect(x: 0, y: top, width: 720, height: height))], offset: offset, revision: revision)
+        }
+        let start = place(1, 990)
+        precondition(start.shift(to: place(2, 990, 68)) == 22, "A row that grew above the reader was not held")
+        precondition(start.shift(to: place(2, 989.5, 68)) == 22.5, "Pixel rounding moved the reader")
+        precondition(start.shift(to: place(2, 970, 68)) == 22, "Holding a row undid the reader's own scroll")
+        precondition(place(1, 1012, 68).shift(to: place(2, 990)) == nil, "A shrink the stack already corrected was corrected again")
+        precondition(start.shift(to: place(1, 990, 68)) == nil, "Opening a row without a new revision moved the reader")
+        precondition(start.shift(to: place(2, 970)) == nil, "A scroll without a height change was undone")
+        precondition(place(1, 990, showing: 40).shift(to: place(2, 990, showing: 40, 68)) == nil, "A row the reader can see was pushed out of view")
+
         let history = ChatHistory()
         let scroll = ChatScroll()
         let rows = (0..<400).map { TranscriptEvent(id: "row-\($0)", kind: "assistant", text: "Message \($0)") }

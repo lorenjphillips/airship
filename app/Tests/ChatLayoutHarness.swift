@@ -139,6 +139,7 @@ private struct SplitMix: RandomNumberGenerator {
     }
 
     final class RowMarkView: NSView {
+        var id = ""
         private var mounted = false
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -150,8 +151,9 @@ private struct SplitMix: RandomNumberGenerator {
     static let mountedRows = Mutex(0)
     static let lastGeometry = Mutex("unavailable")
     struct RowMark: NSViewRepresentable {
+        let id: String
         func makeNSView(context: Context) -> RowMarkView { RowMarkView() }
-        func updateNSView(_ view: RowMarkView, context: Context) {}
+        func updateNSView(_ view: RowMarkView, context: Context) { view.id = id }
     }
 
     static let passes = Mutex([String]())
@@ -879,7 +881,7 @@ private struct SplitMix: RandomNumberGenerator {
             let progress = steps.map { TranscriptProgress(steps: $0, latest: "synthetic step \($0)", status: status) }
             return TranscriptEvent(id: "agent", kind: "tool", tool: TranscriptTool(category: "task", title: "synthetic agent", status: "ok", progress: progress))
         }
-        for (place, row) in [("on screen", "before-29"), ("far above the reader", "after-20")] {
+        for (place, row) in [("on screen", "before-29"), ("just above the reader", "after-0"), ("far above the reader", "after-20")] {
             chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + [task(nil)] + fill("after")))
             chat.find.show(chat.history.items)
             await jump("read with an agent \(place)") { chat.find.query = row + ":"; chat.find.update(chat.history.items, scroll: true) }
@@ -898,7 +900,7 @@ private struct SplitMix: RandomNumberGenerator {
                 }
             }
             let work = trace.withLock { value in defer { value = Trace() }; return value.total }
-            if work.scrolls != 0 { fail("progress of an agent \(place) scrolled the reader \(work.scrolls) times") }
+            if work.scrolls > (row == "after-0" ? 1 : 0) { fail("progress of an agent \(place) scrolled the reader \(work.scrolls) times") }
             await latest("latest after an agent \(place)")
         }
         chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + [task(nil)] + fill("after")))
@@ -906,6 +908,51 @@ private struct SplitMix: RandomNumberGenerator {
         for (steps, status) in [(1, "running"), (12, "running"), (13, "ok")] {
             await change("agent above the tail reports \(steps) steps") { chat.history.apply([task(steps, status)]) }
             await pinned("pinned below an agent at \(steps) steps")
+        }
+
+        func note(_ words: Int) -> TranscriptEvent { TranscriptEvent(id: "note", kind: "thinking", text: String(repeating: "Synthetic words. ", count: words)) }
+        func printing(_ output: String?) -> TranscriptEvent {
+            TranscriptEvent(id: "call", kind: "tool", tool: TranscriptTool(category: "shell", title: "synthetic", status: "ok", result: output.map { .init(text: $0) }))
+        }
+        func mark(_ id: String) -> CGRect? {
+            guard let clip = scroller()?.contentView, let view = views(RowMarkView.self, in: host).first(where: { $0.id == id }) else { return nil }
+            return view.convert(view.bounds, to: clip).offsetBy(dx: 0, dy: -clip.bounds.minY)
+        }
+        let updates = [("an agent's progress", [task(nil), task(1), task(12), task(13, "ok"), task(nil)]), ("a note", [note(2), note(30), note(32), note(2)]),
+                       ("a call's result", [printing(nil), printing("one line"), printing("one\ntwo\nthree"), printing(nil)])]
+        for (name, versions) in updates {
+            for showing in [0.5, 10.0, 20.0] {
+                let stage = "\(name) with \(showing) points showing above the reader", id = versions[0].id
+                chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + [versions[0]] + fill("after")))
+                if id == "call" && !chat.history.expanded.contains(id) { chat.history.toggle(id) }
+                chat.find.show(chat.history.items)
+                await jump("read above \(stage)") { chat.find.query = "before-29:"; chat.find.update(chat.history.items, scroll: true) }
+                chat.find.close()
+                log.start(stage)
+                waiters = []
+                defer { finishFrames() }
+                for _ in 0..<4 { await frame(host) }
+                guard let clip = scroller()?.contentView, let reader = mark("after-0") else { fail("\(stage): the reader is not on screen"); continue }
+                clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + reader.minY - showing))
+                scroller()?.reflectScrolledClipView(clip)
+                for _ in 0..<4 { await frame(host) }
+                let start = mark("after-0")?.minY ?? .nan
+                var height = mark(id)?.height ?? .nan
+                trace.withLock { $0 = Trace(active: true) }
+                var resized = 0
+                for version in versions.dropFirst() {
+                    beat.withLock { $0 = (clock(), stage) }
+                    chat.history.apply([version])
+                    for _ in 0..<8 { await frame(host) }
+                    let place = mark("after-0")?.minY ?? .nan, next = mark(id)?.height ?? height
+                    if abs(next - height) > 1 { resized += 1 }
+                    height = next
+                    if !(abs(place - start) <= 1) || !chat.history.browsing { fail("\(stage) moved the reader from \(start) to \(place)") }
+                }
+                let work = trace.withLock { value in defer { value = Trace() }; return value.total }
+                print("\(stage): \(resized) height changes, \(work.scrolls) scrolls, reader from \(start) to \(mark("after-0")?.minY ?? .nan)")
+                if resized == 0 || work.scrolls > resized { fail("\(stage): \(work.scrolls) scrolls for \(resized) height changes") }
+            }
         }
 
         let brief = TranscriptEvent(id: "brief", kind: "thinking", text: "brief: " + String(repeating: "Synthetic words. ", count: 60))

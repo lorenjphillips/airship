@@ -464,6 +464,22 @@ Context fill sits at the trailing end of the same line as "41% of 1.0M", from `c
 | 1,000 to 999,949 | thousands, one decimal | 57.9k |
 | 999,950 and up | millions, one decimal | 1.0M |
 
-`ChatRunHarness` covers these rules from parsed protocol lines, and `ChatLayoutHarness` checks that a growing agent row keeps the transcript at its end and that progress on a visible agent below the reader's first row, or on one far above the reader, leaves the reader's place alone.
+`ChatRunHarness` covers these rules from parsed protocol lines, and `ChatLayoutHarness` checks that a growing agent row keeps the transcript at its end and that progress on a visible agent below the reader's first row, or on one above the reader, leaves the reader's place alone.
 
-**Known gap.** When the lazy stack still has an agent's row placed just above the viewport, its first progress line adds 22 points and pushes the reader down by that much. Nothing corrects the offset. When the stack has already dropped that row, the place holds. Three of ten harness attempts with the agent directly above the first visible reply moved, all with the row still placed, so the harness does not cover that position.
+### Rows that change height above the reader (issue 645)
+
+The lazy stack keeps a row placed while any part of it is inside the viewport, even 0.01 points, and holds the top of its first placed row still. That row therefore grows downward at a constant offset and pushes the reader down by the full difference, 22 points for an agent's first progress line. Once the row is entirely above the viewport the stack drops it and keeps its old slot, so nothing moves. Whether an agent "just above the reader" moved the page depended on a rounding sliver of its bottom gap. Notes that grow, calls that gain a result and any other placed row behave the same way.
+
+The stack does correct the offset itself in one case: when a row shrinks so far that it would end above the viewport. A second correction there would move the reader the other way.
+
+While browsing, the row measurement now compares the last two layouts after each transcript revision. If the distance from the first placed row to the reader's row changed, `ChatScroll.hold` moves the offset once to put the reader's row back.
+
+- The reader's row is the first one with 48 points, or two thirds of its height, still showing. A row with less than that counts as above the reader. The share is two thirds because a one-line note is nearly half gap. A row showing more than that is being read, so it keeps its top and grows downward as before.
+- If the offset stayed put or the stack corrected it, the row returns to its exact place, which also absorbs pixel rounding. If the reader scrolled meanwhile, only the height change is applied.
+- The place is recorded only while browsing. Tracking the offset while following would add measurement updates to every scroll of a live tail.
+- Only a new revision is corrected. Opening or closing a row leaves it growing downward, because the reader asked to see it.
+- The correction runs just after the layout, like every other measurement, so the shifted position can show for one frame. Scrolling inside the layout pass is ruled out above.
+
+`ChatLayoutHarness` leaves 0.5, 10 and 20 points of an agent, a note and an opened call above a reply, then grows and shrinks each one. It counts frames instead of waiting, requires the reply to stay within a point of its place and allows at most one scroll per height change. The older case that finds the first reply after the agent is back as well. There the row is sometimes placed and sometimes dropped, so it allows zero or one scroll. Without the correction all nine cases fail, by 22 points for the agent. The smallest sliver is half a point because SwiftUI moves an offset that is off the pixel grid by half a point on every update, with or without this correction. `ChatScrollHarness` covers a simultaneous scroll, rounding and the stack's own correction.
+
+On macOS 26.7.4 the new cases passed in five runs of the layout harness alone and three during a cold app build. One of the five failed elsewhere, in the quiet append case that is already unreliable under load (issue 538). In 800 runs of that phase with this change and 800 without, eight at a time, it failed 114 and 109 times.
