@@ -1,7 +1,7 @@
 use super::*;
 use airship_framework_default::native;
 use engine_units::Unit;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const MAX_GATE_LOOKUPS: usize = 256;
 const NUDGE_ECHO_SECONDS: u64 = 30;
@@ -187,102 +187,6 @@ pub(in crate::service) async fn nudge_activity(
     Ok(activity)
 }
 
-pub(in crate::service) async fn completion_input(
-    service: &Service,
-    units: &[Unit],
-    applicable: &[&Unit],
-    cursor: &mut usize,
-) -> Result<Value, ErrorRecord> {
-    let owners: BTreeSet<_> = applicable.iter().map(|u| u.id.as_str()).collect();
-    let rows = completion_rows(service, units, &owners, cursor, false).await?;
-    let recipients = applicable
-        .iter()
-        .filter(|unit| rows.iter().any(|lane| lane["parent"] == unit.id))
-        .map(|unit| json!({"unit_id":unit.id,"name":unit.name,"role":unit.spec.role}))
-        .collect::<Vec<_>>();
-    Ok(json!({"units":recipients,"all":{"hosts":[{"id":service.host,"units":rows}]}}))
-}
-
-pub(super) async fn completion_rows(
-    service: &Service,
-    units: &[Unit],
-    owners: &BTreeSet<&str>,
-    cursor: &mut usize,
-    forwarded: bool,
-) -> Result<Vec<Value>, ErrorRecord> {
-    let mut rows = vec![];
-    let mut page = engine_units::lineage::reportable(units, owners)
-        .into_iter()
-        .skip(*cursor)
-        .take(129)
-        .collect::<Vec<_>>();
-    *cursor = if page.len() > 128 { *cursor + 128 } else { 0 };
-    page.truncate(128);
-    for chunk in page.chunks(8) {
-        let request = Request::Completions {
-            units: chunk.iter().map(|lane| lane.id.clone()).collect(),
-            forwarded,
-        };
-        let Reply::Completions(results) = session_ops::request(&service.writer, request)
-            .await
-            .map_err(failure)?
-        else {
-            return Err(error("internal", "missing completion batch"));
-        };
-        for &lane in chunk {
-            let Some(saved) = results.get(&lane.launch_id) else {
-                continue;
-            };
-            let plain;
-            let result = if engine_units::plain::is_plain(&lane.spec) {
-                let Some(context) = &service.units else {
-                    continue;
-                };
-                let paths = context.launcher.paths.clone();
-                let unit = lane.clone();
-                let Ok(Ok(Some(done))) =
-                    tokio::task::spawn_blocking(move || engine_units::plain::result(&paths, &unit))
-                        .await
-                else {
-                    continue;
-                };
-                plain = engine_units::plain::outcome(&done);
-                &plain
-            } else {
-                saved
-            };
-            let result = if units::settle::interrupted(service, lane)? {
-                json!({"status":"interrupted","summary":engine_units::lane::INTERRUPTED})
-            } else if let Some(result) = native::completion_result(result) {
-                result
-            } else {
-                continue;
-            };
-            let task = lane
-                .spec
-                .runner
-                .as_ref()
-                .map(|runner| {
-                    ["role", "ref"]
-                        .map(|key| runner.specification[key].as_str().unwrap_or_default())
-                        .into_iter()
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(256)
-                        .collect::<String>()
-                })
-                .unwrap_or_default();
-            rows.push(json!({
-                "task":task,"unit_id":lane.id,"launch_id":lane.launch_id,"name":lane.name,
-                "parent":lane.spec.parent,"role":lane.spec.role,"result":result
-            }));
-        }
-    }
-    Ok(rows)
-}
-
 pub(in crate::service) async fn notification_channels(
     service: &Service,
 ) -> Result<(), ErrorRecord> {
@@ -388,24 +292,37 @@ pub(super) async fn framework_due(
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Plan,
+    Every,
+    Completions,
+}
+
 pub(super) async fn framework_pass(
     service: &Service,
-    dry_run: bool,
+    scope: Scope,
     actions: &mut Vec<Value>,
-    cursor: &mut (usize, (usize, usize)),
-) -> Result<(), ErrorRecord> {
+    cursor: &mut usize,
+) -> Result<Option<u64>, ErrorRecord> {
+    let dry_run = scope == Scope::Plan;
+    let prompt = scope == Scope::Completions;
     let snapshot = units::snapshot(service).await?;
     let framework = match load_framework(service, None) {
         Ok(framework) => framework,
         Err(failure) => {
             actions.push(json!({"step":"framework","result":"skipped","error":failure}));
-            return Ok(());
+            return Ok(None);
         }
     };
     let checks = framework.document["ticks"]["checks"]
         .as_array()
         .into_iter()
-        .flatten();
+        .flatten()
+        .enumerate()
+        .filter(|(_, check)| {
+            check["enabled"] != false && (!prompt || native::completion_check(check))
+        });
     let applies = |check: &Value, unit: &Unit| {
         airship_engine::tick::framework::applies(
             &check["applies_to"],
@@ -423,6 +340,8 @@ pub(super) async fn framework_pass(
         .as_u64()
         .unwrap_or(20)
         .saturating_mul(60);
+    let completion_gap = native::completion_gap(&framework.document);
+    let mut retry = None;
     let mut last_sent = json!({});
     let mut submitted = Vec::new();
     let mut activity = None;
@@ -431,10 +350,7 @@ pub(super) async fn framework_pass(
         .iter()
         .filter(|unit| unit.closed.is_none() && unit.phase == "live")
     {
-        if !checks
-            .clone()
-            .any(|check| check["enabled"] != false && applies(check, unit))
-        {
+        if !checks.clone().any(|(_, check)| applies(check, unit)) {
             continue;
         }
         let state = state(service, &unit.id).await?;
@@ -448,7 +364,8 @@ pub(super) async fn framework_pass(
         }
         last_sent[&unit.name] = json!(state.framework_sent_at);
         candidates.push(unit);
-        if let Ok((reason, projection)) = delivery::gate(service, unit).await
+        if !prompt
+            && let Ok((reason, projection)) = delivery::gate(service, unit).await
             && reason.is_empty()
         {
             submitted.push((unit, projection.data["submitted_at"].as_u64()));
@@ -462,48 +379,56 @@ pub(super) async fn framework_pass(
         }
     }
     let mut sent = std::collections::BTreeSet::new();
-    let time = if dry_run {
-        "00:00".into()
-    } else {
-        message_time(service).await
-    };
-    for (index, check) in checks.enumerate() {
-        if check["enabled"] == false {
-            continue;
-        }
+    let mut time = None;
+    for (index, check) in checks {
         let Some(id) = check["id"].as_str() else {
             continue;
         };
         let completion = native::completion_check(check);
-        let interval = check["every_minutes"]
-            .as_u64()
-            .unwrap_or(10)
-            .saturating_mul(60)
-            .max(if completion { 60 } else { 0 });
-        if !framework_due(service, &framework, "tick.check", id, interval).await? {
+        let interval = if completion {
+            completion_gap
+        } else {
+            check["every_minutes"]
+                .as_u64()
+                .unwrap_or(10)
+                .saturating_mul(60)
+        };
+        if !prompt && !framework_due(service, &framework, "tick.check", id, interval).await? {
             continue;
         }
         if completion && !dry_run {
-            super::completions::forward(service, &snapshot.units, &mut cursor.1, actions).await?;
+            let forwarded =
+                super::completions::forward(service, &snapshot.units, cursor, actions).await?;
+            retry = super::completions::sooner(retry, forwarded);
         }
         let feedback = native::feedback_check(check);
-        let applicable = candidates
+        let gap = if completion { completion_gap } else { min_gap };
+        let eligible = candidates
             .iter()
             .copied()
-            .filter(|unit| {
-                let last = last_sent[&unit.name].as_u64().unwrap_or(0);
-                !(completion || feedback)
-                    || !sent.contains(&unit.id)
-                        && (last == 0 || now() >= last.saturating_add(min_gap))
-            })
             .filter(|unit| applies(check, unit) && (completion || ready.contains_key(&unit.id)))
+            .collect::<Vec<_>>();
+        let held = |unit: &Unit| {
+            let last = last_sent[&unit.name].as_u64().unwrap_or(0);
+            super::completions::held(last, gap)
+        };
+        let applicable = eligible
+            .iter()
+            .copied()
+            .filter(|unit| !(completion || feedback) || !sent.contains(&unit.id) && held(unit) == 0)
             .collect::<Vec<_>>();
         if dry_run {
             actions.push(json!({"step":"framework","check":id,"result":"planned","units":applicable.iter().map(|unit|&unit.name).collect::<Vec<_>>()}));
             continue;
         }
         let mut input = if completion {
-            completion_input(service, &snapshot.units, &applicable, &mut cursor.0).await?
+            let (input, wait) =
+                super::completions::local(service, &snapshot.units, &eligible, held).await?;
+            retry = super::completions::sooner(retry, wait);
+            if prompt && input["units"] == json!([]) {
+                continue;
+            }
+            input
         } else if native::gate_check(check) {
             gate_input(
                 service,
@@ -637,7 +562,11 @@ pub(super) async fn framework_pass(
             {
                 continue;
             }
-            let Some(message) = airship_engine::tick::framework::message(text, &time, id) else {
+            if time.is_none() {
+                time = Some(message_time(service).await);
+            }
+            let time = time.as_deref().unwrap_or("00:00");
+            let Some(message) = airship_engine::tick::framework::message(text, time, id) else {
                 continue;
             };
             if !completion
@@ -676,7 +605,7 @@ pub(super) async fn framework_pass(
             };
             let send = airship_engine::delivery::FrameworkMessage {
                 check: id.into(),
-                min_gap,
+                min_gap: gap,
                 completions,
                 nudge,
                 finding,
@@ -703,10 +632,10 @@ pub(super) async fn framework_pass(
         if !framework.document["status"]["exec"].is_null() {
             actions.push(json!({"step":"status","result":"planned"}));
         }
-    } else {
+    } else if !prompt {
         collect_status(service).await?;
     }
-    Ok(())
+    Ok(retry)
 }
 
 pub(super) async fn send_framework(

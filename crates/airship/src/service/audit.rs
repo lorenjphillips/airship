@@ -3,7 +3,9 @@ use airship_engine::{
     host::tmux::Pane,
     units::{self, Launcher, Snapshot},
 };
+use session_cmds::completions::{self, Schedule};
 use std::collections::BTreeMap;
+use tokio::sync::oneshot::{self, error::TryRecvError};
 
 #[derive(Default)]
 pub(super) struct Background {
@@ -14,6 +16,8 @@ pub(super) struct Background {
     delivery: Option<(u64, bool)>,
     tags: Option<(u64, bool)>,
     notices: Option<u64>,
+    completions: Schedule,
+    reporting: Option<oneshot::Receiver<Option<u64>>>,
 }
 
 async fn pending(
@@ -48,6 +52,33 @@ async fn pending(
 }
 
 impl Background {
+    pub(super) async fn completions(
+        &mut self,
+        service: &Arc<Service>,
+    ) -> Result<bool, ErrorRecord> {
+        if let Some(reporting) = &mut self.reporting {
+            let retry = match reporting.try_recv() {
+                Ok(retry) => retry,
+                Err(TryRecvError::Empty) => return Ok(true),
+                Err(TryRecvError::Closed) => Some(60),
+            };
+            self.reporting = None;
+            self.completions.retry(retry);
+        }
+        let revision = super::units::background_revision(service).await?;
+        if !self.completions.due(revision) {
+            return Ok(false);
+        }
+        let (finished, reporting) = oneshot::channel();
+        self.reporting = Some(reporting);
+        let worker = service.clone();
+        let pass = async move {
+            let _ = finished.send(completions::pass(&worker).await);
+        };
+        service.jobs.spawn(pass).await;
+        Ok(true)
+    }
+
     pub(super) async fn moves(&mut self, service: &Arc<Service>) -> Result<bool, ErrorRecord> {
         let active = pending(
             service,

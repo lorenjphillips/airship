@@ -49,10 +49,30 @@ fn role_defaults(data: &Value) -> Value {
     result
 }
 
+struct Pure;
+
+impl Host for Pure {
+    fn run(&mut self, _argv: &[String], _cwd: Option<&Path>) -> Result<super::Output> {
+        Err("lane completions run no command".into())
+    }
+    fn airship_bin(&self) -> &Path {
+        Path::new("")
+    }
+    fn framework_dir(&self) -> &Path {
+        Path::new("")
+    }
+    fn warning(&mut self, _message: &str) {}
+}
+
 pub fn static_reply(mode: &str, request: &Value) -> Option<Value> {
+    if request["dry_run"] == true {
+        return None;
+    }
+    if mode == "default.ticks" && request["hook"] == "tick.check" && request["id"] == "lane-done" {
+        return call(mode, request, &mut Pure).ok();
+    }
     (mode == "default.roles"
         && request["hook"] == "role.resolve"
-        && request["dry_run"] != true
         && request["input"]["role"] == "orchestrator")
         .then(|| json!({"api":1,"ok":true,"result":role_defaults(&request["input"])}))
 }

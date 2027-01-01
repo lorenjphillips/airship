@@ -7,6 +7,12 @@ pub fn completion_check(check: &Value) -> bool {
     check["id"] == "lane-done" && check["exec"]["builtin"] == "default.ticks"
 }
 
+pub fn completion_gap(framework: &Value) -> u64 {
+    framework["ticks"]["completion_gap_seconds"]
+        .as_u64()
+        .unwrap_or(60)
+}
+
 fn field(value: &Value, limit: usize) -> String {
     let text = value.as_str().unwrap_or_default();
     let mut part: String = text[..text.floor_char_boundary(limit.min(text.len()))]

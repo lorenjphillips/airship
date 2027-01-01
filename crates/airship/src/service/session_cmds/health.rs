@@ -164,7 +164,12 @@ pub(in crate::service) async fn health(
         }
     }
     if !fast {
-        boxed(|| framework_pass(service, dry_run, &mut actions, &mut cursor)).await?;
+        let scope = if dry_run {
+            framework_jobs::Scope::Plan
+        } else {
+            framework_jobs::Scope::Every
+        };
+        boxed(|| framework_pass(service, scope, &mut actions, &mut cursor)).await?;
     }
     if !dry_run && !fast {
         retire_aliases(service).await?;

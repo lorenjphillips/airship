@@ -61,7 +61,14 @@
       "type": [
         "object",
         "string"
-      ]
+      ],
+      "properties": {
+        "completion_gap_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "default": 60
+        }
+      }
     },
     "status": {
       "type": [

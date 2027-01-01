@@ -472,7 +472,8 @@ fn repository_brief_confinement() -> std::result::Result<(), Box<dyn std::error:
 }
 
 #[test]
-fn tick_interval_is_a_positive_integer() -> std::result::Result<(), Box<dyn std::error::Error>> {
+fn tick_interval_is_positive_and_the_completion_gap_has_a_floor()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::new()?;
     let loader = Loader::new(&fixture.0);
     for minutes in [
@@ -505,5 +506,15 @@ fn tick_interval_is_a_positive_integer() -> std::result::Result<(), Box<dyn std:
         loader.load("ticks", &Value::Null)?.ticks[0].every_minutes,
         1.0
     );
+    for gap in [json!(59), json!(0), json!(60.0), json!("60")] {
+        fixture.layer("ticks", json!({"ticks":{"completion_gap_seconds":gap}}))?;
+        let refused = loader.load("ticks", &Value::Null).err();
+        assert_eq!(
+            refused.ok_or("accepted invalid gap")?.code,
+            "framework_invalid"
+        );
+    }
+    fixture.layer("ticks", json!({"ticks":{"completion_gap_seconds":60}}))?;
+    loader.load("ticks", &Value::Null)?;
     Ok(())
 }

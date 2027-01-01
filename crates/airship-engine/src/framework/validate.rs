@@ -393,6 +393,12 @@ pub(super) fn overrides(value: &Value) -> Result<()> {
     walk(value)
 }
 pub(super) fn resolved(value: &Value) -> Result<()> {
+    let gap = &value["ticks"]["completion_gap_seconds"];
+    if !gap.is_null() && gap.as_u64().is_none_or(|seconds| seconds < 60) {
+        return Err(Failure::invalid(
+            "ticks completion_gap_seconds must be an integer of at least 60",
+        ));
+    }
     if let Some(checks) = value["ticks"]["checks"].as_array() {
         for check in checks {
             if !check["every_minutes"]

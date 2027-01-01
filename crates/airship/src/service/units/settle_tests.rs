@@ -226,8 +226,8 @@ fn a_lane_cut_off_by_a_reboot_stays_listed_until_it_is_resumed() -> TestResult {
             assert_eq!((&*row.0, &*row.1, &*row.2), expected);
         }
         let saved = snapshot(&service).await.map_err(failure)?;
-        let (owners, mut cursor) = ([&owner], 0);
-        let told = session_cmds::completion_input(&service, &saved.units, &owners, &mut cursor);
+        let owners = [&owner];
+        let told = session_cmds::completion_input(&service, &saved.units, &owners);
         let told = told.await.map_err(failure)?;
         let rows = &told["all"]["hosts"][0]["units"];
         assert_eq!(names(rows), ["build", "late"]);

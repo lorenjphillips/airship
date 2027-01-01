@@ -1,3 +1,6 @@
+use super::super::audit::Background;
+use super::lanes_tests::pair;
+use super::remote_completion_tests::{completed, queue, ready};
 use super::start_tests::{Fixture, TestResult, failure, local, run, service};
 use super::*;
 use airship_engine::{
@@ -5,6 +8,7 @@ use airship_engine::{
     units::{Unit, steps},
 };
 use airship_framework_default::native;
+use session_cmds::completions::Schedule;
 use std::os::unix::fs::DirBuilderExt;
 
 pub(super) async fn launch(
@@ -519,15 +523,8 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         closed.closed = Some(1);
         let mut lanes = vec![stale; 128];
         lanes.extend([closed, failed, foreign, resolve, review]);
-        let mut cursor = 0;
         let owners = [&owner, &other];
-        let skipped = session_cmds::completion_input(&service, &lanes, &owners, &mut cursor)
-            .await
-            .map_err(failure)?;
-        assert_eq!(skipped["units"], json!([]));
-
-        assert_eq!(cursor, 128);
-        let rows = session_cmds::completion_input(&service, &lanes, &owners, &mut cursor)
+        let rows = session_cmds::completion_input(&service, &lanes, &owners)
             .await
             .map_err(failure)?;
         assert!(serde_json::to_vec(&rows)?.len() < 2048);
@@ -605,7 +602,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         assert!(outbox::request(writer, throttled).await.is_err());
         assert!(outbox::request(writer, send(&owner, 0)?).await.is_err());
         assert!(
-            session_cmds::completion_input(&service, &lanes[128..], &[&owner], &mut 0)
+            session_cmds::completion_input(&service, &lanes[128..], &[&owner])
                 .await
                 .map_err(failure)?["units"]
                 == json!([])
@@ -644,6 +641,106 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         assert_eq!(queue.messages.len(), 2);
         Ok(())
     })
+}
+
+#[tokio::test(start_paused = true)]
+async fn completion_checks_follow_changes_and_keep_a_floor() {
+    let advance = |seconds| tokio::time::advance(Duration::from_secs(seconds));
+    let mut schedule = Schedule::default();
+    assert!(!schedule.due(1));
+    advance(59).await;
+    assert!(!schedule.due(2));
+    advance(1).await;
+    assert!(schedule.due(3));
+    schedule.retry(None);
+    advance(3600).await;
+    assert!(!schedule.due(3));
+    assert!(!schedule.due(4));
+    advance(60).await;
+    assert!(schedule.due(4));
+    for (wait, seconds) in [(20, 20), (1200, 60), (0, 1)] {
+        schedule.retry(Some(wait));
+        assert!(!schedule.due(4));
+        advance(seconds).await;
+        assert!(schedule.due(4));
+        assert!(!schedule.due(4));
+    }
+}
+
+async fn report(background: &mut Background, service: &Arc<Service>, seconds: u64) -> TestResult {
+    if !background.completions(service).await.map_err(failure)? {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    }
+    for _ in 0..2000 {
+        if !background.completions(service).await.map_err(failure)? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    Err("completion pass did not finish".into())
+}
+
+#[tokio::test]
+async fn completions_reach_a_recently_ticked_owner_within_the_completion_gap() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut pair = pair(&fixture.0).await?;
+    Arc::get_mut(&mut pair.origin)
+        .and_then(|service| service.units.as_mut())
+        .ok_or("shared origin")?
+        .framework = "default".into();
+    let peer = Arc::get_mut(&mut pair.peer).ok_or("shared peer")?;
+    let (owner, _process) = ready(peer, &fixture.0).await?;
+    std::fs::write(fixture.0.join("screen"), "❯ unfinished draft\n")?;
+    pair.connect().await?;
+    let ticked = async |seconds: u64| -> TestResult {
+        let state = session_cmds::state(&pair.peer, &owner.id).await;
+        let mut state = state.map_err(failure)?;
+        state.framework_sent_at = now().saturating_sub(seconds);
+        rusqlite::Connection::open(pair.peer.home.join("state/control.sqlite3"))?.execute(
+            "INSERT INTO unit_session_state VALUES(?1,?2)
+             ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",
+            (&owner.id, serde_json::to_string(&state)?),
+        )?;
+        Ok(())
+    };
+    let sent = async || -> TestResult<Vec<String>> {
+        let messages = queue(&pair.peer, &owner).await?.messages;
+        Ok(messages.into_iter().map(|message| message.text).collect())
+    };
+    let (mut origin, mut peer) = (Background::default(), Background::default());
+    completed(&pair.origin, "far", &format!("peer:{}", owner.id)).await?;
+    ticked(0).await?;
+    report(&mut origin, &pair.origin, 60).await?;
+    assert!(sent().await?.is_empty());
+    ticked(120).await?;
+    report(&mut origin, &pair.origin, 60).await?;
+    let first = sent().await?;
+    assert_eq!(first.len(), 1);
+    assert!(first[0].contains("[far]"), "{}", first[0]);
+
+    for index in 0..13 {
+        completed(&pair.peer, &format!("near-{index}"), &owner.id).await?;
+    }
+    report(&mut peer, &pair.peer, 59).await?;
+    ticked(60).await?;
+    assert_eq!(sent().await?.len(), 1);
+    report(&mut peer, &pair.peer, 1).await?;
+    assert_eq!(sent().await?.len(), 2);
+    report(&mut peer, &pair.peer, 60).await?;
+    assert_eq!(sent().await?.len(), 2);
+    ticked(60).await?;
+    report(&mut peer, &pair.peer, 60).await?;
+    for (background, service) in [(&mut origin, &pair.origin), (&mut peer, &pair.peer)] {
+        ticked(60).await?;
+        report(background, service, 60).await?;
+    }
+    let messages = sent().await?;
+    let lines: Vec<_> = messages.iter().map(|text| text.lines().count()).collect();
+    assert_eq!(lines, [1, 12, 1], "{messages:?}");
+    pair.peer.jobs.abort().await;
+    Ok(())
 }
 
 #[test]
