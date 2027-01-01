@@ -887,6 +887,7 @@ pub(crate) fn account_fanout(command: CommandId) -> bool {
         command,
         CommandId::AccountsLs
             | CommandId::AccountsAdd
+            | CommandId::AccountsSignOut
             | CommandId::RuntimesSignIn
             | CommandId::RuntimesSignInStatus
     )

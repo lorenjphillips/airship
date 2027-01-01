@@ -302,24 +302,44 @@ fn restart_account_switch_carries_the_conversation_between_homes() -> TestResult
 }
 
 #[test]
-fn a_unit_cannot_sign_the_operators_account_out_even_with_force() -> TestResult {
+fn sign_out_refuses_units_and_read_only_operators_even_with_force() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;
-        let service = account_service(&fixture.0).await?;
-        let (mut caller, _origin, _destination) =
-            delegated(&fixture.0, true, Default::default()).await?;
-        let refused = accounts(
-            &service,
-            &mut caller,
-            command(
-                CommandId::AccountsSignOut,
-                json!({"id":"claude:default","force":true}),
-            ),
-        )
-        .await
-        .err()
-        .ok_or("unit signed account out")?;
-        assert_eq!(refused.code, "operator_only");
+        let mut service = account_service(&fixture.0).await?;
+        let tmux = fixture.0.join("tmux");
+        std::fs::write(&tmux, "#!/bin/sh\n: > \"$0.called\"\nexit 1\n")?;
+        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700))?;
+        let context = service.units.as_mut().ok_or("missing context")?;
+        context.launcher.server = Client::new(
+            tmux,
+            Socket::Path(fixture.0.join("private.sock")),
+            Default::default(),
+        )?
+        .managed(Hosting::Unregistered);
+        let (unit, _origin, _destination) = delegated(&fixture.0, true, Default::default()).await?;
+        let mut reader = settings::service_caller(&service).await.map_err(failure)?;
+        reader.narrow(&identity::CallerHints {
+            restrictions: identity::Restrictions {
+                read_only: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        for mut caller in [unit, reader] {
+            let refused = accounts(
+                &service,
+                &mut caller,
+                command(
+                    CommandId::AccountsSignOut,
+                    json!({"id":"claude:default","force":true}),
+                ),
+            )
+            .await
+            .err()
+            .ok_or("unauthorized sign-out")?;
+            assert_eq!(refused.code, "operator_only");
+            assert!(!fixture.0.join("tmux.called").exists());
+        }
         Ok(())
     })
 }

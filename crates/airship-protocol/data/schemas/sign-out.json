@@ -5,85 +5,35 @@
   "$defs": {
     "result": {
       "type": "object",
-      "required": [
-        "host",
-        "runtime",
-        "account",
-        "state",
-        "native_exit"
-      ],
+      "required": ["host"],
       "properties": {
-        "host": {
-          "type": "string"
-        },
-        "runtime": {
-          "type": "string"
-        },
-        "account": {
-          "type": "string"
-        },
-        "state": {
-          "enum": [
-            "signed_out",
-            "failed",
-            "unknown",
-            "not_installed"
-          ]
-        },
+        "host": {"type": "string"},
+        "runtime": {"type": "string"},
+        "account": {"type": "string"},
+        "state": {"enum": ["signed_out", "failed", "unknown", "not_installed"]},
         "native_exit": {
-          "enum": [
-            "success",
-            "failure",
-            "timed_out",
-            "signalled",
-            "not_installed",
-            "unavailable"
-          ]
+          "enum": ["success", "failure", "timed_out", "signalled", "not_installed", "unavailable"]
         },
-        "reachable": {
-          "type": "boolean"
-        },
-        "error": {
-          "type": "object"
-        }
+        "reachable": {"type": "boolean"},
+        "error": {"type": "object", "required": ["code", "message"]}
       },
+      "dependentRequired": {
+        "error": ["reachable"],
+        "reachable": ["error"]
+      },
+      "oneOf": [
+        {"required": ["runtime", "account", "state", "native_exit"]},
+        {"required": ["reachable", "error"], "maxProperties": 3}
+      ],
       "additionalProperties": false
     },
     "data_accounts_sign-out": {
       "type": "object",
-      "required": [
-        "hosts"
-      ],
+      "required": ["hosts"],
       "properties": {
         "hosts": {
           "type": "array",
-          "items": {
-            "oneOf": [
-              {
-                "$ref": "#/$defs/result"
-              },
-              {
-                "type": "object",
-                "required": [
-                  "host",
-                  "reachable",
-                  "error"
-                ],
-                "properties": {
-                  "host": {
-                    "type": "string"
-                  },
-                  "reachable": {
-                    "type": "boolean"
-                  },
-                  "error": {
-                    "type": "object"
-                  }
-                },
-                "additionalProperties": false
-              }
-            ]
-          }
+          "items": {"$ref": "#/$defs/result"}
         }
       },
       "additionalProperties": false

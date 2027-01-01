@@ -42,7 +42,7 @@ pub(super) async fn within_deadline(
     if command == CommandId::Search || (host == local && crate::cli::account_fanout(command)) {
         return tokio::time::timeout(deadline, request)
             .await
-            .unwrap_or_else(|_| Err(error("timeout", "host read deadline exceeded")));
+            .unwrap_or_else(|_| Err(error("timeout", "host deadline exceeded")));
     }
     if host == local {
         return request.await;

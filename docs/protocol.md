@@ -998,7 +998,7 @@ listing. The account home stays on the host and `home` is null.
 `accounts add RUNTIME NAME --host all` returns `{host,account}` per host with the account
 id. A matching named account succeeds unchanged. Single-host creation still rejects duplicates.
 
-These commands and both structured sign-in commands use the same fan-out error format.
+These commands, account sign-out and both structured sign-in commands share a fan-out error format.
 Each failed host has a `{host,reachable,error}` row. Exit 8 (`partial`) preserves the
 successful rows and indexes failures by host id in `error.details.hosts`. The two reads
 bound each host to eight seconds, including the local host. Each fan-out status probe
@@ -1103,38 +1103,39 @@ New/restarted units receive the wrapper; older sessions remain unchanged until r
 
 ### Account sign-out
 
-`accounts sign-out ID [--force] [--host ID|all]` is an operator-only fan-out write,
-not agent-safe. It returns `{hosts:[{host,runtime,account,state,native_exit}]}`;
-see schema `sign-out`. Unknown accounts return `unknown_account`. Missing runtimes
-return `runtime_not_installed` with state `not_installed` when the native executable
-is missing. `accounts rm` is unchanged.
+`accounts sign-out ID [--force] [--host ID|all]` requires a writable external operator.
+It returns `{hosts:[{host,runtime,account,state,native_exit}]}` (schema `sign-out`).
+Unknown accounts return `unknown_account`. A missing executable returns
+`runtime_not_installed` with state `not_installed`. `accounts rm` is unchanged.
 
-Airship runs only the native logout (`claude auth logout`, `codex logout`, `agy logout`)
+Airship runs the native logout (`claude auth logout`, `codex logout`, `agy logout`)
 with the same account home and native store selection as sign-in. Named Antigravity
-accounts put `--gemini_dir=HOME` before `logout`. Airship reads no credential,
-records no credential path, and deletes no file: only the native command touches
-its store. Logout has a 5 second deadline and a 64 KiB output bound. A fresh native
-status follows, with the existing status/help deadlines and output bounds. No
-periodic work is added.
+accounts put `--gemini_dir=HOME` before `logout`. Only the native command touches
+its store. Airship reads no credential, records no credential path and deletes no
+file. Logout has a five-second deadline and a 64 KiB output bound. A fresh native
+status follows. During fan-out its six-second limit includes any help command.
 
 Only a verified signed-out status succeeds, including an already signed-out account
 regardless of logout's exit. A still-signed-in account returns `sign_out_failed`
-(refused); an unverified status returns `sign_out_unconfirmed` (not_ready) and state
-`unknown`. `native_exit` reports only `success`, `failure`, `timed_out`, `signalled`,
-`not_installed` or `unavailable`; native output is discarded. Failures retain their
-result in `data`. Live or starting units using the account cause `busy` with their
-names in `error.details.units`, unless `--force` is passed. Stopped units do not
-block sign-out. Admission shares the unit gate through verification.
+(refused). An unverified status returns `sign_out_unconfirmed` (not_ready) and state
+`unknown`. Airship discards native output. `native_exit` reports only `success`,
+`failure`, `timed_out`, `signalled`, `not_installed` or `unavailable`. Failures retain
+their result in `data`. Live or starting units using the account cause `busy` with
+their names in `error.details.units`, unless `--force` is passed. Stopped units do
+not block sign-out. Admission holds the unit gate through verification.
 
-Each host receives one request over its existing authenticated connection. Remote
-fan-out work has a 30 second deadline. An unreachable host is a per-host error in
-`error.details.hosts` and a `{host,reachable:false,error}` row, never a successful
-sign-out. A connected host that exceeds the deadline reports `timeout`. Neither is
-retried automatically. A durable reservation prevents replay of an uncertain native
-effect for the same request key; a completed request returns its recorded result.
-Completion remains auditable if the key expires or policy changes during the native
-command. Each completed request writes exactly one `runtime.sign_out` event whose payload
-contains only `{runtime,account,state}`, atomically with its recorded result.
+With `--host all`, each host has 30 seconds, including the local unit gate wait.
+The client waits up to 120 seconds for the reply. A stalled local or connected
+host reports `timeout`. An unreachable host reports `unreachable`. Exit 8
+(`partial`) preserves the other results and indexes failures in `error.details.hosts`.
+Each failed row includes `{host,reachable,error}` and retains any native result.
+
+Airship never retries sign-out automatically. A durable reservation prevents replay
+of an uncertain native effect for the same request key. A completed request returns
+its recorded result. Completion remains auditable if the key expires or policy
+changes during the native command. Each completed request writes exactly one
+`runtime.sign_out` event containing only `{runtime,account,state}`, atomically
+with its recorded result.
 
 ## 10. Runtime sign-in
 

@@ -17,9 +17,12 @@ case "$*" in
   *--help*) echo '--status --no-browser'; exit ;;
   *stream-json*) echo '{"type":"control_response","response":{"subtype":"success","response":{"models":[]}}}'; exit ;;
 esac
-case "$runtime_home" in "$root/user"|"$root/user/"*|"$root/home/accounts/"*) ;; *) exit 3 ;; esac
-named=false
-case "$runtime_home" in "$root/home/accounts/"*) named=true ;; esac
+airship_home="$root/home"
+case "$runtime_home" in
+  "$root/user"|"$root/user/"*) named=false ;;
+  "$airship_home/accounts/"*) named=true ;;
+  *) exit 3 ;;
+esac
 if test "$runtime" = codex && "$named"; then
   test "$1" = -c && test "$2" = 'cli_auth_credentials_store="file"' || exit 3
   shift 2
@@ -187,6 +190,13 @@ fn sign_out_refuses_a_live_account_unless_forced() -> Result {
     let refused = run(&fixture, &logout)?;
     assert_eq!(refused["error"]["code"], "busy", "{refused}");
     assert_eq!(refused["error"]["details"]["units"], json!(["worker"]));
+    let partial = run(&fixture, &[logout.as_slice(), &["--host", "all"]].concat())?;
+    let row = &partial["data"]["hosts"][0];
+    let host = row["host"].as_str().ok_or("missing host")?;
+    assert_eq!(partial["error"]["code"], "partial");
+    assert_eq!(row["reachable"], true);
+    assert_eq!(row["error"]["code"], "busy");
+    assert_eq!(partial["error"]["details"]["hosts"][host], row["error"]);
     assert!(!fixture.root.join("logout-calls").exists());
     let forced = run(&fixture, &[logout.as_slice(), &["--force"]].concat())?;
     assert_eq!(forced["ok"], true, "{forced}");

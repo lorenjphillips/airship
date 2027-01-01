@@ -125,33 +125,69 @@ fn missed_deadline_on_a_connected_peer_is_a_timeout_not_unreachability() -> Test
     Ok(())
 }
 
-#[test]
-fn sign_out_fanout_keeps_verified_results_and_reports_an_unreachable_host() -> TestResult {
-    let mut failed = Envelope::failure(
-        "accounts sign-out",
-        "box-c",
-        error("sign_out_failed", "still signed in"),
+#[tokio::test(start_paused = true)]
+async fn sign_out_fanout_keeps_peer_results_while_the_local_gate_is_held() -> TestResult {
+    use units::start_tests::{Fixture, failure, request_key, service};
+    let fixture = Fixture::new()?;
+    let service = service(&fixture.0).await?;
+    let mut caller = settings::service_caller(&service).await.map_err(failure)?;
+    let _guard = service.units.as_ref().ok_or("no units")?.gate.lock().await;
+    let command = CommandId::AccountsSignOut;
+    let invocation = Invocation {
+        command,
+        arguments: serde_json::Map::from_iter([("id".into(), json!("synthetic:work"))]),
+        options: serde_json::Map::from_iter([("fan_out".into(), json!(true))]),
+    };
+    let spec = catalog::find(command.wire()).ok_or("missing sign-out")?;
+    let client = airship_engine::moves::response_timeout(command, &invocation.arguments)?
+        .unwrap_or(Duration::from_secs(30));
+    let key = request_key()?;
+    let local = within_deadline(
+        &service.home,
+        &service.host,
+        &service.host,
+        command,
+        fanout_deadline(spec, &invocation),
+        async {
+            let (data, _) =
+                runtime_cmds::accounts(&service, &mut caller, &invocation, Some(key)).await?;
+            Ok(Envelope::success(command.wire(), &service.host, data))
+        },
     );
-    failed.data = json!({"hosts":[{"host":"box-c","runtime":"synthetic","account":"synthetic:work","state":"failed","native_exit":"success"}]});
-    let report = aggregate(
-        CommandId::AccountsSignOut, "box-a", vec!["box-a".into(), "box-b".into(), "box-c".into()],
-        BTreeMap::from([
-            ("box-a".into(), Ok(Envelope::success("accounts sign-out", "box-a",
-                json!({"hosts":[{"host":"box-a","runtime":"synthetic","account":"synthetic:work","state":"signed_out","native_exit":"success"}]})))),
-            ("box-b".into(), Err(error("unreachable", "synthetic host offline"))),
-            ("box-c".into(), Ok(failed)),
-        ]),
-    ).map_err(|failure| failure.message)?;
+    let stalled = tokio::time::timeout(client - Duration::from_secs(1), local).await?;
+    let result = |host: &str, state: &str| json!({"hosts":[{"host":host,"runtime":"synthetic","account":"synthetic:work","state":state,"native_exit":"success"}]});
+    let verified = Envelope::success(command.wire(), "box-a", result("box-a", "signed_out"));
+    let offline = error("unreachable", "synthetic host offline");
+    let rejection = error("sign_out_failed", "still signed in");
+    let mut failed = Envelope::failure(command.wire(), "box-c", rejection);
+    failed.data = result("box-c", "failed");
+    let order = ["box-a", "box-b", "box-c", &service.host].map(String::from);
+    let results = BTreeMap::from([
+        ("box-a".into(), Ok(verified)),
+        ("box-b".into(), Err(offline)),
+        ("box-c".into(), Ok(failed)),
+        (service.host.clone(), stalled),
+    ]);
+    let report = aggregate(command, &service.host, order.into(), results).map_err(failure)?;
     assert_eq!(report.exit_code(), 8);
-    assert_eq!(report.data["hosts"][0]["state"], "signed_out");
-    assert_eq!(report.data["hosts"][1]["host"], "box-b");
-    assert_eq!(report.data["hosts"][1]["reachable"], false);
-    assert_eq!(report.data["hosts"][1]["error"]["code"], "unreachable");
-    assert_eq!(report.data["hosts"][2]["state"], "failed");
-    assert_eq!(report.data["hosts"][2]["native_exit"], "success");
-    assert_eq!(
-        report.error.ok_or("missing partial")?.details["hosts"]["box-b"]["code"],
-        "unreachable"
-    );
+    let rows = &report.data["hosts"];
+    assert_eq!(rows[0]["state"], "signed_out");
+    assert_eq!(rows[1]["host"], "box-b");
+    assert_eq!(rows[1]["reachable"], false);
+    assert_eq!(rows[1]["error"]["code"], "unreachable");
+    assert_eq!(rows[2]["state"], "failed");
+    assert_eq!(rows[2]["native_exit"], "success");
+    assert_eq!(rows[2]["reachable"], true);
+    assert_eq!(rows[2]["error"]["code"], "sign_out_failed");
+    assert_eq!(rows[3]["host"], service.host);
+    assert_eq!(rows[3]["error"]["code"], "timeout");
+    let partial = report.error.ok_or("missing partial")?;
+    assert_eq!(partial.code, "partial");
+    for row in [&rows[1], &rows[2], &rows[3]] {
+        assert_eq!(
+            partial.details["hosts"][row["host"].as_str().ok_or("no host")?],
+            row["error"]
+        );
+    }
     Ok(())
 }
