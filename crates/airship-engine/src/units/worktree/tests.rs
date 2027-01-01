@@ -527,3 +527,108 @@ fn explicit_role_base_is_preserved_for_detached_and_reused_workspaces() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn finished_plain_lane_removes_worktree_with_only_ignored_output() -> Result {
+    use crate::units::plain;
+    let fixture = Fixture::new()?;
+    let workspace = plain::workspace(
+        &fixture.paths,
+        "probe",
+        &"a".repeat(32),
+        &fixture.source,
+        "HEAD",
+        &fixture.git,
+    )?;
+    let path = Path::new(workspace["path"].as_str().ok_or("missing path")?);
+    let spec: Spec = serde_json::from_value(json!({
+        "cwd":path,"role":"lane","runtime":"none","permissions":"ask","framework":"none",
+        "tags":{},"capabilities":[],"oneshot":true,"runner":plain::runner(vec!["/bin/true".into()],workspace.clone()),
+        "launch":{"unit":"probe","cwd":path,"unit_dir":"","mode":"command",
+            "permission":"ask","allow":[],"extra_dirs":[],"env":{}}
+    }))?;
+    plain::prepare(&fixture.paths, &spec)?;
+    fs::write(fixture.source.join(".git/info/exclude"), "/output/\n")?;
+    fs::create_dir(path.join("output"))?;
+    fs::write(path.join("output/artifact"), "ignored")?;
+    assert_eq!(unsaved(fixture.paths.home(), &fixture.unit(&spec)?)?, None);
+    fs::write(path.join("draft"), "local")?;
+    assert!(fixture.cleanup(&spec)?.is_some());
+    assert_eq!(fs::read_to_string(path.join("draft"))?, "local");
+    fs::remove_file(path.join("draft"))?;
+    assert_eq!(fixture.cleanup(&spec)?, None);
+    assert!(!path.try_exists()?);
+    assert!(
+        fixture
+            .run(&fixture.source, &["branch", "--list", "airship/*"])?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn resumable_close_only_reclaims_shallow_ignored_tagged_directories() -> Result {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new()?;
+    let mut spec = fixture.spec(fixture.plan("planner", &fixture.request(false))?)?;
+    spec.worktree.as_mut().ok_or("missing intent")?.disposable = false;
+    prepare(&fixture.paths, &spec)?;
+    let root = Path::new(&spec.cwd);
+    let signature = "Signature: 8a477f597d28d172789f06886806bc55\n# disposable\n";
+    fs::write(
+        root.join(".gitignore"),
+        "out/\n.hidden/\nprivate/\ntracked/\nbroken/\nlinked/\nuntagged/\n",
+    )?;
+    for name in [
+        "out",
+        "app/.hidden",
+        "a/b/out",
+        "published",
+        "tracked",
+        "broken",
+        "linked",
+        "untagged",
+    ] {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("file"), name)?;
+        let tag = dir.join("CACHEDIR.TAG");
+        match name {
+            "broken" => fs::write(
+                tag,
+                format!("{}x", signature.lines().next().ok_or("signature")?),
+            )?,
+            "linked" => symlink(root.join("out/CACHEDIR.TAG"), tag)?,
+            "untagged" => {}
+            _ => fs::write(tag, signature)?,
+        }
+    }
+    fixture.run(root, &["add", "-f", "tracked/file"])?;
+    let outside = fixture.root.join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("CACHEDIR.TAG"), signature)?;
+    symlink(&outside, root.join("private"))?;
+    symlink(&outside, root.join("out/external"))?;
+    let report = fixture.cleanup(&spec)?.ok_or("missing close report")?;
+    for name in ["out", "app/.hidden"] {
+        assert!(!root.join(name).try_exists()?, "{report}");
+        assert!(report.contains(name));
+    }
+    for name in [
+        "a/b/out",
+        "published",
+        "tracked",
+        "broken",
+        "linked",
+        "untagged",
+    ] {
+        assert_eq!(fs::read_to_string(root.join(name).join("file"))?, name);
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("private/CACHEDIR.TAG"))?,
+        signature
+    );
+    prepare(&fixture.paths, &spec)?;
+    assert_eq!(fixture.run(root, &["branch", "--show-current"])?, "topic");
+    Ok(())
+}

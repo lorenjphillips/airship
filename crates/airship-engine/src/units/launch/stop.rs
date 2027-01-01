@@ -383,7 +383,6 @@ impl Launcher {
                 &unit.launch_id,
             )
             .map_err(failure)?;
-        super::super::plain::cleanup(&self.paths, &unit.spec)?;
         self.closed(unit)
     }
 }
