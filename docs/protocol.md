@@ -222,8 +222,8 @@ fields `x-exit`, `x-codes`, `x-warnings`):
 |---|---|
 | `usage` | `bad_args` `confirmation_required` `operator_flag_required` `as_required` `invalid_effort` `invalid_ctx_limit` `invalid_name` `invalid_ref` `reserved_name` `field_too_long` `no_tty` `unknown_key` `invalid_value` `role_requires_reparent` `stub_disabled` `config_invalid` `config_version` `upload_source_missing` `invalid_provider` |
 | `not_found` | `unit_not_found` `host_not_found` `pane_not_found` `decision_not_found` `move_not_found` `history_not_found` `role_not_found` `tier_not_found` `runtime_not_installed` `provider_not_found` |
-| `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable` `timeout` `not_answered` `sign_in_changed` `decision_delivery_unknown` `decision_not_unknown` |
-| `refused` | `operator_only` `lane_cannot_ask` `lane_cannot_receive` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` `mobile_unauthorized` `mobile_request_refused` `mobile_token_invalid` |
+| `not_ready` | `busy` `dialog_open` `draft_in_input` `not_running` `not_submitted` `starting` `refreshing` `unit_moving` `decision_moving` `idle_timeout` `blocked_wait` `move_cancelled` `dialog_changed`, `dialog_closed`, `dialog_unconfirmed`, `dialog_unanswerable` `timeout` `not_answered` `sign_in_changed` `sign_out_unconfirmed` `decision_delivery_unknown` `decision_not_unknown` |
+| `refused` | `operator_only` `lane_cannot_ask` `lane_cannot_receive` `ask_cap` `ask_cap_host` `answer_forgery` `outbox_full` `not_managed` `not_adoptable` `permissions_exceed_host` `needs_unattended` `requirement_missing` `role_refused` `role_not_accepted` `preflight_failed` `single_host` `past_freeze` `nested_attach` `protected_key` `not_controller` `version_skew` `runtime_logged_out` `exec_outside_runner` `already_exists` `already_answered` `no_refresh_cap` `host_has_units` `units_running` `upload_too_large` `sign_in_unsupported` `sign_out_failed` `provider_unsupported` `provider_key_missing` `provider_secret_unavailable` `provider_in_use` `provider_request_failed` `provider_unavailable` `mobile_unauthorized` `mobile_request_refused` `mobile_token_invalid` |
 | `no_capacity` | `no_capacity` |
 | `unreachable` | `unreachable` `mobile_outcome_unknown` |
 | `partial` | `partial` `stale_hosts` |
@@ -1083,6 +1083,41 @@ when present. User statusline stdin/output and display options are preserved. Ra
 token counters and credentials are never persisted by the collector. Unknown account identity
 stays null; snapshots use latest observation per account/window, never summed percentages.
 New/restarted units receive the wrapper; older sessions remain unchanged until restarted.
+
+### Account sign-out
+
+`accounts sign-out ID [--force] [--host ID|all]` is an operator-only fan-out write,
+not agent-safe. It returns `{hosts:[{host,runtime,account,state,native_exit}]}`;
+see schema `sign-out`. Unknown accounts return `unknown_account`. Missing runtimes
+return `runtime_not_installed` with state `not_installed` when the native executable
+is missing. `accounts rm` is unchanged.
+
+Airship runs only the native logout (`claude auth logout`, `codex logout`, `agy logout`)
+with the same account home and native store selection as sign-in. Named Antigravity
+accounts put `--gemini_dir=HOME` before `logout`. Airship reads no credential,
+records no credential path, and deletes no file: only the native command touches
+its store. Logout has a 5 second deadline and a 64 KiB output bound. A fresh native
+status follows, with the existing status/help deadlines and output bounds. No
+periodic work is added.
+
+Only a verified signed-out status succeeds, including an already signed-out account
+regardless of logout's exit. A still-signed-in account returns `sign_out_failed`
+(refused); an unverified status returns `sign_out_unconfirmed` (not_ready) and state
+`unknown`. `native_exit` reports only `success`, `failure`, `timed_out`, `signalled`,
+`not_installed` or `unavailable`; native output is discarded. Failures retain their
+result in `data`. Live or starting units using the account cause `busy` with their
+names in `error.details.units`, unless `--force` is passed. Stopped units do not
+block sign-out. Admission shares the unit gate through verification.
+
+Each host receives one request over its existing authenticated connection. Remote
+fan-out work has a 30 second deadline. An unreachable host is a per-host error in
+`error.details.hosts` and a `{host,reachable:false,error}` row, never a successful
+sign-out. A connected host that exceeds the deadline reports `timeout`. Neither is
+retried automatically. A durable reservation prevents replay of an uncertain native
+effect for the same request key; a completed request returns its recorded result.
+Completion remains auditable if the key expires or policy changes during the native
+command. Each completed request writes exactly one `runtime.sign_out` event whose payload
+contains only `{runtime,account,state}`, atomically with its recorded result.
 
 ## 10. Runtime sign-in
 

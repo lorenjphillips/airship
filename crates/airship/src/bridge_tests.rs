@@ -117,3 +117,34 @@ fn missed_deadline_on_a_connected_peer_is_a_timeout_not_unreachability() -> Test
     }
     Ok(())
 }
+
+#[test]
+fn sign_out_fanout_keeps_verified_results_and_reports_an_unreachable_host() -> TestResult {
+    let mut failed = Envelope::failure(
+        "accounts sign-out",
+        "box-c",
+        error("sign_out_failed", "still signed in"),
+    );
+    failed.data = json!({"hosts":[{"host":"box-c","runtime":"synthetic","account":"synthetic:work","state":"failed","native_exit":"success"}]});
+    let report = aggregate(
+        CommandId::AccountsSignOut, "box-a", vec!["box-a".into(), "box-b".into(), "box-c".into()],
+        BTreeMap::from([
+            ("box-a".into(), Ok(Envelope::success("accounts sign-out", "box-a",
+                json!({"hosts":[{"host":"box-a","runtime":"synthetic","account":"synthetic:work","state":"signed_out","native_exit":"success"}]})))),
+            ("box-b".into(), Err(error("unreachable", "synthetic host offline"))),
+            ("box-c".into(), Ok(failed)),
+        ]),
+    ).map_err(|failure| failure.message)?;
+    assert_eq!(report.exit_code(), 8);
+    assert_eq!(report.data["hosts"][0]["state"], "signed_out");
+    assert_eq!(report.data["hosts"][1]["host"], "box-b");
+    assert_eq!(report.data["hosts"][1]["reachable"], false);
+    assert_eq!(report.data["hosts"][1]["error"]["code"], "unreachable");
+    assert_eq!(report.data["hosts"][2]["state"], "failed");
+    assert_eq!(report.data["hosts"][2]["native_exit"], "success");
+    assert_eq!(
+        report.error.ok_or("missing partial")?.details["hosts"]["box-b"]["code"],
+        "unreachable"
+    );
+    Ok(())
+}

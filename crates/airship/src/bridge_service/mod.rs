@@ -786,7 +786,7 @@ fn aggregate(
                 row["reachable"] = json!(reachable);
                 row["error"] = json!(failure);
                 envelope.data = json!({"hosts":[row]});
-            } else if !reports && data["hosts"].is_array() {
+            } else if !reports && data["hosts"].is_array() && !envelope.data["hosts"].is_array() {
                 envelope.data =
                     json!({"hosts":[{"host":host,"reachable":reachable,"error":failure}]});
             }

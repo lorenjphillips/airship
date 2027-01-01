@@ -664,6 +664,7 @@ fn dispatch(
         | CommandId::AccountsAdd
         | CommandId::AccountsDefault
         | CommandId::AccountsRm
+        | CommandId::AccountsSignOut
         | CommandId::AccountsSignIn
         | CommandId::InternalSignIn
         | CommandId::InternalRuntimeHelper

@@ -86,6 +86,7 @@ command_ids! {
     AccountsAdd => "accounts add",
     AccountsDefault => "accounts default",
     AccountsRm => "accounts rm",
+    AccountsSignOut => "accounts sign-out",
     AccountsSignIn => "accounts sign-in",
     InternalSignIn => "_sign-in",
     InternalRuntimeHelper (wire = "_runtime-helper"),

@@ -187,3 +187,31 @@ impl Database {
         }
     }
 }
+
+pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
+    connection.execute_batch(SCHEMA)?;
+    connection.execute_batch(canary::SCHEMA)?;
+    connection.execute_batch(crate::units::store::SCHEMA)?;
+    connection.execute_batch(crate::notifications::SCHEMA)?;
+    connection.execute_batch(crate::units::move_hooks::SCHEMA)?;
+    connection.execute_batch(crate::config::write::SCHEMA)?;
+    connection.execute_batch(crate::config::host_apply::SCHEMA)?;
+    connection.execute_batch(crate::config::permissions::SCHEMA)?;
+    connection.execute_batch(crate::config::identity::SCHEMA)?;
+    connection.execute_batch(crate::runtimes::providers::SCHEMA)?;
+    connection.execute_batch(crate::runtimes::roster::CACHE_SCHEMA)?;
+    connection.execute_batch(crate::runtimes::signin::SCHEMA)?;
+    connection.execute_batch(crate::runtimes::signout::SCHEMA)?;
+    connection.execute_batch(crate::server::SCHEMA)?;
+    connection.execute_batch(crate::repos::SCHEMA)?;
+    connection.execute_batch(crate::install::SCHEMA)?;
+    connection.execute_batch(crate::install::uninstall::SCHEMA)?;
+    connection.execute_batch(crate::moves::store::SCHEMA)?;
+    connection.execute_batch(crate::framework::jobs::SCHEMA)?;
+    connection.execute_batch(crate::observations::store::SCHEMA)?;
+    connection.execute_batch(crate::sessions::SCHEMA)?;
+    connection.execute_batch(crate::delivery::store::SCHEMA)?;
+    connection.execute_batch(crate::transport::inventory::SCHEMA)?;
+    connection.execute_batch(crate::transport::rename::SCHEMA)?;
+    Ok(())
+}

@@ -300,3 +300,26 @@ fn restart_account_switch_carries_the_conversation_between_homes() -> TestResult
         Ok(())
     })
 }
+
+#[test]
+fn a_unit_cannot_sign_the_operators_account_out_even_with_force() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = account_service(&fixture.0).await?;
+        let (mut caller, _origin, _destination) =
+            delegated(&fixture.0, true, Default::default()).await?;
+        let refused = accounts(
+            &service,
+            &mut caller,
+            command(
+                CommandId::AccountsSignOut,
+                json!({"id":"claude:default","force":true}),
+            ),
+        )
+        .await
+        .err()
+        .ok_or("unit signed account out")?;
+        assert_eq!(refused.code, "operator_only");
+        Ok(())
+    })
+}

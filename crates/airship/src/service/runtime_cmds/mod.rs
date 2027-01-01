@@ -26,6 +26,7 @@ pub(super) use update::{launchable, released};
 mod sign_in;
 pub use sign_in::sign_in;
 mod accounts;
+mod sign_out;
 pub(super) use accounts::account_sign_in;
 pub use accounts::accounts;
 pub(super) use accounts::apply_selection;

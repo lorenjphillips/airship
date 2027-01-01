@@ -446,6 +446,9 @@ pub async fn accounts(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
+    if invocation.command == CommandId::AccountsSignOut {
+        return super::sign_out::sign_out(service, caller, invocation, key).await;
+    }
     if invocation.command == CommandId::AccountsLs {
         let (accounts, complete) = rows(service, flag(invocation, "refresh")).await?;
         return Ok((json!({"accounts":accounts,"complete":complete}), None));

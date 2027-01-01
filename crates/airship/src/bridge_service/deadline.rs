@@ -7,6 +7,9 @@ pub(super) fn fanout_deadline(
     spec: &catalog::CommandSpec,
     invocation: &Invocation,
 ) -> Option<Duration> {
+    if spec.id == CommandId::AccountsSignOut {
+        return Some(Duration::from_secs(30));
+    }
     if spec.effect_for(&invocation.arguments) != catalog::Effect::Read {
         return None;
     }

@@ -385,6 +385,7 @@ pub static COMMANDS: &[CommandSpec] = &[
                     "host-setup",
                     "usage",
                     "sign-in",
+                    "sign-out",
                     "mobile",
                     "service-run",
                     "service-status",
@@ -867,6 +868,19 @@ pub static COMMANDS: &[CommandSpec] = &[
         ],
         agent_safe: false,
         exits: &[0, 4, 5, 6, 7],
+    },
+    command! {
+        AccountsSignOut, ["accounts", "sign-out"], "models", Write, Fanout,
+        "Sign an account out with its native runtime and verify the result";
+        args: &[
+            arg!("id", [], String, "account id (runtime:name)", required: true),
+            arg!("force", ["--force"], Bool, "sign out even while live units use the account"),
+        ],
+        agent_safe: false,
+        operator_only: true,
+        output_schema: Some("sign-out"),
+        defaults: &[("aggregate_fields", DefaultValue::Strings(&["hosts"]))],
+        exits: &[0, 4, 5, 6, 7, 8],
     },
     command! {
         AccountsSignIn, ["accounts", "sign-in"], "models", Write, Remote,

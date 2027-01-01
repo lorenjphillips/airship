@@ -685,6 +685,17 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 |---|---|---|
 | `id` | true | account id (runtime:name) |
 
+## accounts sign-out
+
+Sign an account out with its native runtime and verify the result
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: sign-out.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | account id (runtime:name) |
+| `--force` | false | sign out even while live units use the account |
+
 ## accounts sign-in
 
 Run the native login for an account in a managed pane and return its unit

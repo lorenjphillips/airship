@@ -103,6 +103,20 @@ impl Database {
                 })();
                 reply.send(result);
             }
+            DbRequest::SignOut(request) => {
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    crate::runtimes::signout::apply(&mut self.connection, request, self.clock.now())
+                        .map(DbReply::SignOut)
+                })();
+                if result.is_ok() {
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.invalidate();
+                    }
+                }
+                reply.send(result);
+            }
             DbRequest::SignIn(request) => {
                 let result = (|| {
                     self.reconcile_commit()?;
