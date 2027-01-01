@@ -256,6 +256,29 @@ async fn runner_restart_needs_a_transcript_and_only_idle_waits_for_step_completi
             poll(&service).await.map_err(failure)?;
             assert!(admitted().await.map_err(failure)?.is_none());
             transition("finished", running.revision).await?;
+        } else {
+            let other = launch_with(&service, "other", None, 42, |spec| {
+                spec["launch"]["env"]["AIRSHIP_ACCOUNT"] = json!("stub:other");
+            })
+            .await?;
+            let blocked = &service.units.as_ref().ok_or("context")?.signing_out;
+            blocked
+                .lock()
+                .map_err(|_| "account lock")?
+                .insert("stub:default".into());
+            request_input_observation(&service, &runner).map_err(failure)?;
+            session_cmds::health(&service, true, false)
+                .await
+                .map_err(failure)?;
+            assert!(admitted().await.map_err(failure)?.is_none());
+            let state = session_cmds::state(&service, &other.id)
+                .await
+                .map_err(failure)?;
+            assert!(state.exited_seen.is_some());
+            blocked
+                .lock()
+                .map_err(|_| "account lock")?
+                .remove("stub:default");
         }
         request_input_observation(&service, &runner).map_err(failure)?;
         let refused = poll(&service).await.err().map(|failure| failure.code);

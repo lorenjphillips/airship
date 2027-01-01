@@ -102,3 +102,33 @@ fn saved_specs_beyond_the_earlier_size_limits_still_read() -> Result<()> {
     assert_eq!(snapshot.jobs.len(), 3);
     Ok(())
 }
+
+#[test]
+fn snapshot_orders_units_by_name_and_launches_by_creation_time_with_id_ties() -> Result<()> {
+    let connection = database()?;
+    let spec = serde_json::to_string(&begin_request("fixture")?.spec)?;
+    for (id, name, created) in [("c", "alpha", 2), ("b", "zulu", 2), ("a", "alpha", 10)] {
+        connection.execute(
+            "INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation',?1,?1,1,'fixture','fixture','start','succeeded','confirmed',1,1,1,0)",
+            [id],
+        )?;
+        connection.execute(
+            "INSERT INTO units VALUES(?1,?2,'host-test',?3,?1,NULL,NULL,'closed',NULL,1,1,20,?1)",
+            params![id, name, spec],
+        )?;
+        connection.execute(
+            "INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES(?1,?1,?1,'released',?2)",
+            params![id, created],
+        )?;
+    }
+    let snapshot = snapshot(&connection)?;
+    let units: Vec<_> = snapshot.units.iter().map(|unit| unit.id.as_str()).collect();
+    let launches: Vec<_> = snapshot
+        .launches
+        .iter()
+        .map(|launch| launch.id.as_str())
+        .collect();
+    assert_eq!(units, ["a", "c", "b"]);
+    assert_eq!(launches, ["b", "c", "a"]);
+    Ok(())
+}

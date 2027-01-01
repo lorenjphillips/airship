@@ -1138,7 +1138,7 @@ New/restarted units receive the wrapper; older sessions remain unchanged until r
 `accounts sign-out ID [--force] [--host ID|all]` requires a writable external operator.
 It returns `{hosts:[{host,runtime,account,state,native_exit}]}` (schema `sign-out`).
 Unknown accounts return `unknown_account`. A missing executable returns
-`runtime_not_installed` with state `not_installed`. `accounts rm` is unchanged.
+`runtime_not_installed` with state `not_installed`.
 
 Airship runs the native logout (`claude auth logout`, `codex logout`, `agy logout`)
 with the same account home and native store selection as sign-in. Named Antigravity
@@ -1147,14 +1147,31 @@ its store. Airship reads no credential, records no credential path and deletes n
 file. Logout has a five-second deadline and a 64 KiB output bound. A fresh native
 status follows. During fan-out its six-second limit includes any help command.
 
-Only a verified signed-out status succeeds, including an already signed-out account
-regardless of logout's exit. A still-signed-in account returns `sign_out_failed`
+Only a verified signed-out status succeeds, including an already signed-out account.
+When status reports `signed_out` but `native_exit` is anything except `success`,
+the state stays `signed_out` and the envelope carries a `native_sign_out_failed`
+warning naming the host and account. A locked credential store can hide a login
+that the native command failed to remove.
+
+A still-signed-in account returns `sign_out_failed`
 (refused). An unverified status returns `sign_out_unconfirmed` (not_ready) and state
 `unknown`. Airship discards native output. `native_exit` reports only `success`,
 `failure`, `timed_out`, `signalled`, `not_installed` or `unavailable`. Failures retain
-their result in `data`. Live or starting units using the account cause `busy` with
-their names in `error.details.units`, unless `--force` is passed. Stopped units do
-not block sign-out. Admission holds the unit gate through verification.
+their result in `data`.
+
+Live or starting units using the account, including a sign-in terminal, cause
+`busy` with their names in `error.details.units`. An active structured sign-in
+also causes `busy`. Stopped units do not block sign-out. With `--force`, Airship
+cancels the structured attempt and stops the sign-in terminal before running
+logout. It waits up to eight seconds for a running sign-in worker to finish.
+If Airship cannot confirm cancellation, it returns `sign_in_changed` without
+running logout. Retrying requires a new request key. Other units keep running.
+
+The host checks unit use and reserves the account under the unit gate, then
+releases the gate before cancellation, logout and verification. Until sign-out
+finishes, starts, restarts, move arrivals, switches into the account, new sign-ins,
+concurrent sign-outs and removal of that account return `busy`. Other accounts
+remain available.
 
 With `--host all`, each host has 30 seconds, including the local unit gate wait.
 The client waits up to 120 seconds for the reply. A stalled local or connected

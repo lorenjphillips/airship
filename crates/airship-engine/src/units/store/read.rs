@@ -20,7 +20,7 @@ pub(crate) fn open_units(connection: &Connection) -> Result<Vec<Unit>> {
 }
 
 fn select_units(connection: &Connection, closed: bool) -> Result<Vec<Unit>> {
-    let mut statement = connection.prepare("SELECT id,name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id,coalesce((SELECT revision FROM unit_conversation_generations WHERE unit=units.id),0) FROM units WHERE ?1 OR closed IS NULL ORDER BY name,id LIMIT 10001")?;
+    let mut statement = connection.prepare("SELECT id,name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id,coalesce((SELECT revision FROM unit_conversation_generations WHERE unit=units.id),0) FROM units WHERE ?1 OR closed IS NULL LIMIT 10001")?;
     let rows = statement.query_map([closed], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -79,6 +79,7 @@ fn select_units(connection: &Connection, closed: bool) -> Result<Vec<Unit>> {
             operation_id,
         });
     }
+    result.sort_unstable_by(|left, right| (&left.name, &left.id).cmp(&(&right.name, &right.id)));
     Ok(result)
 }
 
@@ -87,7 +88,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
         .into_iter()
         .map(|root| (root.launch_id.clone(), root))
         .collect();
-    let mut statement = connection.prepare("SELECT l.id,l.unit_id,l.previous,l.phase,l.client_pid,l.client_start,l.client_boot,l.client_uid,l.root_launch,l.operation_id,s.spec FROM unit_launches l LEFT JOIN unit_launch_specs s ON s.launch=l.id ORDER BY l.created_at,l.id LIMIT 10001")?;
+    let mut statement = connection.prepare("SELECT l.id,l.unit_id,l.previous,l.phase,l.client_pid,l.client_start,l.client_boot,l.client_uid,l.root_launch,l.operation_id,s.spec,l.created_at FROM unit_launches l LEFT JOIN unit_launch_specs s ON s.launch=l.id LIMIT 10001")?;
     let mut launches = Vec::new();
     let mut launch_bytes = 0usize;
     for row in statement.query_map([], |row| {
@@ -124,7 +125,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
                 })
             })
             .transpose()?;
-        Ok(Launch {
+        let launch = Launch {
             id,
             applied_spec,
             operation_id: row.get(9)?,
@@ -133,18 +134,22 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
             phase: row.get(3)?,
             client,
             root: root_launch.and_then(|id| roots.get(&id).cloned()),
-        })
+        };
+        Ok((row.get::<_, i64>(11)?, launch))
     })? {
         if launches.len() >= 10000 {
             return Err(Error::StoreBusy);
         }
-        let launch = row?;
+        let (created, launch) = row?;
         launch_bytes = launch_bytes.saturating_add(serde_json::to_vec(&launch)?.len());
         if launch_bytes > SAVED_SPEC_BYTES {
             return Err(Error::StoreBusy);
         }
-        launches.push(launch);
+        launches.push((created, launch));
     }
+    launches.sort_unstable_by(|(left, first), (right, second)| {
+        (left, &first.id).cmp(&(right, &second.id))
+    });
     let mut statement = connection.prepare("SELECT operation,unit,command,launch,spec,phase,CASE WHEN command IN ('stop','close') AND phase NOT IN ('finished','cancelled') THEN COALESCE((SELECT json_extract(CAST(o.payload AS TEXT),'$[1].arguments.with_lanes') FROM operations o WHERE o.id=operation),0) ELSE 0 END FROM unit_jobs ORDER BY operation LIMIT 10001")?;
     let mut jobs = Vec::new();
     let mut job_bytes = 0;
@@ -177,7 +182,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
     Ok(Snapshot {
         jobs,
         units: units(connection)?,
-        launches,
+        launches: launches.into_iter().map(|(_, launch)| launch).collect(),
     })
 }
 

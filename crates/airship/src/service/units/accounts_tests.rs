@@ -301,6 +301,42 @@ fn restart_account_switch_carries_the_conversation_between_homes() -> TestResult
     })
 }
 
+#[tokio::test(start_paused = true)]
+async fn dropping_sign_out_releases_the_account() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = account_service(&fixture.0).await?;
+    let mut caller = session_cmds::service_caller(&service).map_err(failure)?;
+    let unit = super::super::completion_tests::begin(&service, "worker", None, |spec| {
+        spec["runtime"] = json!("claude");
+    })
+    .await?;
+    let _snapshot = service
+        .units
+        .as_ref()
+        .ok_or("context")?
+        .snapshot
+        .lock()
+        .await;
+    let mut request = Box::pin(accounts(
+        &service,
+        &mut caller,
+        command(
+            CommandId::AccountsSignOut,
+            json!({"id":"claude:default","force":true}),
+        ),
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut request)
+            .await
+            .is_err()
+    );
+    let available = || runtime_cmds::launchable(&service, &unit.spec);
+    assert!(available().is_err_and(|failure| failure.code == "busy"));
+    drop(request);
+    available().map_err(failure)?;
+    Ok(())
+}
+
 #[test]
 fn sign_out_refuses_units_and_read_only_operators_even_with_force() -> TestResult {
     run(async {

@@ -50,7 +50,7 @@ async fn sign_in_request(
         _ => Err(error("internal", "unexpected sign-in writer reply")),
     }
 }
-async fn current_attempt(
+pub(super) async fn current_attempt(
     writer: &Writer,
     account: &str,
 ) -> Result<Option<signin::Attempt>, ErrorRecord> {
@@ -294,6 +294,81 @@ async fn launch_sign_in(
         .await;
     Ok(())
 }
+async fn worker_input(attempt: &signin::Attempt) -> Option<tokio::sync::mpsc::Sender<SignInInput>> {
+    sign_in_workers()
+        .lock()
+        .await
+        .get(&worker_key(attempt))
+        .map(|worker| worker.input.clone())
+}
+
+pub(super) async fn cancel_attempt(
+    service: &Service,
+    account: &str,
+    id: &str,
+    wait: bool,
+) -> Result<signin::Attempt, ErrorRecord> {
+    let request = signin::Request::Cancel {
+        account: account.into(),
+        attempt: id.into(),
+    };
+    let signin::Reply::Attempt(Some(attempt)) = sign_in_request(&service.writer, request).await?
+    else {
+        return Err(error("sign_in_changed", "sign-in attempt changed"));
+    };
+    if !attempt.active() {
+        return Ok(attempt);
+    }
+    let unconfirmed = || error("sign_in_changed", "sign-in cancellation is unconfirmed");
+    if let Some(sender) = worker_input(&attempt).await {
+        if wait {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                let _ = sender.send(SignInInput::Cancel).await;
+                sender.closed().await;
+            })
+            .await
+            .map_err(|_| unconfirmed())?;
+        } else {
+            sender
+                .try_send(SignInInput::Cancel)
+                .map_err(|_| unconfirmed())?;
+        }
+    } else {
+        let process = attempt
+            .helper
+            .as_ref()
+            .map(storage::LaunchRoot::managed)
+            .transpose()
+            .map_err(storage_error)?
+            .map(|root| root.process);
+        if let Some(process) = process {
+            let context = service.units.as_ref().ok_or_else(unconfirmed)?;
+            context
+                .launcher
+                .server
+                .on_blocking_pool(move |server| server.confirm_stopped_tree(&process))
+                .await
+                .map_err(|_| unconfirmed())?;
+        }
+        sign_in_request(
+            &service.writer,
+            signin::Request::Complete {
+                account: account.into(),
+                attempt: id.into(),
+                state: "cancelled".into(),
+            },
+        )
+        .await?;
+    }
+    if wait {
+        return current_attempt(&service.writer, account)
+            .await?
+            .filter(|current| current.id == id && current.state == "cancelled")
+            .ok_or_else(unconfirmed);
+    }
+    Ok(attempt)
+}
+
 pub async fn sign_in(
     service: &Service,
     caller: &VerifiedCaller,
@@ -342,6 +417,7 @@ pub async fn sign_in(
                 None,
             ));
         }
+        super::sign_out::available(context, &account.id)?;
     }
     let probe = |kind| probe_argv(service, native.probe_argv(kind), adapter, kind, None);
     if status || fan_out {
@@ -376,75 +452,33 @@ pub async fn sign_in(
         }) {
             return Err(error("bad_args", "invalid sign-in code"));
         }
-        let request = if cancel {
-            signin::Request::Cancel {
-                account: account.id.clone(),
-                attempt: attempt_id.into(),
-            }
-        } else {
-            signin::Request::Submit {
-                account: account.id.clone(),
-                attempt: attempt_id.into(),
-            }
+        if cancel {
+            let attempt = cancel_attempt(service, &account.id, attempt_id, false).await?;
+            return Ok((attempt.public(true, None), None));
+        }
+        let request = signin::Request::Submit {
+            account: account.id.clone(),
+            attempt: attempt_id.into(),
         };
         let signin::Reply::Attempt(Some(attempt)) =
             sign_in_request(&service.writer, request).await?
         else {
             return Err(error("sign_in_changed", "sign-in attempt changed"));
         };
-        if !attempt.active() {
-            return Ok((attempt.public(true, None), None));
-        }
-        let worker_key = worker_key(&attempt);
-        let sender = sign_in_workers()
-            .lock()
-            .await
-            .get(&worker_key)
-            .map(|worker| worker.input.clone());
-        if let Some(sender) = sender {
-            sender
-                .try_send(if cancel {
-                    SignInInput::Cancel
-                } else {
-                    SignInInput::Code(code.unwrap_or_default().into())
-                })
-                .map_err(|_| {
-                    error(
-                        "sign_in_changed",
-                        "sign-in input delivery is unconfirmed; inspect status",
-                    )
-                })?;
-        } else if cancel {
-            let process = attempt
-                .helper
-                .as_ref()
-                .map(storage::LaunchRoot::managed)
-                .transpose()
-                .map_err(storage_error)?
-                .map(|root| root.process);
-            if let Some(process) = process {
-                context
-                    .launcher
-                    .server
-                    .on_blocking_pool(move |server| server.confirm_stopped_tree(&process))
-                    .await
-                    .map_err(|_| error("sign_in_changed", "sign-in cancellation is unconfirmed"))?;
-            }
-            sign_in_request(
-                &service.writer,
-                signin::Request::Complete {
-                    account: account.id.clone(),
-                    attempt: attempt.id.clone(),
-                    state: "cancelled".into(),
-                },
-            )
-            .await?;
-        } else {
-            return Err(error(
+        let sender = worker_input(&attempt).await.ok_or_else(|| {
+            error(
                 "sign_in_changed",
                 "sign-in helper is unavailable; submission will not replay",
-            ));
-        }
+            )
+        })?;
+        sender
+            .try_send(SignInInput::Code(code.unwrap_or_default().into()))
+            .map_err(|_| {
+                error(
+                    "sign_in_changed",
+                    "sign-in input delivery is unconfirmed; inspect status",
+                )
+            })?;
         return Ok((attempt.public(true, None), None));
     }
     if !fan_out && probe("version").await?.exit == Some(127) {
@@ -465,6 +499,8 @@ pub async fn sign_in(
         "status",
         &service.home,
     );
+    let _gate = context.gate.lock().await;
+    super::sign_out::available(context, &account.id)?;
     if invocation.command == CommandId::InternalSignIn {
         let attempt = current_attempt(&service.writer, &account.id)
             .await?

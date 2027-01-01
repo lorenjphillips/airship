@@ -879,7 +879,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Sign an account out with its native runtime and verify the result";
         args: &[
             arg!("id", [], String, "account id (runtime:name)", required: true),
-            arg!("force", ["--force"], Bool, "sign out even while live units use the account"),
+            arg!("force", ["--force"], Bool, "cancel pending sign-in and sign out even while live units use the account"),
         ],
         agent_safe: false,
         operator_only: true,
