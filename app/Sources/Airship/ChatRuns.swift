@@ -151,4 +151,10 @@ extension ChatHistory {
     var revealed: String? { find.open ? find.current?.event : nil }
     var rows: [ChatRow] { history.rows(revealing: revealed) }
     func rowID(_ id: String) -> String { history.rowID(id, revealing: revealed) }
+    func selectToolRow() -> String? {
+        guard let selected = selectedToolID else { return nil }
+        let row = history.summaryID(selected) ?? rowID(selected)
+        if ToolRun.names(row) { selectedToolID = row }
+        return row
+    }
 }
