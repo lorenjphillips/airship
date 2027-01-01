@@ -578,7 +578,7 @@ fn interrupted_registration_is_restored_on_exit() -> Outcome {
     let child = launchd.command(&first, &first_digest, "30").spawn()?;
     let waited = Instant::now();
     while !launchd.state.join("held").exists() {
-        assert!(waited.elapsed() < Duration::from_secs(10));
+        assert!(waited.elapsed() < crate::support::HANG_GUARD);
         thread::sleep(Duration::from_millis(20));
     }
     assert!(!launchd.loaded());

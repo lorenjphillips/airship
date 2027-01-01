@@ -150,13 +150,7 @@ pub(super) fn late_hook(fixture: &Fixture, row: &Value, event: &str) -> TestResu
         fixture.root.join("late.tmp"),
         fixture.root.join("late-hook"),
     )?;
-    let start = Instant::now();
-    while !done.exists() {
-        if start.elapsed() > Duration::from_secs(10) {
-            return Err("late hook was not delivered".into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until("late hook delivery", || done.exists())?;
     Ok(std::fs::remove_file(done)?)
 }
 

@@ -691,12 +691,14 @@ fn an_approval_push_stops_at_its_limit_without_delaying_untried_hosts() -> TestR
         let (mut remote, _origin, _destination) =
             delegated(root, false, Default::default()).await?;
         controller.publish().await?;
-        let started = std::time::Instant::now();
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
         let pushed = config::push_approved(service, &mut remote, Duration::from_millis(300))
             .await
             .map_err(failure)?;
         assert!(pushed.is_empty());
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!((Duration::from_millis(300)..Duration::from_secs(1)).contains(&started.elapsed()));
+        tokio::time::resume();
         assert_eq!(
             controller
                 .pending(control::Request::PendingPush)

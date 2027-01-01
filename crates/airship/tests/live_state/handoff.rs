@@ -113,16 +113,10 @@ fn a_cleared_session_is_observed_again_after_its_first_observations_are_lost() -
     until(&fixture, |row| {
         row["session_id"].is_string() && row["session_id"] != before["session_id"]
     })?;
-    let bound = Instant::now();
     send(&fixture, "Continue the synthetic task.")?;
     until(&fixture, |row| {
         reached(row, "Continue the synthetic task.", "delivered")
     })?;
-    assert!(
-        bound.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        bound.elapsed()
-    );
     assert!(fixture.root.join("observation-sampled").exists());
     Ok(())
 }

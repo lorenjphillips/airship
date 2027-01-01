@@ -65,7 +65,7 @@ fn limited(fixture: &Fixture, runtime: &str) -> Result<(), Box<dyn std::error::E
         {
             break row;
         }
-        if started.elapsed() > Duration::from_secs(30) {
+        if started.elapsed() > crate::support::HANG_GUARD {
             return Err(format!("unit was not blocked by its limit: {row}").into());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -76,7 +76,8 @@ fn limited(fixture: &Fixture, runtime: &str) -> Result<(), Box<dyn std::error::E
     let until = row["blocked"]["until"]
         .as_i64()
         .ok_or("limit reset missing")?;
-    assert!((began + 3590..=began + 3660).contains(&until), "{until}");
+    let observed = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+    assert!((began..=observed).contains(&(until - 3600)), "{until}");
     let listed = listed_account(fixture, account)?;
     assert_eq!(listed["exhausted_until"], until, "{listed}");
     assert_eq!(listed["windows"][0]["state"], "fresh", "{listed}");

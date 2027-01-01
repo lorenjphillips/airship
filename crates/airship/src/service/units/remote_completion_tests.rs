@@ -315,17 +315,31 @@ fn remote_completion_reaches_closed_lanes_beyond_the_history_limit() -> TestResu
         let pair = pair(&fixture.0).await?;
         let mut owner = launch(&pair.peer, "planner", None, 72).await?;
         owner.id = format!("peer:{}", owner.id);
-        let mut lanes = std::collections::BTreeSet::new();
-        for index in 0..129 {
-            let lane = completed(&pair.origin, &format!("build-{index}"), &owner.id).await?;
-            transition(&pair.origin, &lane, "closed").await?;
-            lanes.insert((lane.id, lane.launch_id));
+        let template = completed(&pair.origin, "build-0", &owner.id).await?;
+        transition(&pair.origin, &template, "closed").await?;
+        let mut lanes =
+            std::collections::BTreeSet::from([(template.id.clone(), template.launch_id.clone())]);
+        let path = pair.origin.home.join("state/control.sqlite3");
+        drop(pair);
+        {
+            let mut db = rusqlite::Connection::open(path)?;
+            let tx = db.transaction()?;
+            for index in 1..129 {
+                lanes.insert(super::completion_tests::copy_finished_lane(
+                    &tx,
+                    &template,
+                    &format!("build-{index}"),
+                    &owner.id,
+                )?);
+            }
+            tx.commit()?;
         }
-        let pair = pair.restart().await?;
-        let source = snapshot(&pair.origin).await.map_err(failure)?;
+        assert_eq!(lanes.len(), 129);
+        let origin = super::start_tests::service_on(&fixture.0.join("origin"), "origin").await?;
+        let source = snapshot(&origin).await.map_err(failure)?;
         let mut reported = std::collections::BTreeSet::new();
         while reported.len() < lanes.len() {
-            let input = session_cmds::completion_input(&pair.origin, &source.units, &[&owner])
+            let input = session_cmds::completion_input(&origin, &source.units, &[&owner])
                 .await
                 .map_err(failure)?;
             let rows = input["all"]["hosts"][0]["units"]
@@ -337,11 +351,13 @@ fn remote_completion_reaches_closed_lanes_beyond_the_history_limit() -> TestResu
                 .collect::<Result<_, _>>()?;
             assert!(!receipts.is_empty());
             session_ops::request(
-                &pair.origin.writer,
+                &origin.writer,
                 session_ops::Request::Reported(receipts.clone()),
             )
             .await?;
-            reported.extend(receipts);
+            for receipt in receipts {
+                assert!(reported.insert(receipt), "duplicate completion");
+            }
         }
         assert_eq!(reported, lanes);
         Ok(())

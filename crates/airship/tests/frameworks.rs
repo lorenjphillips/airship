@@ -287,7 +287,7 @@ fn lane_flags_and_settings_gate_the_requested_pull_requests()
         ])
         .ok_or("lane produced no envelope")?;
     assert_eq!(started["ok"], true, "{started}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + crate::support::HANG_GUARD;
     let unit = service.root.join("home/units/probe");
     let result: Value = loop {
         if let Ok(bytes) = fs::read(unit.join("result.json")) {

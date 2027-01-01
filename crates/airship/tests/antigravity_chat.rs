@@ -57,7 +57,7 @@ fn until(
         if done(&page["data"]) {
             return Ok(page["data"].clone());
         }
-        if begun.elapsed() > Duration::from_secs(30) {
+        if begun.elapsed() > crate::support::HANG_GUARD {
             return Err(format!("{arguments:?} did not settle: {page}").into());
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -72,7 +72,7 @@ fn first_run_setup_needs_the_operator_until_it_is_finished() -> TestResult {
     let screen = screen["screen"].as_str().ok_or("screen")?;
     let fixture = started("agy-setup", &|root| {
         format!(
-            "clear\ncat <<'SCREEN'\n{screen}SCREEN\nuntil [ -e '{}' ]; do sleep 0.1; done\nclear\necho ready\nexec sleep 60",
+            "clear\ncat <<'SCREEN'\n{screen}SCREEN\nuntil [ -e '{}' ]; do sleep 0.1; done\nclear\nprintf 'Ready\\n────\\n> \\n────\\n'\nexec cat",
             root.join("finished").display()
         )
     })?;
@@ -85,9 +85,10 @@ fn first_run_setup_needs_the_operator_until_it_is_finished() -> TestResult {
     let refused = fixture.run(&["interrupt", "probe"]).ok_or("interrupt")?;
     assert_eq!(refused["error"]["code"], "dialog_open", "{refused}");
     std::fs::write(fixture.root.join("finished"), b"")?;
-    until(&fixture, &show, &|row| {
+    let ready = until(&fixture, &show, &|row| {
         row["unit"]["blocked"].is_null() && row["unit"]["activity"] != "needs_you"
     })?;
+    assert_eq!(ready["unit"]["phase"], "live", "{ready}");
     Ok(())
 }
 

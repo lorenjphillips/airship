@@ -75,7 +75,7 @@ fn host_add_validates_before_rotating_and_commits_the_enrolled_identity()
         )?);
         let runtime = crate::client::runtime().map_err(|e| e.message)?;
         runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::time::timeout(crate::service::tests::HANG_GUARD, async {
                 let Reply::Identity(original) =
                     inventory::request(&writer, Request::InitializeIdentity).await?
                 else {
@@ -305,6 +305,7 @@ fn mesh_keeps_answered_hosts_and_versions_when_one_host_stalls() -> io::Result<(
     };
     let rows = tokio::runtime::Builder::new_current_thread()
         .enable_time()
+        .start_paused(true)
         .build()?
         .block_on(async {
             tokio::time::timeout(

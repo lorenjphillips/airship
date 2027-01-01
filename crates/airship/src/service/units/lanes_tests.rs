@@ -84,14 +84,7 @@ impl Pair {
         self.peer.stop.send_replace(true);
         self.origin.jobs.abort().await;
         self.peer.jobs.abort().await;
-        for _ in 0..1000 {
-            if Arc::strong_count(&self.origin) == 1 && Arc::strong_count(&self.peer) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
         async fn reopen(service: Arc<Service>) -> TestResult<Arc<Service>> {
-            let service = Arc::try_unwrap(service).map_err(|_| "service still shared")?;
             let root = service.home.parent().ok_or("fixture root")?.to_owned();
             let raw = std::fs::read(service.home.join("config.json"))?;
             let context = service.units.as_ref().ok_or("missing context")?;
@@ -99,7 +92,13 @@ impl Pair {
             let adapters = context.read_adapters.clone();
             let framework = context.framework.clone();
             let host = service.host.clone();
+            let mut changes = service.writer.changes();
             drop(service);
+            tokio::time::timeout(crate::service::tests::HANG_GUARD, async {
+                while changes.changed().await.is_ok() {}
+            })
+            .await
+            .map_err(|_| format!("{host} writer still open"))?;
             let mut service = service_on(&root, &host).await?;
             std::fs::write(service.home.join("config.json"), raw)?;
             service.generation = enrollment(&service).await?.endpoint.generation;
@@ -130,14 +129,37 @@ impl Pair {
             .spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
                     let served = peer.clone();
-                    tokio::spawn(async move {
-                        let _ = inbound(stream, served).await;
-                    });
+                    peer.jobs
+                        .spawn(async move {
+                            let _ = inbound(stream, served).await;
+                        })
+                        .await;
                 }
             })
             .await;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn restart_waits_for_outstanding_writes_before_reopening_the_home() -> TestResult {
+    let fixture = Fixture::new()?;
+    let pair = pair(&fixture.0).await?;
+    let writer = pair.origin.writer.clone();
+    let (restarted, ()) = tokio::join!(
+        biased;
+        pair.restart(),
+        async { drop(writer) }
+    );
+    let pair = restarted?;
+    assert!(
+        snapshot(&pair.origin)
+            .await
+            .map_err(failure)?
+            .units
+            .is_empty()
+    );
+    Ok(())
 }
 
 async fn started(service: &Service, name: &str, parent: &str, pid: u32) -> TestResult<Unit> {
@@ -195,7 +217,9 @@ fn unflagged_stop_spares_live_lanes_on_a_host_that_was_silent_when_checked() -> 
             [job.as_str()]
         );
         pair.connect().await?;
-        tokio::time::sleep(Duration::from_millis(1400)).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::resume();
         let result = run_job(&pair.origin, &job).await.map_err(failure)?;
         let left = json!([{"unit":"peer:far","reason":lanes::RUNNING}]);
         assert_eq!(result["left_lanes"], left, "{result}");

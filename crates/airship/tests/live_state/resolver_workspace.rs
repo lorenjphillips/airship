@@ -132,18 +132,11 @@ fn review_and_resolve_lanes_launch_in_owned_pr_workspaces() -> Result {
         );
         if role == "review" {
             let opening = fixture.root.join("opening");
-            let started = std::time::Instant::now();
-            while !opening.exists() && started.elapsed() < super::SETTLE {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+            super::wait_until("workspace opening", || opening.exists())?;
             std::fs::remove_file(opening)?;
             let closed = fixture.run(&["close", role]).ok_or("close")?;
             assert_eq!(closed["ok"], true, "{closed}");
-            let started = std::time::Instant::now();
-            while cwd.exists() && started.elapsed() < std::time::Duration::from_secs(10) {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            assert!(!cwd.exists());
+            super::wait_until("workspace removal", || !cwd.exists())?;
         }
     }
     assert_eq!(git(&work, &["branch", "--show-current"])?, "main");

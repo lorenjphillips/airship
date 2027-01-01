@@ -9,7 +9,7 @@ fn until(
         if let Some(value) = check() {
             return Ok(value);
         }
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() > SETTLE {
             return Err(format!("{what} did not happen").into());
         }
         std::thread::sleep(Duration::from_millis(50));

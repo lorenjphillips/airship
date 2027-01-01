@@ -1,7 +1,6 @@
 CARGO ?= cargo
 PLATFORM ?= macos-arm64
 export CARGO_BUILD_JOBS ?= 4
-export RUST_TEST_THREADS ?= 8
 
 -include local.mk
 export DEPLOY_HOSTS

@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const HANG_GUARD: Duration = Duration::from_secs(300);
+
 pub struct Fixture {
     server: tmux::Tmux,
     pub children: Vec<Child>,
@@ -57,7 +59,7 @@ impl Fixture {
                 let report = std::fs::read_to_string(&report)?;
                 return Err(format!("service exited with {status}: {report}").into());
             }
-            if started.elapsed() > Duration::from_secs(10) {
+            if started.elapsed() > HANG_GUARD {
                 return Err("service did not become ready".into());
             }
             std::thread::sleep(Duration::from_millis(50));

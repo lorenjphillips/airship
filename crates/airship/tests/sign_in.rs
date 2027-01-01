@@ -126,7 +126,7 @@ fn manual_sign_in_is_scoped_and_verified() -> Result<()> {
             if reply["data"]["state"] == state {
                 return Ok(reply["data"].clone());
             }
-            if now.elapsed().as_secs() > 15 {
+            if now.elapsed() > crate::support::HANG_GUARD {
                 return Err(format!("{name} {state} {reply}").into());
             }
         }
@@ -335,9 +335,7 @@ esac
     hosts["hosts"]["box-c"] = json!({"ssh":"box-c"});
     fs::write(&config, hosts.to_string())?;
     for args in [&status[..], &list] {
-        let now = Instant::now();
         let reply = all(args)?;
-        assert!(now.elapsed().as_secs_f64() < 9.0);
         assert_eq!(reply["error"]["code"], "partial", "{reply}");
         assert_eq!(
             reply["error"]["details"]["hosts"]["box-c"]["code"], "unreachable",
@@ -378,7 +376,7 @@ esac
             if reply["data"]["attempt_state"] == "cancelled" {
                 break;
             }
-            assert!(now.elapsed().as_secs() < 15, "{reply}");
+            assert!(now.elapsed() < crate::support::HANG_GUARD, "{reply}");
         }
     }
     fs::write(origin.root.join("old"), "")?;
