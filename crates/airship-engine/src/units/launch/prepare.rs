@@ -3,6 +3,21 @@ use super::*;
 const HEADROOM_ENTRIES: usize = 64;
 const HEADROOM_ENTRY_BYTES: usize = 127;
 
+const UTF8_LOCALE: &str = if cfg!(target_os = "macos") {
+    "en_US.UTF-8"
+} else {
+    "C.UTF-8"
+};
+
+fn ensure_character_type(env: &mut BTreeMap<String, String>) {
+    let configured = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .any(|key| env.get(*key).is_some_and(|value| !value.is_empty()));
+    if !configured {
+        env.insert("LC_CTYPE".into(), UTF8_LOCALE.into());
+    }
+}
+
 pub(super) fn assignments(env: BTreeMap<String, String>) -> storage::Result<Vec<String>> {
     env.into_iter()
         .filter(|(key, _)| key != "TMUX" && key != "TMUX_PANE")
@@ -33,6 +48,7 @@ pub(super) fn complete(
         .map_err(|failure| io::Error::other(failure.message))?;
     plan.env
         .insert("PATH".into(), path.to_string_lossy().into_owned());
+    ensure_character_type(&mut plan.env);
     crate::runtimes::providers::wrap_launch(plan, None)
 }
 
