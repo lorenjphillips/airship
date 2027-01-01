@@ -898,3 +898,65 @@ fn antigravity_sessions_are_indexed_and_pair_results_across_passes() -> Result<(
     assert_eq!(found["results"].as_array().map(Vec::len), Some(1));
     Ok(())
 }
+
+#[test]
+fn antigravity_first_row_drops_only_the_preamble_that_launch_sent() -> Result<()> {
+    let brief = "You are unit on fixture.";
+    let sent = format!("{brief}\n\nFix the parser");
+    let cases = [
+        (
+            Some("Fix the parser"),
+            sent.as_str(),
+            vec!["Fix the parser", &sent],
+        ),
+        (None, brief, vec![&sent]),
+        (Some("Another task"), &sent, vec![&sent, &sent]),
+    ];
+    for (prompt, recorded, shown) in cases {
+        let fixture = Fixture::new()?;
+        fixture.unit_runtime("unit", "agy-session", "antigravity")?;
+        fixture.database.execute(
+            "INSERT INTO unit_launch_specs VALUES('launch-unit',?1)",
+            [json!({"launch":{"brief":brief,"prompt":prompt}}).to_string()],
+        )?;
+        let logs = fixture
+            .root
+            .join(".gemini/antigravity-cli/brain/agy-session/.system_generated/logs");
+        fs::create_dir_all(&logs)?;
+        let path = logs.join("transcript.jsonl");
+        fs::File::create(&path)?;
+        for (step, text) in [(0, recorded), (4, sent.as_str())] {
+            let content = format!(
+                "<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nsynthetic\n</USER_SETTINGS_CHANGE>"
+            );
+            fixture.append(
+                &path,
+                json!({"step_index":step,"type":"USER_INPUT","content":content}),
+            )?;
+        }
+        let texts = |events: &[Value]| -> Vec<String> {
+            let text = |event: &Value| event["text"].as_str().map(str::to_owned);
+            events.iter().filter_map(text).collect()
+        };
+        let retained = fixture.transcript("agy-session", 20, "", "", "")?;
+        let retained = retained["events"].as_array().ok_or(Error::NotFound)?;
+        assert_eq!(texts(retained), shown, "{prompt:?}");
+
+        fs::create_dir_all(fixture.paths.home())?;
+        let database = fixture.paths.database();
+        if let Some(parent) = database.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fixture
+            .database
+            .execute("VACUUM INTO ?1", [database.to_string_lossy()])?;
+        let live = crate::runtimes::ReadAdapter::Antigravity.read_chat(
+            &path,
+            "agy-session",
+            crate::delivery::transcript::Window::Tail(20),
+            Some((&fixture.paths, "unit")),
+        )?;
+        assert_eq!(texts(&live.events), shown, "{prompt:?}");
+    }
+    Ok(())
+}

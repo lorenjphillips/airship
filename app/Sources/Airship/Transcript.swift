@@ -40,6 +40,7 @@ struct TranscriptTool: Codable, Equatable, Sendable {
         switch state(live: live) {
         case "running": return "Running"
         case "interrupted": return "Interrupted"
+        case "unconfirmed": return "Unconfirmed"
         case "stopped": return "Stopped"
         case "error": return "Failed"
         case "ok": return "Done"

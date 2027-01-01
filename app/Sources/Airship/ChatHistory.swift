@@ -50,7 +50,7 @@ extension TranscriptEvent {
         return bytes + (prepared?.bytes ?? 0)
     }
 
-    var toolFailed: Bool { kind == "tool" && ["error", "interrupted"].contains(tool?.state(live: true) ?? "") }
+    var toolFailed: Bool { kind == "tool" && ["error", "interrupted", "unconfirmed"].contains(tool?.state(live: true) ?? "") }
 
     func sameContent(as other: TranscriptEvent) -> Bool {
         id == other.id && ts == other.ts && kind == other.kind && text == other.text && truncated == other.truncated

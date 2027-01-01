@@ -18,13 +18,14 @@ struct ToolRun: Identifiable {
         let text: String
         let failed: Int
         let interrupted: Int
+        let unconfirmed: Int
         let active: Bool
         let running: String?
     }
 
     func summary(live: Bool = true) -> Summary {
         var order: [String] = [], counts: [String: Int] = [:]
-        var failed = 0, interrupted = 0, running: TranscriptEvent?
+        var failed = 0, interrupted = 0, unconfirmed = 0, running: TranscriptEvent?
         for call in calls {
             let event = call.event
             let category = Self.category(event.tool?.category)
@@ -34,11 +35,12 @@ struct ToolRun: Identifiable {
             case "running": running = event
             case "error": failed += 1
             case "interrupted": interrupted += 1
+            case "unconfirmed": unconfirmed += 1
             default: break
             }
         }
         let text = order.map { Self.phrase($0, counts[$0] ?? 0) }.joined(separator: ", ")
-        return Summary(text: text.prefix(1).uppercased() + text.dropFirst(), failed: failed, interrupted: interrupted,
+        return Summary(text: text.prefix(1).uppercased() + text.dropFirst(), failed: failed, interrupted: interrupted, unconfirmed: unconfirmed,
                        active: running != nil, running: running.map { [$0.toolTitle, $0.tool?.progressLine].compactMap { $0 }.joined(separator: " · ") })
     }
 

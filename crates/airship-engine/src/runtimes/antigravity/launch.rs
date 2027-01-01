@@ -4,6 +4,15 @@ use std::collections::BTreeMap;
 
 const PROMPT_LIMIT: usize = 128 * 1024 - 1;
 
+pub(in crate::runtimes) fn opening(brief: Option<&str>, prompt: Option<&str>) -> String {
+    [brief, prompt]
+        .into_iter()
+        .flatten()
+        .filter(|text| !text.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 impl Antigravity {
     pub fn permission_argv(&self, mode: &str) -> Result<Vec<String>, AdapterError> {
         match mode {
@@ -86,12 +95,7 @@ impl Antigravity {
         if let Some(id) = &plan.session_id {
             plan.argv.extend(["--conversation".into(), id.clone()]);
         }
-        let prompt = [spec.brief.as_deref(), spec.prompt.as_deref()]
-            .into_iter()
-            .flatten()
-            .filter(|text| !text.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let prompt = opening(spec.brief.as_deref(), spec.prompt.as_deref());
         if prompt.len() > PROMPT_LIMIT {
             return Err(AdapterError {
                 code: "invalid_value".into(),
