@@ -230,3 +230,104 @@ fn moved_orchestrator_keeps_its_lanes_whatever_host_prefix_they_recorded() -> Re
     ));
     Ok(())
 }
+
+#[test]
+fn closed_launch_history_keeps_completion_and_restart_lineage() -> Result<()> {
+    let mut db = database()?;
+    let mut original = begin_request("archived")?;
+    let spec = original.spec.as_mut().ok_or(Error::Closed)?;
+    spec.role = "lane".into();
+    spec.parent = Some("planner".into());
+    spec.runner = Some(Runner {
+        argv: vec!["/fixture/runner".into()],
+        directory: "/fixture".into(),
+        specification: serde_json::json!({}),
+        login_shell: None,
+        failure: None,
+    });
+    let Reply::Accepted { unit: lane, .. } =
+        apply(&mut db, Request::Begin(Box::new(original.clone())), 1000)?
+    else {
+        return Err(Error::Closed);
+    };
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+         INSERT INTO launch_roots
+         SELECT 'past-'||i,id,i,'ticks:1','fixture',1000,1000,'[[],false,false]',999
+         FROM n CROSS JOIN units;
+         INSERT INTO unit_launches(id,operation_id,unit_id,phase,root_launch,created_at)
+         SELECT r.launch_id,u.operation_id,u.id,'released',r.launch_id,999
+         FROM launch_roots r JOIN units u ON r.unit_id=u.id;
+         INSERT INTO unit_launch_specs SELECT 'past-10001',json_set(spec,'$.model','earlier') FROM units;
+         UPDATE unit_launches SET root_launch='past-10000' WHERE id='past-10001';
+         UPDATE unit_launches SET previous='past-10001' WHERE id=(SELECT launch_id FROM units);
+         INSERT INTO runner_steps SELECT id,'_finish',1,launch_id,0,
+             '{\"result\":{\"finished\":true,\"result\":{\"status\":\"done\"}}}',1001 FROM units;",
+    )?;
+    apply(
+        &mut db,
+        Request::Transition {
+            unit: lane.id.clone(),
+            operation: lane.operation_id.clone(),
+            phase: "closed".into(),
+            diagnostic: None,
+        },
+        1002,
+    )?;
+    let saved = snapshot(&db)?;
+    assert!(saved.launches.is_empty());
+    let reportable = lineage::reportable(&saved.units, &["planner"].into());
+    let reports = session_ops::Request::Completions {
+        units: reportable.iter().map(|unit| unit.id.clone()).collect(),
+        forwarded: false,
+    };
+    let Reply::Session(session_ops::Reply::Completions(results)) =
+        apply(&mut db, Request::Session(Box::new(reports)), 1003)?
+    else {
+        return Err(Error::Closed);
+    };
+    assert_eq!(results[&lane.launch_id]["status"], "done");
+    assert_eq!(recorded(&db)?[0].record["result"]["status"], "done");
+
+    let Reply::Accepted {
+        launch: replay,
+        replay: true,
+        ..
+    } = apply(&mut db, Request::Begin(Box::new(original)), 1004)?
+    else {
+        return Err(Error::Closed);
+    };
+    let previous = Request::Launch {
+        unit: lane.id.clone(),
+        launch: replay.previous.ok_or(Error::NotFound)?,
+    };
+    let Reply::Launch(record) = apply(&mut db, previous, 1004)? else {
+        return Err(Error::Closed);
+    };
+    let prior = record.launch.ok_or(Error::NotFound)?;
+    assert_eq!(
+        prior.applied_spec.and_then(|spec| spec.model).as_deref(),
+        Some("earlier")
+    );
+    assert_eq!(prior.root.ok_or(Error::NotFound)?.pid, 10000);
+    assert_eq!(
+        record.unit.ok_or(Error::NotFound)?.launch_id,
+        lane.launch_id
+    );
+    let active = launch(&mut db, "active", "agent", None)?;
+    let saved = snapshot(&db)?;
+    assert_eq!(saved.launches.len(), 1);
+    assert_eq!(saved.launches[0].id, active.launch_id);
+    db.execute(
+        "UPDATE units SET closed=NULL,phase='stopped' WHERE id=?1",
+        [&lane.id],
+    )?;
+    let mut request = begin_request("excess")?;
+    request.dry_run = true;
+    assert!(matches!(
+        apply(&mut db, Request::Begin(Box::new(request)), 1005),
+        Err(Error::StoreBusy)
+    ));
+    assert!(matches!(snapshot(&db), Err(Error::StoreBusy)));
+    Ok(())
+}

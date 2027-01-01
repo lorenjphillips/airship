@@ -203,13 +203,9 @@ pub(super) async fn abort_local(
         return Ok(());
     }
     if let Some(launch) = &destination.destination_launch {
-        let snapshot = units::snapshot(service).await?;
-        let intended = snapshot.launches.iter().any(|record| record.id == *launch);
-        let saved = snapshot
-            .units
-            .iter()
-            .find(|unit| unit.id == destination.binding.unit && unit.launch_id == *launch)
-            .cloned();
+        let record = units::launch_record(service, &destination.binding.unit, launch).await?;
+        let intended = record.launch.is_some();
+        let saved = record.unit.filter(|unit| unit.launch_id == *launch);
         match saved {
             Some(saved)
                 if saved.closed.is_some()

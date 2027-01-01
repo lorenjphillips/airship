@@ -87,11 +87,10 @@ pub(super) async fn retire_aliases(service: &Service) -> Result<(), ErrorRecord>
     for unit in &snapshot.units {
         let saved = state(service, &unit.id).await?;
         for (alias, launch) in &saved.alias_launches {
-            let Some(root) = snapshot
-                .launches
-                .iter()
-                .find(|saved| saved.id == *launch)
-                .and_then(|launch| launch.root.as_ref())
+            let Some(root) = units::launch_record(service, &unit.id, launch)
+                .await?
+                .launch
+                .and_then(|launch| launch.root)
             else {
                 continue;
             };

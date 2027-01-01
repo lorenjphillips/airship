@@ -24,7 +24,6 @@ pub(super) async fn resume(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
-    let snapshot = units::snapshot(service).await?;
     let id = text(invocation, "id");
     let history = units::history(service, Some(id)).await?;
     let history = history
@@ -56,18 +55,11 @@ pub(super) async fn resume(
         .as_str()
         .filter(|session| !session.is_empty())
         .ok_or_else(|| error("not_adoptable", "history record has no native session"))?;
-    let spec = snapshot
-        .launches
-        .iter()
-        .find(|launch| launch.id == history.launch_id)
-        .and_then(|launch| launch.applied_spec.clone())
-        .or_else(|| {
-            snapshot
-                .units
-                .iter()
-                .find(|unit| unit.id == history.unit_id)
-                .map(|unit| unit.spec.clone())
-        })
+    let engine_units::LaunchRecord { unit, launch } =
+        *units::launch_record(service, &history.unit_id, &history.launch_id).await?;
+    let spec = launch
+        .and_then(|launch| launch.applied_spec)
+        .or_else(|| unit.map(|unit| unit.spec))
         .ok_or_else(|| {
             error(
                 "not_adoptable",

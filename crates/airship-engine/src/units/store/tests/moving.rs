@@ -170,7 +170,7 @@ fn exact_move_launch_preserves_conversation_facts() -> Result<()> {
     spec.launch.resume_id = unit.session_id.clone();
     let launch = crate::units::new_launch_id()?;
     let tx = db.transaction()?;
-    let (moved, _) = move_hooks::move_launch(
+    let (moved, replacement) = move_hooks::move_launch(
         &tx,
         &record,
         "moved-conversation",
@@ -180,6 +180,16 @@ fn exact_move_launch_preserves_conversation_facts() -> Result<()> {
         1006,
     )?;
     tx.commit()?;
+    let saved = snapshot(&db)?;
+    let previous = saved
+        .launches
+        .iter()
+        .find(|row| Some(&row.id) == replacement.previous.as_ref())
+        .ok_or(Error::NotFound)?;
+    assert_eq!(
+        previous.root.as_ref().ok_or(Error::NotFound)?.launch_id,
+        unit.launch_id
+    );
     assert_eq!(moved.conversation_revision, 1);
     let state = conversation::read(&db, &moved.id, &launch)?;
     assert!(state.input_seen && state.history_seen);

@@ -519,8 +519,13 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         finish(&service, &foreign, blocked).await?;
         let mut stale = failed.clone();
         stale.launch_id = units::new_launch_id()?;
-        let mut closed = build.clone();
-        closed.closed = Some(1);
+        let snapshot = snapshot(&service).await.map_err(failure)?;
+        let closed = snapshot
+            .units
+            .iter()
+            .find(|unit| unit.id == build.id && unit.closed.is_some())
+            .ok_or("missing closed lane")?
+            .clone();
         let mut lanes = vec![stale; 128];
         lanes.extend([closed, failed, foreign, resolve, review]);
         let owners = [&owner, &other];
@@ -1172,7 +1177,11 @@ pub(super) fn quieted(mut service: Service, root: &Path) -> TestResult<Service> 
     Ok(service)
 }
 
-pub(super) async fn transition(service: &Service, unit: &Unit, phase: &str) -> TestResult {
+pub(in crate::service) async fn transition(
+    service: &Service,
+    unit: &Unit,
+    phase: &str,
+) -> TestResult {
     let request = Request::Transition {
         unit: unit.id.clone(),
         operation: unit.operation_id.clone(),

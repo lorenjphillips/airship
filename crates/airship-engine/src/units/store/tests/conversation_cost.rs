@@ -107,14 +107,29 @@ fn saved_specs_beyond_the_earlier_size_limits_still_read() -> Result<()> {
 fn snapshot_orders_units_by_name_and_launches_by_creation_time_with_id_ties() -> Result<()> {
     let connection = database()?;
     let spec = serde_json::to_string(&begin_request("fixture")?.spec)?;
-    for (id, name, created) in [("c", "alpha", 2), ("b", "zulu", 2), ("a", "alpha", 10)] {
+    for (id, name, created, closed) in [
+        ("c", "alpha", 2, None),
+        ("b", "zulu", 2, None),
+        ("a", "alpha", 10, Some(20)),
+        ("d", "beta", 1, None),
+    ] {
         connection.execute(
             "INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation',?1,?1,1,'fixture','fixture','start','succeeded','confirmed',1,1,1,0)",
             [id],
         )?;
         connection.execute(
-            "INSERT INTO units VALUES(?1,?2,'host-test',?3,?1,NULL,NULL,'closed',NULL,1,1,20,?1)",
-            params![id, name, spec],
+            "INSERT INTO units VALUES(?1,?2,'host-test',?3,?1,NULL,NULL,?4,NULL,1,1,?5,?1)",
+            params![
+                id,
+                name,
+                spec,
+                if closed.is_some() {
+                    "closed"
+                } else {
+                    "stopped"
+                },
+                closed
+            ],
         )?;
         connection.execute(
             "INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES(?1,?1,?1,'released',?2)",
@@ -128,7 +143,7 @@ fn snapshot_orders_units_by_name_and_launches_by_creation_time_with_id_ties() ->
         .iter()
         .map(|launch| launch.id.as_str())
         .collect();
-    assert_eq!(units, ["a", "c", "b"]);
-    assert_eq!(launches, ["b", "c", "a"]);
+    assert_eq!(units, ["a", "c", "d", "b"]);
+    assert_eq!(launches, ["d", "b", "c"]);
     Ok(())
 }

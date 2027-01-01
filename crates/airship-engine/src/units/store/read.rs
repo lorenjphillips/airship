@@ -2,10 +2,19 @@ use super::*;
 
 const SAVED_SPEC_BYTES: usize = 64 * 1024 * 1024;
 
-pub(super) fn answer(connection: &Connection, request: &Request) -> Result<Option<Reply>> {
+pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<Option<Reply>> {
     Ok(Some(match request {
         Request::VerificationRoots => Reply::VerificationRoots(verification_roots(connection)?),
         Request::Read => Reply::Snapshot(std::sync::Arc::new(snapshot(connection)?)),
+        Request::Launch { unit, launch: id } => {
+            let transaction = connection.transaction()?;
+            let record = LaunchRecord {
+                unit: select_units(&transaction, "id=?1", [unit])?.pop(),
+                launch: launch(&transaction, id)?,
+            };
+            transaction.commit()?;
+            Reply::Launch(Box::new(record))
+        }
         Request::PendingJobs => Reply::PendingJobs(connection.query_row(
             "SELECT count(*) FROM unit_jobs WHERE phase<>'finished'",
             [],
@@ -47,16 +56,20 @@ pub(super) fn job_result(connection: &Connection, operation: String) -> Result<R
 }
 
 pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
-    select_units(connection, true)
+    select_units(connection, "1", [])
 }
 
 pub(crate) fn open_units(connection: &Connection) -> Result<Vec<Unit>> {
-    select_units(connection, false)
+    select_units(connection, "closed IS NULL", [])
 }
 
-fn select_units(connection: &Connection, closed: bool) -> Result<Vec<Unit>> {
-    let mut statement = connection.prepare("SELECT id,name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id,coalesce((SELECT revision FROM unit_conversation_generations WHERE unit=units.id),0) FROM units WHERE ?1 OR closed IS NULL LIMIT 10001")?;
-    let rows = statement.query_map([closed], |row| {
+fn select_units(
+    connection: &Connection,
+    filter: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<Unit>> {
+    let mut statement = connection.prepare(&format!("SELECT id,name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id,coalesce((SELECT revision FROM unit_conversation_generations WHERE unit=units.id),0) FROM units WHERE {filter} LIMIT 10001"))?;
+    let rows = statement.query_map(args, |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -118,15 +131,42 @@ fn select_units(connection: &Connection, closed: bool) -> Result<Vec<Unit>> {
     Ok(result)
 }
 
-pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
-    let roots: std::collections::HashMap<_, _> = storage::load_launch_roots(connection)?
-        .into_iter()
-        .map(|root| (root.launch_id.clone(), root))
-        .collect();
-    let mut statement = connection.prepare("SELECT l.id,l.unit_id,l.previous,l.phase,l.client_pid,l.client_start,l.client_boot,l.client_uid,l.root_launch,l.operation_id,s.spec,l.created_at FROM unit_launches l LEFT JOIN unit_launch_specs s ON s.launch=l.id LIMIT 10001")?;
+const OPEN_LAUNCHES: &str = "l.unit_id IN (SELECT id FROM units WHERE closed IS NULL)";
+
+pub(super) fn launch_limit(connection: &Connection) -> Result<bool> {
+    Ok(connection.query_row(
+        &format!("SELECT count(*) >= 10000 FROM unit_launches l WHERE {OPEN_LAUNCHES}"),
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+pub(super) fn launch(connection: &Connection, id: &str) -> Result<Option<Launch>> {
+    Ok(select_launches(connection, "l.id=?1", [id])?.pop())
+}
+
+fn select_launches(
+    connection: &Connection,
+    filter: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<Launch>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT l.id,l.unit_id,l.previous,l.phase,l.client_pid,l.client_start,l.client_boot,l.client_uid,
+                l.created_at,l.operation_id,s.spec,
+                r.launch_id,r.unit_id,r.pid,r.native_start,r.boot_id,r.uid,r.gid,r.restrictions,r.created_at
+         FROM unit_launches l
+         LEFT JOIN unit_launch_specs s ON s.launch=l.id
+         LEFT JOIN launch_roots r ON r.launch_id=l.root_launch
+         WHERE {filter} LIMIT 10001"
+    ))?;
     let mut launches = Vec::new();
     let mut launch_bytes = 0usize;
-    for row in statement.query_map([], |row| {
+    let mut root_bytes = 0;
+    let mut rows = statement.query(args)?;
+    while let Some(row) = rows.next()? {
+        if launches.len() >= 10000 {
+            return Err(Error::StoreBusy);
+        }
         let id: String = row.get(0)?;
         let unit_id: String = row.get(1)?;
         let client_pid: Option<u32> = row.get(4)?;
@@ -147,7 +187,10 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
         } else {
             None
         };
-        let root_launch: Option<String> = row.get(8)?;
+        let root = match row.get_ref(11)? {
+            rusqlite::types::ValueRef::Null => None,
+            _ => Some(storage::launch_root(row, 11, &mut root_bytes)?),
+        };
         let applied_spec = row
             .get::<_, Option<String>>(10)?
             .map(|spec| {
@@ -168,14 +211,9 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
             previous: row.get(2)?,
             phase: row.get(3)?,
             client,
-            root: root_launch.and_then(|id| roots.get(&id).cloned()),
+            root,
         };
-        Ok((row.get::<_, i64>(11)?, launch))
-    })? {
-        if launches.len() >= 10000 {
-            return Err(Error::StoreBusy);
-        }
-        let (created, launch) = row?;
+        let created = row.get::<_, i64>(8)?;
         launch_bytes = launch_bytes.saturating_add(serde_json::to_vec(&launch)?.len());
         if launch_bytes > SAVED_SPEC_BYTES {
             return Err(Error::StoreBusy);
@@ -185,6 +223,11 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
     launches.sort_unstable_by(|(left, first), (right, second)| {
         (left, &first.id).cmp(&(right, &second.id))
     });
+    Ok(launches.into_iter().map(|(_, launch)| launch).collect())
+}
+
+pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
+    let launches = select_launches(connection, OPEN_LAUNCHES, [])?;
     let mut statement = connection.prepare(
         "SELECT operation,unit,command,launch,spec,phase,
                 CASE WHEN command IN ('stop','close') AND phase NOT IN ('finished','cancelled')
@@ -232,7 +275,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
     Ok(Snapshot {
         jobs,
         units: units(connection)?,
-        launches: launches.into_iter().map(|(_, launch)| launch).collect(),
+        launches,
     })
 }
 

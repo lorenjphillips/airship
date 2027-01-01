@@ -329,6 +329,24 @@ async fn read_snapshot(service: &Service) -> Result<Arc<Snapshot>, ErrorRecord> 
     }
 }
 
+pub(super) async fn launch_record(
+    service: &Service,
+    unit: &str,
+    launch: &str,
+) -> Result<Box<units::LaunchRecord>, ErrorRecord> {
+    let request = Request::Launch {
+        unit: unit.into(),
+        launch: launch.into(),
+    };
+    match units::request(&service.writer, request)
+        .await
+        .map_err(unit_error)?
+    {
+        Reply::Launch(record) => Ok(record),
+        _ => Err(error("internal", "unexpected unit launch")),
+    }
+}
+
 pub(super) async fn history(
     service: &Service,
     key: Option<&str>,

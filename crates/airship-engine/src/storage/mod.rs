@@ -1,9 +1,9 @@
 #[cfg(test)]
 use roots::identity_reader;
 mod roots;
-pub(crate) use roots::load_launch_roots;
 use roots::register_launch_root;
 pub use roots::{LaunchRoot, read_helper_roots, read_launch_roots};
+pub(crate) use roots::{launch_root, load_launch_roots};
 mod reader;
 mod revision;
 pub use revision::Revision;

@@ -23,6 +23,7 @@ impl Database {
                     | DbRequest::Units(
                         crate::units::Request::Read
                             | crate::units::Request::PendingJobs
+                            | crate::units::Request::Launch { .. }
                             | crate::units::Request::History(_)
                             | crate::units::Request::View
                             | crate::units::Request::VerificationRoots
@@ -67,6 +68,7 @@ impl Database {
                     | DbRequest::Units(
                         crate::units::Request::Read
                             | crate::units::Request::PendingJobs
+                            | crate::units::Request::Launch { .. }
                             | crate::units::Request::History(_)
                             | crate::units::Request::View
                             | crate::units::Request::VerificationRoots

@@ -370,3 +370,27 @@ fn show_reports_authoritative_records_without_inventing_workspace_recovery() {
         "airship move resume mv-sample"
     );
 }
+
+#[tokio::test]
+async fn abort_freezes_when_a_closed_launch_has_no_matching_current_unit()
+-> units::start_tests::TestResult {
+    use crate::service::units::{
+        completion_tests::{begin, transition},
+        start_tests::{Fixture, service},
+    };
+
+    let fixture = Fixture::new()?;
+    let service = service(&fixture.0).await?;
+    let old = begin(&service, "sample", None, |_| {}).await?;
+    transition(&service, &old, "closed").await?;
+    let current = begin(&service, "sample", None, |_| {}).await?;
+    let mut destination = record(State::Starting);
+    destination.binding.unit = current.id;
+    destination.destination_launch = Some(old.launch_id);
+    assert!(
+        abort_local(&service, &destination)
+            .await
+            .is_err_and(|error| error.code == "move_frozen")
+    );
+    Ok(())
+}

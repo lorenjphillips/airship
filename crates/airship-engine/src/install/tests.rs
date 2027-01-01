@@ -608,6 +608,12 @@ fn uninstall_fences_writer_jobs_and_releases_owner_without_dropping_handle() -> 
         DbReply::Units(crate::units::Reply::PendingJobs(0))
     ));
     assert!(matches!(
+        writer.submit_blocking(DbRequest::Units(crate::units::Request::Launch {
+            unit: "absent".into(), launch: "missing".into()
+        }))?,
+        DbReply::Units(crate::units::Reply::Launch(record)) if record.launch.is_none()
+    ));
+    assert!(matches!(
         writer.submit_blocking(DbRequest::RotateGeneration),
         Err(storage::Error::StoreBusy)
     ));
@@ -640,6 +646,12 @@ fn uninstall_maintenance_keeps_authority_reads_available_after_restart() -> Test
     assert!(matches!(
         maintenance.submit_blocking(DbRequest::Units(crate::units::Request::PendingJobs))?,
         DbReply::Units(crate::units::Reply::PendingJobs(0))
+    ));
+    assert!(matches!(
+        maintenance.submit_blocking(DbRequest::Units(crate::units::Request::Launch {
+            unit: "absent".into(), launch: "missing".into()
+        }))?,
+        DbReply::Units(crate::units::Reply::Launch(record)) if record.launch.is_none()
     ));
     assert!(matches!(
         maintenance.submit_blocking(DbRequest::UnitsRevision)?,
