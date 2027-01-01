@@ -206,8 +206,29 @@ pub enum RootQuery {
     Launch(String),
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub enum Selection {
+    Ids(Vec<String>),
+    ClosedLane(String),
+    PreviousPanes(String),
+    Worktree(String),
+    Projects,
+    Directories,
+    Environments,
+    Workspaces,
+    Aliases,
+    Branches {
+        since: u64,
+        known: Vec<String>,
+        limit: u32,
+    },
+    Fetches(u64),
+}
+
 #[derive(Clone, Debug)]
 pub enum Request {
+    Select(Selection),
+    ClosedLanes(String),
     Conversation {
         unit: String,
         launch: String,
@@ -344,6 +365,8 @@ pub struct History {
 
 #[derive(Clone, Debug)]
 pub enum Reply {
+    Selected(Vec<Unit>),
+    ClosedLanes(Vec<String>),
     Conversation(conversation::State),
     Capacity {
         used: u64,
@@ -506,6 +529,8 @@ impl Request {
             | Self::Capacity
             | Self::Conversation { .. }
             | Self::Read
+            | Self::ClosedLanes(_)
+            | Self::Select(_)
             | Self::History(_)
             | Self::View
             | Self::ReadStopEvidence { .. }
@@ -543,6 +568,8 @@ impl Request {
             Self::Capacity
             | Self::Conversation { .. }
             | Self::Read
+            | Self::ClosedLanes(_)
+            | Self::Select(_)
             | Self::History(_)
             | Self::View
             | Self::ReadStopEvidence { .. }
@@ -580,6 +607,8 @@ impl Request {
             Self::VerificationRoots(RootQuery::Pids(pids)) => pids.len() * 4,
             Self::VerificationRoots(RootQuery::Launch(id)) => id.len(),
             Self::Requested { request } => request.len(),
+            Self::ClosedLanes(owner) => owner.len(),
+            Self::Select(selection) => serde_json::to_vec(selection)?.len(),
             Self::History(key) => key.as_ref().map_or(0, String::len),
             Self::Cascade { operation, reap } => operation.len() + serde_json::to_vec(reap)?.len(),
             Self::ReadStopEvidence { launch } => launch.len(),

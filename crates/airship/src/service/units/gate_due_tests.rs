@@ -171,20 +171,15 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
         }
         drop(first);
         let service = service(&fixture.0).await?;
-        let saved = snapshot(&service).await.map_err(failure)?;
-        assert!(
-            saved
-                .units
-                .iter()
-                .any(|u| u.id == green.id && u.closed.is_some())
-        );
+        let saved = select(&service, Selection::Fetches(named_fetch))
+            .await
+            .map_err(failure)?;
         owner.started -= 3600;
         other.started -= 3600;
         let owners = [&owner, &other];
-        let input =
-            session_cmds::gate_input(&service, &saved.units, &owners, &framework, &json!({}))
-                .await
-                .map_err(failure)?;
+        let input = session_cmds::gate_input(&service, &saved, &owners, &framework, &json!({}))
+            .await
+            .map_err(failure)?;
         assert_eq!(input["main_gates"], json!({&owner.id:fetched}));
         let mut request = json!({"hook":"tick.check","id":"gate-due","now":green.started+60,
             "settings":{"gate.every_merges":1},"input":input});
@@ -237,7 +232,6 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             assert_eq!(live["main_gates"], input["main_gates"]);
         }
         let named = saved
-            .units
             .iter()
             .find(|unit| unit.id == named.id)
             .ok_or("missing named gate")?;
@@ -287,15 +281,10 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             .ok_or("intent")?
             .common_identity = (0, 0);
         for planner in [&nested, &unrelated, &worktree_owner] {
-            request["input"] = session_cmds::gate_input(
-                &service,
-                &saved.units,
-                &[planner],
-                &framework,
-                &json!({}),
-            )
-            .await
-            .map_err(failure)?;
+            request["input"] =
+                session_cmds::gate_input(&service, &saved, &[planner], &framework, &json!({}))
+                    .await
+                    .map_err(failure)?;
             assert_eq!(request["input"]["main_gates"], json!({}));
             assert_eq!(
                 tick(&request, fetched - 1)?["result"]["actions"][0]["unit"],

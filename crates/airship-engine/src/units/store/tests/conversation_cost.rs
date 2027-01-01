@@ -143,7 +143,7 @@ fn snapshot_orders_units_by_name_and_launches_by_creation_time_with_id_ties() ->
         .iter()
         .map(|launch| launch.id.as_str())
         .collect();
-    assert_eq!(units, ["a", "c", "d", "b"]);
+    assert_eq!(units, ["c", "d", "b"]);
     assert_eq!(launches, ["d", "b", "c"]);
     Ok(())
 }

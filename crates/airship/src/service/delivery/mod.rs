@@ -316,16 +316,11 @@ pub(super) async fn public_decision(
     };
     let at = now();
     let saved = match asker_id(decision) {
-        Some(_) => Some(units::snapshot(service).await?),
+        Some(id) => units::by_id(service, id).await?,
         None => None,
     };
-    Ok(decision_row(decision, at, attempt.as_ref(), |id| {
-        saved
-            .as_ref()?
-            .units
-            .iter()
-            .find(|unit| unit.id == id)
-            .map(|unit| unit.name.as_str())
+    Ok(decision_row(decision, at, attempt.as_ref(), |_| {
+        saved.as_ref().map(|unit| unit.name.as_str())
     }))
 }
 
@@ -344,9 +339,13 @@ async fn find_retained_unit(
     let name = target
         .strip_prefix(&format!("{}:", service.host))
         .unwrap_or(target);
-    airship_engine::units::resolve_target(&units::snapshot(service).await?.units, name)
-        .filter(|unit| unit.closed.is_none() || retained)
-        .cloned()
+    let saved = units::snapshot(service).await?;
+    let found = airship_engine::units::resolve_target(&saved.units, name);
+    let unit = match found {
+        None if retained => units::by_id(service, name).await?,
+        _ => found.cloned(),
+    };
+    unit.filter(|unit| unit.closed.is_none() || retained)
         .ok_or_else(|| {
             error(
                 if name.contains('%') {
@@ -678,9 +677,19 @@ pub(super) async fn host_status_with_view(
     data["events"] = super::session_cmds::notification_status(service).await?;
     let mut extras = super::session_cmds::framework_host_status(service).await?;
     if !brief {
-        let saved = status_units(service, &mut data, view, &extras).await?;
+        status_units(service, &mut data, view, &extras).await?;
+        let ids: Vec<_> = status
+            .decisions
+            .iter()
+            .filter(|row| matches!(row.status.as_str(), "open" | "moving" | "delivery_unknown"))
+            .filter_map(|row| asker_id(row).map(String::from))
+            .collect();
+        let saved = if ids.is_empty() {
+            Vec::new()
+        } else {
+            units::select(service, units::Selection::Ids(ids)).await?
+        };
         let names = saved
-            .units
             .iter()
             .map(|unit| (unit.id.as_str(), unit.name.as_str()));
         data["decisions"] = Value::Array(
@@ -703,19 +712,16 @@ pub(super) async fn status_units(
     data: &mut Value,
     view: Option<Arc<airship_engine::units::view::Snapshot>>,
     host_framework: &Value,
-) -> Result<Arc<airship_engine::units::Snapshot>, ErrorRecord> {
+) -> Result<(), ErrorRecord> {
     let (units, mut history) = match view {
         Some(view) => units::public_shared_view(service, host_framework, view).await?,
         None => units::public_view(service, host_framework, units::view(service).await?).await?,
     };
-    let saved = units::snapshot(service).await?;
-    for record in &mut history {
-        super::lane_run::decorate_history(service, &saved.units, record);
-    }
+    super::lane_run::decorate_history(service, &mut history).await?;
     data["stopped"] = super::public::count_stopped(&units);
     data["units"] = Value::Array(units);
     data["history"] = Value::Array(history);
-    Ok(saved)
+    Ok(())
 }
 
 #[cfg(test)]

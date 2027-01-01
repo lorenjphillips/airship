@@ -1,8 +1,8 @@
 mod read;
 pub(crate) use read::history;
+pub(super) use read::open_units;
+pub(crate) use read::select_units;
 pub use read::snapshot;
-use read::units;
-pub(super) use read::{open_units, select_units};
 
 mod import;
 pub(crate) use import::{Stopped, import_stopped};
@@ -85,17 +85,7 @@ fn accepted(
     if let Some(result) = result.filter(|_| phase == "succeeded") {
         return read::complete(id, &result);
     }
-    let job_unit: Option<String> = connection
-        .query_row(
-            "SELECT unit FROM unit_jobs WHERE operation=?1",
-            [&id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let mut unit = units(connection)?
-        .into_iter()
-        .find(|unit| unit.operation_id == id || job_unit.as_ref() == Some(&unit.id))
-        .ok_or(Error::NotFound)?;
+    let mut unit = read::accepted_unit(connection, &id)?.ok_or(Error::NotFound)?;
     unit.operation_id = id.clone();
     let launch = read::launch(connection, &unit.id, &unit.launch_id)?.ok_or(Error::NotFound)?;
     Ok(Reply::Accepted {
@@ -159,7 +149,15 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
     if count >= 180000 || pending >= 1024 {
         return Err(Error::StoreBusy);
     }
-    let mut rows = units(&transaction)?;
+    let parent = request
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.parent.as_deref());
+    let mut rows = select_units(
+        &transaction,
+        "id IN (SELECT id FROM units WHERE closed IS NULL UNION ALL SELECT ?1)",
+        [parent],
+    )?;
     cascade::admit(&rows, &request)?;
     let prior = rows
         .iter()
@@ -486,7 +484,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             revision,
             client,
         } => {
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| {
                     row.id == unit
@@ -774,7 +772,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             revision,
             spec,
         } => {
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| {
                     row.id == unit
@@ -881,7 +879,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             launch,
             permissions,
         } => {
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| {
                     row.id == unit
@@ -959,7 +957,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             root,
         } => {
             root.managed()?;
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|saved| {
                     saved.id == unit
@@ -1035,7 +1033,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         }
         Request::RetirePane { unit, launch, pane } => {
             super::move_hooks::require_available(&transaction, &unit)?;
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|saved| {
                     saved.id == unit
@@ -1061,7 +1059,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             phase,
             diagnostic,
         } => {
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| row.id == unit && row.operation_id == operation && row.closed.is_none())
                 .ok_or(Error::RevisionChanged)?;
@@ -1105,7 +1103,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             command,
             result,
         } => {
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| row.id == unit && row.operation_id == operation)
                 .ok_or(Error::RevisionChanged)?;
@@ -1153,6 +1151,8 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::PendingJobs
         | Request::Launch { .. }
         | Request::Read
+        | Request::ClosedLanes(_)
+        | Request::Select(_)
         | Request::History(_)
         | Request::View => return Err(Error::InvalidRequest("request")),
     }

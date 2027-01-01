@@ -392,7 +392,7 @@ fn returning_move_refuses_older_or_missing_conversation_snapshot() -> Result<()>
         });
         tx.rollback()?;
         assert_eq!(conversation::revision(&db, &unit.id)?, 4);
-        assert!(snapshot(&db)?.units[0].closed.is_some());
+        assert!(select_units(&db, "id=?1", [&unit.id])?[0].closed.is_some());
         let retained:(bool,bool)=db.query_row("SELECT input_seen,history_seen FROM unit_conversation_facts WHERE launch=?1 AND revision=1",[&unit.launch_id],|row|Ok((row.get(0)?,row.get(1)?)))?;
         assert_eq!(retained, (true, true));
     }

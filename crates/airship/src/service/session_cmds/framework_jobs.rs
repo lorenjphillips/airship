@@ -104,11 +104,23 @@ pub(in crate::service) async fn gate_input(
     Ok(json!({"units":recipients,"main_gates":verified,"last_sent":last_sent}))
 }
 
-fn lanes_fingerprint(units: &[Unit], owner: &str) -> Result<String, ErrorRecord> {
+async fn lanes_fingerprint(
+    service: &Service,
+    units: &[Unit],
+    owner: &str,
+) -> Result<String, ErrorRecord> {
+    let request = engine_units::Request::ClosedLanes(owner.into());
+    let engine_units::Reply::ClosedLanes(closed) = engine_units::request(&service.writer, request)
+        .await
+        .map_err(storage_error)?
+    else {
+        return Err(error("internal", "missing closed lane launches"));
+    };
     let mut lanes = units
         .iter()
         .filter(|unit| {
-            unit.spec.role == "lane"
+            unit.closed.is_none()
+                && unit.spec.role == "lane"
                 && unit
                     .spec
                     .parent
@@ -121,11 +133,10 @@ fn lanes_fingerprint(units: &[Unit], owner: &str) -> Result<String, ErrorRecord>
                 .runner
                 .as_ref()
                 .is_some_and(|runner| runner.failure.is_some());
-            let finished = failed
-                || lane.closed.is_some()
-                || matches!(lane.phase.as_str(), "stopped" | "closed");
+            let finished = failed || matches!(lane.phase.as_str(), "stopped" | "closed");
             (lane.launch_id.as_str(), finished)
         })
+        .chain(closed.iter().map(|id| (id.as_str(), true)))
         .collect::<Vec<_>>();
     lanes.sort_unstable();
     let lanes = serde_json::to_vec(&lanes).map_err(|e| error("internal", e.to_string()))?;
@@ -181,7 +192,7 @@ pub(in crate::service) async fn nudge_activity(
         let sent = last_sent[&owner.name].as_u64().unwrap_or(0);
         activity[&owner.id] = json!({
             "changed_at":changed_at(owner, &queue, &decisions, submitted, sent),
-            "lanes":lanes_fingerprint(units, &owner.id)?
+            "lanes":lanes_fingerprint(service, units, &owner.id).await?
         });
     }
     Ok(activity)
@@ -447,7 +458,15 @@ pub(super) async fn framework_pass(
             schedule(service, wait.and_then(|seconds| deadline(checked, seconds)));
             inputs
         } else if native::gate_check(check) {
-            vec![gate_input(service, all_units, &applicable, &framework, &last_sent).await?]
+            let since = native::gate_since(now(), &framework.values);
+            let mut gates = units::select(service, units::Selection::Fetches(since)).await?;
+            gates.extend(
+                all_units
+                    .iter()
+                    .filter(|unit| unit.closed.is_none())
+                    .cloned(),
+            );
+            vec![gate_input(service, &gates, &applicable, &framework, &last_sent).await?]
         } else {
             let public = applicable
                 .iter()
@@ -460,7 +479,7 @@ pub(super) async fn framework_pass(
                 .collect::<Vec<_>>();
             if feedback {
                 let known = framework_snapshot(service, &framework).await?;
-                all = followed(all_units, &known["units"], now());
+                all = followed(service, &known["units"], now()).await?;
             }
             vec![
                 json!({"units":public,"all":{"hosts":[{"id":service.host,"units":all}]},"last_sent":last_sent}),

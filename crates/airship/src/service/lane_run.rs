@@ -234,20 +234,31 @@ fn resolve_input(
     })
 }
 
-pub(super) fn decorate_history(
+pub(super) async fn decorate_history(
     service: &Service,
-    units: &[engine_units::Unit],
-    record: &mut Value,
-) {
-    let mut saved = units.iter().filter(|unit| plain::is_plain(&unit.spec));
-    if record["runtime"] == "none"
-        && let Some(unit) = saved.find(|unit| record["launch_id"] == unit.launch_id)
-        && let Some(context) = &service.units
-        && let Ok(Some(done)) = plain::result(&context.launcher.paths, unit)
-    {
-        record["exit"] = done["exit"].clone();
-        record["result"] = plain::outcome(&done);
+    records: &mut [Value],
+) -> Result<(), ErrorRecord> {
+    let ids: Vec<_> = records
+        .iter()
+        .filter(|row| row["runtime"] == "none")
+        .filter_map(|row| row["unit_id"].as_str().map(String::from))
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
     }
+    let saved = units::select(service, units::Selection::Ids(ids)).await?;
+    for record in records.iter_mut().filter(|row| row["runtime"] == "none") {
+        if let Some(unit) = saved
+            .iter()
+            .find(|unit| record["launch_id"] == unit.launch_id && plain::is_plain(&unit.spec))
+            && let Some(context) = &service.units
+            && let Ok(Some(done)) = plain::result(&context.launcher.paths, unit)
+        {
+            record["exit"] = done["exit"].clone();
+            record["result"] = plain::outcome(&done);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn decorate(

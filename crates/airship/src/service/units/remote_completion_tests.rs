@@ -336,7 +336,9 @@ fn remote_completion_reaches_closed_lanes_beyond_the_history_limit() -> TestResu
         }
         assert_eq!(lanes.len(), 129);
         let origin = super::start_tests::service_on(&fixture.0.join("origin"), "origin").await?;
-        let source = snapshot(&origin).await.map_err(failure)?;
+        let source = session_cmds::completions::candidates(&origin)
+            .await
+            .map_err(failure)?;
         let mut reported = std::collections::BTreeSet::new();
         while reported.len() < lanes.len() {
             let input = session_cmds::completion_input(&origin, &source.units, &[&owner])

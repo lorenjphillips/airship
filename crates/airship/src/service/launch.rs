@@ -50,10 +50,9 @@ async fn saved(service: &Service) -> Result<Option<Vec<Project>>, ErrorRecord> {
 }
 
 async fn used(service: &Service) -> Result<Vec<(String, u64)>, ErrorRecord> {
-    let snapshot = units::snapshot(service).await?;
+    let projects = units::select(service, units::Selection::Projects).await?;
     let history = units::history(service, None).await?;
-    let mut used: Vec<(String, u64)> = snapshot
-        .units
+    let mut used: Vec<(String, u64)> = projects
         .iter()
         .filter(|unit| unit.spec.worktree.is_none() && unit.spec.runner.is_none())
         .map(|unit| (unit.spec.cwd.clone(), unit.started))

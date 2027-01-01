@@ -210,6 +210,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(crate::framework::jobs::SCHEMA)?;
     connection.execute_batch(crate::observations::store::SCHEMA)?;
     connection.execute_batch(crate::sessions::SCHEMA)?;
+    crate::sessions::seed(connection)?;
     connection.execute_batch(crate::delivery::store::SCHEMA)?;
     connection.execute_batch(crate::transport::inventory::SCHEMA)?;
     connection.execute_batch(crate::transport::rename::SCHEMA)?;

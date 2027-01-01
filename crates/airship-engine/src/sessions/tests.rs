@@ -308,6 +308,12 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
             1000,
         )
     };
+    fixture.database.execute_batch(
+        "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10001)
+         INSERT INTO units SELECT 'past-'||i,'past',host,spec,'l-'||i,'s-'||i,NULL,'closed',NULL,
+         1,1,2,operation_id FROM ids CROSS JOIN units WHERE id='finished';",
+    )?;
+    seed(&fixture.database)?;
     let history = read(&mut fixture, None)?;
     let rows = history.as_array().ok_or(Error::Closed)?;
     assert_eq!(rows.len(), 2);
@@ -334,7 +340,10 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
     let mut later = message("session", "later", 2, "more work");
     later["message"]["usage"] = json!({"input_tokens":1,"output_tokens":1});
     fixture.append(&path, later)?;
+    fixture.database.progress_handler(30000, Some(|| true))?;
+    seed(&fixture.database)?;
     let shown = read(&mut fixture, Some("h-finished"))?;
+    fixture.database.progress_handler(0, None::<fn() -> bool>)?;
     assert_eq!(shown.as_array().map(Vec::len), Some(1));
     assert_eq!(shown[0]["record"]["tokens"], 25);
     assert_eq!(shown[0]["record"]["requests"], 2);
@@ -347,19 +356,21 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
         read(&mut fixture, Some("h-finished"))?[0]["record"]["tokens"],
         25
     );
-    let index = index::open(&fixture.paths, 1000)?;
-    let counts = || -> Result<(i64, i64, i64)> {
-        Ok(index.query_row(
-            "SELECT (SELECT count(*) FROM sources),(SELECT count(*) FROM versions),(SELECT count(*) FROM usage_totals)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?)
-    };
-    let (sources, events, totals) = counts()?;
+    let (sources, events, totals) = retention::index_counts(&fixture)?;
     assert!(sources > 0 && events > 0 && totals > 0);
+    fixture.unit("shared", "session")?;
     fixture.database.execute("DELETE FROM unit_history", [])?;
     assert_eq!(read(&mut fixture, None)?, json!([]));
-    assert_eq!(counts()?, (0, 0, 0));
+    assert_eq!(
+        retention::index_counts(&fixture)?,
+        (sources, events, totals)
+    );
+    fixture.database.execute(
+        "UPDATE retained_sessions SET session='new' WHERE unit='shared'",
+        [],
+    )?;
+    assert_eq!(read(&mut fixture, None)?, json!([]));
+    assert_eq!(retention::index_counts(&fixture)?, (0, 0, 0));
     Ok(())
 }
 
@@ -806,6 +817,7 @@ fn a_reading_stays_with_the_account_that_reported_it() -> Result<()> {
 mod attachments;
 mod growth;
 mod priority;
+mod retention;
 
 #[test]
 fn retained_search_pairs_messages_across_index_passes() -> Result<()> {

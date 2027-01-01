@@ -889,7 +889,10 @@ fn expired_inert_jobs_release_capacity_and_cannot_be_armed_or_replayed() -> Resu
     apply(&mut connection, Request::ExpireAccepted, 87401)?;
     let saved = snapshot(&connection)?;
     assert!(saved.jobs.is_empty());
-    assert_eq!(saved.units[0].phase, "closed");
+    assert_eq!(
+        select_units(&connection, "id=?1", [&pending.units[0].id])?[0].phase,
+        "closed"
+    );
     let count: u64 = connection.query_row("SELECT count(*) FROM unit_reservations", [], |row| {
         unsigned(row, 0)
     })?;
@@ -1126,16 +1129,14 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
     tx.commit()?;
     let saved = snapshot(&connection)?;
     assert!(saved.jobs.is_empty());
-    assert_eq!(
-        saved.units[0].session_id.as_deref(),
-        Some("session-fixture")
-    );
+    let saved = select_units(&connection, "id=?1", ["imported"])?;
+    assert_eq!(saved[0].session_id.as_deref(), Some("session-fixture"));
     history["unit_id"] = "imported".into();
     history["launch_id"] = launch_id.into();
     history["delivery_unsettled"] = false.into();
     assert_eq!(recorded(&connection)?[0].record, history);
-    let imported = read::launch(&connection, &saved.units[0].id, &saved.units[0].launch_id)?
-        .ok_or(Error::NotFound)?;
+    let imported =
+        read::launch(&connection, &saved[0].id, &saved[0].launch_id)?.ok_or(Error::NotFound)?;
     assert!(imported.root.is_none() && imported.client.is_none());
     Ok(())
 }
@@ -1674,14 +1675,14 @@ fn retired_terminal_reference_is_fenced_and_repeatable_without_losing_history() 
         Err(Error::RevisionChanged)
     ));
     apply(&mut connection, request.clone(), 1004)?;
-    let retired = snapshot(&connection)?;
-    assert!(retired.units[0].pane.is_none());
-    assert_eq!(retired.units[0].session_id, unit.session_id);
+    let retired = select_units(&connection, "id=?1", [&unit.id])?;
+    assert!(retired[0].pane.is_none());
+    assert_eq!(retired[0].session_id, unit.session_id);
     assert_eq!(recorded(&connection)?[0].record, before[0].record);
     apply(&mut connection, request, 1005)?;
     assert_eq!(
-        snapshot(&connection)?.units[0].revision,
-        retired.units[0].revision
+        select_units(&connection, "id=?1", [&unit.id])?[0].revision,
+        retired[0].revision
     );
     Ok(())
 }

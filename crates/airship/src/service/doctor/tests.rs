@@ -234,6 +234,57 @@ async fn doctor_canary_receipts_resume_after_writer_restart_and_rerun_without_ef
     Ok(())
 }
 
+#[tokio::test]
+async fn canary_recovers_a_committed_close_after_restart() -> units::start_tests::TestResult {
+    use storage::canary::Request;
+    use units::{
+        completion_tests::{launch_with, quiet},
+        start_tests::{Fixture, failure},
+    };
+    let root = Fixture::new()?;
+    let service = quiet(&root.0).await?;
+    let begin = |position| Request::Begin {
+        runtime: "stub".into(),
+        position,
+    };
+    for position in 0..8 {
+        canary_store(&service, begin(position))
+            .await
+            .map_err(failure)?;
+        let saved = Request::Complete {
+            runtime: "stub".into(),
+            position,
+            result: json!({"name":"saved","ok":true,"ms":1}),
+        };
+        canary_store(&service, saved).await.map_err(failure)?;
+    }
+    let run = canary_store(&service, begin(8)).await.map_err(failure)?;
+    launch_with(&service, &run.id, None, 71, |spec| {
+        spec["tags"]["tour"] = json!(run.id)
+    })
+    .await?;
+    let mut caller = session_cmds::service_caller(&service).map_err(failure)?;
+    let close = units::lanes::targeting(CommandId::Close, &run.id);
+    let result = canary_command(&service, &mut caller, &close, &run.steps[8])
+        .await
+        .map_err(failure)?;
+    drop(service);
+    let service = quiet(&root.0).await?;
+    let rows = canary_run(&service, &mut caller, "stub")
+        .await
+        .map_err(failure)?;
+    assert_eq!(rows[8].level, Level::Pass);
+    let load = Request::Load {
+        runtime: "stub".into(),
+    };
+    let saved = canary_store(&service, load).await.map_err(failure)?;
+    assert_eq!(
+        saved.steps[8].result.as_ref().ok_or("missing cleanup")?["data"],
+        result
+    );
+    Ok(())
+}
+
 #[test]
 fn doctor_canary_completion_uses_saved_operation_results_and_refuses_unknown_effects()
 -> Result<(), Box<dyn std::error::Error>> {

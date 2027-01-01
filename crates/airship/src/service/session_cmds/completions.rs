@@ -602,16 +602,11 @@ pub(in crate::service) async fn receive(
     if rows.len() > 128 {
         return Err(error("bad_args", "completion batch exceeds 128 lanes"));
     }
-    let saved = units::snapshot(service).await?;
     let target = text(invocation, "target");
     let missing = || error("unit_not_found", "completion owner is not open here");
-    let owner = saved
-        .units
-        .iter()
-        .find(|unit| unit.id == target)
-        .ok_or_else(missing)?;
+    let owner = units::by_id(service, target).await?.ok_or_else(missing)?;
     let moved_to = if owner.closed.is_some() {
-        Some(engine_units::move_hooks::moved_to(owner).ok_or_else(missing)?)
+        Some(engine_units::move_hooks::moved_to(&owner).ok_or_else(missing)?)
     } else {
         None
     };
@@ -698,7 +693,7 @@ pub(in crate::service) async fn receive(
         nudge: None,
         finding: None,
     };
-    let admitted = super::framework_jobs::send_framework(service, owner, &message, send)
+    let admitted = super::framework_jobs::send_framework(service, &owner, &message, send)
         .await
         .ok()
         .and_then(|(_, receipt)| receipt);

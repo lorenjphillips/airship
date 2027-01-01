@@ -105,6 +105,33 @@ CREATE INDEX IF NOT EXISTS unit_launches_unit ON unit_launches(unit_id);
 CREATE TABLE IF NOT EXISTS unit_history_details(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_outcomes(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_history(id TEXT PRIMARY KEY,unit_id TEXT NOT NULL REFERENCES units(id),launch_id TEXT NOT NULL REFERENCES unit_launches(id),name TEXT NOT NULL,host TEXT NOT NULL,role TEXT NOT NULL,runtime TEXT NOT NULL,cwd TEXT NOT NULL,session_id TEXT,started INTEGER NOT NULL,closed INTEGER NOT NULL,model TEXT,tags TEXT NOT NULL,UNIQUE(unit_id,launch_id));
+CREATE INDEX IF NOT EXISTS unit_history_recent ON unit_history(closed DESC,id DESC);
+CREATE INDEX IF NOT EXISTS unit_history_name ON unit_history(name,closed DESC,id DESC);
+CREATE INDEX IF NOT EXISTS unit_history_launch ON unit_history(launch_id);
+CREATE INDEX IF NOT EXISTS units_name ON units(name,closed);
+CREATE INDEX IF NOT EXISTS units_closed_panes ON units(name) WHERE closed IS NOT NULL AND pane IS NOT NULL;
+CREATE INDEX IF NOT EXISTS units_closed_lanes ON units(name,closed DESC,id DESC)
+ WHERE closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.role')='lane' AND coalesce(diagnostic,'') NOT GLOB 'moved to *';
+CREATE INDEX IF NOT EXISTS units_fetches ON units(json_extract(spec,'$.worktree.default_fetch_started'))
+ WHERE closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.worktree.default_fetch_started') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS units_closed_branches ON units(closed DESC,name,id)
+ WHERE closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.role')='lane'
+ AND (json_extract(spec,'$.worktree') IS NOT NULL OR json_type(spec,'$.runner.specification.worktree.branch')='text')
+ AND coalesce(json_extract(spec,'$.worktree.detach'),0)=0;
+CREATE INDEX IF NOT EXISTS units_aliases ON unit_session_state(unit)
+ WHERE json_valid(payload) AND json_extract(payload,'$.alias_launches') <> '{}';
+CREATE INDEX IF NOT EXISTS units_closed_owner ON units(
+ substr(json_extract(spec,'$.parent'),instr(json_extract(spec,'$.parent'),':')+1),launch_id)
+ WHERE closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.role')='lane';
+CREATE INDEX IF NOT EXISTS units_worktree ON units(
+ coalesce(json_extract(spec,'$.worktree.path'),json_extract(spec,'$.runner.specification.worktree.path')),
+ closed IS NULL DESC,closed DESC,name,id) WHERE json_valid(spec);
+CREATE INDEX IF NOT EXISTS units_project ON units(json_extract(spec,'$.cwd'),started DESC,name,id)
+ WHERE json_valid(spec) AND json_extract(spec,'$.worktree') IS NULL AND json_extract(spec,'$.runner') IS NULL;
+CREATE INDEX IF NOT EXISTS units_cwd ON units(json_extract(spec,'$.cwd'),started DESC,name,id) WHERE json_valid(spec);
+CREATE INDEX IF NOT EXISTS units_launch_cwd ON units(json_extract(spec,'$.launch.cwd'),started DESC,name,id) WHERE json_valid(spec);
+CREATE INDEX IF NOT EXISTS units_env ON units(json_extract(spec,'$.launch.env'),started DESC,name,id) WHERE json_valid(spec);
+CREATE INDEX IF NOT EXISTS units_operation ON units(operation_id,name,id);
 CREATE TABLE IF NOT EXISTS unit_reservations(unit_id TEXT PRIMARY KEY REFERENCES units(id),created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS launch_recents(cwd TEXT PRIMARY KEY,runtime TEXT NOT NULL,account TEXT NOT NULL,model TEXT,effort TEXT,uses INTEGER NOT NULL,last_used INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS launch_requests(request TEXT PRIMARY KEY,operation TEXT NOT NULL,created_at INTEGER NOT NULL);

@@ -286,7 +286,13 @@ fn closed_launch_history_keeps_snapshot_and_begin_available() -> Result<()> {
     )?;
     let saved = snapshot(&db)?;
     assert!(saved.launches.is_empty());
-    let reportable = lineage::reportable(&saved.units, &["planner"].into());
+    session_ops::initialize_completions(&db)?;
+    let session_ops::Reply::CompletionUnits(source) =
+        session_ops::apply(&mut db, session_ops::Request::CompletionUnits, 1003)?
+    else {
+        return Err(Error::Closed);
+    };
+    let reportable = lineage::reportable(&source.units, &["planner"].into());
     let reports = session_ops::Request::Completions {
         units: reportable.iter().map(|unit| unit.id.clone()).collect(),
         forwarded: false,
@@ -350,5 +356,102 @@ fn closed_launch_history_keeps_snapshot_and_begin_available() -> Result<()> {
         Err(Error::StoreBusy)
     ));
     assert!(matches!(snapshot(&db), Err(Error::StoreBusy)));
+    Ok(())
+}
+
+fn closed_units() -> Result<Connection> {
+    let mut db = database()?;
+    launch(&mut db, "planner", "orchestrator", None)?;
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+         INSERT INTO units SELECT 'past-'||i,'build',host,json_set(spec,'$.role','lane'),
+         'launch-'||i,NULL,NULL,'closed',NULL,1,1,i,operation_id FROM n CROSS JOIN units;
+         INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at)
+         SELECT launch_id,operation_id,id,'released',1 FROM units WHERE closed IS NOT NULL;
+         INSERT INTO unit_history SELECT 'h-'||id,id,launch_id,name,host,'lane','fixture','/fixture',
+         NULL,started,closed,NULL,'{}' FROM units WHERE closed IS NOT NULL;",
+    )?;
+    Ok(db)
+}
+
+#[test]
+fn closed_units_leave_the_snapshot_and_remain_in_history() -> Result<()> {
+    let mut db = closed_units()?;
+    let saved = snapshot(&db)?;
+    assert_eq!(saved.units.len(), 1);
+    assert_eq!(saved.units[0].name, "planner");
+    db.progress_handler(10000, Some(|| true))?;
+    assert_eq!(snapshot(&db)?.units.len(), 1);
+    db.execute("UPDATE units SET pane='%8' WHERE id='past-2'", [])?;
+    let panes = read::select(&db, &Selection::PreviousPanes("build".into()))?;
+    assert!(panes.iter().any(|unit| unit.pane.as_deref() == Some("%8")));
+    for (target, expected) in [("build", "past-10001"), ("past-2", "past-2")] {
+        let rows = read::select(&db, &Selection::ClosedLane(target.into()))?;
+        assert_eq!(rows[0].id, expected);
+    }
+    for selection in [
+        Selection::Projects,
+        Selection::Environments,
+        Selection::Directories,
+        Selection::Workspaces,
+    ] {
+        assert_eq!(read::select(&db, &selection)?[0].name, "planner");
+    }
+    let branches = Selection::Branches {
+        since: 0,
+        known: Vec::new(),
+        limit: 64,
+    };
+    assert_eq!(read::select(&db, &branches)?.len(), 1);
+    for (key, id) in [
+        (None, "past-10001"),
+        (Some("build"), "past-10001"),
+        (Some("launch-1"), "past-1"),
+        (Some("h-past-2"), "past-2"),
+    ] {
+        assert_eq!(history(&db, 1, true, key)?[0].unit_id, id);
+    }
+    db.execute(
+        "UPDATE units SET name='past-3',spec=json_set(spec,'$.role','lane','$.parent','past-4') WHERE id=?1",
+        [&saved.units[0].id],
+    )?;
+    let units = snapshot(&db)?.units;
+    let resolve = |target| crate::units::resolve_target(&units, target).ok_or(Error::NotFound);
+    assert_eq!(resolve("past-3")?.closed, Some(3));
+    let lane = resolve(&saved.units[0].id)?;
+    assert!(matches!(
+        lineage::owner(&units, lane),
+        lineage::Owner::Gone(4)
+    ));
+    Ok(())
+}
+
+#[test]
+fn closed_units_allow_name_reuse_but_cannot_own_new_lanes() -> Result<()> {
+    let mut db = closed_units()?;
+    let lane = launch(&mut db, "build", "lane", None)?;
+    db.progress_handler(30000, Some(|| true))?;
+    assert!(matches!(
+        launch(&mut db, "build", "lane", None),
+        Err(Error::InvalidRequest("unit_exists"))
+    ));
+    assert!(matches!(
+        launch(&mut db, "child", "lane", Some("past-1")),
+        Err(Error::InvalidRequest("owner_stopping"))
+    ));
+    apply(
+        &mut db,
+        Request::Transition {
+            unit: lane.id.clone(),
+            operation: lane.operation_id,
+            phase: "closed".into(),
+            diagnostic: None,
+        },
+        1002,
+    )?;
+    assert_eq!(
+        history(&db, 1, true, Some(&lane.launch_id))?[0].unit_id,
+        lane.id
+    );
     Ok(())
 }

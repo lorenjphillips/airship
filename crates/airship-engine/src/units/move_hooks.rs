@@ -180,10 +180,7 @@ pub(crate) fn import_move(
     destination: &crate::moves::Record,
     now: u64,
 ) -> Result<()> {
-    let existing = super::store::snapshot(transaction)?
-        .units
-        .into_iter()
-        .find(|unit| unit.id == source.binding.unit);
+    let existing = super::store::select_units(transaction, "id=?1", [&source.binding.unit])?.pop();
     if let Some(saved) = &existing {
         match lease(transaction, &saved.id)? {
             Some(id) if id == source.binding.id => return Ok(()),
