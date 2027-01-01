@@ -646,7 +646,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
 }
 
 fn response_limit(invocation: &ipc::Invocation) -> Result<Duration> {
-    crate::moves::response_timeout(invocation.command, &invocation.arguments)
+    crate::moves::response_timeout(invocation)
         .map(|timeout| timeout.unwrap_or(Duration::from_secs(30)))
         .map_err(|_| Error::Deadline)
 }

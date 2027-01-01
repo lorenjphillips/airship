@@ -1185,6 +1185,14 @@ requires a confirmed signed-out reading. A signed-in host reports `signed_in`,
 an absent runtime reports `not_installed` and an inconclusive probe starts nothing.
 With no active attempt, an inconclusive sign-in write reports `state: unknown`.
 Only `attempt_state` reports the previous outcome.
+Fan-out sign-in starts have a 20-second deadline per host, including the local host,
+covering the six-second status probe and native login startup. The client waits
+45 seconds so completed rows, including started attempts, survive a stalled host.
+A connected host that misses the deadline returns `timeout` with `reachable: true`;
+an unreachable host returns `unreachable`. The partial reply exits 8 and indexes
+failures in `error.details.hosts`. A timed-out host may have started an attempt;
+repeating the fan-out returns a live attempt and starts another only after a
+confirmed signed-out reading. Single-host timeouts are unchanged.
 A single host still allows a fresh sign-in on an authorized account. Attempts started
 together have distinct host-specific ids.
 `--attempt`, `--code` and `--cancel` require one host. With `--host all` they fail

@@ -355,7 +355,7 @@ pub(super) async fn forward_with_context(
                 .1
                 .min(Duration::from_secs(25))
         } else {
-            airship_engine::moves::response_timeout(invocation.command, &invocation.arguments)
+            airship_engine::moves::response_timeout(&invocation)
                 .map_err(crate::service::storage_error)?
                 .unwrap_or(Duration::from_secs(30))
         };
@@ -727,7 +727,10 @@ fn aggregate(
             .ok_or_else(|| error("internal", "host result missing"))?;
         let (mut envelope, reachable) = match result {
             Ok(envelope) => (envelope, true),
-            Err(failure) => (Envelope::failure(command.wire(), &host, failure), false),
+            Err(failure) => {
+                let reachable = command == CommandId::RuntimesSignIn && failure.code == "timeout";
+                (Envelope::failure(command.wire(), &host, failure), reachable)
+            }
         };
         if crate::cli::account_fanout(command) {
             runtime_cmds::account_host(command, &host, &mut envelope, reachable);

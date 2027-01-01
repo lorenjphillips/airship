@@ -366,8 +366,7 @@ pub(super) async fn request_envelope_key(
             .and_then(Value::as_str)
             .is_some_and(|label| !label.is_empty());
     let move_timeout =
-        airship_engine::moves::response_timeout(invocation.command, &invocation.arguments)
-            .map_err(service::storage_error)?;
+        airship_engine::moves::response_timeout(&invocation).map_err(service::storage_error)?;
     let runner_step = runner_step(&invocation);
     let response_timeout = if waited_decision {
         airship_engine::delivery::wait_duration(invocation.arguments.get("wait"))
