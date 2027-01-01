@@ -47,9 +47,9 @@ final class ChatScroll {
     private var aiming: Task<Void, Never>?
     private static let corrections = 30, detours = [8, 2, 1, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
     var extent: ChatExtent?
-    var hasVisibleRows = false
+    var visibleRows: [String] = []
 
-    @MainActor private func aim(toBottom: Bool, detour: @escaping @MainActor (Int) -> Void,
+    @MainActor private func aim(in chat: ChatSession, toBottom: Bool, detour: @escaping @MainActor (Int) -> Void,
                                 reveal: (@MainActor () -> Bool)? = nil, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
         aiming = Task { @MainActor [weak self] in
@@ -60,7 +60,7 @@ final class ChatScroll {
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                 guard let self else { return }
-                let blank = !self.hasVisibleRows, short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
+                let blank = !self.visibleRows.contains { chat.rowID($0) == $0 }, short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
                 if blank, detours < Self.detours.count {
                     detours += 1
                     away = true
@@ -79,14 +79,14 @@ final class ChatScroll {
         }
     }
 
-    @MainActor func show(_ id: String, in history: ChatHistory, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
+    @MainActor func show(_ id: String, in chat: ChatSession, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
         let match = find?.current, query = find?.query
-        aim(toBottom: false, detour: { Self.detour($0, from: id, in: history, proxy) }, reveal: {
+        aim(in: chat, toBottom: false, detour: { Self.detour($0, from: id, in: chat, proxy) }, reveal: {
             guard let find, let match, let query, match.event == id, find.open, find.current == match, find.query == query,
                   let text = find.activeText, text.window != nil, let rect = text.lineRect(for: match, query: query) else { return false }
             if text.visibleRect.contains(rect) { return true }
             return Self.reveal(rect, in: text)
-        }) { _ in proxy.scrollTo(id, anchor: .top) }
+        }) { _ in proxy.scrollTo(chat.rowID(id), anchor: .top) }
     }
 
     @MainActor private static func reveal(_ rect: NSRect, in text: MessageTextView) -> Bool {
@@ -111,26 +111,26 @@ final class ChatScroll {
         return placed
     }
 
-    @MainActor func follow(_ transcript: String, in history: ChatHistory, _ proxy: ScrollViewProxy, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
+    @MainActor func follow(_ transcript: String, in chat: ChatSession, _ proxy: ScrollViewProxy, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
         guard following() else { return }
-        aim(toBottom: true, detour: { if following() { Self.detour($0, from: nil, in: history, proxy) } }) { toRow in
+        aim(in: chat, toBottom: true, detour: { if following() { Self.detour($0, from: nil, in: chat, proxy) } }) { toRow in
             guard following() else { return }
             let row = toRow ? lastRow() : nil
             proxy.scrollTo(row ?? transcript, anchor: .bottom)
         }
     }
 
-    @MainActor private static func detour(_ rows: Int, from id: String?, in history: ChatHistory, _ proxy: ScrollViewProxy) {
-        let items = history.items
-        guard items.count > 1 else { return }
-        let target = items.firstIndex { $0.id == id } ?? items.count - 1
-        proxy.scrollTo(items[target >= rows ? target - rows : target + rows < items.count ? target + rows : 0].id, anchor: .top)
+    @MainActor private static func detour(_ rows: Int, from id: String?, in chat: ChatSession, _ proxy: ScrollViewProxy) {
+        let shown = chat.rows, row = id.map(chat.rowID)
+        guard shown.count > 1 else { return }
+        let target = shown.firstIndex { $0.id == row } ?? shown.count - 1
+        proxy.scrollTo(shown[target >= rows ? target - rows : target + rows < shown.count ? target + rows : 0].id, anchor: .top)
     }
 
     func reset() {
         aiming?.cancel()
         region = .unavailable
-        hasVisibleRows = false
+        visibleRows = []
         extent = nil
         pendingTop = false
         interacting = false

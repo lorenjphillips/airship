@@ -50,6 +50,8 @@ extension TranscriptEvent {
         return bytes + (prepared?.bytes ?? 0)
     }
 
+    var toolFailed: Bool { kind == "tool" && ["error", "interrupted"].contains(tool?.status ?? "") }
+
     func sameContent(as other: TranscriptEvent) -> Bool {
         id == other.id && ts == other.ts && kind == other.kind && text == other.text && truncated == other.truncated
             && model == other.model && tool == other.tool && attachments == other.attachments
@@ -60,6 +62,7 @@ extension TranscriptEvent {
     let id: String
     private(set) var event: TranscriptEvent
     private(set) var kind: String?
+    private(set) var failed: Bool
     private(set) var markdown: PreparedMarkdown
     var document: MarkdownDocument { markdown.document }
     private(set) var diff: [String]
@@ -69,6 +72,7 @@ extension TranscriptEvent {
     init(_ event: TranscriptEvent) {
         id = event.id
         kind = event.kind
+        failed = event.toolFailed
         markdown = event.prepared ?? PreparedMarkdown(.parse(event.text ?? ""))
         var source = event
         source.prepared = nil
@@ -86,6 +90,7 @@ extension TranscriptEvent {
             diff = event.tool?.result?.diff?.components(separatedBy: "\n") ?? []
         }
         if kind != event.kind { kind = event.kind }
+        if failed != event.toolFailed { failed = event.toolFailed }
         var source = event
         source.prepared = nil
         self.event = source
@@ -232,7 +237,7 @@ final class ChatPreparation: @unchecked Sendable {
         } else {
             let anchor = browsing ? scrollAnchor : nil
             replace(page)
-            if let anchor, indices[anchor] != nil { browsing = true; scrollAnchor = anchor }
+            if let anchor, indices[ToolRun.event(anchor)] != nil { browsing = true; scrollAnchor = anchor }
         }
     }
 
@@ -261,7 +266,8 @@ final class ChatPreparation: @unchecked Sendable {
     }
 
     func toggle(_ id: String) {
-        if expanded.remove(id) == nil { expanded.insert(id) }
+        let change = disclosure(id)
+        if change.open { expanded.subtract(change.keys) } else { expanded.formUnion(change.keys) }
     }
 
     func retains(_ item: ChatItem) -> Bool {
@@ -328,7 +334,7 @@ final class ChatPreparation: @unchecked Sendable {
         }
         scrollAnchor = nil; recoveryAnchor = nil; needsLatest = false
         reindex()
-        expanded = expanded.filter { indices[$0] != nil }
+        expanded = expanded.filter { indices[ToolRun.event($0)] != nil }
         anchors = [:]; anchorAttempt = 0; epoch += 1; session = page.session_id
         learn(page)
         before = page.before
@@ -378,7 +384,7 @@ final class ChatPreparation: @unchecked Sendable {
     private func reindex() {
         reconcilePrompt()
         indices = Dictionary(items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
-        expanded = expanded.filter { indices[$0] != nil }
+        expanded = expanded.filter { indices[ToolRun.event($0)] != nil }
         anchors = anchors.filter { indices[$0.key] != nil }
         refreshGaps()
     }

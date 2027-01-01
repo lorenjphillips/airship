@@ -142,6 +142,9 @@ private struct SplitMix: RandomNumberGenerator {
             fail(stage + ": " + detail())
         }
         func resize(_ height: Int) { window.setContentSize(NSSize(width: 900, height: height)) }
+        func openRuns() {
+            for row in chat.history.rows() { if case .run(let run, open: false) = row.content { chat.history.toggle(run.id) } }
+        }
         func act(_ id: ShortcutID) { NotificationCenter.default.post(name: .airshipChatAction, object: id) }
 
         await settle(0.3, "mount")
@@ -218,6 +221,7 @@ private struct SplitMix: RandomNumberGenerator {
             resize(520)
             store.openTerminal("box-a", "thread-1")
             chat.history.replace(TranscriptPage(session_id: "synthetic-1", events: events, before: "earlier"))
+            openRuns()
         }
         await pinned("latest after tables")
         guard let target = store.terminal else { preconditionFailure("No table session") }
@@ -254,6 +258,7 @@ private struct SplitMix: RandomNumberGenerator {
             let name = "shape \(shape)"
             resize(Int.random(in: 500...1100, using: &random))
             chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: events))
+            if shape % 2 == 0 { openRuns() }
             for _ in 0..<Int.random(in: 1...16, using: &random) { await turn(name + " load") }
             act(.chatLatest)
             for _ in 0..<Int.random(in: 1...16, using: &random) { await turn(name + " latest") }
@@ -281,7 +286,7 @@ private struct SplitMix: RandomNumberGenerator {
                 return index * 7919 % 5 < words ? TranscriptEvent(id: id, kind: "assistant", text: id + ": " + String(repeating: "Synthetic words. ", count: 1 + index * 104729 % 60)) : tool(id)
             })
             page.before = "earlier"
-            await jump(name + " load") { chat.history.replace(page) }
+            await jump(name + " load") { chat.history.replace(page); if shape % 2 == 0 { openRuns() } }
             let target = Int.random(in: 0..<rows, using: &random) / period * period
             await jump(name + " find \(target)") { chat.find.query = "jump-\(shape)-\(target):"; chat.find.update(chat.history.items, scroll: true) }
             let earlier: [JSONValue] = (0..<40).map { .object(["id": .string("early-\(shape)-\($0)"), "kind": .string("assistant"), "text": .string(String(repeating: "words ", count: 1 + $0 * 31 % 60))]) }
@@ -356,6 +361,47 @@ private struct SplitMix: RandomNumberGenerator {
         chat.find.step(-1)
         await selectedLine("previous detail", prefix: "+change")
         chat.find.close()
+
+        for (place, before, after) in [("middle", 30, 30), ("end", 30, 0), ("start", 0, 3)] {
+            let calls = (0..<150).map { index in
+                TranscriptEvent(id: "run-\(index)", kind: "tool", tool: TranscriptTool(category: "shell", title: "synthetic \(index)", status: "ok", result: .init(text: index == 120 ? "buried: text" : "done")))
+            }
+            chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: (0..<before).map { reply("before-\($0)", lines: 3) } + calls + (0..<after).map { reply("after-\($0)", lines: 3) }))
+            chat.find.show(chat.history.items)
+            await jump("find in a folded run at the \(place)") { chat.find.query = "buried"; chat.find.update(chat.history.items, scroll: true) }
+            await selectedLine("match in a folded run at the \(place)", prefix: "buried")
+            await jump("close find in a run at the \(place)") { chat.find.close() }
+            await expect("run folds after find at the \(place)", { !blank() && !chat.rows.contains { $0.id == "run-120" } }) { "the run stayed open or the transcript is blank" }
+            await jump("open run at the \(place)") { chat.history.toggle(ToolRun.key("run-0")) }
+            await jump("latest past an open run at the \(place)") { act(.chatLatest) }
+            await pinned("latest past an open run at the \(place)")
+            await jump("fold run at the \(place)") { chat.selectedToolID = ToolRun.key("run-0"); act(.toolToggle) }
+            await expect("run folds off screen at the \(place)", { !blank() && !chat.rows.contains { $0.id == "run-120" } }) { "the run stayed open or the transcript is blank" }
+        }
+
+        for (place, after) in [("middle", 30), ("end", 0)] {
+            let note = TranscriptEvent(id: "note", kind: "thinking", text: reply("note", lines: 200).text)
+            chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: (0..<30).map { reply("before-\($0)", lines: 3) } + [note] + (0..<after).map { reply("after-\($0)", lines: 3) }))
+            chat.history.toggle("note")
+            chat.find.show(chat.history.items)
+            await jump("find a tall note at the \(place)") { chat.find.query = "note: Line"; chat.find.update(chat.history.items, scroll: true) }
+            await shown("tall note at the \(place)", "note")
+            chat.find.close()
+            await settle(1.5, "tall note at the \(place)")
+            await expect("end of the tall note at the \(place)", {
+                if let top = places()["note"], top < -1000 { return true }
+                guard let scroll = scroller(), let text = views(MessageTextView.self, in: host).first(where: { $0.string.hasPrefix("note:") }) else { return false }
+                let bottom = text.convert(text.bounds, to: scroll.contentView).maxY
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom - scroll.contentView.bounds.height / 2))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                return false
+            }) { "the note is at \(places()["note"] ?? .nan)" }
+            await jump("show less at the \(place)") { chat.selectedToolID = "note"; act(.toolToggle) }
+            let height = scroller()?.contentView.bounds.height ?? 0
+            await expect("note folds in view at the \(place)", {
+                !blank() && !chat.history.expanded.contains("note") && (places()["note"].map { after > 0 ? abs($0) <= 1.5 : $0 >= -1.5 && $0 < height } ?? false)
+            }) { "the folded note is at \(places()["note"] ?? .nan)" }
+        }
 
         guard !failed else { _exit(1) }
         print("Chat layout checks passed: \(changes) changes settled, at most \(busiest) passes each; \(jumps) jumps showed rows within \(Int(longestBlank * 1000)) ms")

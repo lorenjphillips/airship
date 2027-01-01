@@ -46,6 +46,7 @@ struct TurnActivityLine: View {
     let activity: String?
     let blocked: String?
     let started: Date?
+    var toolCalls = 0
     private var waiting: Bool { blocked != nil || activity == "needs_you" || activity == "asked" }
     private var label: String {
         if waiting { return blocked == "permission" ? "Waiting for approval" : "Waiting for input" }
@@ -61,6 +62,9 @@ struct TurnActivityLine: View {
                     let seconds = max(0, Int(context.date.timeIntervalSince(started)))
                     if seconds >= 1 { Text(seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s").monospacedDigit().textStyle(.caption).foregroundStyle(P.text3) }
                 }
+            }
+            if toolCalls >= 2, ActivityPresentation.active(activity) {
+                Text("· \(toolCalls) tool calls").monospacedDigit().textStyle(.caption).foregroundStyle(P.text3)
             }
             Spacer()
         }
