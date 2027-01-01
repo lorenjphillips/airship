@@ -279,9 +279,9 @@ Decisions beyond the issue text:
 
 - The saved open state holds a key for every call in the run when it was opened, in the history's expanded set. Any one of them keeps the run open, so it survives growth at the tail, earlier calls paged in at its head and eviction of its first calls. Keys are pruned with their events.
 - Opening a single call also marks its run as open, so a second call arriving does not hide the details being read.
-- A summary row's ID comes from the run's first event. Scrolling to a hidden call goes to its summary, and a saved summary anchor follows the run if earlier calls join it.
-- Folding a run removes rows that may fill the screen, and the last visibility report can still name them. The scroll aim ignores rows hidden by a fold when it decides whether the transcript is blank. Folding a run whose summary is off screen scrolls to that summary.
+- A summary row's ID comes from the run's first event. Scrolling to a hidden call goes to its summary. If earlier calls join an open run, a saved summary anchor resolves to the call it was named for, so paging keeps the reader's place. In a folded run it follows the summary.
+- Folding a run removes rows that may fill the screen, and the last visibility report can still name them. The scroll aim ignores rows hidden by a fold when it decides whether the transcript is blank. Folding a run whose summary is off screen scrolls to that summary. Collapsing a note or other row whose top is above the viewport scrolls back to that row, unless a selected find match keeps it open.
 - Expand / Collapse Tool acts on the run when the selected call is hidden inside one.
 - The turn tally is hidden while the live tail is not loaded, because the last loaded user message may belong to an earlier turn.
 
-`ChatRunHarness` covers these rules, and `ChatLayoutHarness` opens, folds, searches and leaves long runs at the start, middle and end of a transcript. Run them with `app/Tests/check.sh chat-runs` and `app/Tests/check.sh chat-layout`.
+`ChatRunHarness` covers these rules, and `ChatLayoutHarness` opens, folds, searches and leaves long runs at the start, middle and end of a transcript, and collapses a tall note from its last lines. Run them with `app/Tests/check.sh chat-runs` and `app/Tests/check.sh chat-layout`.

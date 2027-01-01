@@ -55,7 +55,11 @@ import AppKit
         paged.scrollAnchor = ToolRun.key("c")
         paged.prepend(TranscriptPage(session_id: "synthetic", events: [tool("a"), tool("b")]))
         precondition(ids(paged) == [ToolRun.key("a"), "a", "b", "c", "d"], "paging closed an open run")
-        precondition(paged.rowID(ToolRun.key("c")) == ToolRun.key("a"), "an anchor lost the run that absorbed it")
+        precondition(paged.rowID(ToolRun.key("c")) == "c" && paged.rowID(ToolRun.key("a")) == ToolRun.key("a"), "paging moved the reader to the head of an open run")
+        precondition(paged.summaryID(ToolRun.key("c")) == ToolRun.key("a"), "a selected summary lost the run that absorbed it")
+        paged.toggle(ToolRun.key("a"))
+        precondition(paged.rowID(ToolRun.key("c")) == ToolRun.key("a"), "a folded run hid its anchor")
+        paged.toggle(ToolRun.key("a"))
         paged.reconcile(TranscriptPage(session_id: "other", events: [tool("c"), tool("d")]))
         precondition(paged.scrollAnchor == ToolRun.key("c") && paged.browsing, "a summary anchor did not survive reconnection")
 

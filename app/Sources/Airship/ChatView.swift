@@ -181,7 +181,7 @@ struct ChatPane: View {
                     guard let id = note.object as? ShortcutID else { return }
                     if id == .chatEarlier { page(proxy) }
                     if id == .chatLatest { latest(proxy) }
-                    if id == .toolToggle, let selected = chat.selectedToolID { toggle(chat.rowID(selected), proxy) }
+                    if id == .toolToggle, let selected = chat.selectedToolID { toggle(chat.history.summaryID(selected) ?? chat.rowID(selected), proxy) }
                 }
                 .overlay(alignment: .bottom) {
                     if chat.history.browsing && chat.contextSession == nil {
@@ -257,7 +257,8 @@ struct ChatPane: View {
         }
     }
     private func toggle(_ id: String, _ proxy: ScrollViewProxy) {
-        let offscreen = ToolRun.names(id) && !scroll.visibleRows.contains(id)
+        let offscreen = ToolRun.names(id) ? !scroll.visibleRows.contains(id)
+            : scroll.visibleRows.first == id && scroll.region != .top && chat.revealed != id
         disclosure.toggle(id, chat: chat, scroll: scroll)
         if offscreen, !chat.history.disclosure(id).open { show(id, proxy) }
     }

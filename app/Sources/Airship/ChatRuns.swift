@@ -106,9 +106,13 @@ extension ChatHistory {
     func rowID(_ id: String, revealing event: String? = nil) -> String {
         let member = ToolRun.event(id)
         guard let run = run(containing: member) else { return member }
-        if ToolRun.names(id) { return run.id }
-        let visible = isOpen(run, revealing: event) || run.calls.contains { $0.id == member && $0.failed }
-        return visible ? member : run.id
+        let open = isOpen(run, revealing: event)
+        if ToolRun.names(id) { return open ? (id == run.id ? id : member) : run.id }
+        return open || run.calls.contains { $0.id == member && $0.failed } ? member : run.id
+    }
+
+    func summaryID(_ id: String) -> String? {
+        ToolRun.names(id) ? run(containing: ToolRun.event(id))?.id : nil
     }
 
     func folds(_ event: String) -> Bool {

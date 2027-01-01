@@ -379,6 +379,30 @@ private struct SplitMix: RandomNumberGenerator {
             await expect("run folds off screen at the \(place)", { !blank() && !chat.rows.contains { $0.id == "run-120" } }) { "the run stayed open or the transcript is blank" }
         }
 
+        for (place, after) in [("middle", 30), ("end", 0)] {
+            let note = TranscriptEvent(id: "note", kind: "thinking", text: reply("note", lines: 200).text)
+            chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: (0..<30).map { reply("before-\($0)", lines: 3) } + [note] + (0..<after).map { reply("after-\($0)", lines: 3) }))
+            chat.history.toggle("note")
+            chat.find.show(chat.history.items)
+            await jump("find a tall note at the \(place)") { chat.find.query = "note: Line"; chat.find.update(chat.history.items, scroll: true) }
+            await shown("tall note at the \(place)", "note")
+            chat.find.close()
+            await settle(1.5, "tall note at the \(place)")
+            await expect("end of the tall note at the \(place)", {
+                if let top = places()["note"], top < -1000 { return true }
+                guard let scroll = scroller(), let text = views(MessageTextView.self, in: host).first(where: { $0.string.hasPrefix("note:") }) else { return false }
+                let bottom = text.convert(text.bounds, to: scroll.contentView).maxY
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom - scroll.contentView.bounds.height / 2))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                return false
+            }) { "the note is at \(places()["note"] ?? .nan)" }
+            await jump("show less at the \(place)") { chat.selectedToolID = "note"; act(.toolToggle) }
+            let height = scroller()?.contentView.bounds.height ?? 0
+            await expect("note folds in view at the \(place)", {
+                !blank() && !chat.history.expanded.contains("note") && (places()["note"].map { after > 0 ? abs($0) <= 1.5 : $0 >= -1.5 && $0 < height } ?? false)
+            }) { "the folded note is at \(places()["note"] ?? .nan)" }
+        }
+
         guard !failed else { _exit(1) }
         print("Chat layout checks passed: \(changes) changes settled, at most \(busiest) passes each; \(jumps) jumps showed rows within \(Int(longestBlank * 1000)) ms")
     }
