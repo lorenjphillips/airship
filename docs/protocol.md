@@ -1194,8 +1194,7 @@ A timed-out host may have started an attempt. If the local start is dropped by t
 deadline while its attempt is being recorded, it can leave a `starting` attempt
 with no sign-in process. This attempt is reported as `failed` after about 30 seconds.
 A repeat returns a live attempt and never starts a second sign-in beside it; a new
-attempt requires a confirmed signed-out reading. The structural fix for the local
-start is tracked in issue #612. Single-host timeouts are unchanged.
+attempt requires a confirmed signed-out reading. Single-host timeouts are unchanged.
 A single host still allows a fresh sign-in on an authorized account. Attempts started
 together have distinct host-specific ids.
 `--attempt`, `--code` and `--cancel` require one host. With `--host all` they fail
