@@ -618,6 +618,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: sign-in.
 | Argument | Required | Meaning |
 |---|---|---|
 | `runtime` | true | runtime |
+| `--account` | false | account name (defaults to the host default for this runtime) |
 
 ## runtimes sign-in
 
@@ -628,6 +629,7 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: sign-in
 | Argument | Required | Meaning |
 |---|---|---|
 | `runtime` | true | runtime |
+| `--account` | false | account name (defaults to the host default for this runtime) |
 | `--attempt` | false | attempt returned by sign-in; required with --code or --cancel |
 | `--code` | false | browser return code; sent only to the native login process |
 | `--cancel` | false | cancel the specified attempt |
@@ -714,6 +716,7 @@ Agent safe: false. Operator only: false. Internal: true. Output schema: none.
 |---|---|---|
 | `runtime` | true | runtime |
 | `attempt` | true | attempt id |
+| `--account` | false | account for this attempt |
 
 ## models ls
 

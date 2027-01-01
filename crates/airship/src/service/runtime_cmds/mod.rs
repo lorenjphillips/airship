@@ -145,7 +145,7 @@ pub(super) async fn probe_argv(
 ) -> Result<airship_engine::host::probe::Output, ErrorRecord> {
     let (launcher, executable) = probe_context(service)?;
     let spec = probe_spec(argv, adapter, kind, cwd.unwrap_or(&service.home));
-    airship_engine::host::probe::run(launcher.server.clone(), &launcher.paths, &executable, spec)
+    run_probe(launcher, &executable, adapter, kind, spec)
         .await
         .map_err(|_| {
             error(
@@ -177,10 +177,40 @@ pub(super) fn probe_spec(
             65536
         },
         terminal: false,
+        code_pipe: false,
         read_environment: Vec::new(),
         input: (kind == "roster")
             .then(|| roster::roster_input(adapter))
             .flatten(),
         keep_tail: kind == "update",
     }
+}
+
+pub(super) async fn run_probe(
+    launcher: &airship_engine::units::Launcher,
+    executable: &Path,
+    adapter: ReadAdapter,
+    kind: &str,
+    spec: airship_engine::host::probe::Spec,
+) -> std::io::Result<airship_engine::host::probe::Output> {
+    use airship_engine::{host::probe::run, runtimes::signin};
+    let run = |spec| run(launcher.server.clone(), &launcher.paths, executable, spec);
+    if kind == "status"
+        && let Some(flag) = adapter.status_flag()
+    {
+        let help = probe_spec(
+            roster::native_argv(adapter, "login-help"),
+            adapter,
+            "login-help",
+            &spec.cwd,
+        );
+        let output = run(help).await?;
+        if matches!(output.exit, None | Some(127)) {
+            return Err(std::io::Error::other("login help unavailable"));
+        }
+        if !signin::supports(&output, flag) {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+    }
+    run(spec).await
 }

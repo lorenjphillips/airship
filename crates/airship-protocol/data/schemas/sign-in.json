@@ -21,6 +21,12 @@
         "runtime": {
           "type": "string"
         },
+        "account": {
+          "type": "string"
+        },
+        "email": {
+          "type": ["string", "null"]
+        },
         "installed": {
           "type": "boolean"
         },

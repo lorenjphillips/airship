@@ -1003,8 +1003,9 @@ signed-out answer for at most 20 minutes, then unknown. An account read of the d
 account updates only the saved `logged_in`, its `remedy` and the age of that answer. A repeated
 signed-out answer renews that age. The saved version and install state keep the age of the probe that read them.
 
-A move reads the destination's sign-in state again before it starts, with `runtimes sign-in-status`,
-and takes the rest from `models ls`. On its own host the reading gets 10 seconds. Against another
+A move checks the implicit account with `runtimes sign-in-status RUNTIME --account default`
+and takes the rest from `models ls`. If an older host rejects the argument, the move retries
+without it only for this account. On its own host the reading gets 10 seconds. Against another
 host both share a 10-second limit and the reading gets at most 5 seconds. If the runtime is known to
 be signed out, `session.dest_cli` fails, the source session is not stopped and the hint gives the
 sign-in command. If the reading is late, fails or gives no answer, the state is unknown, which is a
@@ -1085,12 +1086,15 @@ New/restarted units receive the wrapper; older sessions remain unchanged until r
 
 ## 10. Runtime sign-in
 
-`runtimes sign-in RUNTIME [--host ID]` starts one detached native login on that host.
-`runtimes sign-in-status RUNTIME [--host ID]` reads fresh native login state and the current
-attempt. Both use schema `sign-in` and the ordinary envelope (host is the executing host):
+`runtimes sign-in RUNTIME [--account NAME] [--host ID]` starts a detached native login.
+`runtimes sign-in-status RUNTIME [--account NAME] [--host ID]` reads the account's fresh
+native login state and current attempt. Both commands select the host's default account for
+the runtime when `--account` is omitted. The `sign-in` schema includes the resolved account
+id and the email reported by the status probe, or null if unavailable.
 
 ```json
-{"runtime":"codex","installed":true,"logged_in":null,"state":"waiting",
+{"runtime":"codex","account":"codex:default","email":null,
+ "installed":true,"logged_in":null,"state":"waiting",
  "attempt":"<attempt-id>","expires_at":1794000000,
  "url":"https://auth.openai.com/codex/device","device_code":"ABCD-EFGH",
  "manual_code":false,"input_required":false}
@@ -1100,18 +1104,31 @@ States are `signed_out`, `unknown`, `not_installed`, `starting`, `waiting`, `can
 `signed_in`, `failed`, `expired`, `cancelled`. All fields remain optional to consumers.
 `logged_in` is a boolean or null (unknown/active). `manual_code` means the browser may
 return a code to submit. Send it with `runtimes sign-in RUNTIME --attempt ID --code CODE`;
-`--attempt ID --cancel` cancels. Both require the current id. Return codes travel directly
+`--attempt ID --cancel` cancels. Both require the current id and account. Return codes travel directly
 to native stdin through a private pipe and are never stored or logged. Repeated starts
 rejoin an active attempt. Hosts are addressed individually through the existing transport;
 no browser callback or credential is forwarded between hosts. Native success also requires
 a successful native status check. Attempts expire after 10 minutes; terminal state removes
 URLs/device codes. A cancelled flow does not log out a previously authorized account.
 
-New errors: `sign_in_changed` (not_ready, exit 5; stale attempt or input not ready),
-`sign_in_unsupported` (refused, exit 6; native CLI lacks this flow). Existing
-`runtime_not_installed` (exit 4), `invalid_value`/`bad_args` (exit 2) and `unreachable`
-(exit 7) apply. There are no new warning codes. No tokens, API keys, raw native output,
-credential paths or account identity fields are returned.
+Attempts are independent. Include `--account NAME` on each command to keep using the same account
+if the host default changes. An inconclusive probe reports `unknown` even after a successful login.
+The implicit `runtime:default` account retains the original runtime storage key. Named
+accounts use their full id. Up to four login helpers run separately from status probes
+so waiting for browser input cannot consume all probe capacity.
+
+Antigravity advertises `--status` and `--no-browser` independently in `agy login --help`.
+A missing status flag leaves sign-in unknown. A missing browser flag returns
+`sign_in_unsupported` so clients can open `accounts sign-in RUNTIME:NAME` in a managed pane.
+The native process reads the code without a terminal. Cancellation closes its input.
+Airship accepts only `https://accounts.google.com/o/oauth2/auth`
+with a code response and the `https://antigravity.google/oauth-callback` redirect.
+
+An unknown account returns `unknown_account` (not_found, exit 4). Stale attempts and input
+before the prompt return `sign_in_changed` (not_ready, exit 5). A CLI that lacks this flow
+returns `sign_in_unsupported` (refused, exit 6). Existing `runtime_not_installed` (exit 4),
+`invalid_value` and `bad_args` (exit 2) and `unreachable` (exit 7) apply. Responses exclude
+tokens, API keys, raw native output and credential paths.
 
 ## 11. Custom providers
 

@@ -35,6 +35,8 @@ pub struct Spec {
     pub byte_limit: usize,
     pub terminal: bool,
     #[serde(default)]
+    pub code_pipe: bool,
+    #[serde(default)]
     pub read_environment: Vec<String>,
     #[serde(default)]
     pub input: Option<ProbeInput>,
@@ -89,6 +91,7 @@ impl<W> Replies<W> {
 impl Spec {
     pub fn validate(&self) -> io::Result<()> {
         if (self.argv.is_empty() && self.read_environment.is_empty())
+            || (self.code_pipe && (self.terminal || self.input.is_some()))
             || self.read_environment.len() > 6
             || self.read_environment.iter().any(|key| {
                 ![
@@ -159,7 +162,21 @@ pub struct Helper {
     deadline: Instant,
 }
 impl Helper {
-    pub async fn open(server: ManagedServer, paths: &Paths, executable: &Path) -> io::Result<Self> {
+    pub async fn open_login(
+        server: ManagedServer,
+        paths: &Paths,
+        executable: &Path,
+    ) -> io::Result<Self> {
+        static LOGINS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+            std::sync::OnceLock::new();
+        let permit = LOGINS
+            .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4)))
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| invalid())?;
+        Self::start(server, paths, executable, permit).await
+    }
+    async fn open(server: ManagedServer, paths: &Paths, executable: &Path) -> io::Result<Self> {
         static HELPERS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
             std::sync::OnceLock::new();
         let permit = HELPERS
@@ -168,6 +185,14 @@ impl Helper {
             .acquire_owned()
             .await
             .map_err(|_| invalid())?;
+        Self::start(server, paths, executable, permit).await
+    }
+    async fn start(
+        server: ManagedServer,
+        paths: &Paths,
+        executable: &Path,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> io::Result<Self> {
         let socket = paths.helper_socket().map_err(|_| invalid())?;
         let nonce = crate::operations::random_hex(16).map_err(|_| invalid())?;
         let argv = vec![
@@ -458,7 +483,7 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
     command
         .current_dir(&spec.cwd)
         .envs(&spec.environment)
-        .stdin(if spec.terminal || spec.input.is_some() {
+        .stdin(if spec.terminal || spec.code_pipe || spec.input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -552,7 +577,7 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
             }
         }
     });
-    let deadline = Instant::now() + Duration::from_millis(spec.timeout_ms);
+    let mut deadline = Instant::now() + Duration::from_millis(spec.timeout_ms);
     let mut bytes = 0usize;
     let mut ended = 0;
     let mut status = None;
@@ -562,8 +587,12 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
         }
         while let Ok(input) = input_rx.try_recv() {
             match input {
+                Ok(Input::Cancel) if spec.code_pipe => {
+                    stdin.take();
+                    deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+                }
                 Ok(Input::Code { text })
-                    if spec.terminal
+                    if (spec.terminal || spec.code_pipe)
                         && !text.is_empty()
                         && text.len() <= 8192
                         && !text.chars().any(char::is_control) =>

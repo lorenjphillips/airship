@@ -1,9 +1,11 @@
 use super::*;
 
 pub fn native_argv(adapter: super::super::ReadAdapter, kind: &str) -> Vec<String> {
-    if matches!(adapter, super::super::ReadAdapter::Antigravity) {
+    if matches!(adapter, super::super::ReadAdapter::Antigravity)
+        && !matches!(kind, "status" | "login-help")
+    {
         return match kind {
-            "version" | "status" | "help" => vec!["agy".into(), "--help".into()],
+            "version" | "help" => vec!["agy".into(), "--help".into()],
             "update" => vec!["agy".into(), "update".into()],
             _ => Vec::new(),
         };
@@ -45,7 +47,7 @@ pub fn native_roster(adapter: super::super::ReadAdapter, output: &[u8]) -> Optio
 }
 pub fn status_args(adapter: super::super::ReadAdapter) -> &'static [&'static str] {
     match adapter {
-        super::super::ReadAdapter::Antigravity => &["--help"],
+        super::super::ReadAdapter::Antigravity => &["login", "--status"],
         super::super::ReadAdapter::Claude => &["auth", "status", "--json"],
         super::super::ReadAdapter::Codex => &["login", "status"],
     }
@@ -93,10 +95,10 @@ pub fn tool_row(
         super::super::ReadAdapter::Codex => ("0", false, false, "compact", true),
     };
     let remedy = match adapter {
-        super::super::ReadAdapter::Antigravity => {
+        super::super::ReadAdapter::Antigravity if logged_in.is_none() => {
             "airship accounts sign-in antigravity:default".to_owned()
         }
-        _ => format!("airship runtimes sign-in {name}"),
+        _ => format!("airship runtimes sign-in {name} --account default"),
     };
     json!({"name":name,"installed":installed,"version":version,"min_version":min_version,"logged_in":logged_in,"remedy":if logged_in==Some(true){Value::Null}else{json!(remedy)},"caps":{"hooks":hooks,"session_id_at_launch":session_id,"refresh_mode":refresh,"exec_mode":exec},"permission_modes":["ask","auto","unattended"]})
 }
@@ -381,8 +383,4 @@ fn read_native_tail(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(1024 * 1024).read_to_end(&mut bytes)?;
     Ok(bytes)
-}
-
-pub fn has_login_help(adapter: super::super::ReadAdapter) -> bool {
-    matches!(adapter, super::super::ReadAdapter::Codex)
 }

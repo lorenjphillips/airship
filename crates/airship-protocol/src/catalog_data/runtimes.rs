@@ -1,10 +1,22 @@
 use super::*;
 
+pub(super) const SIGN_IN_STATUS: CommandSpec = command! {
+    RuntimesSignInStatus, ["runtimes", "sign-in-status"], "models", Read, Remote,
+    "Check native sign-in and the current attempt on a host";
+    args: &[
+        arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
+        arg!("account", ["--account"], String, "account name (defaults to the host default for this runtime)", metavar: Some("NAME")),
+    ],
+    output_schema: Some("sign-in"),
+    exits: &[0, 4, 7],
+};
+
 pub(super) const SIGN_IN: CommandSpec = command! {
     RuntimesSignIn, ["runtimes", "sign-in"], "models", Write, Remote,
     "Start or repeat native account sign-in on a host, or update its active attempt";
     args: &[
         arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
+        arg!("account", ["--account"], String, "account name (defaults to the host default for this runtime)", metavar: Some("NAME")),
         arg!(
             "attempt", ["--attempt"], String,
             "attempt returned by sign-in; required with --code or --cancel", metavar: Some("ID"),

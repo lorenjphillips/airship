@@ -31,3 +31,6 @@ mod signed_out_moves;
 mod terminal_loss;
 #[path = "titles.rs"]
 mod titles;
+
+#[path = "sign_in.rs"]
+mod sign_in;

@@ -281,10 +281,6 @@ impl ReadAdapter {
             })
     }
 
-    pub fn identity_probe(self) -> bool {
-        !matches!(self, Self::Antigravity)
-    }
-
     pub fn login_environment(self) -> BTreeMap<String, String> {
         match self {
             Self::Antigravity => super::antigravity::environment(),
@@ -352,22 +348,23 @@ impl ReadAdapter {
 
     pub fn status_arguments(self, named: bool) -> Vec<String> {
         match self {
-            Self::Antigravity => vec!["--help".into()],
-            Self::Claude => vec!["auth".into(), "status".into(), "--json".into()],
             Self::Codex if named => vec![
                 "-c".into(),
                 "cli_auth_credentials_store=\"file\"".into(),
                 "login".into(),
                 "status".into(),
             ],
-            Self::Codex => vec!["login".into(), "status".into()],
+            _ => super::roster::status_args(self)
+                .iter()
+                .copied()
+                .map(String::from)
+                .collect(),
         }
     }
 
     pub fn stored_identity(self, home: &Path) -> Option<Identity> {
         match self {
-            Self::Antigravity => Some(Identity::default()),
-            Self::Claude => None,
+            Self::Antigravity | Self::Claude => None,
             Self::Codex => {
                 let path = home.join("auth.json");
                 if fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 1024 * 1024) {
@@ -390,20 +387,22 @@ impl ReadAdapter {
     }
 
     pub fn probed_identity(self, exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Identity {
-        let signed_in = super::signin::status(self, exit, stdout, stderr);
+        let signed_in = || super::signin::status(self, exit, stdout, stderr);
         match self {
-            Self::Antigravity => Identity::default(),
+            Self::Antigravity => {
+                super::antigravity::signin::identity(exit, stdout, stderr).unwrap_or_default()
+            }
             Self::Claude => {
                 let value: Value = serde_json::from_slice(stdout).unwrap_or(Value::Null);
                 Identity {
-                    signed_in,
+                    signed_in: signed_in(),
                     email: bounded(&value["email"]),
                     plan: bounded(&value["subscriptionType"])
                         .or_else(|| bounded(&value["planTier"])),
                 }
             }
             Self::Codex => Identity {
-                signed_in,
+                signed_in: signed_in(),
                 ..Identity::default()
             },
         }

@@ -219,6 +219,10 @@ pub const ERRORS: &[ErrorSpec] = &[
         kind: ExitKind::NotFound,
     },
     ErrorSpec {
+        code: "unknown_account",
+        kind: ExitKind::NotFound,
+    },
+    ErrorSpec {
         code: "runtime_not_installed",
         kind: ExitKind::NotFound,
     },

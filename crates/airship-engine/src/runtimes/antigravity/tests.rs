@@ -15,7 +15,10 @@ fn has(plan: &LaunchPlan, flag: &str, value: &str) -> bool {
 #[test]
 fn launch_permissions_homes_prompts_and_resume() -> Result<(), Box<dyn std::error::Error>> {
     let mut spec = spec()?;
-    assert_eq!(Antigravity.probe_argv("status"), ["agy", "--help"]);
+    assert_eq!(
+        Antigravity.probe_argv("status"),
+        ["agy", "login", "--status"]
+    );
     for mode in ["ask", "auto", "unattended"] {
         spec.permission = mode.into();
         let plan = Antigravity.launch(&spec)?;
@@ -96,10 +99,8 @@ fn unsupported_and_invalid_launches_fail_closed() -> Result<(), Box<dyn std::err
 
 #[test]
 fn probe_environments_and_identity_support_stay_with_the_adapter() {
-    assert!(!ReadAdapter::Antigravity.identity_probe());
     assert_eq!(ReadAdapter::Antigravity.login_environment(), environment());
     for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
-        assert!(adapter.identity_probe());
         assert!(adapter.login_environment().is_empty());
     }
 }
@@ -224,4 +225,44 @@ fn sessions_bind_from_open_files_without_scanning() -> Result<(), Box<dyn std::e
     assert_eq!(bound(&[replaced], None), None);
     fs::remove_dir_all(root)?;
     Ok(())
+}
+
+#[test]
+fn sign_in_requires_native_evidence() {
+    let probe = |exit, body: &[u8]| ReadAdapter::Antigravity.probed_identity(Some(exit), body, b"");
+    let signed_in = b"Signed in as user@example.invalid (Google OAuth).\nignored";
+    let signed_out = b"Error: not signed in; run 'agy login' to sign in\n";
+    let identity = probe(0, signed_in);
+    assert_eq!(identity.signed_in, Some(true));
+    assert_eq!(identity.email.as_deref(), Some("user@example.invalid"));
+    assert_eq!(probe(1, signed_out).signed_in, Some(false));
+    let mut oversized = signed_in.to_vec();
+    oversized.resize(65537, b'x');
+    for (exit, body) in [
+        (1, signed_in.as_slice()),
+        (0, signed_out),
+        (1, b"not signed in"),
+        (0, b"Signed in as token (OAuth)."),
+        (0, &oversized),
+    ] {
+        assert_eq!(probe(exit, body), Default::default());
+    }
+}
+
+#[test]
+fn only_google_code_urls_with_the_native_redirect_are_kept() {
+    let url = "https://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https://antigravity.google/oauth-callback";
+    let parsed =
+        |url: &str| super::super::signin::progress(ReadAdapter::Antigravity, url.as_bytes());
+    assert_eq!(parsed(url).url.as_deref(), Some(url));
+    for other in [
+        url.replace("google.com", "google.com.invalid"),
+        url.replace("oauth-callback", "elsewhere"),
+        url.replace("response_type=code&", ""),
+        url.replace("=code", "=token"),
+        format!("{url}&redirect_uri=https://example.invalid"),
+        format!("{url}&access_token=secret"),
+    ] {
+        assert_eq!(parsed(&other), Default::default());
+    }
 }

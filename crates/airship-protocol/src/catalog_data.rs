@@ -829,15 +829,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         output_schema: Some("models"),
         exits: &[0, 7],
     },
-    command! {
-        RuntimesSignInStatus, ["runtimes", "sign-in-status"], "models", Read, Remote,
-        "Check native sign-in and the current attempt on a host";
-        args: &[
-            arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
-        ],
-        output_schema: Some("sign-in"),
-        exits: &[0, 7],
-    },
+    runtimes::SIGN_IN_STATUS,
     runtimes::SIGN_IN,
     runtimes::UPDATE,
     command! {
@@ -901,6 +893,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         args: &[
             arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
             arg!("attempt", [], String, "attempt id", required: true),
+            arg!("account", ["--account"], String, "account for this attempt", metavar: Some("NAME")),
         ],
         dry_run: true,
         agent_safe: false,

@@ -1,5 +1,11 @@
 use super::*;
-use airship_engine::runtimes::signin;
+use airship_engine::{
+    host::probe::Spec,
+    runtimes::{
+        accounts::{Account, Registry},
+        signin,
+    },
+};
 
 enum SignInInput {
     Code(String),
@@ -27,30 +33,31 @@ async fn sign_in_request(
 }
 async fn current_attempt(
     writer: &Writer,
-    runtime: &str,
+    account: &str,
 ) -> Result<Option<signin::Attempt>, ErrorRecord> {
-    match sign_in_request(writer, signin::Request::Read(runtime.into())).await? {
+    match sign_in_request(writer, signin::Request::Read(account.into())).await? {
         signin::Reply::Attempt(attempt) => Ok(attempt),
         _ => Err(error("internal", "unexpected sign-in attempt reply")),
     }
 }
 struct SignInJob {
     writer: Arc<Writer>,
-    server: airship_engine::host::tmux::ManagedServer,
-    paths: Paths,
+    launcher: airship_engine::units::Launcher,
     executable: PathBuf,
     adapter: ReadAdapter,
-    runtime: String,
+    account: Account,
     attempt: signin::Attempt,
-    argv: Vec<String>,
+    spec: Spec,
 }
 impl SignInJob {
     async fn run(
         &self,
         mut input: tokio::sync::mpsc::Receiver<SignInInput>,
     ) -> Result<(), ErrorRecord> {
-        use airship_engine::host::probe::{Event, Helper, Spec};
-        let mut helper = Helper::open(self.server.clone(), &self.paths, &self.executable)
+        use airship_engine::host::probe::{Event, Helper};
+        let launcher = &self.launcher;
+        let server = launcher.server.clone();
+        let mut helper = Helper::open_login(server, &launcher.paths, &self.executable)
             .await
             .map_err(|_| {
                 error(
@@ -72,7 +79,7 @@ impl SignInJob {
         let claimed = sign_in_request(
             &self.writer,
             signin::Request::Claim {
-                runtime: self.runtime.clone(),
+                account: self.account.id.clone(),
                 attempt: self.attempt.id.clone(),
                 helper: root,
                 pane: helper.pane().into(),
@@ -83,19 +90,18 @@ impl SignInJob {
             let _ = helper.finish().await;
             return claimed.map(|_| ());
         }
+        let account_spec = |login| {
+            self.adapter
+                .account_probe(self.spec.clone(), &self.account, login)
+        };
         let spec = Spec {
-            argv: self.argv.clone(),
-            cwd: self.paths.home().to_owned(),
-            environment: BTreeMap::from([("BROWSER".into(), "/usr/bin/true".into())]),
             timeout_ms: self
                 .attempt
                 .expires_at
                 .saturating_sub(now())
                 .saturating_mul(1000)
                 .clamp(1, 600000),
-            byte_limit: 65536,
-            terminal: true,
-            ..Default::default()
+            ..account_spec(true)
         };
         let outcome = async {
             helper
@@ -135,7 +141,7 @@ impl SignInJob {
                             sign_in_request(
                                 &self.writer,
                                 signin::Request::Progress {
-                                    runtime: self.runtime.clone(),
+                                    account: self.account.id.clone(),
                                     attempt: self.attempt.id.clone(),
                                     progress: parsed,
                                 },
@@ -150,8 +156,19 @@ impl SignInJob {
             }
         }
         .await;
+        let confirmed = if matches!(outcome, Ok(true)) && now() < self.attempt.expires_at {
+            let spec = account_spec(false);
+            run_probe(launcher, &self.executable, self.adapter, "status", spec)
+                .await
+                .is_ok_and(|output| {
+                    signin::status(self.adapter, output.exit, &output.stdout, &output.stderr)
+                        == Some(true)
+                })
+        } else {
+            false
+        };
         let cleaned = helper.finish().await.is_ok();
-        let current = current_attempt(&self.writer, &self.runtime).await?;
+        let current = current_attempt(&self.writer, &self.account.id).await?;
         let cancelling = current
             .as_ref()
             .is_some_and(|attempt| attempt.id == self.attempt.id && attempt.cancel_requested);
@@ -159,50 +176,25 @@ impl SignInJob {
             "cancelled"
         } else if now() >= self.attempt.expires_at {
             "expired"
-        } else if matches!(outcome, Ok(true)) && cleaned {
-            let spec = Spec {
-                argv: roster::native_argv(self.adapter, "status"),
-                cwd: self.paths.home().to_owned(),
-                environment: BTreeMap::new(),
-                timeout_ms: 8000,
-                byte_limit: 65536,
-                terminal: false,
-                ..Default::default()
-            };
-            let signed_in = airship_engine::host::probe::run(
-                self.server.clone(),
-                &self.paths,
-                &self.executable,
-                spec,
-            )
-            .await
-            .ok()
-            .and_then(|output| {
-                signin::status(self.adapter, output.exit, &output.stdout, &output.stderr)
-            });
-            if signed_in == Some(true) {
-                "signed_in"
-            } else {
-                "failed"
-            }
+        } else if confirmed && cleaned {
+            "signed_in"
         } else {
             "failed"
         };
         sign_in_request(
             &self.writer,
             signin::Request::Complete {
-                runtime: self.runtime.clone(),
+                account: self.account.id.clone(),
                 attempt: self.attempt.id.clone(),
                 state: state.into(),
             },
         )
         .await?;
         if state == "signed_in" {
-            for key in [
-                format!("tools:{}", self.runtime),
-                format!("account:{}:default", self.runtime),
-            ] {
-                runtime_cache_writer(&self.writer, key).await?;
+            runtime_cache_writer(&self.writer, format!("account:{}", self.account.id)).await?;
+            if self.account.home.is_none() {
+                runtime_cache_writer(&self.writer, format!("tools:{}", self.account.runtime))
+                    .await?;
             }
         }
         Ok(())
@@ -223,7 +215,8 @@ async fn launch_sign_in(
     service: &Service,
     adapter: ReadAdapter,
     attempt: signin::Attempt,
-    argv: Vec<String>,
+    account: Account,
+    spec: Spec,
 ) -> Result<(), ErrorRecord> {
     let (launcher, executable) = probe_context(service)?;
     let worker_key = format!("{}:{}", service.generation, attempt.id);
@@ -236,13 +229,12 @@ async fn launch_sign_in(
     drop(workers);
     let job = SignInJob {
         writer: service.writer.clone(),
-        server: launcher.server.clone(),
-        paths: launcher.paths.clone(),
+        launcher: launcher.clone(),
         executable,
         adapter,
-        runtime: attempt.runtime.clone(),
+        account,
         attempt,
-        argv,
+        spec,
     };
     service
         .jobs
@@ -251,7 +243,7 @@ async fn launch_sign_in(
                 let _ = sign_in_request(
                     &job.writer,
                     signin::Request::Complete {
-                        runtime: job.runtime.clone(),
+                        account: job.account.id.clone(),
                         attempt: job.attempt.id.clone(),
                         state: "failed".into(),
                     },
@@ -278,18 +270,38 @@ pub async fn sign_in(
         .read_adapters
         .get(runtime)
         .ok_or_else(|| error("runtime_not_installed", "runtime is unavailable"))?;
+    let registry = Registry::load(&service.home)
+        .map_err(|e| error(&e.code, e.message))?
+        .with_runtimes([runtime]);
+    let account = registry
+        .select(
+            runtime,
+            invocation.arguments.get("account").and_then(Value::as_str),
+        )
+        .map_err(|e| error("unknown_account", e.message))?;
+    let native = context
+        .runtimes
+        .get(runtime)
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+    let probe = |kind| probe_argv(service, native.probe_argv(kind), adapter, kind, None);
+    let version = probe("version");
     if invocation.command == CommandId::RuntimesSignInStatus {
-        let tools = runtime_tools(service, runtime, adapter, true).await?;
-        let installed = tools["installed"] == true;
-        let logged_in = tools["logged_in"].as_bool();
-        return Ok((
-            if let Some(attempt) = current_attempt(&service.writer, runtime).await? {
-                attempt.public(installed, logged_in)
-            } else {
-                json!({"runtime":runtime,"installed":installed,"logged_in":logged_in,"state":if !installed{"not_installed"}else if logged_in==Some(true){"signed_in"}else if logged_in==Some(false){"signed_out"}else{"unknown"},"attempt":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false})
-            },
-            None,
-        ));
+        let (version, identity) = tokio::join!(
+            version,
+            accounts::probed(service, runtime, adapter, account, true)
+        );
+        let installed = version?.exit != Some(127);
+        let identity = identity?;
+        let logged_in = identity.signed_in;
+        let mut result = if let Some(attempt) =
+            current_attempt(&service.writer, &account.id).await?
+        {
+            attempt.public(installed, logged_in)
+        } else {
+            json!({"runtime":runtime,"account":account.id,"installed":installed,"logged_in":logged_in,"state":if !installed{"not_installed"}else if logged_in==Some(true){"signed_in"}else if logged_in==Some(false){"signed_out"}else{"unknown"},"attempt":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false})
+        };
+        result["email"] = json!(identity.email);
+        return Ok((result, None));
     }
     caller
         .require_verified()
@@ -304,7 +316,10 @@ pub async fn sign_in(
         external(caller)?;
     }
     if dry_run(invocation) {
-        return Ok((json!({"runtime":runtime,"dry_run":true}), None));
+        return Ok((
+            json!({"runtime":runtime,"account":account.id,"dry_run":true}),
+            None,
+        ));
     }
     let code = invocation.arguments.get("code").and_then(Value::as_str);
     let cancel = flag(invocation, "cancel");
@@ -320,12 +335,12 @@ pub async fn sign_in(
         }
         let request = if cancel {
             signin::Request::Cancel {
-                runtime: runtime.into(),
+                account: account.id.clone(),
                 attempt: attempt_id.into(),
             }
         } else {
             signin::Request::Submit {
-                runtime: runtime.into(),
+                account: account.id.clone(),
                 attempt: attempt_id.into(),
             }
         };
@@ -334,6 +349,9 @@ pub async fn sign_in(
         else {
             return Err(error("sign_in_changed", "sign-in attempt changed"));
         };
+        if !attempt.active() {
+            return Ok((attempt.public(true, None), None));
+        }
         let worker_key = format!("{}:{}", service.generation, attempt.id);
         let sender = sign_in_workers().lock().await.get(&worker_key).cloned();
         if let Some(sender) = sender {
@@ -368,7 +386,7 @@ pub async fn sign_in(
             sign_in_request(
                 &service.writer,
                 signin::Request::Complete {
-                    runtime: runtime.into(),
+                    account: account.id.clone(),
                     attempt: attempt.id.clone(),
                     state: "cancelled".into(),
                 },
@@ -382,24 +400,31 @@ pub async fn sign_in(
         }
         return Ok((attempt.public(true, None), None));
     }
-    let tools = runtime_tools(service, runtime, adapter, false).await?;
-    if tools["installed"] != true {
+    if version.await?.exit == Some(127) {
         return Err(error("runtime_not_installed", "runtime is not installed"));
     }
-    let device_auth = if roster::has_login_help(adapter) {
-        let output = native_probe(service, adapter, "login-help", None).await?;
-        output.exit == Some(0) && signin::device_auth_supported(&output.stdout)
-    } else {
-        false
-    };
-    let argv = signin::login_argv(adapter, device_auth)?;
+    if let Some(flag) = adapter.login_flag() {
+        let help = probe("login-help").await;
+        if !help.is_ok_and(|output| signin::supports(&output, flag)) {
+            return Err(error(
+                "sign_in_unsupported",
+                "native sign-in is unavailable; use the runtime's terminal login",
+            ));
+        }
+    }
+    let spec = probe_spec(
+        native.probe_argv("status"),
+        adapter,
+        "status",
+        &service.home,
+    );
     if invocation.command == CommandId::InternalSignIn {
-        let attempt = current_attempt(&service.writer, runtime)
+        let attempt = current_attempt(&service.writer, &account.id)
             .await?
             .filter(|attempt| attempt.id == attempt_id && attempt.active())
             .ok_or_else(|| error("sign_in_changed", "sign-in attempt changed"))?;
         if attempt.helper.is_none() {
-            launch_sign_in(service, adapter, attempt.clone(), argv).await?;
+            launch_sign_in(service, adapter, attempt.clone(), account.clone(), spec).await?;
         }
         return Ok((attempt.public(true, None), None));
     }
@@ -419,7 +444,7 @@ pub async fn sign_in(
                 random: key.random,
                 issued_at: key.issued_at,
             },
-            runtime: runtime.into(),
+            account: account.id.clone(),
         },
     )
     .await?
@@ -427,7 +452,7 @@ pub async fn sign_in(
         return Err(error("internal", "unexpected sign-in begin reply"));
     };
     if created {
-        launch_sign_in(service, adapter, attempt.clone(), argv).await?;
+        launch_sign_in(service, adapter, attempt.clone(), account.clone(), spec).await?;
     }
     Ok((attempt.public(true, None), None))
 }
