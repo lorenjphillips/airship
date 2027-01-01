@@ -184,6 +184,236 @@ async fn measure(closed: usize, forwarded: bool, pending: bool) -> TestResult {
     Ok(())
 }
 
+async fn deliver_past_closed_owners(stale: usize) -> TestResult<usize> {
+    let fixture = Fixture::new()?;
+    let mut pair = pair(&fixture.0).await?;
+    reporting(Arc::get_mut(&mut pair.origin).ok_or("shared origin")?)?;
+    reporting(Arc::get_mut(&mut pair.peer).ok_or("shared peer")?)?;
+    let owner = launch(&pair.peer, "planner", None, 70).await?;
+    let retired = launch(&pair.origin, "retired", None, 72).await?;
+    let lane = completed(&pair.origin, "current", &format!("peer:{}", owner.id)).await?;
+    transition(&pair.origin, &lane, "closed").await?;
+    transition(&pair.origin, &retired, "closed").await?;
+    {
+        let mut db = rusqlite::Connection::open(pair.origin.home.join("state/control.sqlite3"))?;
+        let tx = db.transaction()?;
+        for index in 0..stale {
+            copy_finished_lane(&tx, &lane, &format!("past-{index}"), &retired.id)?;
+        }
+        tx.commit()?;
+    }
+    let pair = pair.restart().await?;
+    pair.connect().await?;
+    let source = session_cmds::completions::candidates(&pair.origin).await;
+    let reads = Reads::observe(&pair.origin, true)?;
+    let mut forwarding = Default::default();
+    let start = std::time::Instant::now();
+    session_cmds::completions::pass(&pair.origin, &mut forwarding).await;
+    let elapsed = start.elapsed();
+    let requests = reads.requests.load(Relaxed);
+    eprintln!(
+        "stale={stale} {elapsed:?} units={:?} requests={requests} batches={} lanes={}",
+        source.as_ref().map(|s| s.units.len()).map_err(|e| &e.code),
+        reads.batches.load(Relaxed),
+        reads.lanes.load(Relaxed)
+    );
+    let source = source.map_err(failure)?;
+    assert_eq!(source.units.len(), 1);
+    assert!(source.pending.contains(&lane.id));
+    reads.check_batch(1);
+    assert_eq!(reads.snapshots.load(Relaxed), 0);
+    assert_eq!(
+        session_cmds::state(&pair.origin, &lane.id)
+            .await
+            .map_err(failure)?
+            .reported_launch,
+        Some(lane.launch_id)
+    );
+    session_cmds::completions::pass(&pair.origin, &mut forwarding).await;
+    assert_eq!(reads.lanes.load(Relaxed), 1);
+    assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
+    pair.peer.jobs.abort().await;
+    Ok(requests)
+}
+
+#[test]
+fn closed_owners_do_not_add_work_or_block_delivery() -> TestResult {
+    run(async {
+        let baseline = deliver_past_closed_owners(0).await?;
+        assert_eq!(deliver_past_closed_owners(10_001).await?, baseline);
+        Ok(())
+    })
+}
+
+async fn pending(service: &Service) -> TestResult<BTreeSet<String>> {
+    Ok(session_cmds::completions::candidates(service)
+        .await
+        .map_err(failure)?
+        .pending)
+}
+
+#[test]
+fn closed_direct_parent_excludes_early_and_late_results_across_restart() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut pair = pair(&fixture.0).await?;
+        reporting(Arc::get_mut(&mut pair.origin).ok_or("shared origin")?)?;
+        let service = &pair.origin;
+        let root = launch(service, "planner", None, 70).await?;
+        let owner = launch(service, "child", Some(&root.id), 71).await?;
+        let early = completed(service, "early", &owner.id).await?;
+        transition(service, &early, "closed").await?;
+        let late = launch(service, "late", Some(&owner.id), 72).await?;
+        let local = completed(service, "same-host", &format!("origin:{}", owner.id)).await?;
+        transition(service, &local, "closed").await?;
+        let qualified = completed(service, "qualified", &format!("peer:{}", owner.id)).await?;
+        transition(service, &qualified, "closed").await?;
+        assert!(pending(service).await?.contains(&early.id));
+        transition(service, &owner, "closed").await?;
+        assert!(pending(service).await?.is_empty());
+        finish(service, &late, json!({"status":"done","summary":"late"})).await?;
+        assert!(pending(service).await?.is_empty());
+        transition(service, &late, "closed").await?;
+        assert!(pending(service).await?.is_empty());
+        session_cmds::completions::pass(service, &mut Default::default()).await;
+        assert!(queue(service, &root).await?.messages.is_empty());
+        assert!(queue(service, &owner).await?.messages.is_empty());
+        for lane in [early, late, local, qualified] {
+            assert!(
+                session_cmds::state(service, &lane.id)
+                    .await
+                    .map_err(failure)?
+                    .reported_launch
+                    .is_none()
+            );
+        }
+        let remote = completed(service, "remote", "peer:unknown").await?;
+        let unknown = completed(service, "unknown", "missing").await?;
+        let follows = completed(service, "follows", &root.id).await?;
+        transition(service, &follows, "closed").await?;
+        units::request(
+            &service.writer,
+            Request::Transition {
+                unit: root.id,
+                operation: root.operation_id,
+                phase: "closed".into(),
+                diagnostic: Some("moved to peer".into()),
+            },
+        )
+        .await?;
+        let expected = BTreeSet::from([remote.id, unknown.id, follows.id]);
+        assert_eq!(pending(service).await?, expected);
+        let restarted = pair.restart().await?;
+        assert_eq!(pending(&restarted.origin).await?, expected);
+        Ok(())
+    })
+}
+
+async fn return_owner(service: &Service, owner: &Unit) -> TestResult {
+    use airship_engine::moves;
+    let mut incoming = owner.clone();
+    incoming.host = "peer".into();
+    incoming.launch_id = units::new_launch_id()?;
+    let driver = moves::Driver {
+        host: "peer".into(),
+        operation: "return".into(),
+        service_generation: "peer-generation".into(),
+        epoch: 1,
+        beat: now(),
+    };
+    let source = json!({
+        "binding":{"id":"return","unit":owner.id,"source":"peer","destination":service.host,
+            "source_generation":"peer-generation","destination_generation":service.generation,
+            "source_launch":incoming.launch_id},
+        "role":"source","state":"snapshotted","phase":"snapshot","name":owner.name,
+        "revision":1,"driver":driver,"created":now(),"updated":now(),"report":{},
+        "spec":{"unit":incoming,"conversation":{"revision":0,"session_id":null,
+            "input_seen":false,"history_seen":false,"transcript_bound":false}}
+    });
+    let db = rusqlite::Connection::open(service.home.join("state/control.sqlite3"))?;
+    db.execute(
+        "INSERT INTO move_records VALUES('return','destination','\"staged\"',1,
+            json_set(?1,'$.role','destination','$.state','staged','$.phase','transfer'),0,1)",
+        [source.to_string()],
+    )?;
+    moves::request(
+        &service.writer,
+        moves::Request::Peer(Box::new(serde_json::from_value(source)?)),
+    )
+    .await?;
+    moves::request(
+        &service.writer,
+        moves::Request::ImportCarry {
+            id: "return".into(),
+            driver,
+            steps: vec![],
+            decisions: vec![],
+        },
+    )
+    .await?;
+    db.execute_batch(
+        "BEGIN;
+         UPDATE move_records SET terminal=1,state='\"committed\"',
+            payload=json_set(payload,'$.state','committed') WHERE id='return';
+         DELETE FROM move_unit_leases WHERE move_id='return';
+         COMMIT;",
+    )?;
+    units::request(
+        &service.writer,
+        Request::Receipt {
+            launch: incoming.launch_id.clone(),
+            pane: "%73".into(),
+            root: serde_json::from_value(json!({
+                "launch_id":incoming.launch_id,"unit_id":owner.id,"pid":73,"native_start":"ticks:1",
+                "boot_id":"fixture-boot","uid":service.uid,"gid":service.uid,
+                "oneshot":false,"read_only":false,"created_at":now()
+            }))?,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn returning_move_import_restores_unreported_results_once() -> TestResult {
+    for moved in [false, true] {
+        let fixture = Fixture::new()?;
+        let mut service = quiet(&fixture.0).await?;
+        reporting(&mut service)?;
+        let owner = launch(&service, "planner", None, 71).await?;
+        let lane = launch(&service, "away", Some(&owner.id), 72).await?;
+        units::request(
+            &service.writer,
+            Request::Transition {
+                unit: owner.id.clone(),
+                operation: owner.operation_id.clone(),
+                phase: "closed".into(),
+                diagnostic: moved.then(|| "moved to peer".into()),
+            },
+        )
+        .await?;
+        finish(&service, &lane, json!({"status":"done","summary":"away"})).await?;
+        transition(&service, &lane, "closed").await?;
+        assert_eq!(pending(&service).await?.contains(&lane.id), moved);
+        return_owner(&service, &owner).await?;
+        assert!(pending(&service).await?.contains(&lane.id));
+        let mut forwarding = Default::default();
+        session_cmds::completions::pass(&service, &mut forwarding).await;
+        assert!(pending(&service).await?.is_empty());
+        assert_eq!(
+            session_cmds::state(&service, &lane.id)
+                .await
+                .map_err(failure)?
+                .reported_launch,
+            Some(lane.launch_id)
+        );
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        session_cmds::completions::pass(&service, &mut forwarding).await;
+        assert_eq!(queue(&service, &owner).await?.messages.len(), 1);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore]
 fn completion_pass_cost() -> TestResult {

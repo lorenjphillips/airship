@@ -39,6 +39,51 @@ fn database() -> Result<(Connection, Unit)> {
         .ok_or(Error::Closed)?;
     Ok((connection, unit))
 }
+
+#[test]
+fn owner_changes_and_completion_reads_skip_unrelated_history() -> Result<()> {
+    let (mut db, owner) = database()?;
+    db.execute_batch(
+        "INSERT INTO units SELECT 'retired','retired',host,spec,'past',NULL,NULL,
+            'closed',NULL,1,1,2,operation_id FROM units;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+         INSERT INTO units SELECT 'old-'||i,'old',host,
+            json_set(spec,'$.role','lane','$.parent','retired','$.runner',
+                json_object('argv',json_array(),'directory','/fixture',
+                    'specification',json_object('kind','command'))),
+            'launch-'||i,NULL,NULL,'closed',NULL,1,1,2,operation_id
+         FROM n CROSS JOIN units WHERE id='retired';",
+    )?;
+    assert!(!initialize_completions(&db)?);
+    db.progress_handler(10000, Some(|| true))?;
+    db.execute(
+        "INSERT INTO units SELECT 'current','current',host,json_set(spec,'$.parent',?1),
+            'current-launch',NULL,NULL,'closed',NULL,1,1,2,operation_id
+         FROM units WHERE id='old-1'",
+        [&owner.id],
+    )?;
+    let pending = |connection: &Connection| -> Result<bool> {
+        Ok(candidates::read(connection)?.pending.contains("current"))
+    };
+    assert!(pending(&db)?);
+    let tx = db.transaction()?;
+    tx.execute("UPDATE units SET closed=3 WHERE id=?1", [&owner.id])?;
+    assert!(!pending(&tx)?);
+    tx.execute(
+        "UPDATE units SET diagnostic='moved to peer' WHERE id=?1",
+        [&owner.id],
+    )?;
+    assert!(pending(&tx)?);
+    tx.execute(
+        "UPDATE units SET diagnostic='closed' WHERE id=?1",
+        [&owner.id],
+    )?;
+    assert!(!pending(&tx)?);
+    tx.rollback()?;
+    assert!(pending(&db)?);
+    Ok(())
+}
+
 #[test]
 fn adoption_binds_runtime_identity_and_release_removes_authority() -> Result<()> {
     use crate::{

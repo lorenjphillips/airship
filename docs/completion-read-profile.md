@@ -63,6 +63,24 @@ The sole writer builds a temporary SQLite index once when it opens. This costs o
 * A candidate is a runner lane in `units` with a parent. Its current `launch_id` must differ from `unit_session_state.payload.reported_launch` for that unit. A missing state or receipt qualifies. A receipt from a previous launch leaves the current launch eligible.
 * Keep open candidates even before a finish step exists. Keep closed candidates with a stopped phase, saved runner failure, plain command result source, or completed `runner_steps` row for that unit, current launch and `_finish` key. This preserves the settling, failed-launch and file-backed command paths.
 * For a parent qualified with another host, exclude lanes closed at or before `completion_forwarding.since` during both rebuild and maintenance. The batch query enforces the same cutoff for forwarding. Keep unqualified and same-host parents eligible for local resolution and moves.
+* Resolve only the direct parent. Local reporting matches the stored parent string to an eligible owner's ID. Forwarding looks up the ID after the first colon, or the whole parent when unqualified. A local record for that ID takes precedence over any host prefix. A closed record with a case-sensitive `moved to ` prefix routes to the recorded host, which may redirect again. A closed record without that prefix rules out delivery, even with an open ancestor. A missing record leaves the lane eligible. A different host prefix then supplies the forwarding destination.
 * Load all open units for owner eligibility, plus candidates and their direct parents by ID, including closed parents for move routing. Only pending IDs enter result batches. The lineage checks still exclude stop intents and moved sources.
 * The batch query checks the current receipt again. It reads the latest `_finish` revision only when the launch matches, `unfinished=0` and the payload marks the result finished. The existing runner failure fallback, plain command file read, settled interruption handling and forwarding cutoff still apply.
 * Local enqueue and the receipt commit together. Forwarding keeps its destination deduplication and records the source receipt after acknowledgment. Neither indexing a lane nor reading its result acknowledges it.
+
+## Closed owners and long histories (issue 658)
+
+On startup the writer walks the saved units once, looking up each unreported lane's direct owner by primary key. The temporary table keeps the lane ID, owner ID and eligibility. A partial index contains only eligible pairs. A second index by owner lets the triggers change eligibility for just that owner's lanes when its row appears, closes, changes move diagnostic, reopens on import or disappears. This keeps a returning owner's results available without scanning history or inventing receipts.
+
+Run `AIRSHIP_TEST_NO_SERVICES=1 cargo test -p airship --lib closed_owners_do_not_add_work -- --nocapture </dev/null`. The fixture has one result for a live owner on a private peer. Every additional lane has a current finished step, no receipt and a closed local owner. The timer excludes fixture setup, writer restart and an independent selection check. The table shows debug measurements on an M1, with the test applied to `0d980ea9` for the baseline.
+
+| Version | Additional lanes | Wall ms | Source requests | Selected units | Batches | Lane lookups |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before | 0 | 141.48 | 11 | 1 | 1 | 1 |
+| Before | 10,001 | 211.28 | 1 | `store_busy` | 0 | 0 |
+| After | 0 | 77.83 | 11 | 1 | 1 | 1 |
+| After | 10,001 | 125.77 | 11 | 1 | 1 | 1 |
+
+Both successful post-change runs recorded the current launch receipt and queued one message across two passes. Timing varies with load. The regression compares request counts, selected rows and result lookups. An engine test also interrupts any statement reaching 10,000 SQLite instructions during selection and changes to an unrelated owner with 10,001 stale lanes present.
+
+The forwarding measurement isolates candidate selection because change 639 already scoped caller verification by ID after the original issue 628 measurements. The baseline's local dispatch still needs the separate snapshot fix for issue 646. In a disposable build with that fix (`de70505d`) and this change, a local variant of the regression selected two units, checked one result in one batch and made 28 source requests with both zero and 10,001 additional lanes. It queued one message in each case.
