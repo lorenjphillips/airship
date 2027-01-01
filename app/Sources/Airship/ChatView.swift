@@ -103,32 +103,39 @@ struct ChatPane: View {
                             ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch : nil, onToggle: { toggle(item.id) }) {
                                 Task { await chat.full(item, target: term, store: store) }
                             }.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18)))
+                                .chatRow(item.id)
                         }
                         if let notice = chat.interruptNotice {
-                            ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice")
+                            ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice").chatRow("interrupt-notice")
                         }
                         if let starting {
                             PendingInputRow(text: starting.text, attachments: [], label: launchGrace ? "Starting…" : "Awaiting confirmation").padding(.bottom, Space.x16)
                         }
                         ForEach(queue.inputs) { input in
-                            PendingMessage(term: term, unit: unit, chat: chat, input: input, queue: queue).padding(.bottom, Space.x16)
+                            PendingMessage(term: term, unit: unit, chat: chat, input: input, queue: queue).padding(.bottom, Space.x16).chatRow(input.id)
                         }
                     }
                     .environment(chat.find)
-                    .scrollTargetLayout()
                     .frame(maxWidth: 720, alignment: .leading)
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
                     .frame(maxWidth: .infinity)
+                    .backgroundPreferenceValue(ChatRows.self) { rows in
+                        GeometryReader { proxyBounds in
+                            let extent = ChatExtent(proxyBounds, rows: rows)
+                            ChatMeasurement(value: extent, initial: true) { [history = chat.history] _, extent in
+                                guard history === chat.history else { return }
+                                scroll.extent = extent
+                                if history.browsing, let first = extent.first { history.scrollAnchor = first }
+                                scroll.moved(to: extent.region, history: history, page: { page(proxy) })
+                            }
+                        }
+                    }
                     .id(Self.transcriptID)
                 }
                 .frame(minHeight: transcriptFloor, maxHeight: .infinity)
                 .clipped()
                 .padding(.top, 1)
                 .id(ObjectIdentifier(chat.history))
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { [history = chat.history] ids in
-                    if history.browsing, let first = ids.first { history.scrollAnchor = first }
-                }
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.000_001) { ids in scroll.hasVisibleRows = !ids.isEmpty }
                 .onChange(of: ObjectIdentifier(chat.history), initial: true) { [anchor = chat.history.scrollAnchor] _, _ in
                     scroll.reset()
                     disclosure.cancel()
@@ -138,10 +145,6 @@ struct ChatPane: View {
                 .onDisappear { scroll.reset(); disclosure.cancel() }
                 .onScrollPhaseChange { _, phase, context in
                     scroll.phase(phase, at: ChatScrollRegion(context.geometry), history: chat.history, context: chat.contextSession != nil, page: { page(proxy) })
-                }
-                .onScrollGeometryChange(for: ChatExtent.self) { ChatExtent(measuring: $0) } action: { _, extent in
-                    scroll.extent = extent
-                    scroll.moved(to: extent.region, history: chat.history, page: { page(proxy) })
                 }
                 .background {
                     ChatRevisionObserver(history: chat.history, inputs: queue.inputs, notice: chat.interruptNotice) { revised, resized in

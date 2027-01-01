@@ -27,15 +27,42 @@ enum ChatScrollRegion: Equatable {
     }
 }
 
+struct ChatRows: PreferenceKey {
+    static var defaultValue: [(id: String, bounds: Anchor<CGRect>)] { [] }
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+extension View {
+    func chatRow(_ id: String) -> some View {
+        anchorPreference(key: ChatRows.self, value: .bounds) { [(id, $0)] }
+    }
+}
+
 struct ChatExtent: Equatable {
     let region: ChatScrollRegion
     let height: CGFloat
     let short: Bool
+    let hasVisibleRows: Bool
+    let first: String?
 
-    init(measuring geometry: ScrollGeometry) {
+    init(_ proxy: GeometryProxy, rows: ChatRows.Value) {
+        let viewport = proxy.bounds(of: .scrollView(axis: .vertical)) ?? .zero
+        let geometry = ScrollGeometry(contentOffset: viewport.origin, contentSize: proxy.size, contentInsets: EdgeInsets(), containerSize: viewport.size)
         region = ChatScrollRegion(geometry)
-        height = geometry.contentSize.height
-        short = height - geometry.visibleRect.maxY > 12
+        height = proxy.size.height
+        short = height - viewport.maxY > 12
+        var visible = false, anchor: String?
+        for row in rows {
+            let frame = proxy[row.bounds]
+            guard frame.height > 0, frame.intersects(viewport) else { continue }
+            let fraction = frame.intersection(viewport).height / frame.height
+            if fraction >= 0.000_001 { visible = true }
+            if fraction >= 0.01 { anchor = row.id; break }
+        }
+        hasVisibleRows = visible
+        first = anchor
     }
 }
 
@@ -47,9 +74,10 @@ final class ChatScroll {
     private var aiming: Task<Void, Never>?
     private static let corrections = 30, detours = [8, 2, 1, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
     var extent: ChatExtent?
-    var hasVisibleRows = false
+    private var hasVisibleRows: Bool { extent?.hasVisibleRows == true }
     private var pinned: Bool { hasVisibleRows && extent?.region == .bottom && extent?.short == false }
     private var pinnedEpoch: Int?
+    private var previousTail: String?
 
     @MainActor private func aim(bottomEpoch: Int? = nil, revision: Bool = false, detour: @escaping @MainActor (Int) -> Void,
                                 current: @escaping @MainActor () -> Bool,
@@ -136,8 +164,11 @@ final class ChatScroll {
 
     @MainActor func follow(_ transcript: String, in history: ChatHistory, _ proxy: ScrollViewProxy, revision: Bool, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
         guard following() else { return }
+        let tail = history.items.last?.id
+        let appended = revision && pinnedEpoch == history.epoch && tail != previousTail
+        previousTail = tail
         aim(bottomEpoch: history.epoch, revision: revision, detour: { Self.detour($0, from: nil, in: history, proxy) }, current: following) { toRow in
-            let row = toRow ? lastRow() : nil
+            let row = toRow || appended ? lastRow() : nil
             proxy.scrollTo(row ?? transcript, anchor: .bottom)
         }
     }
@@ -152,8 +183,8 @@ final class ChatScroll {
     func reset() {
         aiming?.cancel()
         pinnedEpoch = nil
+        previousTail = nil
         region = .unavailable
-        hasVisibleRows = false
         extent = nil
         pendingTop = false
         interacting = false
@@ -201,6 +232,45 @@ final class ChatScroll {
     }
 }
 
+struct ChatMeasurement<Value: Equatable>: NSViewRepresentable {
+    let value: Value
+    var initial = false
+    let action: (Value, Value) -> Void
+
+    @MainActor final class Coordinator {
+        var previous: Value?
+        var pending: ChatMeasurement?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        let coordinator = Coordinator()
+        if !initial { coordinator.previous = value }
+        return coordinator
+    }
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? { .zero }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let coordinator = context.coordinator
+        if coordinator.pending != nil { coordinator.pending = self; return }
+        guard coordinator.previous != value else { return }
+        coordinator.pending = self
+        Task { @MainActor [weak coordinator] in
+            guard let coordinator, let next = coordinator.pending else { return }
+            coordinator.pending = nil
+            guard coordinator.previous != next.value else { return }
+            let previous = coordinator.previous ?? next.value
+            coordinator.previous = next.value
+            next.action(previous, next.value)
+        }
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.pending = nil
+    }
+}
+
 struct ChatRevisionObserver: View {
     private struct Change: Equatable {
         let revision: Int
@@ -216,7 +286,7 @@ struct ChatRevisionObserver: View {
     var body: some View {
         GeometryReader { viewport in
             let change = Change(revision: history.revision, inputs: inputs, notice: notice, viewport: viewport.size)
-            Color.clear.onChange(of: change) { previous, next in
+            ChatMeasurement(value: change) { previous, next in
                 let revised = previous.revision != next.revision
                 if revised || (next.viewport.width > 0 && next.viewport.height > 0) {
                     action(revised, previous.viewport != next.viewport)

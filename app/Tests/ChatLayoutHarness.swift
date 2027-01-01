@@ -1,14 +1,46 @@
 import AppKit
+import OSLog
 import SwiftUI
 import Synchronization
 
+private struct LayoutLog {
+    var stages = [(Date(), "mount")]
+
+    mutating func start(_ stage: String) {
+        if stages.last?.1 != stage { stages.append((Date(), stage)) }
+    }
+
+    func failures() throws -> [String] {
+        let subsystem = "party.airship.layout"
+        Logger(subsystem: subsystem, category: "check").notice("Layout check finished")
+        let store = try OSLogStore(scope: .currentProcessIdentifier)
+        let entries = try store.getEntries(at: store.position(date: stages[0].0))
+        var complete = false, counts: [String: Int] = [:]
+        for case let entry as OSLogEntryLog in entries {
+            if entry.subsystem == subsystem && entry.composedMessage == "Layout check finished" { complete = true }
+            guard entry.composedMessage.contains("tried to update multiple times per frame") else { continue }
+            let stage = stages.last { $0.0 <= entry.date }?.1 ?? "mount"
+            let kind = entry.composedMessage.components(separatedBy: " tried to update").first ?? "SwiftUI"
+            counts["\(stage) \(kind)", default: 0] += 1
+        }
+        var failures = counts.sorted(by: { $0.key < $1.key }).map { "\($0.key) tried to update multiple times per frame (\($0.value))" }
+        if !complete { failures.append("Could not verify the layout process log") }
+        return failures
+    }
+}
+
+@Observable private final class Sidebar {
+    var shown = false
+}
+
 private struct LayoutHost: View {
+    let sidebar: Sidebar
     let store: AirshipStore
     var body: some View {
         Group {
             if let term = store.terminal, !store.showsTerminal(term) { ChatPane(term: term, chat: store.chat) }
             else { Color.clear }
-        }.environment(store)
+        }.padding(.leading, sidebar.shown ? 320 : 0).environment(store)
     }
 }
 
@@ -198,6 +230,7 @@ private struct SplitMix: RandomNumberGenerator {
     }
 
     @MainActor static func main() async throws {
+        var log = LayoutLog()
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "Chat layout check")
@@ -213,13 +246,15 @@ private struct SplitMix: RandomNumberGenerator {
         chat.close()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 760), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: LayoutHost(store: store))
+        let sidebar = Sidebar()
+        let host = NSHostingView(rootView: LayoutHost(sidebar: sidebar, store: store))
         window.contentView = host
-        defer { window.contentView = NSView(); window.close() }
+        defer { window.close() }
         watch()
 
         var failures: [String] = [], changes = 0, busiest = 0
         func turn(_ stage: String, interval: Duration = .milliseconds(1)) async {
+            log.start(stage)
             beat.withLock { $0 = (clock(), stage) }
             try? await Task.sleep(for: interval)
             host.layoutSubtreeIfNeeded()
@@ -229,6 +264,7 @@ private struct SplitMix: RandomNumberGenerator {
             repeat { await turn(stage) } while Date() < end
         }
         func change(_ stage: String, _ action: () -> Void) async {
+            log.start(stage)
             passes.withLock { $0 = [] }
             beat.withLock { $0 = (clock(), stage) }
             var quiet = 0, total = 0, tail: [String] = []
@@ -269,6 +305,7 @@ private struct SplitMix: RandomNumberGenerator {
         }
         var jumps = 0, longestBlank = 0.0
         func jump(_ stage: String, _ action: () -> Void) async {
+            log.start(stage)
             let start = Date()
             var shownSince: Date?, lastBlank = start
             action()
@@ -317,7 +354,6 @@ private struct SplitMix: RandomNumberGenerator {
         await held("browsing during live events") { chat.history.apply([reply("row-123", lines: 9)]) }
         let earlier: [JSONValue] = (0..<40).map { .object(["id": .string("early-\($0)"), "kind": .string("assistant"), "text": .string(String(repeating: "words ", count: 1 + $0 * 31 % 60))]) }
         (store.cli as? MockCLI)?.useChatResponse("transcript", .success(.object(["session_id": .string("synthetic-0"), "events": .array(earlier)])))
-        chat.history.scrollAnchor = "row-60"
         act(.chatEarlier)
         await expect("paging", { chat.history.items.first?.id == "early-0" }) { "earlier messages did not load" }
         await shown("paging keeps place", "row-60")
@@ -370,7 +406,8 @@ private struct SplitMix: RandomNumberGenerator {
         chat.history.replace(TranscriptPage(session_id: "live-session", events: mixed))
         await pinned("live tail")
         var revision = 0
-        func deliverPair(_ name: String, browsing: Bool) async {
+        func deliverPair(_ name: String, browsing: Bool, animated: Bool = false) async {
+            log.start(name)
             let reader = places()["mixed-150"]
             let texts = ["\(name) A", "\(name) B"]
             var liveWork = Work()
@@ -384,6 +421,7 @@ private struct SplitMix: RandomNumberGenerator {
             trace.withLock { $0 = Trace(active: true) }
             for (index, text) in texts.enumerated() {
                 let id = "message-\(text)", event = "event-\(text)"
+                let send = "send \(index + 1)"
                 cli.useChatResponse("send", .success(.object(["result": .string("queued"), "message_id": .string(id)])))
                 chat.draft = text
                 chat.send(live, store: store)
@@ -392,14 +430,23 @@ private struct SplitMix: RandomNumberGenerator {
                 revision += 1
                 chat.observeQueue(MessageQueue(revision: revision, messages: [message]), target: live)
                 let streaming = "stream-\(text)"
-                chat.history.apply([tool("tool-\(text)"), reply(streaming, lines: 2)])
-                await step(text + " pending")
+                let additions = [tool("tool-\(text)"), reply(streaming, lines: 2)]
+                if animated && index == 0 {
+                    await jump(name + " sidebar and trim") {
+                        withAnimation(Motion.panel) {
+                            sidebar.shown = true
+                            chat.history.apply(additions)
+                        }
+                    }
+                    await pinned(name + " after trim")
+                } else { chat.history.apply(additions) }
+                await step(send + " pending")
                 guard chat.queueProjection(unit).inputs.contains(where: { $0.messageID == id }) else {
                     failures.append("missing pending input \(text)")
                     return
                 }
                 chat.history.apply([reply(streaming, lines: 11)])
-                await step(text + " working")
+                await step(send + " working")
                 func confirm() {
                     message.status = "delivered"
                     message.native_event_id = event
@@ -412,13 +459,18 @@ private struct SplitMix: RandomNumberGenerator {
                 }
                 let queueFirst = (index == 0) != browsing
                 if queueFirst { confirm() } else { publish() }
-                await step(text + " first signal")
+                await step(send + " first signal")
                 if index == 1 {
                     liveWork = trace.withLock { value in defer { value = Trace(active: true) }; return value.total }
                     print("\(name) live \(liveWork)")
                 }
-                if queueFirst { publish() } else { confirm() }
-                if index == 0 { await step(text + " confirmed") }
+                if animated && index == 0 {
+                    await jump(name + " delivery") {
+                        withAnimation(Motion.panel) { sidebar.shown = false; publish() }
+                    }
+                    await pinned(name + " after sidebar")
+                } else if queueFirst { publish() } else { confirm() }
+                if index == 0 { await step(send + " confirmed") }
             }
             for _ in 0..<32 { await step("drain") }
             let drained = trace.withLock { $0.total }
@@ -430,6 +482,7 @@ private struct SplitMix: RandomNumberGenerator {
             }
             if browsing {
                 if !chat.history.browsing || liveWork.scrolls + sample.total.scrolls != 0 { failures.append("\(name) scrolled while reading earlier messages") }
+                log.start(name + " return to latest")
                 act(.chatLatest)
             } else if liveWork.follows == 0 || liveWork.scrolls == 0 || liveWork.geometry == 0 {
                 failures.append("\(name) did not exercise live scrolling")
@@ -451,6 +504,18 @@ private struct SplitMix: RandomNumberGenerator {
         chat.find.close()
         await settle(0.1, "close live find")
         await deliverPair("browsing", browsing: true)
+        log.start("fill window")
+        let extra = (0..<ChatHistory.slack).map { tool("extra-\($0)") }
+        let rows = extra + mixed
+        chat.history.replace(TranscriptPage(session_id: "live-session", events: Array(rows.prefix(ChatHistory.limit))))
+        chat.history.apply(Array(rows.dropFirst(ChatHistory.limit)))
+        await pinned("full window")
+        if chat.history.items.count != ChatHistory.limit + ChatHistory.slack { failures.append("window did not fill") }
+        await deliverPair("trimming", browsing: false, animated: true)
+        if chat.history.items.contains(where: { $0.id == extra.first?.id }) {
+            failures.append("delivery did not trim the full history")
+        }
+        log.start("streams")
         failures += await streams(chat, unit: unit, host: host, gap: gap, blank: blank)
         CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
         store.openTerminal("box-a", "thread-0")
@@ -571,6 +636,9 @@ private struct SplitMix: RandomNumberGenerator {
         await selectedLine("previous detail", prefix: "+change")
         chat.find.close()
 
+        window.contentView = NSView()
+        await turn("unmount")
+        failures += try log.failures()
         for failure in failures { print("FAIL: " + failure) }
         fflush(stdout)
         guard failures.isEmpty else { _exit(1) }
