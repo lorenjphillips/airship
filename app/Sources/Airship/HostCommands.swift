@@ -14,6 +14,9 @@ import Foundation
     private func refusal(_ args: [String], host: String?) -> Envelope? {
         guard !CLIArgs.readCommand(args), let target = CLIArgs.destination(args, host: host) else { return nil }
         guard let store else { return .local("cancelled", "Command cancelled before launch") }
+        if target == "all", [["accounts", "add"], ["accounts", "sign-out"], ["runtimes", "sign-in"]].contains(Array(args.prefix(2))),
+           !args.contains("--force"), !args.contains("--attempt"), CLIArgs.code(in: args) == nil,
+           !store.accountHosts.isEmpty, store.accountHosts.allSatisfy(store.canMutate) { return nil }
         guard let message = store.mutationBlock(target) else { return nil }
         return .local("host_not_ready", message, hint: "Recheck the machine and try again.")
     }

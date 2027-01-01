@@ -10,6 +10,7 @@ public struct ChatTurn: Identifiable, Equatable, Sendable {
     public let copyText: String
     public let isTruncated: Bool
     public let blocks: [ChatBlock]
+    public let preview: AttributedString?
 
     public init(_ event: TranscriptEvent, whole: Bool = false) {
         id = event.id
@@ -34,11 +35,12 @@ public struct ChatTurn: Identifiable, Equatable, Sendable {
         default:
             blocks = copyText.isEmpty ? [] : [ChatBlock(event: id, line: 0, content: .literal(copyText))]
         }
+        preview = kind == .thinking && ProgressNote.folds(copyText) ? ProgressNote.preview(blocks) : nil
     }
 }
 
 public struct ChatTool: Equatable, Sendable {
-    public enum Phase: Sendable { case request, result, error, unknown }
+    public enum Phase: Sendable { case request, result, error, interrupted, unknown }
 
     public let title: String
     public let name: String?
@@ -51,7 +53,8 @@ public struct ChatTool: Equatable, Sendable {
 
     init(_ tool: TranscriptTool?, whole: Bool = false) {
         name = tool?.name
-        title = [tool?.title, name].compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) } ?? "Tool call"
+        title = Self.title(tool)
+        phase = Self.phase(tool)
         status = tool?.status
         func excerpt(_ text: String?, language: String? = nil) -> ChatCode? {
             guard let text, !text.isEmpty else { return nil }
@@ -60,15 +63,6 @@ public struct ChatTool: Equatable, Sendable {
         output = excerpt(tool?.result?.text)
         exit = tool?.result?.exit
         diff = excerpt(tool?.result?.diff, language: "diff")
-        if status == "error" || (exit ?? 0) != 0 {
-            phase = .error
-        } else if status == "running" {
-            phase = .request
-        } else if status == "ok" || (status == nil && (tool?.result?.text != nil || exit != nil)) {
-            phase = .result
-        } else {
-            phase = .unknown
-        }
         switch tool?.input {
         case .string(let text): input = excerpt(text)
         case .some(let value):
@@ -77,6 +71,18 @@ public struct ChatTool: Equatable, Sendable {
             input = excerpt((try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) })
         case nil: input = nil
         }
+    }
+
+    static func title(_ tool: TranscriptTool?) -> String {
+        [tool?.title, tool?.name].compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) } ?? "Tool call"
+    }
+
+    static func phase(_ tool: TranscriptTool?) -> Phase {
+        let status = tool?.status, exit = tool?.result?.exit
+        if status == "interrupted" { return .interrupted }
+        if status == "error" || (exit ?? 0) != 0 { return .error }
+        if status == "running" { return .request }
+        return status == "ok" || (status == nil && (tool?.result?.text != nil || exit != nil)) ? .result : .unknown
     }
 }
 

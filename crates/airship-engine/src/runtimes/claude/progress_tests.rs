@@ -249,6 +249,17 @@ fn many_agents_and_pending_rows_stay_bounded() -> Result<()> {
     assert!(cursor.contains(MARK) && cursor.contains('~'));
     assert!(cursor.len() <= 1024, "{}", cursor.len());
     assert_eq!(fixture.follow(&page)?["cursor"], page["cursor"]);
+
+    fixture.agent("agent10", &[finish(4)])?;
+    fixture.main(&[launch(5, "late")])?;
+    fixture.launch("late", "late")?;
+    let crowded = fixture.follow(&page)?;
+    let events = crowded["events"].as_array().ok_or(Error::NotFound)?;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["tool"]["progress"]["status"], "running");
+    assert_eq!(events[1]["id"], page["events"][11]["id"]);
+    assert_eq!(events[1]["tool"]["progress"]["status"], "ok");
+    assert_eq!(fixture.follow(&crowded)?["events"], json!([]));
     Ok(())
 }
 
@@ -303,5 +314,121 @@ fn turn_output_sums_messages_once_since_the_last_prompt() -> Result<()> {
     std::fs::write(fixture.path(), b"")?;
     fixture.main(&[prompt(11, "new"), usage(12, "three", 3)])?;
     assert_eq!(fixture.read(Window::Tail(1))?["turn_output_tokens"], 3);
+    Ok(())
+}
+
+#[test]
+fn a_row_sent_without_progress_gets_it_once_the_file_is_readable() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.main(&[prompt(0, "go"), launch(1, "a")])?;
+    fixture.launch("one", "a")?;
+    fixture.agent("one", &[step(2, "ls"), finish(3)])?;
+    let first = fixture.read(Window::Tail(50))?;
+    assert_eq!(first["events"][1]["tool"]["progress"]["status"], "ok");
+
+    let (file, away) = (fixture.agent_path("one", "jsonl"), fixture.0.join("away"));
+    std::fs::rename(&file, &away)?;
+    fixture.main(&[returned(4, "a", false)])?;
+    let bare = fixture.follow(&first)?;
+    assert_eq!(bare["events"][0]["id"], first["events"][1]["id"]);
+    assert!(bare["events"][0]["tool"].get("progress").is_none());
+
+    std::fs::rename(&away, &file)?;
+    let restored = fixture.follow(&bare)?;
+    let progress = &restored["events"][0]["tool"]["progress"];
+    assert_eq!(progress, &first["events"][1]["tool"]["progress"]);
+    assert_eq!(fixture.follow(&restored)?["events"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn a_running_agent_outlives_newer_finished_ones_after_a_cold_start() -> Result<()> {
+    for padding in [0, 3 * 1024 * 1024] {
+        let fixture = Fixture::new()?;
+        fixture.main(&[prompt(0, "go"), launch(1, "old"), returned(2, "old", false)])?;
+        fixture.launch("old", "old")?;
+        for index in 0..FOLLOWED + 3 {
+            let call = format!("call-{index}");
+            fixture.main(&[launch(1, &call), returned(2, &call, false)])?;
+            fixture.launch(&call, &call)?;
+            let size = if index < 4 { padding } else { 0 };
+            fixture.agent(&call, &[step(3, &"x".repeat(size)), finish(4)])?;
+        }
+        fixture.main(&[prompt(5, "meanwhile")])?;
+        let mut page = fixture.read(Window::Tail(1))?;
+        for _ in 0..2 {
+            page = fixture.follow(&page)?;
+        }
+        fixture.agent("old", &[step(6, "make")])?;
+        let update = fixture.follow(&page)?;
+        let events = update["events"].as_array().ok_or(Error::NotFound)?;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["tool"]["progress"]["latest"], "make");
+    }
+    Ok(())
+}
+
+#[test]
+fn progress_gets_only_the_time_the_page_read_left() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut output = returned(2, "x", false);
+    output["message"]["content"][0]["content"] = json!("x".repeat(PENDING as usize));
+    fixture.main(&[prompt(0, "go"), usage(1, "one", 40), output, launch(3, "a")])?;
+    fixture.launch("one", "a")?;
+    let window = Window::Tail(1);
+    let mut late = ReadAdapter::Claude.read_transcript(&fixture.path(), SESSION, window)?;
+    let cursor = late.cursor.as_deref().ok_or(Error::NotFound)?;
+    let cursor = cursor.split(MARK).next().map(str::to_owned);
+    late.events[0]["tool"]["progress"].take();
+    (late.cursor, late.turn_output_tokens) = (cursor, None);
+    late.started = late.started.checked_sub(BUDGET).ok_or(Error::NotFound)?;
+    fixture.forget()?;
+    attach(&fixture.path(), SESSION, None, &mut late);
+    let late = late.page();
+    assert_eq!(late["events"][0]["tool"]["progress"], Value::Null);
+    assert!(late.get("turn_output_tokens").is_none());
+
+    let caught_up = fixture.follow(&late)?;
+    let progress = &caught_up["events"][0]["tool"]["progress"];
+    assert_eq!(progress["status"], "running");
+    assert_eq!(caught_up["turn_output_tokens"], 40);
+    Ok(())
+}
+
+#[test]
+fn unmatched_metadata_is_read_again_only_after_the_directory_changes() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.main(&[prompt(0, "go"), launch(1, "a"), prompt(2, "next")])?;
+    fixture.launch("one", "a")?;
+    let meta = fixture.agent_path("one", "meta.json");
+    let linked = std::fs::read(&meta)?;
+    std::fs::write(&meta, "{}")?;
+    let directory = File::open(fixture.0.join(SESSION).join("subagents"))?;
+    directory.set_modified(SystemTime::now() - 2 * SETTLED)?;
+    let page = fixture.read(Window::Tail(1))?;
+    std::fs::write(&meta, linked)?;
+    assert_eq!(fixture.follow(&page)?["events"], json!([]));
+
+    directory.set_modified(SystemTime::now() - SETTLED)?;
+    let found = fixture.follow(&page)?;
+    assert_eq!(found["events"][0]["tool"]["progress"]["status"], "running");
+    Ok(())
+}
+
+#[test]
+fn paging_back_keeps_the_read_positions_of_live_agents() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.main(&[prompt(0, "go"), launch(1, "older"), launch(2, "a")])?;
+    fixture.launch("older", "older")?;
+    fixture.launch("one", "a")?;
+    fixture.agent("one", &[step(3, "ls")])?;
+    let tail = fixture.read(Window::Tail(1))?;
+    let before = tail["before"].as_str().ok_or(Error::NotFound)?;
+    let older = fixture.read(Window::Before(before, 1))?;
+    assert_eq!(older["events"][0]["tool"]["progress"]["steps"], 0);
+    let path = fixture.agent_path("one", "jsonl");
+    let changed = std::fs::read_to_string(&path)?.replace("\"ls\"", "\"rm\"");
+    std::fs::write(&path, changed)?;
+    assert_eq!(fixture.follow(&tail)?["events"], json!([]));
     Ok(())
 }

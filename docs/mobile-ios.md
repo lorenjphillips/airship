@@ -554,7 +554,7 @@ Sessions and Needs you open **Chat** when the bridge advertises
 session menu for the last 100 screen lines. Older bridges open that view directly.
 Only the selected detail requests updates, including after a send.
 
-In demo, open **Search experience**, expand **Thinking** and **Edit garden filter**,
+In demo, open **Search experience**, expand **Edit garden filter**,
 then choose **Show full message**. Copy the code or use **Copy last reply** in
 the session menu to copy the original Markdown. The latter requires a complete
 assistant message and no pending updates. If a full read fails, the preview stays
@@ -592,6 +592,31 @@ Up to four inactive timelines share an 8 MiB memory budget.
 Changing the conversation revision discards the previous window. Disconnect clears
 all windows.
 
+### Progress notes and tool runs
+
+Chat follows the Mac rules in
+[Progress notes and tool runs](chat-transcript.md#progress-notes-and-tool-runs-in-mac-chat-issue-555):
+the same 600-character and 4-line limits, run grouping, categories and summary copy.
+`ChatRuns.swift` in Core builds the rows. Retention, paging and find still operate on events.
+
+- Notes read inline in the secondary color with no heading. A folded note joins the start
+  of its Markdown blocks into one text, so 4 lines means 4 lines on screen at any text size.
+- Loading the full text of a truncated note leaves it open.
+- A call is failed when its row says **Failed**, which on the phone includes a nonzero exit
+  code. Interrupted calls now say **Interrupted**.
+- A find match opens its run, tool details or note until the selection leaves it. It no
+  longer saves them as open. Closing find returns to the run's summary if the row folded.
+- A reading anchor can name a summary. It resolves as on the Mac when earlier calls join
+  the run, and it protects the call it was named for from eviction.
+- **Show less** returns to the top of a note that was the first visible row.
+- The working line adds "· N tool calls" from two calls up. It is hidden while newer
+  messages are pending or the live tail is not loaded.
+- Rows keep the phone's uniform spacing. Read-only search context shows every event open
+  and does not group calls.
+
+On an Xcode host check opening and folding runs, the 4-line clamp at large text sizes,
+find across a folded run, and **Show less** from the end of a long note.
+
 ### Finding messages
 
 Choose **Find messages** in the session menu. Previous and Next wrap through
@@ -616,7 +641,7 @@ match navigation, context return, empty results and error recovery.
 ### Chat text in Core
 
 Prepare a `ChatTurn` from a visible transcript event. Human input, notices and
-unrecognized events stay literal. Agent replies and thinking use Markdown blocks
+unrecognized events stay literal. Agent replies and progress notes use Markdown blocks
 identified by event ID and starting line, so closing a streaming fence keeps its
 identity. Inline styles and links can span soft line breaks within a paragraph.
 Use hash-prefixed headings. Underlined headings and horizontal rules have no

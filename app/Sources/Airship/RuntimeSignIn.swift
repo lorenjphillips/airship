@@ -72,6 +72,7 @@ struct SignInEffects {
     @ObservationIgnored var effects = SignInEffects()
     @ObservationIgnored var pause: Duration = .seconds(2)
     private(set) var answeredAt: Date?
+    private(set) var unconfirmed = false
     @ObservationIgnored private var omitsAccount = false
     @ObservationIgnored private var observedAttempt: String?
     @ObservationIgnored private var arriving = false
@@ -110,9 +111,32 @@ struct SignInEffects {
         _ = await request("sign-in-status", quiet: quiet, cli: cli)
     }
 
-    func start(_ cli: any CLIRunner, mock: Bool, terminal: Bool = false) async {
+    func presentAttempt() {
+        guard let snapshot, snapshot.active else { return }
+        arriving = true
+        arrive(snapshot)
+    }
+
+    func receive(_ result: Envelope, since: Date, cli: any CLIRunner) async -> Bool {
+        guard !busy, snapshot?.active != true, answeredAt ?? .distantPast <= since else { return true }
+        omitsAccount = false
+        return await request("sign-in-status", quiet: true, supplied: result, cli: cli) != .failed
+    }
+
+    func settleSignOut(_ loggedIn: Bool?) {
+        stop()
+        generation += 1
+        completedAt = nil; failure = nil; welcome = false; observedAttempt = nil
+        answeredAt = Date()
+        unconfirmed = loggedIn == nil
+        snapshot = RuntimeSignInState(runtime: runtime, account: id, logged_in: loggedIn, state: loggedIn.map { $0 ? "signed_in" : "signed_out" } ?? "unknown",
+                                      email: loggedIn == true ? snapshot?.email : nil)
+    }
+
+    func start(_ cli: any CLIRunner, mock: Bool, terminal: Bool = false, grouped: Bool = false, supplied: Envelope? = nil) async {
         guard !busy else { return }
         stop()
+        observedAttempt = nil
         completedAt = nil; failure = nil; welcome = false; copied = false; opened = false; cancelled = false; omitsAccount = false; terminalUnit = nil
         if mock {
             guard !terminal else { return }
@@ -128,8 +152,8 @@ struct SignInEffects {
         if !terminal {
             let before = snapshot
             snapshot = RuntimeSignInState(runtime: runtime, state: "starting")
-            arriving = true
-            let outcome = await request("sign-in", cli: cli)
+            arriving = !grouped
+            let outcome = await request("sign-in", grouped: grouped, supplied: supplied, cli: cli)
             if outcome == .applied { return }
             snapshot = before
             if outcome != .unsupported { return }
@@ -169,37 +193,41 @@ struct SignInEffects {
     }
 
     private func otherAccount(_ result: Envelope) -> Bool {
-        result.data?["account"]?.string.map { !$0.isEmpty && AccountID.name($0) != account } ?? false
+        result.data?["account"]?.string.map { !$0.isEmpty && $0 != account && $0 != id } ?? false
     }
 
-    private func request(_ verb: String, _ rest: [String] = [], quiet: Bool = false, cli: any CLIRunner) async -> Outcome {
+    private func request(_ verb: String, _ rest: [String] = [], quiet: Bool = false, grouped: Bool = false, supplied: Envelope? = nil, cli: any CLIRunner) async -> Outcome {
         generation += 1
         let turn = generation, target = host.isEmpty ? nil : host
         var args = command(verb, rest)
         let asked = Date()
-        var result = await cli.run(args, host: target)
+        var result: Envelope
+        if let supplied { result = supplied } else { result = await cli.run(args, host: target) }
         if account == "default", !omitsAccount, rest.isEmpty, result.code == "bad_args", turn == generation {
             omitsAccount = true
             args = command(verb)
             result = await cli.run(args, host: target)
         }
         guard turn == generation else { return .replaced }
-        if result.succeeded, !otherAccount(result), let next = result.data(as: RuntimeSignInState.self) {
+        if result.succeeded, !otherAccount(result), let next = result.data(as: RuntimeSignInState.self),
+           next.runtime == nil || next.runtime == runtime, next.state != nil || next.logged_in != nil {
             failure = nil
             answeredAt = asked
+            unconfirmed = false
             apply(next, cli: cli)
             return .applied
         }
-        if rest.isEmpty, result.code == "sign_in_unsupported" || args.contains("--account") && result.code == "bad_args" { return .unsupported }
+        if !grouped, rest.isEmpty, verb == "sign-in", result.code == "sign_in_unsupported" || args.contains("--account") && result.code == "bad_args" { return .unsupported }
         if quiet { return .failed }
         stop()
-        failure = result.succeeded ? .local("internal", "Could not read sign-in state", hint: "Check that this machine runs the current Airship.") : result
-        failedCommand = args
         if let code = CLIArgs.code(in: args) {
             func safe(_ text: String?) -> String? { text.flatMap { $0.contains(code) || $0.contains("--code") ? nil : $0 } }
-            failure = .local(result.code ?? "internal", safe(failure?.error?.message) ?? "Could not confirm the code",
-                             hint: safe(failure?.error?.hint) ?? "Check the sign-in state before trying another code.")
+            failure = .local(safe(result.code) ?? "internal", safe(result.error?.message) ?? "Could not confirm the code",
+                             hint: safe(result.error?.hint) ?? "Check the sign-in state before trying another code.")
             failedCommand = command("sign-in-status")
+        } else {
+            failure = result.succeeded ? .local("internal", "Could not read sign-in state", hint: "Check that this machine runs the current Airship.") : result
+            failedCommand = args
         }
         return .failed
     }
@@ -208,11 +236,13 @@ struct SignInEffects {
         let wasActive = snapshot?.active == true
         snapshot = next
         if next.active {
-            observedAttempt = next.attempt ?? observedAttempt
+            if !wasActive { completedAt = nil; opened = false; copied = false }
+            if observedAttempt == nil { observedAttempt = next.attempt }
             arrive(next)
             follow(cli)
             return
         }
+        stop()
         defer { observedAttempt = nil; arriving = false; cancelled = false }
         guard wasActive else { return }
         let now = Date().timeIntervalSince1970, watched = next.attempt != nil && next.attempt == observedAttempt
@@ -340,6 +370,8 @@ struct SignInPane {
 struct SignInFlow: View {
     @Environment(AirshipStore.self) private var store
     let model: RuntimeSignInModel
+    var current = true
+    var retry: (() -> Void)? = nil
     @State private var returnCode = ""
 
     var body: some View {
@@ -359,7 +391,7 @@ struct SignInFlow: View {
             case .ended(let reason): ended(reason)
             }
         }
-        .onChange(of: model.snapshot?.attempt) { _, _ in returnCode = "" }
+        .onChange(of: model.snapshot?.active == true ? model.snapshot?.attempt : nil) { _, _ in returnCode = "" }
         .onDisappear { returnCode = "" }
     }
 
@@ -377,7 +409,7 @@ struct SignInFlow: View {
 
     @ViewBuilder private var waiting: some View {
         let browser = model.snapshot?.browserURL
-        Text(browser == nil ? "Open this link to finish" : "Finish in your browser").textStyle(.bodyMedium).foregroundStyle(P.text)
+        Text(!current ? "Waiting for another machine" : browser == nil ? "Open this link to finish" : "Finish in your browser").textStyle(.bodyMedium).foregroundStyle(P.text)
         if browser == nil, let url = model.snapshot?.url {
             HStack(spacing: Space.x8) {
                 Text(url).textStyle(.monoCaption).foregroundStyle(P.text2).lineLimit(2).textSelection(.enabled)
@@ -393,13 +425,13 @@ struct SignInFlow: View {
         }
         if model.snapshot?.manual_code == true {
             HStack(spacing: Space.x8) {
-                AField(text: $returnCode, placeholder: "Paste the code from your browser", mono: true, autofocus: true, onSubmit: submit)
+                AField(text: $returnCode, placeholder: "Paste the code from your browser", mono: true, autofocus: current, onSubmit: submit)
                 AButton("Continue", kind: .primary, size: .sm, loading: model.busy, action: submit)
                     .disabled(returnCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
-            }
+            }.disabled(!current)
         }
         HStack(spacing: Space.x8) {
-            if let browser { AButton("Open browser again", kind: .secondary, size: .sm) { model.effects.open(browser) } }
+            if current, let browser { AButton("Open browser again", kind: .secondary, size: .sm) { model.effects.open(browser) } }
             cancel
         }
     }
@@ -410,9 +442,9 @@ struct SignInFlow: View {
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             HStack(spacing: Space.x8) {
                 AButton("Try again", kind: .secondary, size: .sm) {
-                    if model.snapshot?.active == true { Task { await model.read(store.cli) } } else { store.startSignIn(model) }
+                    if let retry { retry() } else if model.snapshot?.active == true { Task { await model.read(store.cli) } } else { store.startSignIn(model) }
                 }
-                AButton("Use terminal instead", kind: .quiet, size: .sm, help: "Sign in from a managed terminal") { store.startSignIn(model, terminal: true) }
+                if retry == nil { AButton("Use terminal instead", kind: .quiet, size: .sm, help: "Sign in from a managed terminal") { store.startSignIn(model, terminal: true) } }
                 AButton("Copy command", kind: .quiet, size: .sm, help: model.copyableCommand) { copy(model.copyableCommand) }
             }.disabled(model.busy)
         }
@@ -422,9 +454,10 @@ struct SignInFlow: View {
     private func copy(_ text: String) { if !store.mock { copyText(text) } }
     private func submit() {
         let code = returnCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !code.isEmpty, !model.busy else { return }
+        guard current, !code.isEmpty, !model.busy else { return }
         returnCode = ""
-        Task { await model.update(store.cli, mock: store.mock, code: code) }
+        let attempt = model.snapshot?.attempt
+        Task { if model.snapshot?.attempt == attempt { await model.update(store.cli, mock: store.mock, code: code) } }
     }
 }
 

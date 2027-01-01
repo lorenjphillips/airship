@@ -365,9 +365,9 @@ final class PreparationHeartbeat: @unchecked Sendable {
         var interrupted = event
         interrupted.tool?.status = "interrupted"
         history.apply([interrupted])
-        precondition(history.items.first?.event.tool?.statusLabel == "Interrupted")
+        precondition(history.items.first?.event.tool?.statusLabel(live: true) == "Interrupted")
         history.apply([event])
-        precondition(history.items.count == 1 && history.items.first?.event.tool?.statusLabel == "Done")
+        precondition(history.items.count == 1 && history.items.first?.event.tool?.statusLabel(live: true) == "Done")
 
         let preview = try decoder.decode(TranscriptTool.self, from: Data(#"{"input":{"preview":"partial"}}"#.utf8))
         precondition(preview.input?.label == "Arguments (preview)" && preview.input?.text == "partial")

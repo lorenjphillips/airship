@@ -47,6 +47,8 @@ struct TurnActivityLine: View {
     let blocked: String?
     let started: Date?
     var toolCalls = 0
+    var outputTokens: Int?
+    var context: String?
     private var waiting: Bool { blocked != nil || activity == "needs_you" || activity == "asked" }
     private var label: String {
         if waiting { return blocked == "permission" ? "Waiting for approval" : "Waiting for input" }
@@ -66,7 +68,15 @@ struct TurnActivityLine: View {
             if toolCalls >= 2, ActivityPresentation.active(activity) {
                 Text("· \(toolCalls) tool calls").monospacedDigit().textStyle(.caption).foregroundStyle(P.text3)
             }
+            if let output = TurnFigures.output(outputTokens), ActivityPresentation.active(activity) {
+                Text("· " + output).monospacedDigit().textStyle(.caption).foregroundStyle(P.text3)
+                    .accessibilityLabel(output.dropFirst(2) + " received")
+            }
             Spacer()
-        }
+            if let context {
+                Text(context).monospacedDigit().textStyle(.caption).foregroundStyle(P.text3)
+                    .accessibilityLabel("Context used: " + context).help("Context used")
+            }
+        }.lineLimit(1)
     }
 }
