@@ -50,16 +50,21 @@ final class ChatScroll {
     var hasVisibleRows = false
 
     @MainActor private func aim(toBottom: Bool, detour: @escaping @MainActor (Int) -> Void,
+                                current: @escaping @MainActor () -> Bool,
                                 reveal: (@MainActor () -> Bool)? = nil, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
         aiming = Task { @MainActor [weak self] in
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, current() else { return }
             var height = self?.extent?.height
             scroll(toBottom)
             var detours = 0, away = false, returned = false
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                 guard let self else { return }
+                guard current() else {
+                    if away && !toBottom { scroll(true) }
+                    return
+                }
                 let blank = !self.hasVisibleRows, short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
                 if blank, detours < Self.detours.count {
                     detours += 1
@@ -67,7 +72,7 @@ final class ChatScroll {
                     detour(Self.detours[detours - 1])
                 } else if !away, !returned, !blank, reveal?() == true {
                     height = self.extent?.height
-                } else if away || returned || short || self.extent?.height != height {
+                } else if away || returned || short || (!toBottom && self.extent?.height != height) {
                     let toRow = detours > 0 && (away || returned || blank || !short)
                     returned = away
                     away = false
@@ -75,14 +80,17 @@ final class ChatScroll {
                     scroll(toRow)
                 }
             }
-            if away { scroll(true) }
+            if away && (!toBottom || current()) { scroll(true) }
         }
     }
 
     @MainActor func show(_ id: String, in history: ChatHistory, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
         let match = find?.current, query = find?.query
-        aim(toBottom: false, detour: { Self.detour($0, from: id, in: history, proxy) }, reveal: {
-            guard let find, let match, let query, match.event == id, find.open, find.current == match, find.query == query,
+        let searching = find?.open == true && match?.event == id
+        aim(toBottom: false, detour: { Self.detour($0, from: id, in: history, proxy) }, current: {
+            !searching || (find?.open == true && find?.current == match && find?.query == query)
+        }, reveal: {
+            guard searching, let find, let match, let query,
                   let text = find.activeText, text.window != nil, let rect = text.lineRect(for: match, query: query) else { return false }
             if text.visibleRect.contains(rect) { return true }
             return Self.reveal(rect, in: text)
@@ -113,8 +121,7 @@ final class ChatScroll {
 
     @MainActor func follow(_ transcript: String, in history: ChatHistory, _ proxy: ScrollViewProxy, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
         guard following() else { return }
-        aim(toBottom: true, detour: { if following() { Self.detour($0, from: nil, in: history, proxy) } }) { toRow in
-            guard following() else { return }
+        aim(toBottom: true, detour: { Self.detour($0, from: nil, in: history, proxy) }, current: following) { toRow in
             let row = toRow ? lastRow() : nil
             proxy.scrollTo(row ?? transcript, anchor: .bottom)
         }
@@ -178,7 +185,24 @@ final class ChatScroll {
 }
 
 struct ChatRevisionObserver: View {
+    private struct Change: Equatable {
+        let revision: Int
+        let inputs: [ConversationInput]
+        let notice: String?
+        let viewport: CGSize
+    }
+
     let history: ChatHistory
-    let action: () -> Void
-    var body: some View { Color.clear.onChange(of: history.revision) { _, _ in action() } }
+    let inputs: [ConversationInput]
+    let notice: String?
+    let action: (Bool) -> Void
+    var body: some View {
+        GeometryReader { viewport in
+            let change = Change(revision: history.revision, inputs: inputs, notice: notice, viewport: viewport.size)
+            Color.clear.onChange(of: change) { previous, next in
+                let revised = previous.revision != next.revision
+                if revised || (next.viewport.width > 0 && next.viewport.height > 0) { action(revised) }
+            }
+        }
+    }
 }

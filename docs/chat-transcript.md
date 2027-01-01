@@ -10,6 +10,29 @@ On a same-session reconnect while browsing (issue 150), the incoming tail must s
 
 While following live or returning to latest (issue 154), a successful tail with an explicit empty event list replaces the retained history even when the session ID stays the same. Discard deferred rows and the old paging cursor before accepting new turns. Unavailable pages, missing event lists and empty poll updates leave the history intact.
 
+## Two sends during a working turn (issue 552)
+
+A delivery can replace the pending input, advance the transcript and shrink the queue in the same layout update. Observe the projected inputs, interrupt notice, transcript revision and available scroll viewport together in the background of the scroll view. The background reads the space assigned by the parent. It never proposes a size for the transcript. Keep the pending input's local ID until the matching native event is confirmed. Resolve the last row at scroll time so a queued scroll uses the current target even if delivery has replaced that row.
+
+Once the bottom is visible, a change in the lazy stack's estimated height alone cannot trigger another bottom scroll. Short landings and blank viewports retain their bounded corrections. A Find jump used to keep scrolling to its old row when delivery changed the estimated height after Find closed. Corrections now belong to the active match and query. If Find closes during a blank-row detour, return from the detour before retiring the jump.
+
+The headless layout harness sends two messages to a synthetic working agent over a 400-row history. It reverses the order of the queue receipt and native event and repeats the sequence while reading an earlier reply. After the last signal, allow at most eight run-loop turns with work and require the final eight samples to stay quiet. The counters cover app callbacks and scroll requests. They do not measure internal SwiftUI placement passes.
+
+Both systems reproduced scrolling after Find closed. Neither reproduced a sustained main-thread hang. These are observations after the second confirmation in one run per build. Geometry counts scroll geometry actions, size counts viewport size changes and writes count changes to the outer viewport height.
+
+| macOS | Position | Build | Follow calls | Scroll requests | Geometry | Size | Writes | Busy turns |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 26.7.4 | Following | Before | 2 | 3 | 7 | 1 | 0 | 5 |
+| 26.7.4 | Following | After | 1 | 2 | 5 | 1 | 0 | 4 |
+| 26.7.4 | Browsing | Before | 0 | 1 | 1 | 0 | 0 | 2 |
+| 26.7.4 | Browsing | After | 0 | 0 | 1 | 0 | 0 | 1 |
+| 27.2.1 | Following | Before | 2 | 2 | 3 | 1 | 0 | 2 |
+| 27.2.1 | Following | After | 1 | 1 | 1 | 1 | 0 | 2 |
+| 27.2.1 | Browsing | Before | 0 | 1 | 1 | 0 | 0 | 2 |
+| 27.2.1 | Browsing | After | 0 | 0 | 1 | 0 | 0 | 1 |
+
+Across the live portion of the two sends while browsing, scroll requests fell from eight to zero on macOS 26.7.4 and from seven to zero on macOS 27.2.1. The latter used the macOS 15.5 SDK.
+
 ## Paging, full messages and disclosures (UI38–UI40)
 
 Jump to latest and scrolling back to the live tail retire the outstanding earlier-page request. Its response can no longer change the visible rows, cursor, failure or loading state, even if the user starts another page read. Only a successful prepend restores the prior visible anchor. The existing bounded scroll recovery handles that jump.

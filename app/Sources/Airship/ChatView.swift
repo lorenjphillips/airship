@@ -143,13 +143,9 @@ struct ChatPane: View {
                     scroll.extent = extent
                     scroll.moved(to: extent.region, history: chat.history, page: { page(proxy) })
                 }
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                    if size.width > 0, size.height > 0 { follow(proxy) }
-                }
-                .onChange(of: queue.inputs) { _, _ in follow(proxy) }
-                .onChange(of: chat.interruptNotice) { _, _ in follow(proxy) }
                 .background {
-                    ChatRevisionObserver(history: chat.history) {
+                    ChatRevisionObserver(history: chat.history, inputs: queue.inputs, notice: chat.interruptNotice) { revised in
+                        guard revised else { follow(proxy); return }
                         chat.observeInputs(target: term)
                         chat.find.update(chat.history.items)
                         if let anchor = chat.contextAnchor {
@@ -224,7 +220,9 @@ struct ChatPane: View {
         scroll.show(id, in: chat.history, proxy)
     }
     private func follow(_ proxy: ScrollViewProxy) {
-        scroll.follow(Self.transcriptID, in: chat.history, proxy, while: { disclosure.follows(chat.history) }) {
+        let history = chat.history
+        guard disclosure.follows(history) else { return }
+        scroll.follow(Self.transcriptID, in: history, proxy, while: { chat.history === history && disclosure.follows(history) }) {
             chat.queueProjection(unit).inputs.last?.id ?? (chat.interruptNotice == nil ? chat.history.items.last?.id : "interrupt-notice")
         }
     }

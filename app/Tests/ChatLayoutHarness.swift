@@ -24,6 +24,36 @@ private struct SplitMix: RandomNumberGenerator {
 }
 
 @main struct ChatLayoutHarness {
+    struct Work: Equatable, CustomStringConvertible {
+        var follows = 0, scrolls = 0, geometry = 0, sizes = 0, heights = 0
+        var description: String { "follow \(follows), scroll \(scrolls), geometry \(geometry), size \(sizes), viewport writes \(heights)" }
+    }
+
+    struct Trace {
+        var active = false
+        var current = Work(), total = Work()
+        var turns = 0, busy = 0
+        mutating func advance() {
+            turns += 1
+            if current != Work() { busy += 1 }
+            current = Work()
+        }
+    }
+
+    static let trace = Mutex(Trace())
+    static func record(_ key: WritableKeyPath<Work, Int>) {
+        trace.withLock {
+            guard $0.active else { return }
+            $0.current[keyPath: key] += 1
+            $0.total[keyPath: key] += 1
+            if $0.current[keyPath: key] > 100 {
+                print("FAIL: chat layout repeating in one turn at \(beat.withLock { $0.stage }), \($0.current)")
+                fflush(stdout)
+                _exit(1)
+            }
+        }
+    }
+
     final class RowMarkView: NSView {}
     struct RowMark: NSViewRepresentable {
         func makeNSView(context: Context) -> RowMarkView { RowMarkView() }
@@ -86,9 +116,9 @@ private struct SplitMix: RandomNumberGenerator {
         watch()
 
         var failures: [String] = [], changes = 0, busiest = 0
-        func turn(_ stage: String) async {
+        func turn(_ stage: String, interval: Duration = .milliseconds(1)) async {
             beat.withLock { $0 = (clock(), stage) }
-            try? await Task.sleep(for: .milliseconds(1))
+            try? await Task.sleep(for: interval)
             host.layoutSubtreeIfNeeded()
         }
         func settle(_ seconds: Double, _ stage: String) async {
@@ -219,6 +249,107 @@ private struct SplitMix: RandomNumberGenerator {
         act(.chatLatest)
         await pinned("jump to latest")
         if chat.history.browsing { failures.append("jump to latest left the transcript browsing") }
+
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeSources.rawValue, true, 0) { _, _ in
+            trace.withLock { $0.advance() }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        let unit = Unit(name: "live", runtime: "codex", activity: "working", session_id: "live-session", unit_id: "live-unit", conversation_revision: 1)
+        store.inventory.append(InventoryHost(id: "box-b", local: false))
+        store.frames["box-b"] = HostStatus(id: "box-b", units: [unit])
+        store.openTerminal("box-b", "live")
+        guard let live = store.terminal, let cli = store.cli as? MockCLI else { preconditionFailure("No live fixture") }
+        cli.useChatResponse("transcript", .success(.object(["session_id": .string("live-session"), "events": .array([])])))
+        await chat.open(live, store: store)
+        let mixed = (0..<400).map { index in
+            index.isMultiple(of: 3) ? reply("mixed-\(index)", lines: index.isMultiple(of: 33) ? 80 : 1 + index % 9) : tool("mixed-\(index)")
+        }
+        chat.history.replace(TranscriptPage(session_id: "live-session", events: mixed))
+        await pinned("live tail")
+        var revision = 0
+        func deliverPair(_ name: String, browsing: Bool) async {
+            let reader = places()["mixed-150"]
+            let texts = ["\(name) A", "\(name) B"]
+            var liveWork = Work()
+            func step(_ stage: String) async {
+                await turn(name + " " + stage, interval: .milliseconds(16))
+                if blank() { failures.append("\(name) \(stage) left the transcript blank") }
+                if browsing, reader == nil || abs((places()["mixed-150"] ?? .infinity) - (reader ?? 0)) > 1.5 {
+                    failures.append("\(name) \(stage) moved the reader")
+                }
+            }
+            trace.withLock { $0 = Trace(active: true) }
+            for (index, text) in texts.enumerated() {
+                let id = "message-\(text)", event = "event-\(text)"
+                cli.useChatResponse("send", .success(.object(["result": .string("queued"), "message_id": .string(id)])))
+                chat.draft = text
+                chat.send(live, store: store)
+                for _ in 0..<20 where chat.sending { await turn(text) }
+                var message = QueuedMessage(id: id, text: text, status: "delivering", session_id: unit.session_id, conversation_revision: 1)
+                revision += 1
+                chat.observeQueue(MessageQueue(revision: revision, messages: [message]), target: live)
+                let streaming = "stream-\(text)"
+                chat.history.apply([tool("tool-\(text)"), reply(streaming, lines: 2)])
+                await step(text + " pending")
+                guard chat.queueProjection(unit).inputs.contains(where: { $0.messageID == id }) else {
+                    failures.append("missing pending input \(text)")
+                    return
+                }
+                chat.history.apply([reply(streaming, lines: 11)])
+                await step(text + " working")
+                func confirm() {
+                    message.status = "delivered"
+                    message.native_event_id = event
+                    revision += 1
+                    chat.observeQueue(MessageQueue(revision: revision, messages: [message]), target: live)
+                }
+                func publish() {
+                    chat.history.apply([TranscriptEvent(id: event, kind: "user", text: text)])
+                    chat.observeInputs(target: live)
+                }
+                let queueFirst = (index == 0) != browsing
+                if queueFirst { confirm() } else { publish() }
+                await step(text + " first signal")
+                if index == 1 {
+                    liveWork = trace.withLock { value in defer { value = Trace(active: true) }; return value.total }
+                    print("\(name) live \(liveWork)")
+                }
+                if queueFirst { publish() } else { confirm() }
+                if index == 0 { await step(text + " confirmed") }
+            }
+            for _ in 0..<32 { await step("drain") }
+            let drained = trace.withLock { $0.total }
+            for _ in 0..<8 { await step("idle") }
+            let sample = trace.withLock { value in defer { value = Trace() }; return value }
+            print("\(name) after final delivery \(sample.total), \(sample.busy) busy turns of \(sample.turns)")
+            if sample.busy > 8 || sample.total != drained || sample.turns == 0 {
+                failures.append("\(name) did not settle after delivery, \(sample.total)")
+            }
+            if browsing {
+                if !chat.history.browsing || liveWork.scrolls + sample.total.scrolls != 0 { failures.append("\(name) scrolled while reading earlier messages") }
+                act(.chatLatest)
+            } else if liveWork.follows == 0 || liveWork.scrolls == 0 || liveWork.geometry == 0 {
+                failures.append("\(name) did not exercise live scrolling")
+            }
+            await pinned(name + " delivered")
+            if views(MessageTextView.self, in: host).count(where: { $0.string == texts.last && !$0.visibleRect.isEmpty }) != 1 {
+                failures.append("\(name) expected one visible copy of the last input")
+            }
+            for text in texts {
+                if chat.history.items.count(where: { $0.kind == "user" && $0.event.text == text }) != 1 ||
+                    chat.queueProjection(unit).inputs.contains(where: { $0.text == text }) {
+                    failures.append("\(text) missing or duplicated after delivery")
+                }
+            }
+        }
+        await deliverPair("following", browsing: false)
+        chat.find.show(chat.history.items); chat.find.query = "mixed-150:"; chat.find.update(chat.history.items, scroll: true)
+        await shown("read during delivery", "mixed-150")
+        chat.find.close()
+        await settle(0.1, "close live find")
+        await deliverPair("browsing", browsing: true)
+        CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+        store.openTerminal("box-a", "thread-0")
 
         var random = SplitMix(state: 15)
         for shape in 1...20 {

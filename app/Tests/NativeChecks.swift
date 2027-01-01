@@ -230,10 +230,28 @@ final class NativeChecks {
                 ("ConnectionStatus.swift", "{ store.recoverConnection(host) }", "Reconnect"),
                 ("DesignSystem/States.swift", ".chord(KeyCap.copyCommand)", "Copy")
             ]
-            let scroll = sources.appendingPathComponent("ChatScroll.swift"), entry = "init(_ geometry: ScrollGeometry) {"
-            let original = try String(contentsOf: scroll, encoding: .utf8)
-            guard original.contains(entry) else { throw CheckFailure(description: "Missing chat layout probe") }
-            try original.replacingOccurrences(of: entry, with: entry + "\n        ChatLayoutHarness.sample(geometry)").write(to: scroll, atomically: true, encoding: .utf8)
+            let layoutProbes = [
+                "ChatScroll.swift": [
+                    ("init(_ geometry: ScrollGeometry) {", "init(_ geometry: ScrollGeometry) { ChatLayoutHarness.sample(geometry)"),
+                    ("proxy.scrollTo(", #"ChatLayoutHarness.record(\.scrolls); proxy.scrollTo("#),
+                    ("clip.scroll(to:", #"ChatLayoutHarness.record(\.scrolls); clip.scroll(to:"#),
+                    ("let revised = previous.revision", #"if previous.viewport != next.viewport { ChatLayoutHarness.record(\.sizes) }; let revised = previous.revision"#)
+                ],
+                "ChatView.swift": [
+                    ("scroll.follow(", #"ChatLayoutHarness.record(\.follows); scroll.follow("#),
+                    ("scroll.extent = extent", #"ChatLayoutHarness.record(\.geometry); scroll.extent = extent"#),
+                    ("viewportHeight = height", #"ChatLayoutHarness.record(\.heights); viewportHeight = height"#)
+                ]
+            ]
+            for (file, replacements) in layoutProbes {
+                let url = sources.appendingPathComponent(file)
+                var source = try String(contentsOf: url, encoding: .utf8)
+                for (old, new) in replacements {
+                    guard source.contains(old) else { throw CheckFailure(description: "Missing chat layout probe: " + old) }
+                    source = source.replacingOccurrences(of: old, with: new)
+                }
+                try source.write(to: url, atomically: true, encoding: .utf8)
+            }
             let chatView = sources.appendingPathComponent("ChatView.swift"), row = "}.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18)))"
             let transcript = try String(contentsOf: chatView, encoding: .utf8)
             guard transcript.contains(row) else { throw CheckFailure(description: "Missing chat row probe") }
