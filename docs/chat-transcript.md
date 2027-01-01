@@ -79,6 +79,18 @@ Incremental reads reuse the cursor's existing 8 MiB replay budget to reconstruct
 
 Retained search saves bounded message digests, source flags and offsets alongside the index position in one transaction. Each resumed pass restores that state. Completion, source replacement and removal discard the checkpoint.
 
+## Antigravity steps (issue 557)
+
+Each line is one step. Its records carry no session ID, so the directory named after the session establishes ownership, and a record without a type and a numeric `step_index` owns nothing. Row IDs come from the session and step index. They stay the same when Chat moves from the compact file to the complete one.
+
+Tool calls have no IDs. A result belongs to the call of the preceding model step at its step offset, not counting messages inserted in between. agy can log an invalid call before its siblings, so file order alone would swap parallel results. Only when recorded steps leave no offset to compute does the result go to the oldest unanswered call. An offset outside the call list, or one naming an answered call, gives the result its own row. A call that never gets a result stays running.
+
+A command sent to the background names its task ID in its output. The row ends at the system message sent by that task: an exit code sets success or error, a cancellation marks it interrupted, and a message with neither counts as success. Killing the task, or the notice that all background tasks were stopped, also marks it interrupted. Result statuses other than `DONE` and `RUNNING` are errors. These forms come from the spike on issue 557 and the transcript reader shipped inside agy 1.5.29. Live sessions confirmed single calls, two parallel calls and background completion.
+
+A cursor resumes from the latest model step within the 8 MiB replay budget. If a read starts after the call, its result asks for a fresh tail as the other adapters do. So does the end of a background task whose call is neither open nor known to have ended. The cursor replays recorded task endings, so further messages about the same task do not reset Chat again. Nothing before the start of the file or a notice that all tasks stopped can still be running. Retained search saves the model step beside its index position for the same reason.
+
+The observer identifies the session by its open conversation database and watches the transcript once it exists. Edits show their input without a diff, because no write arguments were recorded. Unknown step types are skipped. The `chunks` folder beside the transcript is not read.
+
 ## Cursor rollover and older event expansion (P19 and P20)
 
 A follow or after cursor covers at most 64 MiB and replays at most 8 MiB of pending context. At rollover the reader first checks the cursor scope and bounds. The delta stays provisional until the entire previous range passes verification, including the prefix leaving the window. If the delta reaches the sampled file length, both SHA-256 states consume the shared bytes from one read. The new digest then incorporates the append. A short batch or incomplete final record keeps the separate hash over the actual committed window. A mismatch discards the delta and resets to a fresh tail.

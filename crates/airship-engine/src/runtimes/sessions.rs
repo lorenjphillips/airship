@@ -1,4 +1,4 @@
-use super::{ReadAdapter, TranscriptEvent, claude, codex};
+use super::{ReadAdapter, TranscriptEvent, antigravity, claude, codex};
 use crate::operations::hash;
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +8,7 @@ use std::{
 };
 
 pub enum Parser {
-    Antigravity,
+    Antigravity(Box<antigravity::transcript::Parser>),
     Claude(Box<claude::transcript::Parser>),
     Codex(Box<codex::transcript::Parser>),
 }
@@ -21,7 +21,7 @@ impl Parser {
                 .map(|_| ReadAdapter::Claude.retained_header(record, session)),
             Self::Codex(_) => (record["type"] == "session_meta")
                 .then(|| ReadAdapter::Codex.retained_header(record, session)),
-            Self::Antigravity => Some(false),
+            Self::Antigravity(_) => Some(antigravity::transcript::step(record).is_some()),
         }
     }
 
@@ -54,28 +54,31 @@ impl Parser {
 
     pub(crate) fn replay_offset(&self, floor: u64) -> Option<u64> {
         match self {
+            Self::Antigravity(parser) => parser.replay_offset(floor),
             Self::Codex(parser) => parser.replay_offset(floor),
-            _ => None,
+            Self::Claude(_) => None,
         }
     }
 
     pub(crate) fn message_checkpoint(&self) -> serde_json::Result<Option<String>> {
         match self {
+            Self::Antigravity(parser) => parser.checkpoint().map(Some),
             Self::Codex(parser) => parser.message_checkpoint(),
-            _ => Ok(None),
+            Self::Claude(_) => Ok(None),
         }
     }
 
     pub(crate) fn restore_messages(&mut self, checkpoint: &str) -> serde_json::Result<()> {
         match self {
+            Self::Antigravity(parser) => parser.restore(checkpoint),
             Self::Codex(parser) => parser.restore_messages(checkpoint),
-            _ => Ok(()),
+            Self::Claude(_) => Ok(()),
         }
     }
 
     pub fn feed(&mut self, record: &Value, offset: u64) -> (Vec<TranscriptEvent>, bool) {
         match self {
-            Self::Antigravity => (Vec::new(), false),
+            Self::Antigravity(parser) => parser.feed(record, offset),
             Self::Claude(parser) => {
                 let events = parser.feed(record, offset);
                 (events, parser.index_checkpoint())
@@ -158,9 +161,6 @@ impl ReadAdapter {
         window: crate::delivery::transcript::Window<'a>,
         authority: Option<(&crate::paths::Paths, &str)>,
     ) -> crate::storage::Result<crate::delivery::transcript::Snapshot> {
-        if matches!(self, Self::Antigravity) {
-            return Err(crate::storage::Error::DeliveryCode("unsupported"));
-        }
         use crate::delivery::{store::SubmittedInput, transcript::Window};
         let pending = std::rc::Rc::new(std::cell::Cell::new(None));
         let resume = |token: &'a str| -> crate::storage::Result<&'a str> {
@@ -194,6 +194,13 @@ impl ReadAdapter {
         Ok(snapshot)
     }
 
+    pub fn chat_path(self, observed: PathBuf) -> Option<PathBuf> {
+        match self {
+            Self::Antigravity => antigravity::transcript::beside(&observed),
+            Self::Claude | Self::Codex => Some(observed),
+        }
+    }
+
     pub(crate) fn transcript_revision(self) -> &'static str {
         match self {
             Self::Claude => "usage-v1:",
@@ -212,7 +219,9 @@ impl ReadAdapter {
     }
     pub fn index_parser(self, session: &str, pending: Vec<TranscriptEvent>) -> Parser {
         match self {
-            Self::Antigravity => Parser::Antigravity,
+            Self::Antigravity => Parser::Antigravity(Box::new(
+                antigravity::transcript::Parser::for_index(session, pending),
+            )),
             Self::Claude => Parser::Claude(Box::new(claude::transcript::Parser::for_index(
                 session, pending,
             ))),
@@ -292,7 +301,10 @@ impl ReadAdapter {
         session: &str,
         observed: Option<&Path>,
     ) -> Option<PathBuf> {
-        if matches!(self, Self::Antigravity) || !claude::session::valid_id(session) {
+        if matches!(self, Self::Antigravity) {
+            return antigravity::transcript::path(&self.config_home(env), session);
+        }
+        if !claude::session::valid_id(session) {
             return None;
         }
         if let Some(path) = observed.filter(|path| path.is_file()) {
@@ -400,7 +412,7 @@ impl ReadAdapter {
     }
     pub fn retained_header(self, record: &Value, session: &str) -> bool {
         match self {
-            Self::Antigravity => false,
+            Self::Antigravity => antigravity::transcript::step(record).is_some(),
             Self::Claude => self.retained_record(record, session),
             Self::Codex => {
                 let source = record["payload"]
@@ -417,7 +429,7 @@ impl ReadAdapter {
     }
     pub fn retained_record(self, record: &Value, session: &str) -> bool {
         match self {
-            Self::Antigravity => false,
+            Self::Antigravity => antigravity::transcript::step(record).is_some(),
             Self::Claude => {
                 record["isSidechain"] != true
                     && record.get("sessionId").is_none_or(|value| value == session)

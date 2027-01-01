@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "antigravity_chat.rs"]
+mod antigravity_chat;
 #[path = "context_counts.rs"]
 mod context_counts;
 
