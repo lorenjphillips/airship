@@ -90,13 +90,11 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
                 json!({"refuse":{"code":"bad_prs","message":"--prs needs comma-separated PR numbers"}}),
             );
         }
-        if truth(&data["ref"]) {
-            match gates::commit(
-                host,
-                &spec,
-                reference.trim(),
-                data["caller"]["delegated"] == true,
-            ) {
+        let named = reference.trim();
+        if let Some(branch) = gates::named_default(host, &spec, named) {
+            result["vars"]["default_branch"] = json!(branch);
+        } else if truth(&data["ref"]) {
+            match gates::commit(host, &spec, named, data["caller"]["delegated"] == true) {
                 Ok(commit) => result["cwd"] = json!({"base":commit,"detach":true}),
                 Err(message) => {
                     return Ok(json!({"refuse":{"code":"bad_ref","message":message}}));

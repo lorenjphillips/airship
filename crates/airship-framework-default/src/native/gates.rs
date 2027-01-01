@@ -40,7 +40,11 @@ pub fn main_gate_runner(argv: &[String], spec: &Value, role: &Value) -> bool {
         && spec["kind"] == "lane"
         && spec["role"] == "gate"
         && spec["flags"].is_object()
-        && !truth(&spec["ref"])
+        && (!truth(&spec["ref"])
+            || names_branch(
+                string(&spec["ref"]).trim(),
+                text(&spec["vars"], "default_branch", ""),
+            ))
         && !truth(&spec["flags"]["prs"])
         && !rows(&spec["flags"]["set"])
             .iter()
@@ -119,6 +123,27 @@ pub(super) fn default_ref(host: &mut impl Host, spec: &Value) -> Result<String> 
     .find_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD"))
     .map(String::from)
     .ok_or_else(|| "origin does not name a default branch".into())
+}
+
+fn names_branch(reference: &str, branch: &str) -> bool {
+    !branch.is_empty()
+        && ["", "origin/", "refs/heads/"]
+            .iter()
+            .any(|prefix| reference.strip_prefix(prefix) == Some(branch))
+}
+
+pub(super) fn named_default(host: &mut impl Host, spec: &Value, reference: &str) -> Option<String> {
+    if reference.is_empty() || digits(reference) {
+        return None;
+    }
+    let tracked = ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"];
+    let head = git(host, spec, &tracked, true)
+        .or_else(|_| default_ref(host, spec))
+        .ok()?;
+    let branch = head
+        .strip_prefix("refs/remotes/origin/")
+        .or_else(|| head.strip_prefix("refs/heads/"))?;
+    names_branch(reference, branch).then(|| branch.to_owned())
 }
 
 pub(super) fn script_changed(host: &mut impl Host, spec: &Value) -> Result<bool> {
@@ -382,6 +407,9 @@ mod tests {
         request["input"]["main_gates"] = json!({});
         request["now"] = json!(14000);
         assert_eq!(tick(&mut request, &mut forge)?, json!([]));
+        let mut covered = request.clone();
+        covered["now"] = json!(50000);
+        assert_eq!(tick(&mut covered, &mut forge)?, json!([]));
         forge.0.push(("airship:u-one", 2, 10000));
         assert_eq!(tick(&mut request, &mut forge)?, json!([]));
         request["input"]["main_gates"] = json!({"u-one":8000});
@@ -441,6 +469,21 @@ mod tests {
             "base":"main-tip","worktree":{"detach":true,"head":"main-tip"}});
         assert!(main_gate_runner(&argv, &spec, &role));
         assert!(!main_gate_runner(&["custom".into()], &spec, &role));
+        for (reference, default, counts) in [
+            ("trunk", "trunk", true),
+            ("origin/trunk", "trunk", true),
+            ("refs/heads/trunk", "trunk", true),
+            ("main", "trunk", false),
+            ("refs/tags/trunk", "trunk", false),
+            ("main", "", false),
+            ("origin/", "", false),
+        ] {
+            spec["ref"] = json!(reference);
+            spec["vars"] = json!({"default_branch":default});
+            assert_eq!(main_gate_runner(&argv, &spec, &role), counts, "{reference}");
+        }
+        spec["ref"] = json!("trunk");
+        spec["vars"] = json!({"default_branch":"trunk"});
         for prs in [json!("17"), json!([17])] {
             spec["flags"]["prs"] = prs;
             assert!(!main_gate_runner(&argv, &spec, &role));
