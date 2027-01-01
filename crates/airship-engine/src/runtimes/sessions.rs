@@ -162,8 +162,13 @@ impl ReadAdapter {
         authority: Option<(&crate::paths::Paths, &str)>,
     ) -> crate::storage::Result<crate::delivery::transcript::Snapshot> {
         use crate::delivery::{store::SubmittedInput, transcript::Window};
+        let seen = std::cell::Cell::new(None);
         let pending = std::rc::Rc::new(std::cell::Cell::new(None));
         let resume = |token: &'a str| -> crate::storage::Result<&'a str> {
+            let (token, agents) = token
+                .rsplit_once(claude::progress::MARK)
+                .unwrap_or((token, ""));
+            seen.set(Some(agents));
             let Some((cursor, revision)) = token.rsplit_once(".receipts-") else {
                 return Ok(token);
             };
@@ -190,6 +195,9 @@ impl ReadAdapter {
         let mut snapshot = crate::delivery::transcript::read(self, path, session, window, feed)?;
         if let (Some(cursor), Some(revision)) = (&mut snapshot.cursor, pending.get()) {
             cursor.push_str(&format!(".receipts-{revision}"));
+        }
+        if matches!(self, Self::Claude) {
+            claude::progress::attach(path, session, seen.get(), &mut snapshot);
         }
         Ok(snapshot)
     }

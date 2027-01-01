@@ -868,6 +868,11 @@ Non-follow envelope `data`:
 plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit starts a new session
 (restart, `/clear`, compaction into a new file), after which the client discards its list.
 
+For Claude, tail, `--after` and follow reads carry an optional `turn_output_tokens`: output
+tokens the main conversation has received since the last user prompt. It is in `data` on a page
+and beside `data` in `event` on a stream line. A change alone does not emit a line; the next
+line carries the current count. Agents' tokens are not included.
+
 ## Event
 
 ```json
@@ -885,6 +890,7 @@ plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit
     "title": "one line: the command, the file path, the query",
     "input": {"…": "compact, truncated"},
     "status": "running | interrupted | ok | error",
+    "progress": {"steps": 12, "latest": "title of the agent's latest call", "status": "running | ok | error | interrupted"},
     "result": {"text": "truncated output or null", "diff": "unified diff for edits or null", "exit": 0}
   }
 }
@@ -895,6 +901,10 @@ plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit
   carries `"update_only": true`. Replace a retained call by `id` at its original
   position. An unseen update must wait for the page containing the call. Calls
   first emitted with their result in the same batch are ordinary insertions.
+- `progress` is optional and appears only on Claude `task` calls. `steps` counts the
+  agent's tool calls. `progress.status` describes the agent, so it can stay `running`
+  after the call itself returned `ok`. Later changes re-emit the whole event with
+  `"update_only": true`. The agent's own messages and calls are never emitted as rows.
 - `notice`: compaction, interruptions, runtime errors, session start. Short text.
 - Each `text` and `result.text` is capped at 16 KB and each diff at 64 KB, with `"truncated": true`.
 - Unknown record types in the runtime files are skipped, never fatal.

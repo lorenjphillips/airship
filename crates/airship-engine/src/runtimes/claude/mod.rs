@@ -18,6 +18,7 @@ pub mod exec;
 mod hooks;
 mod launch;
 pub(super) mod paste;
+pub(crate) mod progress;
 pub(crate) mod roster;
 pub mod screen;
 pub mod session;

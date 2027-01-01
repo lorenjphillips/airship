@@ -44,6 +44,11 @@
           "type": "string"
         },
         "data": {},
+        "turn_output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "On transcript lines: output tokens received since the last user prompt."
+        },
         "error": {
           "type": "object",
           "properties": {
