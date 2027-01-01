@@ -168,12 +168,17 @@ impl<H: Host> Runner<'_, H> {
             {
                 return Err(cause);
             }
+            let verdict = final_verdict(text(saved, "last_message", ""));
             if before == Some(saved) {
-                if review_verdict(text(saved, "last_message", "")).is_ok() {
+                if verdict.is_ok() {
                     self.state["review_turn"]["storage"] = json!(true);
                     save(&self.dir.join("runner.json"), &self.state)?;
                 }
                 return Err(cause);
+            }
+            if let Err(error) = verdict {
+                self.record_review_turn("retry")?;
+                return Err(error);
             }
             let agent = self.completed_review(saved)?;
             self.host.warning(&format!(
