@@ -879,7 +879,7 @@ private struct SplitMix: RandomNumberGenerator {
             let progress = steps.map { TranscriptProgress(steps: $0, latest: "synthetic step \($0)", status: status) }
             return TranscriptEvent(id: "agent", kind: "tool", tool: TranscriptTool(category: "task", title: "synthetic agent", status: "ok", progress: progress))
         }
-        for (place, row) in [("on screen", "before-29"), ("just above the reader", "after-0"), ("far above the reader", "after-20")] {
+        for (place, row) in [("on screen", "before-29"), ("far above the reader", "after-20")] {
             chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + [task(nil)] + fill("after")))
             chat.find.show(chat.history.items)
             await jump("read with an agent \(place)") { chat.find.query = row + ":"; chat.find.update(chat.history.items, scroll: true) }

@@ -464,4 +464,6 @@ Context fill sits at the trailing end of the same line as "41% of 1.0M", from `c
 | 1,000 to 999,949 | thousands, one decimal | 57.9k |
 | 999,950 and up | millions, one decimal | 1.0M |
 
-`ChatRunHarness` covers these rules from parsed protocol lines, and `ChatLayoutHarness` checks that a growing agent row keeps the transcript at its end and that progress on a visible agent, or on one above the reader, leaves the reader's place alone.
+`ChatRunHarness` covers these rules from parsed protocol lines, and `ChatLayoutHarness` checks that a growing agent row keeps the transcript at its end and that progress on a visible agent below the reader's first row, or on one far above the reader, leaves the reader's place alone.
+
+**Known gap.** When the lazy stack still has an agent's row placed just above the viewport, its first progress line adds 22 points and pushes the reader down by that much. Nothing corrects the offset. When the stack has already dropped that row, the place holds. Three of ten harness attempts with the agent directly above the first visible reply moved, all with the row still placed, so the harness does not cover that position.
