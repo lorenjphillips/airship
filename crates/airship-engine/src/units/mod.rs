@@ -214,7 +214,7 @@ pub enum Request {
     RetireJobs,
     Cascade {
         operation: String,
-        reap: Vec<String>,
+        reap: Option<Vec<String>>,
     },
     BindSession {
         unit: String,
@@ -544,7 +544,9 @@ impl Request {
             | Self::RetireJobs => 0,
             Self::Requested { request } => request.len(),
             Self::History(key) => key.as_ref().map_or(0, String::len),
-            Self::Cascade { operation, reap } => operation.len() + reap.concat().len(),
+            Self::Cascade { operation, reap } => {
+                operation.len() + reap.iter().flatten().map(String::len).sum::<usize>()
+            }
             Self::ReadStopEvidence { launch } => launch.len(),
             Self::StopEvidence { launch, evidence } => {
                 launch.len() + serde_json::to_vec(evidence)?.len()

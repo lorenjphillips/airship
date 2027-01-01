@@ -38,6 +38,8 @@ impl Writer {
             )?;
         match ready_rx.recv().map_err(|_| Error::Closed)? {
             Ok(()) => Ok(Self {
+                #[cfg(feature = "test-support")]
+                submission: Default::default(),
                 sender: Some(sender),
                 thread: Some(thread),
                 pending_bytes: Arc::new(AtomicUsize::new(0)),
@@ -71,7 +73,18 @@ impl Writer {
             .and_then(|revision| *revision)
     }
 
-    pub fn submit_blocking(&self, request: DbRequest) -> Result<DbReply> {
+    #[cfg(feature = "test-support")]
+    pub fn on_submission(&self, probe: Submission) -> Result<()> {
+        self.submission
+            .set(probe)
+            .map_err(|_| Error::InvalidRequest("submission"))
+    }
+
+    fn enqueue(&self, request: DbRequest) -> Result<oneshot::Receiver<Response>> {
+        #[cfg(feature = "test-support")]
+        if let Some(probe) = self.submission.get() {
+            probe(&request)?;
+        }
         let charge = RequestCharge::reserve(&request, &self.pending_bytes)?;
         let (reply, receiver) = oneshot::channel();
         self.sender
@@ -86,24 +99,20 @@ impl Writer {
                 mpsc::TrySendError::Full(_) => Error::StoreBusy,
                 mpsc::TrySendError::Disconnected(_) => Error::Closed,
             })?;
-        receiver.blocking_recv().map_err(|_| Error::Closed)?.result
+        Ok(receiver)
+    }
+
+    pub fn submit_blocking(&self, request: DbRequest) -> Result<DbReply> {
+        self.enqueue(request)?
+            .blocking_recv()
+            .map_err(|_| Error::Closed)?
+            .result
     }
 
     pub async fn submit(&self, request: DbRequest) -> Result<DbReply> {
-        let charge = RequestCharge::reserve(&request, &self.pending_bytes)?;
-        let (reply, receiver) = oneshot::channel();
-        self.sender
-            .as_ref()
-            .ok_or(Error::Closed)?
-            .try_send(Envelope {
-                request,
-                reply: Reply(reply),
-                charge,
-            })
-            .map_err(|error| match error {
-                mpsc::TrySendError::Full(_) => Error::StoreBusy,
-                mpsc::TrySendError::Disconnected(_) => Error::Closed,
-            })?;
-        receiver.await.map_err(|_| Error::Closed)?.result
+        self.enqueue(request)?
+            .await
+            .map_err(|_| Error::Closed)?
+            .result
     }
 }

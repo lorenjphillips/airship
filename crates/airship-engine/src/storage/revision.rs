@@ -3,6 +3,17 @@ use std::sync::atomic::AtomicU64;
 
 pub(super) type SnapshotRead = std::result::Result<Arc<crate::units::Snapshot>, Arc<Error>>;
 
+fn depends_on_snapshot(error: &Error) -> bool {
+    match error {
+        Error::StoreBusy | Error::InvalidRequest("native_start") => true,
+        Error::Json(error) => !error.is_io(),
+        Error::Sqlite(rusqlite::Error::FromSqlConversionFailure(_, _, cause)) => cause
+            .downcast_ref::<serde_json::Error>()
+            .is_some_and(|error| !error.is_io()),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Revision {
     pub all: u64,
@@ -110,9 +121,11 @@ impl Database {
         {
             result.clone()
         } else {
-            let result = crate::units::store::snapshot(&self.connection)
-                .map(Arc::new)
-                .map_err(Arc::new);
+            let result = match crate::units::store::snapshot(&self.connection) {
+                Ok(snapshot) => Ok(Arc::new(snapshot)),
+                Err(error) if depends_on_snapshot(&error) => Err(Arc::new(error)),
+                Err(error) => return Err(error),
+            };
             self.unit_snapshot = Some((revision, result.clone()));
             result
         };

@@ -37,7 +37,7 @@ pub(super) fn admit(rows: &[Unit], request: &Begin) -> Result<()> {
 pub(super) fn apply(
     connection: &mut Connection,
     operation: &str,
-    reap: &[String],
+    reap: Option<&[String]>,
     now: u64,
 ) -> Result<Reply> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -48,8 +48,18 @@ pub(super) fn apply(
     let (owner, accepted) = accepted.optional()?.ok_or(Error::RevisionChanged)?;
     let accepted: Value = serde_json::from_slice(&accepted.unwrap_or_else(|| b"null".into()))?;
     let payload = serde_json::to_vec(&serde_json::json!({"cascade":operation}))?;
-    let rows = units(&transaction)?;
-    let (command, targets) = if reap.is_empty() {
+    let rows = if matches!(reap, Some([])) {
+        Vec::new()
+    } else {
+        units(&transaction)?
+    };
+    let (command, targets) = if let Some(reap) = reap {
+        let mut lanes = lineage::lanes(&rows, &owner);
+        lanes.retain(|lane| {
+            !matches!(lane.phase.as_str(), "live" | "launch_unknown") && reap.contains(&lane.id)
+        });
+        ("close", lanes)
+    } else {
         let running = lineage::running(&rows, &owner);
         if accepted[1]["arguments"]["with_lanes"] != true {
             let asked = accepted["cascade"].is_null();
@@ -61,12 +71,6 @@ pub(super) fn apply(
             });
         }
         ("stop", running)
-    } else {
-        let mut lanes = lineage::lanes(&rows, &owner);
-        lanes.retain(|lane| {
-            !matches!(lane.phase.as_str(), "live" | "launch_unknown") && reap.contains(&lane.id)
-        });
-        ("close", lanes)
     };
     let mut pending = Vec::new();
     for lane in targets {
@@ -95,11 +99,20 @@ pub(super) fn apply(
         event(&transaction, &lane.id, "stop_intent", now)?;
         pending.push(child);
     }
-    let mut statement = transaction.prepare("SELECT DISTINCT u.name FROM unit_jobs j JOIN operations o ON o.id=j.operation JOIN units u ON u.id=j.unit WHERE o.payload=?1 AND j.command=?2 ORDER BY u.name")?;
-    let lanes = statement
-        .query_map(params![payload, command], |row| row.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    drop(statement);
+    let mut lanes = Vec::new();
+    {
+        let mut statement = transaction.prepare("SELECT u.name,j.operation,j.phase NOT IN ('finished','cancelled') FROM unit_jobs j JOIN operations o ON o.id=j.operation JOIN units u ON u.id=j.unit WHERE o.payload=?1 AND j.command=?2 ORDER BY u.name")?;
+        let mut children = statement.query(params![payload, command])?;
+        while let Some(child) = children.next()? {
+            lanes.push(child.get(0)?);
+            if child.get::<_, bool>(2)? {
+                pending.push(child.get(1)?);
+            }
+        }
+    }
+    lanes.dedup();
+    let mut seen = BTreeSet::new();
+    pending.retain(|operation| seen.insert(operation.clone()));
     transaction.commit()?;
     Ok(Reply::Cascade {
         pending,

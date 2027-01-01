@@ -172,38 +172,36 @@ async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>>>(
         } else {
             Ok(Vec::new())
         };
-        let lane_check = match owed {
-            Ok(owed) if !owed.is_empty() => {
+        let lane_error = match owed {
+            Ok(operations) if !operations.is_empty() => {
                 let worker = service.clone();
                 let pass = async move {
-                    for operation in owed {
+                    for operation in operations {
                         let _ = units::lanes::remote_pass(&worker, &operation).await;
                     }
                 };
                 lanes = Some(service.jobs.spawn(pass).await);
-                Ok(false)
+                None
             }
-            other => other.map(|_| false),
+            other => other.err(),
         };
         let delivering = background.delivery(service).await;
         let notices = background.notices(service).await;
         let tagging = background.tags(service).await;
         let reporting = background.completions(service).await;
-        let skip_health = matches!(reporting, Ok(true));
-        let checks = [
-            moving,
-            urgent,
-            delivering,
-            tagging,
-            lane_check,
-            notices.map(|_| false),
-            reporting.map(|_| false),
-        ];
-        wait = if checks.iter().any(Result::is_err) {
+        let checks = [moving, urgent, delivering, tagging];
+        let refused = checks
+            .iter()
+            .filter_map(|check| check.as_ref().err())
+            .chain(lane_error.as_ref())
+            .chain(notices.as_ref().err())
+            .chain(reporting.as_ref().err())
+            .any(|failure| failure.code == "store_busy");
+        wait = if refused {
             delay.next()
         } else {
             delay.reset();
-            if checks.into_iter().any(|check| matches!(check, Ok(true))) {
+            if checks.into_iter().any(|pending| pending.unwrap_or(true)) {
                 tick
             } else {
                 idle
@@ -221,7 +219,7 @@ async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>>>(
             );
         }
         service.jobs.reap().await;
-        if skip_health {
+        if reporting.unwrap_or(false) {
             continue;
         }
         let resume = std::mem::take(&mut starting) && runners::any_marked(service).await;
@@ -563,6 +561,13 @@ mod tests {
     use crate::service::units::start_tests::{Fixture, TestResult, service};
     use tokio::time::Instant;
 
+    #[derive(Default)]
+    struct Traffic {
+        submissions: Vec<Duration>,
+        expirations: Vec<Duration>,
+        delivery: Vec<Duration>,
+    }
+
     #[tokio::test(start_paused = true)]
     async fn pending_checks_slow_during_refusal_and_recover_on_the_first_success() -> TestResult {
         let fixture = Fixture::new()?;
@@ -570,46 +575,74 @@ mod tests {
         let stopped = service.stop.subscribe();
         let start = Instant::now();
         let tick = Duration::from_millis(250);
-        let mut idle = Vec::new();
-        let mut refused = Vec::new();
-        let mut recovered = Vec::new();
+        let traffic = Arc::new(std::sync::Mutex::new(Traffic::default()));
+        let log = traffic.clone();
+        service.writer.on_submission(Box::new(move |request| {
+            let at = start.elapsed();
+            let mut log = log.lock().map_err(|_| storage::Error::Closed)?;
+            log.submissions.push(at);
+            match request {
+                DbRequest::Units(airship_engine::units::Request::ExpireAccepted) => {
+                    log.expirations.push(at);
+                    match at.as_secs() {
+                        24..48 => return Err(storage::Error::StoreBusy),
+                        55 => return Err(storage::Error::InvalidRequest("unit_moving")),
+                        _ => {}
+                    }
+                }
+                DbRequest::Delivery(airship_engine::delivery::Request::WorkUnits) => {
+                    log.delivery.push(at)
+                }
+                _ => {}
+            }
+            Ok(())
+        }))?;
+        let mut passes = Vec::new();
         background_loop(&service, stopped, tick, || {
             let at = start.elapsed();
-            let pending = match at.as_secs() {
-                0..24 => {
-                    idle.push(at);
-                    Ok(false)
+            passes.push(at);
+            if at.as_secs() >= 56 {
+                service.stop.send_replace(true);
+            }
+            let service = &service;
+            async move {
+                if at == tick * 9 || at == Duration::from_secs(26) {
+                    let name = format!("pending-{}", at.as_secs());
+                    units::completion_tests::begin(service, &name, None, |_| {})
+                        .await
+                        .map_err(|e| error("internal", e.to_string()))?;
                 }
-                24..48 => {
-                    refused.push(at);
-                    Err(storage_error(storage::Error::StoreBusy))
-                }
-                _ => {
-                    recovered.push(at);
-                    if recovered.len() == 4 {
-                        service.stop.send_replace(true);
-                    }
-                    Ok(recovered.len() == 1)
-                }
-            };
-            std::future::ready(pending)
+                units::reconcile(service).await
+            }
         })
         .await;
         service.jobs.drain().await;
-        assert!(refused.len() < idle.len());
-        assert_eq!(idle[1] - idle[0], tick * 4);
-        let gaps = refused
-            .windows(2)
-            .map(|pair| pair[1] - pair[0])
-            .collect::<Vec<_>>();
-        assert!(gaps[0] > tick * 4 && gaps[1] > gaps[0]);
-        assert_eq!(gaps.last(), Some(&Duration::from_secs(8)));
-        assert_eq!(
-            recovered[0] - refused[refused.len() - 1],
-            Duration::from_secs(8)
+        let log = traffic.lock().map_err(|_| "missing submission log")?;
+        assert_eq!(&passes[..3], &[tick, tick * 5, tick * 9]);
+        let before = log
+            .submissions
+            .iter()
+            .filter(|at| at.as_secs() < 24)
+            .count();
+        let during = log
+            .submissions
+            .iter()
+            .filter(|at| (24..48).contains(&at.as_secs()))
+            .count();
+        assert!(
+            during < before,
+            "{during} requests during refusal, {before} before"
         );
-        assert_eq!(recovered[1] - recovered[0], tick);
-        assert_eq!(recovered[2] - recovered[1], tick * 4);
+        assert!(log.delivery.contains(&Duration::from_secs(26)));
+        let checks = &log.expirations;
+        let (healthy, later) = checks.split_at(checks.partition_point(|at| at.as_secs() < 24));
+        let (refused, recovered) = later.split_at(later.partition_point(|at| at.as_secs() < 48));
+        assert_eq!(healthy.first(), Some(&(tick * 9)));
+        assert!(healthy.windows(2).all(|pair| pair[1] - pair[0] == tick));
+        assert_eq!(refused, [24, 26, 30, 38, 46].map(Duration::from_secs));
+        assert_eq!(recovered[0], Duration::from_secs(54));
+        assert_eq!(recovered.last(), Some(&Duration::from_secs(56)));
+        assert!(recovered.windows(2).all(|pair| pair[1] - pair[0] == tick));
         Ok(())
     }
 }

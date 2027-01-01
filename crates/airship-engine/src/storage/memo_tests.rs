@@ -123,6 +123,22 @@ fn units_are_read_again_only_after_a_write_that_can_change_them() -> Result<()> 
 }
 
 #[test]
+fn interrupted_snapshot_recovers_without_a_unit_write() -> Result<()> {
+    with_database(|mut database| {
+        database.connection.progress_handler(1, Some(|| true))?;
+        assert!(matches!(
+            database.unit_snapshot(),
+            Err(Error::Sqlite(error)) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+        ));
+        database
+            .connection
+            .progress_handler(0, None::<fn() -> bool>)?;
+        units(&mut database)?;
+        Ok(())
+    })
+}
+
+#[test]
 fn refused_snapshots_are_read_once_per_unit_revision() -> Result<()> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     with_database(|mut database| {
@@ -165,6 +181,12 @@ fn refused_snapshots_are_read_once_per_unit_revision() -> Result<()> {
             .execute_batch("DELETE FROM launch_roots")?;
         units(&mut database)?;
         assert_eq!(reads.load(Ordering::Relaxed), 3);
+        database.connection.execute_batch(
+            "INSERT INTO units VALUES('u','u','host','{','l',NULL,NULL,'stopped',NULL,1,1,NULL,'op')",
+        )?;
+        assert!(units(&mut database).is_err());
+        assert!(ask(&mut database, DbRequest::UnitsAudit).is_err());
+        assert_eq!(reads.load(Ordering::Relaxed), 4);
         Ok(())
     })
 }

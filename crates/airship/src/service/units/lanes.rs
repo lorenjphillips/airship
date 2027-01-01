@@ -167,7 +167,7 @@ pub(super) async fn preview(service: &Service, invocation: &Invocation) -> Outco
 type Local = (Vec<String>, Vec<String>);
 type Cascade<'a> = std::pin::Pin<Box<dyn Future<Output = Result<Local, ErrorRecord>> + Send + 'a>>;
 
-fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Vec<String>) -> Cascade<'a> {
+fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Option<Vec<String>>) -> Cascade<'a> {
     Box::pin(async move {
         for _ in 0..PASSES {
             let request = Request::Cascade {
@@ -321,7 +321,7 @@ pub(super) async fn stop(service: &Service, operation: &str, owner: &Unit) -> Ou
             .outcome(operation)?
             .ok_or_else(|| error("busy", "waiting for this unit's lanes on other hosts"))?;
     }
-    let (stopped, left) = cascade(service, operation, Vec::new()).await?;
+    let (stopped, left) = cascade(service, operation, None).await?;
     let qualified = |name: String| format!("{}:{name}", service.host);
     let stopped = stopped.into_iter().map(|name| json!(qualified(name)));
     let left = left
@@ -367,12 +367,7 @@ pub(super) async fn reap(
         }
         finished.push(lane.id.clone());
     }
-    let mut reaped = Vec::new();
-    if !finished.is_empty() {
-        (reaped, _) = cascade(service, &job.operation, finished)
-            .await
-            .unwrap_or_default();
-    }
+    let (reaped, _) = cascade(service, &job.operation, Some(finished)).await?;
     result["reaped_lanes"] = json!(reaped);
     result["kept_lanes"] = json!(kept);
     result["interrupted_lanes"] = json!(interrupted);

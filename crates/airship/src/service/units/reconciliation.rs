@@ -5,6 +5,7 @@ pub(super) struct Pace {
     last: Option<std::time::Instant>,
     cause: u64,
     since: Option<std::time::Instant>,
+    after: String,
 }
 
 impl Pace {
@@ -35,6 +36,7 @@ impl Pace {
 const STALL: Duration = Duration::from_secs(30);
 const CALM: Duration = Duration::from_secs(5);
 const RUNNERS: Duration = Duration::from_secs(1);
+const REFUSALS_PER_PASS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Urgency {
@@ -98,16 +100,19 @@ pub async fn reconcile(service: &Service) -> Result<bool, ErrorRecord> {
             .map_err(unit_error)?;
         current = snapshot(service).await?;
     }
-    let urgent = {
-        let mut pace = context
+    let pace = || {
+        context
             .reconciled
             .lock()
-            .map_err(|_| error("internal", "reconciliation clock unavailable"))?;
+            .map_err(|_| error("internal", "reconciliation clock unavailable"))
+    };
+    let (urgent, after) = {
+        let mut pace = pace()?;
         let (due, urgent) = pace.due(urgency(&current), std::time::Instant::now());
         if !due {
             return Ok(urgent);
         }
-        urgent
+        (urgent, pace.after.clone())
     };
     if current.jobs.iter().any(|job| job.phase == "accepted") {
         units::request(&service.writer, Request::ExpireAccepted)
@@ -139,13 +144,27 @@ pub async fn reconcile(service: &Service) -> Result<bool, ErrorRecord> {
         );
     }
     let jobs = snapshot(service).await?;
-    for job in jobs.jobs.iter().filter(|job| runnable(job, &jobs.units)) {
+    let start = jobs.jobs.partition_point(|job| job.operation <= after);
+    let (earlier, later) = jobs.jobs.split_at(start);
+    let mut refused = None;
+    let mut remaining = REFUSALS_PER_PASS;
+    for job in later
+        .iter()
+        .chain(earlier)
+        .filter(|job| runnable(job, &jobs.units))
+    {
         if let Err(failure) = execute_job(service, &job.operation).await
             && failure.code == "store_busy"
         {
-            return Err(failure);
+            remaining -= 1;
+            if remaining == 0 {
+                pace()?.after.clone_from(&job.operation);
+                return Err(failure);
+            }
+            refused = Some(failure);
         }
     }
+    pace()?.after.clear();
     drop(guard);
-    Ok(urgent)
+    refused.map_or(Ok(urgent), Err)
 }

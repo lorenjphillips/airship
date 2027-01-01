@@ -30,14 +30,16 @@ use deadline::{Deadline, Watchdog};
 pub(crate) use migration::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{fmt, os::unix::fs::MetadataExt};
 use tokio::sync::oneshot;
 
 pub type Result<T> = std::result::Result<T, Error>;
+
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
@@ -526,7 +528,12 @@ impl Drop for RequestCharge {
     }
 }
 
+#[cfg(feature = "test-support")]
+type Submission = Box<dyn Fn(&DbRequest) -> Result<()> + Send + Sync>;
+
 pub struct Writer {
+    #[cfg(feature = "test-support")]
+    submission: std::sync::OnceLock<Submission>,
     sender: Option<mpsc::SyncSender<Envelope>>,
     thread: Option<JoinHandle<()>>,
     pending_bytes: Arc<AtomicUsize>,

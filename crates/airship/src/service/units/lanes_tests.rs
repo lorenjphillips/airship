@@ -180,6 +180,78 @@ async fn phase(service: &Service, name: &str) -> TestResult<String> {
 }
 
 #[test]
+fn refused_jobs_leave_turns_for_later_operations() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = quiet(&fixture.0).await?;
+        let mut jobs = Vec::new();
+        for i in 0..12 {
+            let name = format!("lane-{i}");
+            started(&service, &name, "owner", 71 + i).await?;
+            jobs.push(accept(&service, &name, false).await?);
+        }
+        jobs.sort();
+        let first = jobs.remove(1);
+        let last = jobs.pop().ok_or("missing last operation")?;
+        service.writer.on_submission(Box::new(move |request| {
+            if let DbRequest::Units(Request::JobPhase { operation, .. }) = request
+                && jobs.contains(operation)
+            {
+                return Err(storage::Error::StoreBusy);
+            }
+            Ok(())
+        }))?;
+        for last_finished in [false, true] {
+            let pass = reconcile(&service).await;
+            assert!(pass.is_err_and(|failure| failure.code == "store_busy"));
+            let saved = snapshot(&service).await.map_err(failure)?;
+            let finished = |operation: &str| {
+                saved
+                    .jobs
+                    .iter()
+                    .any(|job| job.operation == operation && job.phase == "finished")
+            };
+            assert!(finished(&first));
+            assert_eq!(finished(&last), last_finished);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn reap_retries_a_child_even_after_its_unit_has_closed() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = quiet(&fixture.0).await?;
+        let owner = launch(&service, "planner", None, 71).await?;
+        let lane = started(&service, "worker", &owner.id, 72).await?;
+        super::completion_tests::transition(&service, &lane, "stopped").await?;
+        let job = accept(&service, "planner", true).await?;
+        let refuse = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let busy = refuse.clone();
+        service.writer.on_submission(Box::new(move |request| {
+            if let DbRequest::Units(Request::Complete { unit, .. }) = request
+                && unit == &lane.id
+                && busy.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(storage::Error::StoreBusy);
+            }
+            Ok(())
+        }))?;
+        lanes::remote_pass(&service, &job).await.map_err(failure)?;
+        for _ in 0..2 {
+            let result = execute_job(&service, &job).await;
+            assert!(result.is_err_and(|failure| failure.code == "store_busy"));
+            assert_eq!(phase(&service, "worker").await?, "closed");
+        }
+        refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+        let result = execute_job(&service, &job).await.map_err(failure)?;
+        assert_eq!(result["reaped_lanes"], json!(["worker"]));
+        Ok(())
+    })
+}
+
+#[test]
 fn unflagged_stop_spares_live_lanes_on_a_host_that_was_silent_when_checked() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;
