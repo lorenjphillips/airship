@@ -450,12 +450,40 @@ async fn sign_in(
     Ok((reply, None))
 }
 
+pub(in crate::service) fn account_host(
+    command: CommandId,
+    host: &str,
+    envelope: &mut Envelope,
+    reachable: bool,
+) {
+    let mut row = match command {
+        CommandId::AccountsSignOut => envelope.data["hosts"][0].clone(),
+        _ if envelope.error.is_none() => envelope.data.take(),
+        _ => Value::Null,
+    };
+    if !row.is_object() {
+        row = json!({});
+        envelope
+            .error
+            .get_or_insert_with(|| error("delegation_invalid", "host omitted its account result"));
+    }
+    row["host"] = json!(host);
+    if let Some(failure) = &envelope.error {
+        row["reachable"] = json!(reachable);
+        row["error"] = json!(failure);
+    }
+    envelope.data = json!({"hosts":[row]});
+}
+
 pub async fn accounts(
     service: &Service,
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
+    if invocation.command == CommandId::AccountsSignOut {
+        return super::sign_out::sign_out(service, caller, invocation, key).await;
+    }
     let fan_out = invocation.options.contains_key("fan_out");
     if invocation.command == CommandId::AccountsLs {
         let (accounts, complete) = rows(service, flag(invocation, "refresh"), fan_out).await?;

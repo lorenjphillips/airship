@@ -1,5 +1,7 @@
 use super::*;
 
+const SAVED_SPEC_BYTES: usize = 64 * 1024 * 1024;
+
 pub(super) fn answer(connection: &Connection, request: &Request) -> Result<Option<Reply>> {
     Ok(Some(match request {
         Request::VerificationRoots => Reply::VerificationRoots(verification_roots(connection)?),
@@ -57,7 +59,7 @@ fn select_units(connection: &Connection, closed: bool) -> Result<Vec<Unit>> {
             conversation_revision,
         ) = row?;
         bytes += spec.len();
-        if result.len() >= 10000 || bytes > 8 * 1024 * 1024 {
+        if result.len() >= 10000 || bytes > SAVED_SPEC_BYTES {
             return Err(Error::StoreBusy);
         }
         result.push(Unit {
@@ -138,7 +140,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
         }
         let launch = row?;
         launch_bytes = launch_bytes.saturating_add(serde_json::to_vec(&launch)?.len());
-        if launch_bytes > 8 * 1024 * 1024 {
+        if launch_bytes > SAVED_SPEC_BYTES {
             return Err(Error::StoreBusy);
         }
         launches.push(launch);
@@ -159,7 +161,7 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
     })? {
         let (operation, unit, command, launch, spec, phase, with_lanes) = row?;
         job_bytes += spec.len();
-        if jobs.len() >= 10000 || job_bytes > 16 * 1024 * 1024 {
+        if jobs.len() >= 10000 || job_bytes > 2 * SAVED_SPEC_BYTES {
             return Err(Error::StoreBusy);
         }
         jobs.push(Job {

@@ -1,18 +1,20 @@
 import Foundation
+import Observation
 
-@MainActor
+@MainActor @Observable
 public final class SessionDetailState {
     public enum Position: Equatable { case latest, message(String) }
 
     public let owner = UUID()
-    private let store: MobileStore
-    private let target: UnitReference
-    private var prefersChat = true
-    private var scrolling = false
-    private var firstVisible: String?
-    private var atBottom = true
-    private var turns: [String: (event: TranscriptEvent, whole: Bool, turn: ChatTurn)] = [:]
-    private var turnOrder: [String] = []
+    @ObservationIgnored private let store: MobileStore
+    @ObservationIgnored private let target: UnitReference
+    @ObservationIgnored private var prefersChat = true
+    @ObservationIgnored private var scrolling = false
+    @ObservationIgnored private var firstVisible: String?
+    @ObservationIgnored private var atBottom = true
+    @ObservationIgnored private var turns: [String: (event: TranscriptEvent, whole: Bool, turn: ChatTurn)] = [:]
+    @ObservationIgnored private var turnOrder: [String] = []
+    public private(set) var revealed: String?
 
     public init(store: MobileStore, target: UnitReference) {
         self.store = store
@@ -30,15 +32,20 @@ public final class SessionDetailState {
     public var working: String? {
         guard available, let unit = store.unit(target),
               ["working", "running", "starting", "refreshing"].contains(unit.activity ?? "") else { return nil }
-        return unit.activityLabel + (unit.reason.map { " · " + $0 } ?? "")
+        let calls = timeline?.turnToolCalls ?? 0
+        return unit.activityLabel + (unit.reason.map { " · " + $0 } ?? "") + (calls >= 2 ? " · \(calls) tool calls" : "")
     }
+    public var rows: [ChatRow] { timeline?.rows(revealing: revealed) ?? [] }
 
     public var position: Position? {
         guard let timeline, !timeline.events.isEmpty else { return nil }
         guard let anchor = timeline.anchor else { return .latest }
-        if scrolling, let id = firstVisible, timeline.events.contains(where: { $0.id == id }) { return .message(id) }
-        return .message(anchor)
+        if scrolling, let id = firstVisible, timeline.events.contains(where: { $0.id == ToolRun.event(id) }) { return .message(rowID(id)) }
+        return .message(rowID(anchor))
     }
+
+    public func rowID(_ id: String) -> String { timeline?.rowID(id, revealing: revealed) ?? id }
+    public func folds(_ event: String) -> Bool { timeline?.folds(event) ?? false }
 
     public func turn(for event: TranscriptEvent, whole: Bool = false) -> ChatTurn {
         if let prepared = turns[event.id], prepared.whole == whole, prepared.event == event { return prepared.turn }
@@ -133,11 +140,11 @@ public final class SessionDetailState {
         await store.loadFullMessage(id)
     }
 
-    public func revealMatch(_ match: MessageFind.Match) {
+    public func revealMatch(_ match: MessageFind.Match?) {
+        if revealed != match?.id { revealed = match?.id }
+        guard let match, let timeline, let event = timeline.events.first(where: { $0.id == match.id }) else { return }
         let id = match.id
-        guard let timeline, let event = timeline.events.first(where: { $0.id == id }) else { return }
         store.browseTimeline(at: id)
-        if !timeline.expanded.contains(id) { toggle(id) }
         if match.passesExcerpt(of: event) { showAll(id) }
     }
 
@@ -146,18 +153,21 @@ public final class SessionDetailState {
         store.transcripts.timeline.showAll(id)
     }
 
-    public func toggle(_ id: String) {
-        guard timeline != nil else { return }
+    @discardableResult
+    public func toggle(_ id: String) -> String? {
+        guard let timeline else { return nil }
         store.transcripts.timeline.toggle(id)
+        let collapsed = timeline.expanded.contains(id) && revealed != id
+        return collapsed && firstVisible == id && timeline.events.contains { $0.id == id && $0.kind == "thinking" } ? id : nil
     }
 }
 
 extension ChatTurn {
-    public var heading: String {
+    public var heading: String? {
         switch kind {
         case .human: "You"
         case .agent: "Assistant"
-        case .thinking: "Thinking"
+        case .thinking: nil
         case .notice: "Notice"
         case .unknown(let name): name ?? "Event"
         case .tool(let tool):
@@ -165,6 +175,7 @@ extension ChatTurn {
             case .request: "\(tool.title) · Running"
             case .result: "\(tool.title) · Completed"
             case .error: "\(tool.title) · Failed"
+            case .interrupted: "\(tool.title) · Interrupted"
             case .unknown: tool.title
             }
         }
@@ -172,7 +183,7 @@ extension ChatTurn {
 
     public var collapsible: Bool {
         switch kind {
-        case .thinking, .tool: true
+        case .tool: true
         default: false
         }
     }

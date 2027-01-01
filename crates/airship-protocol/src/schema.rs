@@ -54,6 +54,7 @@ pub const SCHEMAS: &[(&str, &str)] = schemas![
     "usage",
     "accounts",
     "sign-in",
+    "sign-out",
     "mobile",
 ];
 
