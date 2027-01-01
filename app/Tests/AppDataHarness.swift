@@ -131,16 +131,18 @@ final class HeldCacheRead: Sendable {
     @MainActor static func testSlowReadTimesOutQuicklyWithoutBlockingAnotherHost() async throws {
         let dir = try scratch(); defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
-        try "#!/bin/sh\ncase \"$*\" in *status*box-dead*) exec /bin/sleep 30;; esac\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"ok\":true,\"data\":{}}'\n".write(to: script, atomically: true, encoding: .utf8)
+        let started = dir.appendingPathComponent("started")
+        try "#!/bin/sh\ncase \"$*\" in *status*box-dead*) : > \(Shell.q(started.path)); exec /bin/sleep 30;; esac\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"ok\":true,\"data\":{}}'\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         let cli = CLI(path: script.path)
         let stuck = (0..<6).map { _ in Task { await cli.run(["status"], host: "box-dead", timeout: 1.5) } }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        let blocked = try await FixtureEvent.waitUntil { FileManager.default.fileExists(atPath: started.path) }
+        check(blocked, "Start a stalled read before measuring host isolation")
         let start = Date()
         let healthy = await cli.run(["status"], host: "box-a")
         let send = await cli.run(["send", "worker", "--text", "hello"], host: "box-dead", timeout: 30)
         check(healthy.succeeded && send.succeeded)
-        check(Date().timeIntervalSince(start) < 1.0, "A dead host's reads never delay another host")
+        check(Date().timeIntervalSince(start) < 1.0, "Both commands including launch must finish before the stalled read's 1.5 s timeout")
         for task in stuck { let result = await task.value; check(result.code == "timeout") }
         check(Date().timeIntervalSince(start) < 5, "Queued reads to a dead host drain at the read timeout")
     }
@@ -944,11 +946,6 @@ final class HeldCacheRead: Sendable {
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         func watches() -> Int { ((try? String(contentsOf: calls, encoding: .utf8)) ?? "").split(separator: "\n").filter { $0.contains("--watch") }.count }
-        func wait(_ seconds: Double, _ done: () -> Bool) async -> Double {
-            let start = Date()
-            while !done(), Date().timeIntervalSince(start) < seconds { try? await Task.sleep(nanoseconds: 5_000_000) }
-            return Date().timeIntervalSince(start)
-        }
         let store = AirshipStore(env: ["AIRSHIP_CLI": script.path], snapshotDirectory: dir.appendingPathComponent("Snapshots"))
         check(store.cli.path == script.path && !store.mock)
         var flips = 0, wasConnected = false
@@ -961,8 +958,9 @@ final class HeldCacheRead: Sendable {
         }
         let start = Date()
         let launch = Task { await store.launch() }
-        let firstRows = await wait(3) { store.units.count == 1 && store.feedUp }
-        check(firstRows < 0.7, "First live rows arrive without waiting for doctor or pre-checks: \(firstRows)")
+        let loaded = try await FixtureEvent.waitUntil { store.units.count == 1 && store.feedUp }
+        let firstRows = Date().timeIntervalSince(start)
+        check(loaded && firstRows < 0.7, "Cold launch including feed startup must beat the 0.8 s doctor read: \(firstRows)")
         await launch.value
         let complete = Date().timeIntervalSince(start)
         check(complete < 1.6, "Startup reads overlap the slow doctor read: \(complete)")
@@ -973,17 +971,19 @@ final class HeldCacheRead: Sendable {
         check(!log.contains("service status") && !log.contains("service ensure"))
         check(store.connection == .connected && store.canMutate("box-a") && store.inventory.first?.id == "box-a")
         store.wake(); store.visibility(false); store.visibility(true)
-        _ = await wait(2) { watches() == 2 }
+        let restarted = try await FixtureEvent.waitUntil { watches() >= 2 }
         try await Task.sleep(nanoseconds: 300_000_000)
-        check(watches() == 2 && flips == 0 && store.connection == .connected && store.units.count == 1, "Wake swaps the feed process without a visible disconnect")
+        check(restarted && watches() == 2 && flips == 0 && store.connection == .connected && store.units.count == 1, "Wake swaps the feed process without a visible disconnect")
         FileManager.default.createFile(atPath: down.path, contents: nil)
         store.refresh()
-        _ = await wait(3) { !store.feedUp }
-        check(!store.feedUp && store.connection != .connected && !store.canMutate("box-a"), "A stopped service is noticed")
+        let stopped = try await FixtureEvent.waitUntil { !store.feedUp }
+        check(stopped && !store.feedUp && store.connection != .connected && !store.canMutate("box-a"), "A stopped service is noticed")
         check(store.units.count == 1 && store.frames["box-a"]?.label == "Box A", "Rows stay visible while the service is away")
         try FileManager.default.removeItem(at: down)
-        let healed = await wait(8) { store.feedUp && store.connection == .connected && store.canMutate("box-a") }
-        check(store.connection == .connected && store.canMutate("box-a") && store.connectionFailure == nil, "The feed reconnects by itself when the service returns: \(healed)")
+        let recovery = Date()
+        let connected = try await FixtureEvent.waitUntil { store.feedUp && store.connection == .connected && store.canMutate("box-a") }
+        let healed = Date().timeIntervalSince(recovery)
+        check(connected && store.connectionFailure == nil, "The feed reconnects by itself when the service returns: \(healed)")
         watcher.cancel()
         store.shutdown()
         let cachedStart = Date()

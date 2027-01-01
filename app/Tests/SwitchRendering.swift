@@ -78,10 +78,11 @@ private final class SwitchRunner: CLIRunner, Sendable {
                 paintedOffset = RenderingHarness.chatScroll()?.contentView.bounds.minY
                 paintedRows = store.chat.history.items.map(ObjectIdentifier.init)
                 RenderingHarness.metrics["switch.\(warm ? "warm" : name).paint_ms", default: []].append((firstPaint - start) * 1000)
-                if !warm && name != "remote" { RenderingHarness.check(firstPaint - start < 0.1, "cold first paint exceeded 100 ms: " + name) }
+                if !warm && name != "remote" { RenderingHarness.check(firstPaint - start < 0.1, "cold selection through first paint includes follower launch and must finish within 100 ms: " + name) }
             }
-            if painted && refreshFrames >= (warm ? 3 : 1) || CACurrentMediaTime() - start > 3 {
-                RenderingHarness.check(painted, "switch never painted: " + name)
+            let refreshed = refreshFrames >= (warm ? 3 : 1)
+            if painted && refreshed || CACurrentMediaTime() - start > 15 {
+                RenderingHarness.check(painted && refreshed, "switch did not paint and refresh: " + name)
                 let stamps = SwitchTrace.values.withLock { $0 }
                 if warm {
                     RenderingHarness.check(paintedRows == store.chat.history.items.map(ObjectIdentifier.init), "warm reconciliation replaced cached rows")
@@ -154,19 +155,19 @@ extension RenderingHarness {
         store.chat.close()
         await settle(0.05)
         SwitchTrace.values.withLock { $0 = [:] }
+        let received = FixtureEvent()
         var complete = false
         let reader = Transcript(path: path, target: TermTarget(host: "local", target: "tools", title: "Tools"), loadTail: true) { lines in
-            for line in lines { if case .page(let page) = line { complete = page.events?.count == 200 } }
+            for line in lines { if case .page(let page) = line { complete = page.events?.count == 200; received.signal() } }
         }
         reader.start()
-        let deadline = CACurrentMediaTime() + 3
-        while !complete && CACurrentMediaTime() < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        await received.wait("full tool page")
         reader.stop()
         let stamps = SwitchTrace.values.withLock { $0 }
         check(complete, "full 200-event tool page was not delivered")
         if let bytes = stamps["bytes"], let process = stamps["process"] {
             metrics["switch.full200.bytes_ms"] = [(bytes - process) * 1000]
-            check(bytes - process < 0.15, "large page framing exceeded 150 ms")
+            check(bytes - process < 0.15, "first bytes of the full page must arrive within 150 ms of process launch")
         } else { check(false, "missing full-page byte probe") }
         window.contentView = NSView()
         store = previous

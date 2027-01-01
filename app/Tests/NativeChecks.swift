@@ -195,6 +195,7 @@ final class NativeChecks {
         let launcher = sources.appendingPathComponent("AirshipApp.swift")
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.copyItem(at: app.appendingPathComponent("Tests/FixtureEvent.swift"), to: sources.appendingPathComponent("FixtureEvent.swift"))
         if rendering {
             let viewerText = sources.appendingPathComponent("ViewerText.swift")
             try String(contentsOf: viewerText, encoding: .utf8).replacingOccurrences(of: "final class ViewerTextView: NSTextView {", with: "final class ViewerTextView: NSTextView {\n    override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); ViewerDrawProbe.record(self) }").write(to: viewerText, atomically: true, encoding: .utf8)
@@ -269,7 +270,7 @@ final class NativeChecks {
                 try source.write(to: url, atomically: true, encoding: .utf8)
             }
             let names = Self.regressions + Self.shared
-            for name in names + ["ChatScrollHarness", "TierHarness", "FixtureEvent"] {
+            for name in names + ["ChatScrollHarness", "TierHarness"] {
                 let source = try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").replacingOccurrences(of: "@main\nstruct", with: "struct")
                 try source.write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
             }

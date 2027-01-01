@@ -157,9 +157,8 @@ import Foundation
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
         func until(_ label: String, _ predicate: () -> Bool) async throws {
-            let deadline = Date().addingTimeInterval(5)
-            while !predicate(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-            check(predicate(), label)
+            let ready = try await FixtureEvent.waitUntil(predicate)
+            check(ready, label)
         }
         for runtime in ["claude", "codex"] {
             let suite = "conversation-lifecycle-" + UUID().uuidString

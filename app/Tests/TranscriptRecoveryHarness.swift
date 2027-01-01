@@ -22,9 +22,8 @@ import Foundation
             checks += 1
         }
         func until(_ predicate: () -> Bool) async throws {
-            let deadline = Date().addingTimeInterval(4)
-            while !predicate(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-            try check(predicate(), "Transcript recovery did not reach its bounded observable state")
+            let ready = try await FixtureEvent.waitUntil(predicate)
+            try check(ready, "Transcript recovery did not reach its bounded observable state")
         }
         for runtime in ["claude", "codex"] {
             let runner = TranscriptReadRunner(path: executable)

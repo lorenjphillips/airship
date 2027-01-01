@@ -120,9 +120,26 @@ private struct SplitMix: RandomNumberGenerator {
         waiters = []
         for waiter in ready { waiter.resume() }
         await withCheckedContinuation { continuation in
-            RunLoop.main.perform { continuation.resume() }
+            let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, Int.max) { _, _ in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
         }
         host.layoutSubtreeIfNeeded()
+    }
+
+    @MainActor static func loadPinned(_ host: NSView, gap: () -> CGFloat, blank: () -> Bool, load: () -> Void) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(15)
+        var correcting = false
+        load()
+        repeat {
+            beat.withLock { $0.used = clock() }
+            await frame(host)
+            if waiters?.isEmpty == false { correcting = true }
+            else if correcting, abs(gap()) <= 13, !blank() { return true }
+            else { try? await Task.sleep(for: .milliseconds(5)) }
+        } while ContinuousClock.now < deadline
+        return false
     }
 
     static func record(_ key: WritableKeyPath<Work, Int>) {
@@ -210,10 +227,11 @@ private struct SplitMix: RandomNumberGenerator {
             for length in [1, 70] {
                 let stage = "quiet append \(count) round \(round) length \(length)"
                 beat.withLock { $0 = (clock(), stage) }
-                chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: rows, before: "earlier"))
-                latest()
-                for _ in 0..<36 { await frame(host) }
-                guard abs(gap()) <= 13, !blank(), !chat.history.browsing else {
+                let pinned = await loadPinned(host, gap: gap, blank: blank) {
+                    chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: rows, before: "earlier"))
+                    latest()
+                }
+                guard pinned, !chat.history.browsing else {
                     fail("\(stage) failed to pin at load, gap \(gap())")
                     continue
                 }
@@ -252,9 +270,10 @@ private struct SplitMix: RandomNumberGenerator {
                 default: return reply(id, lines: 1)
                 }
             }
-            chat.history.replace(TranscriptPage(session_id: "live-session", events: rows))
-            for _ in 0..<36 { await frame(host) }
-            guard abs(gap()) <= 13, !blank(), !chat.history.browsing else {
+            let pinned = await loadPinned(host, gap: gap, blank: blank) {
+                chat.history.replace(TranscriptPage(session_id: "live-session", events: rows))
+            }
+            guard pinned, !chat.history.browsing else {
                 fail("\(stage) failed to pin at load, gap \(gap())")
                 continue
             }
@@ -343,16 +362,23 @@ private struct SplitMix: RandomNumberGenerator {
             let end = Date().addingTimeInterval(seconds)
             repeat { await turn(stage) } while Date() < end
         }
-        func change(_ stage: String, _ action: () -> Void) async {
+        func change(_ stage: String, drainCorrections: Bool = false, _ action: () -> Void) async {
             log.start(stage)
             passes.withLock { $0 = [] }
             beat.withLock { $0 = (clock(), stage) }
             var quiet = 0, total = 0, tail: [String] = []
+            if drainCorrections { waiters = [] }
+            defer { if drainCorrections { finishFrames() } }
+            let deadline = ContinuousClock.now + .seconds(15)
             action()
             repeat {
-                await turn(stage)
+                if drainCorrections {
+                    beat.withLock { $0 = (clock(), stage) }
+                    await frame(host)
+                    if ContinuousClock.now >= deadline { fail(stage + ": corrections never settled"); return }
+                } else { await turn(stage) }
                 let seen = passes.withLock { values in defer { values = [] }; return values }
-                quiet = seen.isEmpty ? quiet + 1 : 0
+                quiet = seen.isEmpty && waiters?.isEmpty != false ? quiet + 1 : 0
                 if !seen.isEmpty { total += seen.count; tail = (tail + seen).suffix(6) }
             } while quiet < 12 && total <= passLimit
             changes += 1
@@ -360,12 +386,12 @@ private struct SplitMix: RandomNumberGenerator {
             if total > passLimit { fail("\(stage): layout never settled, offset/content/viewport " + tail.joined(separator: " ")) }
         }
         func expect(_ stage: String, _ condition: () -> Bool, _ detail: () -> String) async {
-            let end = Date().addingTimeInterval(3)
-            var since: Date?
-            while Date() < end {
+            let end = ContinuousClock.now + .seconds(15)
+            var since: ContinuousClock.Instant?
+            while ContinuousClock.now < end {
                 await turn(stage)
-                since = condition() ? since ?? Date() : nil
-                if let since, Date().timeIntervalSince(since) > 0.1 { return }
+                since = condition() ? since ?? .now : nil
+                if let since, since.duration(to: .now) > .milliseconds(100) { return }
             }
             fail(stage + ": " + detail())
         }
@@ -472,15 +498,15 @@ private struct SplitMix: RandomNumberGenerator {
         let events = (0..<400).map { index in
             index % 20 == 17 ? TranscriptEvent(id: "table-\(index)", kind: "assistant", text: table) : tool("tool-\(index)")
         }
-        await change("open session with tables") {
+        await change("open session with tables", drainCorrections: true) {
             resize(520)
             store.openTerminal("box-a", "thread-1")
             chat.history.replace(TranscriptPage(session_id: "synthetic-1", events: events, before: "earlier"))
             openRuns()
         }
-        await pinned("latest after tables")
+        await expect("latest after tables", { !blank() && abs(gap()) <= 13 }) { "blank or missed bottom by \(gap()) points" }
         guard let target = store.terminal else { preconditionFailure("No table session") }
-        await change("held queue and failed transcript page") {
+        await change("held queue and failed transcript page", drainCorrections: true) {
             let warning = Blocked(kind: "input_held", text: "Submit or clear the text in Terminal to resume delivery.", fingerprint: "held")
             store.frames["box-a"]?.units?[1].activity = "needs_you"
             store.frames["box-a"]?.units?[1].blocked = warning

@@ -3,6 +3,15 @@ import Foundation
 struct FixtureEvent: Sendable {
     private let channel = AsyncStream<ContinuousClock.Instant>.makeStream(bufferingPolicy: .bufferingOldest(1))
 
+    @MainActor static func waitUntil(_ ready: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !ready() {
+            guard ContinuousClock.now < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
     func signal() {
         channel.continuation.yield(.now)
         channel.continuation.finish()

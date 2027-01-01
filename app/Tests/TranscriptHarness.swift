@@ -444,12 +444,15 @@ final class PreparationHeartbeat: @unchecked Sendable {
         print("Transcript event in \(launched.duration(to: first))")
         precondition(gotEvent)
         let pid = Int32(try String(contentsOf: pidFile, encoding: .utf8))!
-        stream.stop(); try await Task.sleep(nanoseconds: 1_300_000_000)
-        precondition(kill(pid, 0) == -1, "closed follower survived")
+        func waitForExit(_ pid: Int32) async throws {
+            let exited = try await FixtureEvent.waitUntil { kill(pid, 0) == -1 && errno == ESRCH }
+            precondition(exited, "Owned follower \(pid) survived shutdown")
+        }
+        stream.stop(); try await waitForExit(pid)
         func cpu() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u); return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6 }
         let before = cpu(); try await Task.sleep(nanoseconds: 500_000_000)
         let idle = cpu() - before
-        precondition(idle < 0.2)
+        precondition(idle < 0.2, "A stopped follower must leave the app idle over a half-second sample")
         let instant = dir.appendingPathComponent("instant")
         try "#!/bin/sh\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"event\":{\"type\":\"transcript_reset\",\"data\":{\"session_id\":\"next\"}}}'\n".write(to: instant, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: instant.path)
@@ -491,16 +494,14 @@ final class PreparationHeartbeat: @unchecked Sendable {
         precondition(kill(livePID, 0) == 0, "follower ended after its page")
         var identified = TranscriptEvent(id: "same", kind: "assistant", text: "Same"); identified.session_id = "session"; identified.launch_id = "launch"
         precondition(identified == TranscriptEvent(id: "same", kind: "assistant", text: "Same"), "per-read identity must not redraw an unchanged row")
-        owner.stop(); try await Task.sleep(nanoseconds: 1_100_000_000)
-        precondition(kill(livePID, 0) == -1)
+        owner.stop(); try await waitForExit(livePID)
         let loading = dir.appendingPathComponent("loading"), loadingPID = dir.appendingPathComponent("loading-pid")
         try ("#!/bin/sh\nprintf '%s' $$ > " + Shell.q(loadingPID.path) + "\nwhile IFS= read -r line; do :; done\n").write(to: loading, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: loading.path)
         let pending = Transcript(path: loading.path, target: TermTarget(host: "studio", target: "planner", title: "planner"), loadTail: true) { _ in }
         try FixtureMarker(path: loadingPID).waitWhileStallingMainActor { pending.start() }
         let pendingPID = Int32(try String(contentsOf: loadingPID, encoding: .utf8))!
-        pending.stop(); try await Task.sleep(nanoseconds: 1_100_000_000)
-        precondition(kill(pendingPID, 0) == -1, "closing during initial load left its process alive")
+        pending.stop(); try await waitForExit(pendingPID)
         for (path, expected) in [(loading.path, "timeout"), (dir.appendingPathComponent("absent").path, "internal")] {
             let ended = FixtureEvent()
             var outcomes: [String] = []
@@ -535,8 +536,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
         await reset.wait("burst overflow reset")
         precondition(overflow && burstFailures == 0 && largestBatch <= ChatDeliveryLimit.events, "A burst past the delivery limit must ask for one page refetch instead of failing the chat or building an unbounded backlog")
         let burstProcess = Int32(try String(contentsOf: burstPID, encoding: .utf8))!
-        bounded.stop(); try await Task.sleep(for: .milliseconds(1100))
-        precondition(kill(burstProcess, 0) == -1, "Overflow left an owned reader alive")
+        bounded.stop(); try await waitForExit(burstProcess)
         let costly = dir.appendingPathComponent("costly"), costlyPID = dir.appendingPathComponent("costly-pid")
         let costlyPage = dir.appendingPathComponent("costly-page")
         let markdown = String(repeating: "- **Prepared** `code` and [a link](https://example.invalid).\n", count: 60)
@@ -566,7 +566,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
             }
         }
         preparing.start()
-        func waitForPreparation() -> Bool { probe.started.wait(timeout: .now() + 5) == .success }
+        func waitForPreparation() -> Bool { probe.started.wait(timeout: .now() + 15) == .success }
         let preparationStarted = waitForPreparation()
         var heartbeatRan = false
         let heartbeatStart = Date()
@@ -579,9 +579,9 @@ final class PreparationHeartbeat: @unchecked Sendable {
             }
         }
         await pageReceived.wait("prepared page")
-        preparing.stop(); try await Task.sleep(for: .milliseconds(1100))
+        preparing.stop()
         let costlyProcess = Int32(try String(contentsOf: costlyPID, encoding: .utf8))!
-        precondition(kill(costlyProcess, 0) == -1, "Costly preparation left an owned reader alive")
+        try await waitForExit(costlyProcess)
         precondition(preparationStarted && heartbeatRan && probe.observedHeartbeat, "Main actor waited behind transcript preparation")
         precondition(costlyFrames == ["live", "page-200"], "Preparation reordered or duplicated delivery")
         print(String(format: "Main-actor heartbeat during held costly preparation: %.2f ms; ordered 200-event page delivered", heartbeatDelay * 1000))
@@ -646,8 +646,8 @@ final class PreparationHeartbeat: @unchecked Sendable {
             await ended.wait("stream loss \(index)")
             lossCheck(failures == 1 && endings == 1 && resync && !afterLoss, "Stream loss \(index) stops once with visible resync and no later event")
             let pids = try String(contentsOf: calls, encoding: .utf8).split(separator: "\n").compactMap { Int32($0) }
-            for _ in 0..<100 where pids.contains(where: { kill($0, 0) == 0 }) { try await Task.sleep(for: .milliseconds(10)) }
-            lossCheck(pids.count == 1 && pids.allSatisfy { kill($0, 0) != 0 }, "Stream loss \(index) terminates its owned process without another follower")
+            let exited = try await FixtureEvent.waitUntil { pids.allSatisfy { kill($0, 0) == -1 && errno == ESRCH } }
+            lossCheck(pids.count == 1 && exited, "Stream loss \(index) terminates its owned process without another follower")
             reader.stop()
         }
         if lossFailures != 0 { throw NSError(domain: "TranscriptLoss", code: lossFailures) }

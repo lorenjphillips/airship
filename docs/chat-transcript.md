@@ -141,6 +141,32 @@ Five subsequent runs under compiler load recorded these startup times with event
 | 4 | 9.24 ms | 9.47 ms | 150.00 ms |
 | 5 | 5.41 ms | 9.83 ms | 142.09 ms |
 
+### Readiness and layout turns under compiler load
+
+The cancellation check waits for the child to write its operation ID to stderr and mark acceptance before starting the two-second cancellation clock. The host isolation check starts timing after a stalled read signals that it has launched. Its one-second command budget and the cold launch check's 0.7 s and 1.6 s budgets include process launch because they measure end-to-end latency. The preparation heartbeat still has two seconds once preparation begins.
+
+For fixture state without a callback, the harness checks immediately and then every 5 ms against a 15 s monotonic deadline. This replaces the shorter setup deadlines in conversation lifecycle, recovery and feed reconnection checks and fixed sleeps before checking process exit. The idle CPU sample starts after the follower exits. The switch fixture also has 15 s to deliver its page and refresh. Its cold first paint still includes process launch in the 100 ms selection budget, and full-page framing still has 150 ms from launch.
+
+Chat layout advances one correction per run-loop turn. A one-shot observer at the end of the turn lets AppKit process layout before the harness resumes on the main queue. A block scheduled with `RunLoop.perform` can run before that phase. Quiet append and streaming setup wait up to 15 s for the initial corrections to drain with a visible row and a gap within 13 points. Setup cannot consume the measured revision budget. No extra scroll or second attempt is issued. The six turns per revision, 36-turn drain, eight observation turns and Find tolerances stay unchanged.
+
+One loaded run reached a zero gap with no mounted rows above the held queue and page failure warnings. A zero gap alone could also satisfy the preceding table setup check. Both table changes now drain pending corrections before counting 12 quiet turns, and the initial table view must show a row at the bottom before the warnings appear. The 300-pass cap still applies. Stable geometry checks allow up to 15 s instead of 3 s for scheduling under load and still require 100 ms of continuous success.
+
+A restart exposed a second race in the sign-in harness. With the synthetic 20 ms pause, the success indicator could disappear as soon as the account refresh returned. The test holds the refresh to observe success, releases it and then checks the refreshed identity and return to idle separately. Its state waits use the same 15 s deadline.
+
+### Five consecutive headless checks on M4
+
+Each run used `AIRSHIP_TEST_NO_SERVICES=1 make check-app </dev/null`. On the same machine, `cargo build --release -p airship` restarted after each successful build with a fresh scratch target directory and closed stdin. The ranges use the system one-minute load average sampled at the start, every ten seconds and at exit. Other compiler work overlapped the first run. Elapsed time includes compilation.
+
+| Run | Result | Elapsed (s) | Load range | Last blank turn | Misses at 2,000 events |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Pass | 462.6 | 16.14–31.12 | 12 | 0 |
+| 2 | Pass | 125.4 | 13.26–16.14 | 5 | 0 |
+| 3 | Pass | 130.4 | 13.18–15.26 | 12 | 0 |
+| 4 | Pass | 104.0 | 11.53–14.74 | 6 | 0 |
+| 5 | Pass | 120.2 | 10.16–12.99 | 8 | 0 |
+
+Each run exercised 124 jumps and 200 revisions at each of 200, 2,000 and 8,000 events. All 3,000 revisions across the five runs stayed pinned. Both Find checks passed in every run.
+
 ### Earlier chat layout failures (issue 552)
 
 These runs of `ChatLayoutHarness` used in-memory rows and measured the 500 ms limit from the action to the last blank sample. A visible frame between blank samples did not reset the clock. In baseline run 3, a resize in shape 3 took 480 ms to the last blank sample, even though the longest continuous blank was 112 ms. The harness reports each failure immediately with scroll geometry and the mounted row count so earlier failures survive a later stall.
