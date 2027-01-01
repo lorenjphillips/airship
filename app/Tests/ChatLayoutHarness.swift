@@ -139,9 +139,9 @@ private struct SplitMix: RandomNumberGenerator {
         host.layoutSubtreeIfNeeded()
     }
 
-    @MainActor static func loadPinned(_ host: NSView, gap: () -> CGFloat, blank: () -> Bool, load: () -> Void) async -> Bool {
+    @MainActor static func loadPinned(_ chat: ChatSession, _ host: NSView, gap: () -> CGFloat, blank: () -> Bool, load: () -> Void) async -> Bool {
         let start = ContinuousClock.now
-        var correcting = false, turn = 0
+        var correcting = false, turn = 0, drain: Int?, passed = true
         var first: String?, gaps: [String] = []
         load()
         while true {
@@ -150,14 +150,16 @@ private struct SplitMix: RandomNumberGenerator {
             turn += 1
             if waiters?.isEmpty == false { correcting = true }
             let distance = gap(), empty = blank()
-            let pinned = abs(distance) <= 13 && !empty
+            let pinned = abs(distance) <= 13 && !empty && !chat.history.browsing
             let elapsed = start.duration(to: .now)
             if correcting && pinned && first == nil { first = "turn \(turn) after \(elapsed)" }
-            if !pinned { gaps.append("\(turn)=\(distance)\(empty ? " blank" : "")") }
+            if !pinned { gaps.append("\(turn)=\(distance)\(empty ? " blank" : "")\(chat.history.browsing ? " browsing" : "")") }
             let drained = correcting && aims == 0
-            if drained || elapsed >= .seconds(15) {
-                print("\(beat.withLock { $0.stage }) first pin \(first ?? "never"), \(drained ? "drained" : "timed out") on turn \(turn) after \(elapsed), gaps (turn=pt) \(gaps)")
-                return drained && pinned && elapsed < .seconds(15)
+            if drained && drain == nil { drain = turn }
+            if turn == 36 || turn == drain { passed = passed && pinned }
+            if (drained && turn >= 36) || elapsed >= .seconds(15) {
+                print("\(beat.withLock { $0.stage }) first pin \(first ?? "never"), drain turn \(drain.map(String.init) ?? "none"), \(elapsed >= .seconds(15) ? "timed out" : "checked") on turn \(turn) after \(elapsed), gaps (turn=pt) \(gaps)")
+                return passed && drained && pinned && turn >= 36 && elapsed < .seconds(15)
             }
             if !correcting { try? await Task.sleep(for: .milliseconds(5)) }
         }
@@ -248,7 +250,7 @@ private struct SplitMix: RandomNumberGenerator {
             for length in [1, 70] {
                 let stage = "quiet append \(count) round \(round) length \(length)"
                 beat.withLock { $0 = (clock(), stage) }
-                let pinned = await loadPinned(host, gap: gap, blank: blank) {
+                let pinned = await loadPinned(chat, host, gap: gap, blank: blank) {
                     chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: rows, before: "earlier"))
                     latest()
                 }
@@ -291,7 +293,7 @@ private struct SplitMix: RandomNumberGenerator {
                 default: return reply(id, lines: 1)
                 }
             }
-            let pinned = await loadPinned(host, gap: gap, blank: blank) {
+            let pinned = await loadPinned(chat, host, gap: gap, blank: blank) {
                 chat.history.replace(TranscriptPage(session_id: "live-session", events: rows))
             }
             guard pinned, !chat.history.browsing else {
@@ -977,6 +979,50 @@ private struct SplitMix: RandomNumberGenerator {
         await jump("load before reconciliation") { chat.history.replace(page) }
         chat.find.show(chat.history.items)
         await findTallReply("find after reconciliation") { chat.history.reconcile(tallPage) }
+
+        let retained = reply("retained", lines: 3)
+        let origin = TranscriptPage(session_id: "first", events: fill("first") + [retained] + fill("tail") + [tool("toggle")])
+        let refetch = TranscriptPage(session_id: "second", events: fill("second") + fill("prefix") + [retained] + fill("end"))
+        chat.find.close()
+        await jump("load before tool disclosure", .latest) { chat.history.replace(origin) }
+        await jump("refetch immediately after tool disclosure", .latest) {
+            chat.selectedToolID = "toggle"
+            act(.toolToggle)
+            if !chat.history.expanded.contains("toggle") { fail("The tool did not open before refetch") }
+            chat.history.reconcile(page)
+        }
+
+        chat.history.replace(origin)
+        chat.find.show(chat.history.items)
+        await jump("read before replacement") { chat.find.query = "retained:"; chat.find.update(chat.history.items, scroll: true) }
+        chat.find.close()
+        await shown("read before replacement", retained.id)
+        if !chat.history.browsing || chat.history.scrollAnchor != retained.id { fail("Missing reading anchor before replacement") }
+        await jump("restore retained anchor") { chat.history.reconcile(refetch) }
+        await shown("restore retained anchor", retained.id)
+        if !chat.history.browsing || chat.history.scrollAnchor != retained.id { fail("Lost reading anchor after replacement") }
+        await jump("find overrides retained anchor") {
+            chat.history.reconcile(origin)
+            chat.find.show(chat.history.items)
+            chat.find.query = "first-10:"; chat.find.update(chat.history.items, scroll: true)
+        }
+        await shown("find overrides retained anchor", "first-10")
+        chat.find.close()
+        await jump("context overrides retained anchor") {
+            chat.contextAnchor = "second-10"
+            chat.history.reconcile(TranscriptPage(session_id: "third", events: fill("first") + fill("second")))
+        }
+        await shown("context overrides retained anchor", "second-10")
+
+        let copy = fill("copy")
+        await jump("load before selecting text", .latest) { chat.history.replace(TranscriptPage(session_id: "copy", events: copy)) }
+        func selectedReply() -> MessageTextView? { views(MessageTextView.self, in: host).first { $0.string.hasPrefix("copy-29:") } }
+        let selection = NSRange(location: 0, length: 4)
+        selectedReply()?.setSelectedRange(selection)
+        await jump("reconnect while copying", .latest) {
+            chat.history.reconcile(TranscriptPage(session_id: "copy", events: copy + [reply("added", lines: 1)]))
+        }
+        if selectedReply()?.selectedRange() != selection { fail("Reconnect cleared the selected text") }
 
         window.contentView = NSView()
         await turn("unmount")

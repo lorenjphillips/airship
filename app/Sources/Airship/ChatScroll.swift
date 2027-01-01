@@ -94,6 +94,35 @@ final class ChatScroll {
     var visibleRows: [String] { extent?.visibleRows ?? [] }
     private var pinned: (epoch: Int, tail: String?)?
 
+    struct Request: Equatable {
+        let history: ObjectIdentifier
+        let layout: Int
+        let epoch: Int
+        let find: Int
+
+        @MainActor init(_ chat: ChatSession) {
+            history = ObjectIdentifier(chat.history)
+            layout = chat.history.layoutEpoch
+            epoch = chat.history.epoch
+            find = chat.find.revision
+        }
+    }
+
+    @MainActor func position(from old: Request, to new: Request, in chat: ChatSession, _ proxy: ScrollViewProxy,
+                             anchor: String?, disclosure: ChatDisclosure, follow: () -> Void) {
+        let opened = old == new || old.history != new.history
+        if opened || old.layout != new.layout {
+            reset()
+            disclosure.cancel()
+        }
+        if old.find != new.find, let match = chat.find.current {
+            chat.history.browse()
+            show(match.event, in: chat, proxy, find: chat.find)
+        } else if opened || old.epoch != new.epoch, chat.contextAnchor == nil, chat.history.browsing, let anchor {
+            show(anchor, in: chat, proxy)
+        } else if opened { follow() }
+    }
+
     @MainActor private func hasVisibleRows(in chat: ChatSession) -> Bool {
         visibleRows.contains { chat.rowID($0) == $0 }
     }

@@ -48,6 +48,10 @@ import Foundation
                     (try? JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])?["pid"] as? Int32
                 }
             }
+            func checkExit(_ stage: String) async throws {
+                let exited = try await FixtureEvent.followersExited(in: directory, children)
+                try check(exited, "\(runtime) follower did not exit within four seconds \(stage)")
+            }
             store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [unit])
             store.openTerminal("box-a", unit.displayName)
             let target = store.terminal!
@@ -61,7 +65,7 @@ import Foundation
                 await store.chat.open(target, store: store)
                 try await until("reset limit on open \(attempt)") { store.chat.failure != nil || children().count > attempt * 2 }
                 try check(store.chat.failure?.error?.details?["resync"]?.bool == true && store.chat.ended && children().count == attempt * 2, "Repeated identity resets get one automatic reload per explicit open")
-                try await until("follower exit after reset \(attempt)") { children().allSatisfy { kill($0, 0) != 0 } }
+                try await checkExit("after reset \(attempt)")
                 await store.chat.open(target, store: store, restarting: false)
                 store.chat.reconnect(target, store: store)
                 try await Task.sleep(for: .milliseconds(100))
@@ -76,7 +80,7 @@ import Foundation
                 await store.chat.open(target, store: store)
                 try await until("resync after \(code)") { store.chat.failure != nil || children().count > count + 1 }
                 try check(store.chat.failure?.error?.details?["resync"]?.bool == true && children().count == count + 1 && store.chat.ended, "Protocol resync outcomes require visible explicit recovery")
-                try await until("follower exit after \(code)") { children().allSatisfy { kill($0, 0) != 0 } }
+                try await checkExit("after \(code)")
             }
             try FileManager.default.removeItem(at: loss)
             for fromSearch in [true, false] {
@@ -123,14 +127,14 @@ import Foundation
                 runner.pending?.resume(returning: .success(response)); runner.pending = nil
                 await reading.value
                 try check(store.chat.failure?.error?.details?["resync"]?.bool == true && store.chat.history.items.isEmpty && store.chat.ended, "Malformed direct \(method) response cannot hide a missing event or report successful continuity")
-                try await until("follower exit after malformed \(method)") { children().allSatisfy { kill($0, 0) != 0 } }
+                try await checkExit("after malformed \(method)")
             }
             try check(store.chat.draft == exact && store.chat.draftAttachments == [file] && store.chat.inputs.first?.id == input.id && store.chat.inputs.first?.phase == .unknown && store.chat.sessionIdentity(target, store: store) == unit.session_id, "Read recovery preserves exact drafts, attachments, native ownership and uncertain input")
             try check(runner.calls.allSatisfy { $0.first != "send" }, "Read recovery never replays input")
             await store.chat.open(target, store: store)
             try await until("history after explicit recovery") { store.chat.failure == nil && store.chat.history.items.contains { $0.id == "original" } }
             store.shutdown()
-            try await until("follower exit at shutdown") { children().allSatisfy { kill($0, 0) != 0 } }
+            try await checkExit("at shutdown")
         }
         print("Transcript recovery harness: \(checks) checks passed")
     }

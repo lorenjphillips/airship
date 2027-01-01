@@ -40,7 +40,10 @@ import Foundation
         while Date() < deadline, ended.wait(timeout: .now() + 0.02) == .timedOut {
             if let damaged = try? Data(contentsOf: directory.appendingPathComponent("stream-loss")) {
                 FileHandle.standardOutput.write(damaged)
-                _ = ended.wait(timeout: .now() + 5)
+                if ended.wait(timeout: .now() + 4) == .timedOut {
+                    try Data().write(to: directory.appendingPathComponent("late-exit"))
+                    _ = ended.wait(timeout: .now() + 1)
+                }
                 return
             }
             guard let data = try page() else { continue }

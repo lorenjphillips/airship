@@ -975,14 +975,15 @@ final class HeldCacheRead: Sendable {
         try await Task.sleep(nanoseconds: 300_000_000)
         check(restarted && watches() == 2 && flips == 0 && store.connection == .connected && store.units.count == 1, "Wake swaps the feed process without a visible disconnect")
         FileManager.default.createFile(atPath: down.path, contents: nil)
+        let stopDeadline = ContinuousClock.now + .seconds(3)
         store.refresh()
-        let stopped = try await FixtureEvent.waitUntil { !store.feedUp }
+        let stopped = try await FixtureEvent.waitUntil(by: stopDeadline) { !store.feedUp }
         check(stopped && !store.feedUp && store.connection != .connected && !store.canMutate("box-a"), "A stopped service is noticed")
         check(store.units.count == 1 && store.frames["box-a"]?.label == "Box A", "Rows stay visible while the service is away")
         try FileManager.default.removeItem(at: down)
-        let recovery = Date()
-        let connected = try await FixtureEvent.waitUntil { store.feedUp && store.connection == .connected && store.canMutate("box-a") }
-        let healed = Date().timeIntervalSince(recovery)
+        let recovery = ContinuousClock.now
+        let connected = try await FixtureEvent.waitUntil(by: recovery + .seconds(8)) { store.feedUp && store.connection == .connected && store.canMutate("box-a") }
+        let healed = recovery.duration(to: .now)
         check(connected && store.connectionFailure == nil, "The feed reconnects by itself when the service returns: \(healed)")
         watcher.cancel()
         store.shutdown()
@@ -993,7 +994,7 @@ final class HeldCacheRead: Sendable {
         let cachedRows = Date().timeIntervalSince(cachedStart)
         check(cached.units.count == 1 && cached.label("box-a") == "Box A" && cached.isStale("box-a"), "The last snapshot is available without starting a process")
         cached.shutdown()
-        print(String(format: "Launch timings: store init %.1f ms, cached rows %.0f ms, first live rows %.0f ms, startup reads complete %.0f ms, service recovery %.1f s", cachedInit * 1000, cachedRows * 1000, firstRows * 1000, complete * 1000, healed))
+        print(String(format: "Launch timings: store init %.1f ms, cached rows %.0f ms, first live rows %.0f ms, startup reads complete %.0f ms, service recovery \(healed)", cachedInit * 1000, cachedRows * 1000, firstRows * 1000, complete * 1000))
     }
 
     @MainActor static func testTypingStaysInMemoryUntilThreadSwitchOrQuit() {

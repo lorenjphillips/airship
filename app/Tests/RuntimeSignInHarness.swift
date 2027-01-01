@@ -84,6 +84,7 @@ final class SignInRunner: CLIRunner {
         check(account.standing(RuntimeSignInModel(host: "box-a", runtime: "codex")) == .signedOut, "An unread model defers to the account list")
         work.snapshot = RuntimeSignInState(installed: false, state: "not_installed")
         check(account.standing(work) == .notInstalled && !account.standing(work).needsSignIn, "A missing runtime offers no sign-in")
+        work.pause = .seconds(1)
         await host.hold(refresh)
         store.startSignIn(work)
         await wait("Sign-in reaches the browser step") { work.phase == .waiting }
@@ -91,7 +92,7 @@ final class SignInRunner: CLIRunner {
         await wait("Success starts an account refresh") { await host.isHeld(refresh) }
         check(work.phase == .done, "Success stays visible while refreshing the account")
         await host.release(refresh)
-        await wait("Success reports the refreshed identity") { work.snapshot?.email == "work@example.com" }
+        await wait("Success reports the refreshed identity") { work.phase == .done && work.snapshot?.email == "work@example.com" }
         check(store.launchCatalog.snapshot.account(host: "box-a", id: "codex:work")?.signed_in == true, "Success reloads the machine's accounts")
         check(seen.opened.count == 1 && seen.copied == ["ABCD-EFGH"], "The browser opens once and the device code is copied once")
         check(work.recoveredLogin(since: 1) && other.snapshot == nil, "Completion belongs to its own machine")
