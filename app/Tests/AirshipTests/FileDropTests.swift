@@ -20,7 +20,15 @@ private final class FileDropCLI: CLIRunner, @unchecked Sendable {
 }
 
 final class FileDropTests: XCTestCase {
-    private let paths = ["/tmp/design notes.txt", "/tmp/source folder"]
+    private lazy var paths: [String] = {
+        do {
+            let fixture = try files()
+            return [fixture.files[0].path, fixture.folder.path]
+        } catch {
+            XCTFail("Could not create drop fixtures: \(error)")
+            return []
+        }
+    }()
     private var urls: [URL] { paths.map { URL(fileURLWithPath: $0) } }
     @MainActor private func store(local: Bool, mock: Bool = false) -> (AirshipStore, FileDropCLI, TermTarget) {
         let runner = FileDropCLI()
@@ -53,7 +61,8 @@ final class FileDropTests: XCTestCase {
         return board
     }
     private func files() throws -> (root: URL, files: [URL], folder: URL) {
-        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-drop-\(UUID().uuidString)")
+        let base = ProcessInfo.processInfo.environment["AIRSHIP_CHECK_BUILD"] ?? FileManager.default.currentDirectoryPath
+        let root = URL(fileURLWithPath: base, isDirectory: true).appendingPathComponent("airship-drop-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try FileManager.default.removeItem(at: root) }
         let files = ["design notes.txt", "source.swift"].map { root.appendingPathComponent($0) }

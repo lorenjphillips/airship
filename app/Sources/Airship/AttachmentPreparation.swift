@@ -4,7 +4,7 @@ import Observation
 import UniformTypeIdentifiers
 
 enum AttachmentJob: Hashable {
-    case draft(String), terminal(String)
+    case draft(String), terminal(String), pending(UUID)
 }
 
 @MainActor @Observable final class AttachmentJobs {
@@ -34,6 +34,7 @@ struct AttachmentIssue: Error {
 struct PreparedAttachments: Sendable {
     var files: [DraftAttachment] = []
     var folders: [String] = []
+    var urls: [URL] = []
     var issues: [AttachmentIssue] = []
 
     var failure: AttachmentIssue? {
@@ -64,8 +65,8 @@ struct AttachmentWorker: Sendable {
         }
     }
 
-    static func prepare(_ selection: DroppedFiles, existing: [DraftAttachment], localFolders: Bool, directory: URL) -> PreparedAttachments {
-        var result = PreparedAttachments()
+    static func prepare(_ selection: DropBatch, existing: [DraftAttachment], localFolders: Bool, directory: URL, terminal: Bool = false) -> PreparedAttachments {
+        var result = PreparedAttachments(issues: selection.issues)
         var seen = Set(existing.map(\.path))
         var count = existing.count
         var bytes = existing.reduce(0) { $0 + $1.size }
@@ -76,34 +77,35 @@ struct AttachmentWorker: Sendable {
 
         func append(_ url: URL, size: Int, image: Bool) {
             let thumbnail = image ? CGImageSourceCreateWithURL(url as CFURL, imageOptions).flatMap(preview) : nil
+            result.urls.append(url)
             result.files.append(DraftAttachment(path: url.path, name: url.lastPathComponent, size: size,
                                                 kind: image ? "image" : "file", thumbnail: thumbnail))
             count += 1
             bytes += size
         }
 
-        for url in selection.urls where url.isFileURL && seen.insert(url.path).inserted {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        for source in selection.sources where seen.insert(source.url.path).inserted {
+            let url = source.url
+            if terminal && source.inPlace { result.urls.append(url); continue }
             do {
-                let info = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey])
-                if localFolders && info.isDirectory == true {
+                if localFolders && source.folder {
                     guard !url.path.contains(where: \.isNewline) else {
                         throw AttachmentIssue(message: "Skipped folder \(String(reflecting: url.lastPathComponent))",
                                               hint: "Rename folders with line breaks to insert their paths.")
                     }
+                    result.urls.append(url)
                     result.folders.append(url.path)
                     continue
                 }
-                guard info.isRegularFile == true else {
+                if source.folder {
                     throw AttachmentIssue(message: "Choose individual files", hint: "Folders are never uploaded as chat attachments.")
                 }
-                let size = info.fileSize ?? 0
+                guard let size = source.size else { throw AttachmentIssue.unreadable(url.lastPathComponent) }
                 try admit(size)
-                append(url, size: size, image: ["png", "jpg", "jpeg", "gif", "webp"].contains(url.pathExtension.lowercased()))
+                append(try source.materialize(in: directory, size: size), size: size, image: ["png", "jpg", "jpeg", "gif", "webp"].contains(url.pathExtension.lowercased()))
             } catch {
-                result.issues.append(error as? AttachmentIssue ?? AttachmentIssue(
-                    message: "Could not read \(String(reflecting: url.lastPathComponent))", hint: "Choose the file again and check its permissions."))
+                if terminal, source.typable, FileManager.default.fileExists(atPath: url.path) { result.urls.append(url); continue }
+                result.issues.append(error as? AttachmentIssue ?? .unreadable(url.lastPathComponent))
             }
         }
         for image in selection.images {
@@ -115,23 +117,6 @@ struct AttachmentWorker: Sendable {
             } catch { result.issues.append(error as? AttachmentIssue ?? .image) }
         }
         return result
-    }
-
-    static func saveImages(_ images: [Data], in directory: URL) -> [URL]? {
-        var saved: [URL] = []
-        var bytes = 0
-        do {
-            for image in images {
-                let png = try pastedPNG(image)
-                bytes += png.count
-                guard bytes <= maxFileBytes else { throw AttachmentIssue.image }
-                saved.append(try savePNG(png, in: directory))
-            }
-            return saved
-        } catch {
-            for url in saved { try? FileManager.default.removeItem(at: url) }
-            return nil
-        }
     }
 
     private static var imageOptions: CFDictionary { [kCGImageSourceShouldCache: false] as CFDictionary }
