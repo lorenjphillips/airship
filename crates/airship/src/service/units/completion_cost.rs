@@ -285,6 +285,10 @@ async fn a_closed_lane_remains_reportable_until_the_owner_send_commits() -> Test
 async fn deliver_with_history(forwarded: bool) -> TestResult {
     let fixture = Fixture::new()?;
     let (pair, owner, lane) = history(&fixture.0, 1, forwarded, true).await?;
+    let retired = launch(&pair.origin, "retired", None, 76).await?;
+    let unreported = completed(&pair.origin, "unreported", &retired.id).await?;
+    transition(&pair.origin, &unreported, "closed").await?;
+    transition(&pair.origin, &retired, "closed").await?;
     for service in [&pair.origin, &pair.peer]
         .into_iter()
         .take(1 + usize::from(forwarded))
@@ -292,8 +296,11 @@ async fn deliver_with_history(forwarded: bool) -> TestResult {
         let db = rusqlite::Connection::open(service.home.join("state/control.sqlite3"))?;
         db.execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
-             INSERT INTO units SELECT 'past-'||i,'past',host,spec,'past-'||i,NULL,NULL,'closed',NULL,1,1,2,operation_id
-             FROM n CROSS JOIN (SELECT * FROM units WHERE closed IS NULL LIMIT 1);"
+             INSERT INTO units SELECT 'past-'||i,'past-'||i,host,
+             json_set(spec,'$.cwd','/fixture/work-'||i,'$.launch.cwd','/fixture/work-'||i,
+             '$.launch.unit','past-'||i,'$.launch.env.AIRSHIP_UNIT','past-'||i),
+             'launch-'||i,NULL,NULL,'closed',NULL,1,1,2,operation_id
+             FROM n CROSS JOIN (SELECT * FROM units WHERE closed IS NULL LIMIT 1);",
         )?;
     }
     let pair = pair.restart().await?;
@@ -308,6 +315,13 @@ async fn deliver_with_history(forwarded: bool) -> TestResult {
     let messages = queue(destination, &owner).await?.messages;
     pair.peer.jobs.abort().await;
     assert_eq!(messages.len(), 1);
+    assert!(
+        session_cmds::state(&pair.origin, &unreported.id)
+            .await
+            .map_err(failure)?
+            .reported_launch
+            .is_none()
+    );
     assert_eq!(
         session_cmds::state(&pair.origin, &lane.id)
             .await

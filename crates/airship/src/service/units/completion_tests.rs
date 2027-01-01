@@ -964,7 +964,7 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
     })
 }
 
-pub(super) async fn quiet(root: &Path) -> TestResult<Service> {
+pub(in crate::service) async fn quiet(root: &Path) -> TestResult<Service> {
     quieted(service(root).await?, root)
 }
 

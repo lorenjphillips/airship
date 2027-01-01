@@ -13,13 +13,15 @@ pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS retained_account_usage(unit TEXT NOT NULL,runtime TEXT NOT NULL,account TEXT NOT NULL,data TEXT NOT NULL,observed REAL NOT NULL,PRIMARY KEY(unit,runtime,account));
 CREATE TABLE IF NOT EXISTS retained_session_purges(unit TEXT NOT NULL,launch TEXT NOT NULL,PRIMARY KEY(unit,launch));
 CREATE TABLE IF NOT EXISTS retained_sessions(unit TEXT NOT NULL,launch TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,name TEXT NOT NULL,host TEXT NOT NULL,cwd TEXT NOT NULL,env TEXT NOT NULL,path TEXT,offset INTEGER NOT NULL DEFAULT 0,started INTEGER NOT NULL,observed INTEGER NOT NULL,ended INTEGER,PRIMARY KEY(unit,launch,runtime,session));
-CREATE TABLE IF NOT EXISTS retained_session_revision(id INTEGER PRIMARY KEY,token BLOB NOT NULL);
-INSERT OR IGNORE INTO retained_session_revision VALUES(1,randomblob(16));
-CREATE TRIGGER IF NOT EXISTS retained_session_removed AFTER DELETE ON retained_sessions BEGIN
- UPDATE retained_session_revision SET token=randomblob(16) WHERE id=1;
+CREATE TABLE IF NOT EXISTS retained_session_state(id INTEGER PRIMARY KEY,token BLOB NOT NULL,seeded INTEGER NOT NULL);
+INSERT OR IGNORE INTO retained_session_state VALUES(1,randomblob(16),0);
+CREATE TABLE IF NOT EXISTS retention_pending(runtime TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(runtime,session)) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS retention_delete AFTER DELETE ON retained_sessions BEGIN
+ INSERT OR IGNORE INTO retention_pending VALUES(OLD.runtime,OLD.session);
 END;
-CREATE TRIGGER IF NOT EXISTS retained_session_reassigned AFTER UPDATE OF runtime,session ON retained_sessions BEGIN
- UPDATE retained_session_revision SET token=randomblob(16) WHERE id=1;
+CREATE TRIGGER IF NOT EXISTS retention_update AFTER UPDATE OF runtime,session ON retained_sessions
+WHEN OLD.runtime<>NEW.runtime OR OLD.session<>NEW.session BEGIN
+ INSERT OR IGNORE INTO retention_pending VALUES(OLD.runtime,OLD.session);
 END;
 CREATE TABLE IF NOT EXISTS title_backfill(unit TEXT NOT NULL,session TEXT NOT NULL,runtime TEXT NOT NULL,path TEXT NOT NULL,offset INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 1,next_at INTEGER NOT NULL DEFAULT 0,custom_seen INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(unit,session));
 CREATE INDEX IF NOT EXISTS title_backfill_pending ON title_backfill(next_at,unit,session) WHERE pending=1;
@@ -177,8 +179,16 @@ pub(crate) fn observe(
 }
 
 pub(crate) fn seed(connection: &Connection) -> storage::Result<()> {
+    if connection.query_row(
+        "SELECT seeded FROM retained_session_state WHERE id=1",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
     connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT id,launch_id,json_extract(spec,'$.runtime'),session_id,name,host,json_extract(spec,'$.cwd'),coalesce(json_extract(spec,'$.launch.env'),'{}'),started,started,closed FROM units WHERE session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=units.id AND p.launch=units.launch_id)", [])?;
     connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT h.unit_id,h.launch_id,h.runtime,h.session_id,h.name,h.host,h.cwd,coalesce(json_extract(s.spec,'$.launch.env'),'{}'),h.started,h.closed,h.closed FROM unit_history h LEFT JOIN unit_launch_specs s ON s.launch=h.launch_id WHERE h.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=h.unit_id AND p.launch=h.launch_id)", [])?;
+    connection.execute("UPDATE retained_session_state SET seeded=1 WHERE id=1", [])?;
     Ok(())
 }
 

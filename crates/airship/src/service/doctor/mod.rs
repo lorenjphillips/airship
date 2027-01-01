@@ -541,12 +541,21 @@ async fn canary_command(
         if let Some(data) = canary_completion(operation)? {
             return Ok(data);
         }
-        return canary_job(
-            service,
-            &operation.id,
-            invocation.command == CommandId::Send,
-        )
-        .await;
+    }
+    if matches!(invocation.command, CommandId::Stop | CommandId::Close) {
+        let name = text(invocation, "target");
+        let snapshot = units::snapshot(service).await?;
+        if !snapshot.units.iter().any(|unit| {
+            unit.name == name && unit.spec.tags.get("tour").is_some_and(|tag| tag == name)
+        }) {
+            return Err(error(
+                "not_ready",
+                "canary cleanup ownership could not be verified",
+            ));
+        }
+    }
+    if let Some(operation) = &step.operation {
+        return canary_job(service, &operation.id, false).await;
     }
     let key = airship_protocol::ipc::RequestKey {
         random: step.key.random.clone(),
@@ -660,19 +669,6 @@ async fn canary_run(
             let outcome = async {
                 if failed && position < 7 {
                     return Err(error("not_ready", "earlier canary step failed"));
-                }
-                if position >= 7 {
-                    let snapshot = units::snapshot(service).await?;
-                    let owned = snapshot
-                        .units
-                        .iter()
-                        .any(|unit| unit.name == name && unit.spec.tags.get("tour") == Some(&name));
-                    if !owned {
-                        return Err(error(
-                            "not_ready",
-                            "canary cleanup ownership could not be verified",
-                        ));
-                    }
                 }
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
                 loop {

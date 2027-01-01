@@ -313,6 +313,7 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
          INSERT INTO units SELECT 'past-'||i,'past',host,spec,'l-'||i,'s-'||i,NULL,'closed',NULL,
          1,1,2,operation_id FROM ids CROSS JOIN units WHERE id='finished';",
     )?;
+    seed(&fixture.database)?;
     let history = read(&mut fixture, None)?;
     let rows = history.as_array().ok_or(Error::Closed)?;
     assert_eq!(rows.len(), 2);
@@ -340,6 +341,7 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
     later["message"]["usage"] = json!({"input_tokens":1,"output_tokens":1});
     fixture.append(&path, later)?;
     fixture.database.progress_handler(30000, Some(|| true))?;
+    seed(&fixture.database)?;
     let shown = read(&mut fixture, Some("h-finished"))?;
     fixture.database.progress_handler(0, None::<fn() -> bool>)?;
     assert_eq!(shown.as_array().map(Vec::len), Some(1));
@@ -364,7 +366,15 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
     };
     let (sources, events, totals) = counts()?;
     assert!(sources > 0 && events > 0 && totals > 0);
+    fixture.unit("shared", "session")?;
     fixture.database.execute("DELETE FROM unit_history", [])?;
+    fixture.database.progress_handler(30000, Some(|| true))?;
+    assert_eq!(read(&mut fixture, None)?, json!([]));
+    assert_eq!(counts()?, (sources, events, totals));
+    fixture.database.execute(
+        "UPDATE retained_sessions SET session='new' WHERE unit='shared'",
+        [],
+    )?;
     assert_eq!(read(&mut fixture, None)?, json!([]));
     assert_eq!(counts()?, (0, 0, 0));
     Ok(())
