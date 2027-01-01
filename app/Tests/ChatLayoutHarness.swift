@@ -61,6 +61,16 @@ private struct SplitMix: RandomNumberGenerator {
         var description: String { "follow \(follows), scroll \(scrolls), geometry \(geometry), size \(sizes), viewport writes \(heights), placements \(placements)" }
     }
 
+    struct JumpStats: CustomStringConvertible {
+        var jumps = 0, mostBlank = 0, lastBlankTurn = 0
+        mutating func record(blanks: Int, last: Int) {
+            jumps += 1
+            mostBlank = max(mostBlank, blanks)
+            lastBlankTurn = max(lastBlankTurn, last)
+        }
+        var description: String { "\(jumps) jumps, at most \(mostBlank) blank turns, last by turn \(lastBlankTurn)" }
+    }
+
     struct Trace {
         var active = false
         var current = Work(), total = Work()
@@ -73,9 +83,10 @@ private struct SplitMix: RandomNumberGenerator {
     }
 
     static let trace = Mutex(Trace())
+    @MainActor static var measuringPlacements = false
     struct MeasureRow: ViewModifier {
         func body(content: Content) -> some View {
-            if waiters == nil { content }
+            if !measuringPlacements { content }
             else { Placement { content } }
         }
     }
@@ -100,6 +111,7 @@ private struct SplitMix: RandomNumberGenerator {
     @MainActor static func finishFrames() {
         let remaining = waiters ?? []
         waiters = nil
+        measuringPlacements = false
         for waiter in remaining { waiter.resume() }
     }
 
@@ -144,7 +156,7 @@ private struct SplitMix: RandomNumberGenerator {
 
     static let passes = Mutex([String]())
     static let beat = Mutex((used: clock(), stage: "launch"))
-    static let passLimit = 300, stallLimit = 8.0, blankLimit = 0.5
+    static let passLimit = 300, stallLimit = 8.0
 
     static func sample(_ geometry: ScrollGeometry) {
         let line = String(format: "%.0f/%.0f/%.0f", geometry.contentOffset.y, geometry.contentSize.height, geometry.containerSize.height)
@@ -181,6 +193,7 @@ private struct SplitMix: RandomNumberGenerator {
     @MainActor static func quietAppends(_ chat: ChatSession, host: NSView, gap: () -> CGFloat, blank: () -> Bool, fail: (String) -> Void, latest: () -> Void) async {
         var mixedRows = SplitMix(state: 99)
         var maximumGap: CGFloat = 0
+        measuringPlacements = true
         waiters = []
         for round in 0..<8 {
             let count = round.isMultiple(of: 2) ? 120 : 400
@@ -222,6 +235,7 @@ private struct SplitMix: RandomNumberGenerator {
     }
 
     @MainActor static func streams(_ chat: ChatSession, unit: Unit, host: NSView, gap: () -> CGFloat, blank: () -> Bool, fail: (String) -> Void) async {
+        measuringPlacements = true
         waiters = []
         let pending = ConversationInput(text: "Review the results", command: ["send", "live"], phase: .queued)
         chat.inputs = [pending]
@@ -372,20 +386,35 @@ private struct SplitMix: RandomNumberGenerator {
             guard let clip = scroller()?.contentView else { return true }
             return !views(RowMarkView.self, in: host).contains { !$0.convert($0.bounds, to: clip).intersection(clip.bounds).isEmpty }
         }
-        var jumps = 0, longestBlank = 0.0
-        func jump(_ stage: String, _ action: () -> Void) async {
+        enum Jump { case standard, latest, animated }
+        var jumps = JumpStats(), latestJumps = JumpStats()
+        func jump(_ stage: String, _ kind: Jump = .standard, _ action: () -> Void) async {
             log.start(stage)
-            let start = Date()
-            var shownSince: Date?, lastBlank = start
+            let drain = 36
+            var blanks = 0, lastBlank = 0, missedBottom = false
+            if kind != .animated { waiters = [] }
+            defer { finishFrames() }
             action()
-            while Date().timeIntervalSince(shownSince ?? Date()) < 0.08 {
-                await turn(stage)
-                if blank() { shownSince = nil; lastBlank = Date() } else { shownSince = shownSince ?? Date() }
-                if Date().timeIntervalSince(start) > blankLimit + 0.08 { break }
+            for index in 1...(drain + 8) {
+                if kind == .animated { await turn(stage, interval: .milliseconds(16)) }
+                else {
+                    beat.withLock { $0 = (clock(), stage) }
+                    await frame(host)
+                }
+                if blank() { blanks += 1; lastBlank = index }
+                if kind == .latest, index > drain {
+                    let pinned = !chat.history.browsing && abs(gap()) <= 13
+                    if !pinned { missedBottom = true }
+                }
             }
-            jumps += 1
-            longestBlank = max(longestBlank, lastBlank.timeIntervalSince(start))
-            if lastBlank.timeIntervalSince(start) > blankLimit { fail("\(stage): no rows on screen after \(blankLimit) s") }
+            jumps.record(blanks: blanks, last: lastBlank)
+            if kind == .latest { latestJumps.record(blanks: blanks, last: lastBlank) }
+            if lastBlank > drain || missedBottom {
+                fail("\(stage): \(blanks) blank turns, last on turn \(lastBlank), missed bottom \(missedBottom)")
+            }
+        }
+        func latest(_ stage: String) async {
+            await jump(stage, .latest) { act(.chatLatest) }
         }
         func pinned(_ stage: String) async { await expect(stage, { abs(gap()) <= 13 }) { "\(gap()) points from the bottom" } }
         func held(_ stage: String, _ action: () -> Void) async {
@@ -483,9 +512,7 @@ private struct SplitMix: RandomNumberGenerator {
         let late = trace.withLock { value in defer { value = Trace() }; return value.total }
         if late.scrolls != 0 { fail("late page scrolled after Find moved the reader to row-30") }
         store.cli = original
-        act(.chatLatest)
-        await pinned("jump to latest")
-        if chat.history.browsing { fail("jump to latest left the transcript browsing") }
+        await latest("jump to latest")
 
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeSources.rawValue, true, 0) { _, _ in
             trace.withLock { $0.advance() }
@@ -530,7 +557,7 @@ private struct SplitMix: RandomNumberGenerator {
                 let streaming = "stream-\(text)"
                 let additions = [tool("tool-\(text)"), reply(streaming, lines: 2)]
                 if animated && index == 0 {
-                    await jump(name + " sidebar and trim") {
+                    await jump(name + " sidebar and trim", .animated) {
                         withAnimation(Motion.panel) {
                             sidebar.shown = true
                             chat.history.apply(additions)
@@ -563,7 +590,7 @@ private struct SplitMix: RandomNumberGenerator {
                     print("\(name) live \(liveWork)")
                 }
                 if animated && index == 0 {
-                    await jump(name + " delivery") {
+                    await jump(name + " delivery", .animated) {
                         withAnimation(Motion.panel) { sidebar.shown = false; publish() }
                     }
                     await pinned(name + " after sidebar")
@@ -580,8 +607,7 @@ private struct SplitMix: RandomNumberGenerator {
             }
             if browsing {
                 if !chat.history.browsing || liveWork.scrolls + sample.total.scrolls != 0 { fail("\(name) scrolled while reading earlier messages") }
-                log.start(name + " return to latest")
-                act(.chatLatest)
+                await latest(name + " return to latest")
             } else if liveWork.follows == 0 || liveWork.scrolls == 0 || liveWork.geometry == 0 {
                 fail("\(name) did not exercise live scrolling")
             }
@@ -665,8 +691,10 @@ private struct SplitMix: RandomNumberGenerator {
             let earlier: [JSONValue] = (0..<40).map { .object(["id": .string("early-\(shape)-\($0)"), "kind": .string("assistant"), "text": .string(String(repeating: "words ", count: 1 + $0 * 31 % 60))]) }
             (store.cli as? MockCLI)?.useChatResponse("transcript", .success(.object(["session_id": .string("synthetic-0"), "events": .array(earlier)])))
             await jump(name + " earlier") { act(.chatEarlier) }
-            await jump(name + " latest") { act(.chatLatest) }
-            await pinned(name + " after latest")
+            if chat.history.items.first?.id != "early-\(shape)-0" || !chat.history.browsing {
+                fail(name + " did not load the earlier page before Jump to Latest")
+            }
+            await latest(name + " latest")
             await jump(name + " resize") { resize(Int.random(in: 380...1200, using: &random)) }
             await jump(name + " event") { chat.history.apply([reply("jump-live-\(shape)", lines: 40)]) }
         }
@@ -746,8 +774,7 @@ private struct SplitMix: RandomNumberGenerator {
             await jump("close find in a run at the \(place)") { chat.find.close() }
             await expect("run folds after find at the \(place)", { !blank() && !chat.rows.contains { $0.id == "run-120" } }) { "the run stayed open or the transcript is blank" }
             await jump("open run at the \(place)") { chat.history.toggle(ToolRun.key("run-0")) }
-            await jump("latest past an open run at the \(place)") { act(.chatLatest) }
-            await pinned("latest past an open run at the \(place)")
+            await latest("latest past an open run at the \(place)")
             await jump("fold run at the \(place)") { chat.selectedToolID = ToolRun.key("run-0"); act(.toolToggle) }
             await expect("run folds off screen at the \(place)", { !blank() && !chat.rows.contains { $0.id == "run-120" } }) { "the run stayed open or the transcript is blank" }
         }
@@ -846,7 +873,8 @@ private struct SplitMix: RandomNumberGenerator {
         window.contentView = NSView()
         await turn("unmount")
         for failure in try log.failures() { fail(failure) }
+        print("Jump to Latest: \(latestJumps)")
         guard !failed else { _exit(1) }
-        print("Chat layout checks passed: \(changes) changes settled, at most \(busiest) passes each; \(jumps) jumps showed rows within \(Int(longestBlank * 1000)) ms")
+        print("Chat layout checks passed: \(changes) changes settled, at most \(busiest) passes each; \(jumps)")
     }
 }
