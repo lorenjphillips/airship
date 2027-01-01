@@ -248,7 +248,6 @@ fn a_follower_sees_live_detail_before_the_row_and_loses_it_when_the_turn_ends() 
             let live = &line["event"]["live"];
             line["event"]["type"] == "transcript_live"
                 && live["tools"].as_array().map(Vec::len) == Some(open)
-                && live["reply"].is_object() == (open > 0)
         })
     };
     wait_until("first page", || lines().len() == 1)?;
@@ -262,21 +261,19 @@ fn a_follower_sees_live_detail_before_the_row_and_loses_it_when_the_turn_ends() 
             .all(|line| line["event"]["type"] != "transcript")
     );
     let shown = started[started.len() - 1]["event"]["live"].clone();
-    assert_eq!(shown["reply"]["text"], "Running the fixture.\n");
     signal(&fixture, "tool-row")?;
-    wait_until("committed rows", || live(0))?;
+    wait_until("committed row", || live(0))?;
     let rows: Vec<_> = lines()
         .into_iter()
         .filter(|line| line["event"]["type"] == "transcript")
         .collect();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1]["event"]["data"]["id"], shown["tools"][0]["id"]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["event"]["data"]["id"], shown["tools"][0]["id"]);
 
     signal(&fixture, "tool")?;
     signal(&fixture, "end")?;
     until(&fixture, |row| row["activity"] == "idle")?;
     let page = fixture.run(&["transcript", "probe"]).ok_or("page")?;
     assert_eq!(page["data"]["live"]["tools"], serde_json::json!([]));
-    assert!(page["data"]["live"].get("reply").is_none());
     Ok(())
 }

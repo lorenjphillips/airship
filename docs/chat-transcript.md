@@ -209,31 +209,26 @@ The agent's own transcript decides its status. If its last record leaves it runn
 
 ## Live detail for Claude (issue 606)
 
-Claude writes a block to its session file when the block is complete. Two hooks report earlier: `PreToolUse` when a call starts and `MessageDisplay` for each batch of finished reply lines. Airship holds what they report in memory as an overlay per launch and never stores it.
+Claude writes a tool call to its session file when the call's block is complete. The `PreToolUse` hook also reports it when the call starts, which a follower can receive first. Airship holds the started calls in memory as an overlay per launch and never stores it. Reply text while it streams follows in a later slice of the issue; until then a reply appears when its row is written.
 
 **Client rules**
 
-1. `live` is the complete overlay. Replace the previous value with it. An empty `tools` and no `reply` clears it.
+1. `live` is the complete overlay. Replace the previous value with it. An empty `tools` clears it.
 2. Each entry in `tools` is a tool event with the `id` and `call_id` its committed row will have. Show it as running after the last committed row. A committed row with the same `id` takes its place, even if `live` still lists the call.
-3. Show `reply.text` after the committed rows as an unfinished reply. It never repeats committed text, so a client does not compare the two. `truncated` means the start was dropped. `message_id` identifies the preview only and matches nothing in the transcript.
-4. `transcript_reset` clears the overlay. A `--before` or `--full` page has no `live` and leaves it alone. Overlay rows take no part in cursors, retention, search or message counts.
-5. A page without `live` comes from a runtime or service that does not report it.
+3. `transcript_reset` clears the overlay. A `--before` or `--full` page has no `live` and leaves it alone. Overlay rows take no part in cursors, retention, search or message counts.
+4. A page without `live` comes from a runtime or service that does not report it.
 
-The stream uses its own line type because a change often has no committed event to travel with. Clients skip line types they do not know. A follower sends the last `revision` back as a request option, so a change between two polls returns at once. It does so only after a service sent one, which keeps older hosts working.
+The stream uses its own line type because a change often has no committed event to travel with. Clients skip line types they do not know. A follower sends the last `revision` back as a request option, so a change wakes its waiting read at once. It does so only after a service sent one, which keeps older hosts working.
 
-**What Claude Code 2.1.358 sends**, recorded in `tests/fixtures/runtimes/live/claude.jsonl`:
+**What Claude Code 2.1.358 sends**, recorded in `tests/fixtures/runtimes/live/claude.jsonl`: `PreToolUse` carries `tool_use_id`, `tool_name` and the same `tool_input` the transcript records. Calls inside an agent also carry `agent_id` and are ignored. The hook can arrive just after the committed row, so the overlay remembers the last 256 row IDs it read.
 
-- `PreToolUse` carries `tool_use_id`, `tool_name` and the same `tool_input` the transcript records. Calls inside an agent also carry `agent_id` and are ignored.
-- `MessageDisplay` carries `message_id`, `turn_id`, `index`, `final` and `delta`. It fired 7 times in 2 s for a 1,018 character reply, 0.1 to 0.7 s apart, and once for a one-line reply. The joined deltas equal the committed text exactly.
-- Its `message_id` is neither the record's `uuid` nor `message.id`, so text is matched by content. The last delta often follows the committed row, and can follow `Stop`. The overlay therefore remembers the last 8 committed replies and 256 row IDs, and for 2 seconds after a turn ends ignores updates with that turn's `prompt_id`.
+**When a call leaves the overlay.** Every read settles it against all rows it scanned, not only the returned page. A tail read scans at least the last 1 MiB of the file. A call that started before the first scanned row, or before an interruption on the page, goes as well. The overlay is also cleared when the turn ends, when compaction starts and when the unit closes, and a call goes after 60 s without its row.
 
-`MessageDisplay` exists since 2.1.152. Claude has ignored unknown hook names since 2.1.101, so older versions still report tool starts.
+**Bounds.** 32 tool starts per launch, oldest dropped first, and 256 launches. Tool input has the transcript's 8,000 byte preview limit. A start never carries an edit's diff. A start lost to a busy service only delays the call until its row is written.
 
-**Bounds.** 32 tool starts and 64 KiB of reply text per launch, oldest dropped first. An entry goes when its row is read, when the turn ends or is interrupted, or after 60 s without an update. Tool input has the transcript's 8,000 byte preview limit. A start never carries an edit's diff. Updates lost to a busy service only delay the row.
+**Hook safety.** The hook is installed with `async: true`. Claude does not wait for it, and ignored a deny, a rewritten input and exit 2 from an async `PreToolUse` hook when tested. The same hook without `async` blocked the call. Claude does report a failed async hook to the model, so the installed command also discards output and always succeeds, even if the binary is missing. The hook itself prints nothing, exits 0 and gives up on the service after 50 ms. It sets no `timeout`, because Claude does not enforce one on a running async hook.
 
-**Hook safety.** Both hooks are installed with `async: true`. Claude does not wait for them, and ignored a deny, a rewritten input and exit 2 from an async `PreToolUse` hook when tested. The same hook without `async` blocked the call. Claude does report a failed async hook to the model, so the installed command also discards output and always succeeds, even if the binary is missing. The hook itself prints nothing, exits 0 and gives up on the service after 50 ms.
-
-Hook process time on an M4 mini with an optimized build, as a managed unit's child, 150 runs per event. Claude waits for none of it.
+Hook process time on an M4 mini with an optimized build, as a managed unit's child, 150 runs. Claude waits for none of it.
 
 | Service | Median | Worst |
 | --- | ---: | ---: |
@@ -241,7 +236,7 @@ Hook process time on an M4 mini with an optimized build, as a managed unit's chi
 | Down | 3.6 ms | 4.1 ms |
 | Accepts but never answers (60 runs) | 70.3 ms | 72.8 ms |
 
-The service applies an update before the unit gate, without a store request from the handler. Verifying the caller still makes two store reads, as for every connection.
+The service accepts a start only from a verified local caller whose unit and launch match an open unit on this host with the same runtime. It checks this against the unit snapshot already in memory and reads the store only when that snapshot does not hold the launch. Verifying the caller still makes two store reads, as for every connection, because it happens before the service knows which command the connection carries.
 
 ## Codex message identity (issues 152 and 153)
 

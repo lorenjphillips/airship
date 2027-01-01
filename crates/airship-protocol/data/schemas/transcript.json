@@ -64,22 +64,13 @@
         },
         "live": {
           "type": "object",
-          "description": "Uncommitted detail of the current turn, on tail, after and follow reads of a runtime that reports it. Each value replaces the previous one.",
+          "description": "Tool calls of the current turn that started and are not in the transcript yet, on tail, after and follow reads of a runtime that reports them. Each value replaces the previous one.",
           "properties": {
             "revision": {"type": "integer", "minimum": 0},
             "tools": {
               "type": "array",
               "maxItems": 32,
               "items": {"$ref": "#/$defs/transcript_event"}
-            },
-            "reply": {
-              "type": "object",
-              "properties": {
-                "message_id": {"type": "string"},
-                "text": {"type": "string"},
-                "truncated": {"type": "boolean"}
-              },
-              "required": ["message_id", "text", "truncated"]
             }
           },
           "required": ["revision", "tools"]

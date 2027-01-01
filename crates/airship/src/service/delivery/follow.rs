@@ -29,10 +29,9 @@ fn identity(data: &Value) -> Value {
         .into()
 }
 
-fn detail(data: &Value) -> (Vec<Value>, Value) {
-    let live = &data["live"];
-    let tools = live["tools"].as_array().cloned().unwrap_or_default();
-    (tools, live["reply"].clone())
+fn running(data: &Value) -> Vec<Value> {
+    let tools = data["live"]["tools"].as_array();
+    tools.cloned().unwrap_or_default()
 }
 
 fn terminal_reason(data: &Value) -> bool {
@@ -115,7 +114,7 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
     if let Some(page) = data.as_object_mut() {
         page.remove("events");
     }
-    let mut shown = detail(&data);
+    let mut shown = running(&data);
     let mut idle = 0u32;
     let mut failures = 0u32;
     let mut last = None;
@@ -170,8 +169,9 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
         let events = next["events"].take();
         let events = events.as_array().map(Vec::as_slice).unwrap_or_default();
         let replaced = identity(&next) != identity(&data) || next["reset"] == true;
-        let line = |kind: &str, field: &str, event: Value| {
+        let line = |kind: &str, event: Value| {
             let host = next["host"].as_str().unwrap_or_default();
+            let field = ["data", "live"][usize::from(kind == "transcript_live")];
             let mut event = json!({"type":kind,"unit":next["unit"],"host":host,field:event});
             if let Some(tokens) = next.get("turn_output_tokens") {
                 event["turn_output_tokens"] = tokens.clone();
@@ -184,7 +184,7 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
             })
         };
         if replaced {
-            shown = Default::default();
+            shown.clear();
             let mut reset = identity(&next);
             if data["reason"] == "session_unknown"
                 && data["cursor"].is_null()
@@ -194,20 +194,20 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
                 reset["reason"] = next["reason"].clone();
                 reset["events"] = json!([]);
             }
-            if !write(line("transcript_reset", "data", reset))? {
+            if !write(line("transcript_reset", reset))? {
                 return Ok(Value::Null);
             }
         }
         for event in events {
-            if !write(line("transcript", "data", event.clone()))? {
+            if !write(line("transcript", event.clone()))? {
                 return Ok(Value::Null);
             }
         }
-        let current = detail(&next);
+        let current = running(&next);
         let moved = current != shown && next["live"].is_object();
         if moved {
             shown = current;
-            if !write(line("transcript_live", "live", next["live"].clone()))? {
+            if !write(line("transcript_live", next["live"].clone()))? {
                 return Ok(Value::Null);
             }
         }

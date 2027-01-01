@@ -39,7 +39,7 @@ async fn dispatch_with(
     secret_input: Option<airship_protocol::ipc::SecretInput>,
     watch_cursor: Option<&Value>,
 ) -> ReplyResult {
-    if let Some(reply) = observations::live::receive(service, caller, invocation) {
+    if let Some(reply) = observations::live::receive(service, caller, invocation).await {
         return DispatchReply::from_result(Ok((reply, None)));
     }
     let result = boxed(|| {

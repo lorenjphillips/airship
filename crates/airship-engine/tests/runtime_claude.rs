@@ -117,7 +117,7 @@ fn claude_launch_fixture_parity() -> Result {
                 .iter_mut()
                 .filter(|(path, _)| path.ends_with("settings.json"))
             {
-                take_live_hooks(settings)?;
+                take_live_hook(settings)?;
             }
             assert_eq!(actual, expected_plan, "{}", case["id"]);
             if let Some(names) = expected.get("environment_names") {
@@ -131,20 +131,18 @@ fn claude_launch_fixture_parity() -> Result {
     Ok(())
 }
 
-fn take_live_hooks(settings: &mut Value) -> Result {
+fn take_live_hook(settings: &mut Value) -> Result {
     let hooks = settings["hooks"].as_object_mut().ok_or("hooks")?;
     let ended = hooks["SessionEnd"][0]["hooks"][0]["command"].clone();
     let command = ended.as_str().and_then(|c| c.strip_suffix("SessionEnd"));
-    for event in ["PreToolUse", "MessageDisplay"] {
-        let silent = format!(
-            "{}{event} >/dev/null 2>&1 || true",
-            command.ok_or("command")?
-        );
-        assert_eq!(
-            hooks.remove(event),
-            Some(json!([{"hooks":[{"type":"command","command":silent,"timeout":5,"async":true}]}]))
-        );
-    }
+    let silent = format!(
+        "{}PreToolUse >/dev/null 2>&1 || true",
+        command.ok_or("command")?
+    );
+    assert_eq!(
+        hooks.remove("PreToolUse"),
+        Some(json!([{"hooks":[{"type":"command","command":silent,"async":true}]}]))
+    );
     Ok(())
 }
 
@@ -159,7 +157,7 @@ fn claude_hook_fixture_parity() -> Result {
                 &command,
                 &case["injected_statusline_settings"],
             );
-            take_live_hooks(&mut settings)?;
+            take_live_hook(&mut settings)?;
             assert_eq!(settings, case["expected"], "{}", case["id"]);
         } else {
             let fallback = if let Some(path) = case["transcript_input"].as_str() {

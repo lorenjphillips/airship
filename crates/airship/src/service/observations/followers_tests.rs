@@ -380,37 +380,58 @@ async fn a_tool_start_reaches_a_waiting_follower_before_its_row_without_the_stor
     let saved = units::snapshot(&service).await.map_err(failure)?;
     let unit = saved.units.first().ok_or("unit")?;
     follow.options.insert("live".into(), json!(0));
+    follow = crate::cli::validate_invocation(&follow).map_err(failure)?;
     let submitted = Arc::new(AtomicUsize::new(0));
     let count = submitted.clone();
     service.writer.on_submission(Box::new(move |_| {
         count.fetch_add(1, SeqCst);
         Ok(())
     }))?;
-    let hook = async |event: &str, launch: &str, call: &str| {
-        let mut caller = local(service.uid, &service.host, &unit.id, launch)?;
-        let payload = json!({"session_id":SESSION,"tool_use_id":call,"tool_name":"Bash","tool_input":{"command":"printf fixture"}});
-        let invocation = Invocation {
+    let payload = |call: &str| json!({"session_id":SESSION,"tool_use_id":call,"tool_name":"Bash","tool_input":{"command":"printf fixture"}});
+    let invocation = |runtime: &str, event: &str, call: &str| -> TestResult<Invocation> {
+        Ok(Invocation {
             command: CommandId::Hook,
-            arguments: serde_json::from_value(json!({"runtime":"claude","event":event}))?,
-            options: serde_json::from_value(json!({"stdin":payload}))?,
-        };
+            arguments: serde_json::from_value(json!({"runtime":runtime,"event":event}))?,
+            options: serde_json::from_value(json!({"stdin":payload(call)}))?,
+        })
+    };
+    let send = async |mut caller: VerifiedCaller, invocation: Invocation| {
         let reply = dispatch(&service, &mut caller, &invocation, None, None).await;
         TestResult::Ok(reply.map_err(failure)?.data)
     };
-    let woken = during_wait(
+    let own = || local(service.uid, &service.host, &unit.id, &unit.launch_id);
+    let uid = service.uid;
+    let refused = [
+        (local(uid, "elsewhere", &unit.id, &unit.launch_id)?, "stub"),
+        (
+            local(uid, &service.host, "another", &unit.launch_id)?,
+            "stub",
+        ),
+        (local(uid, &service.host, &unit.id, "another")?, "stub"),
+        (own()?, "claude"),
+    ];
+    for (caller, runtime) in refused {
+        let call = invocation(runtime, "PreToolUse", "refused")?;
+        assert_eq!(send(caller, call).await?, Value::Null);
+        assert_eq!(
+            observers.live.view(&unit.launch_id, SESSION),
+            json!({"tools":[],"revision":0})
+        );
+    }
+    let start = async |call: &str| send(own()?, invocation("stub", "PreToolUse", call)?).await;
+    let waiting = during_wait(
         observers,
         dispatch(&service, &mut caller, &follow, None, None),
         async {
             let before = submitted.load(SeqCst);
-            for launch in ["another-launch", unit.launch_id.as_str()] {
-                assert_eq!(hook("PreToolUse", launch, "call-a").await?, Value::Null);
-            }
+            assert_eq!(start("call-a").await?, Value::Null);
             assert_eq!(submitted.load(SeqCst), before);
             Ok(())
         },
-    )
-    .await
-    .map_err(failure)?;
+    );
+    let woken = crate::service::tests::with_frozen_time(waiting)
+        .await?
+        .map_err(failure)?;
     let live = &woken.data["live"];
     assert_eq!(woken.data["events"], json!([]));
     assert_eq!(woken.data["cursor"], follow.arguments["after"]);
@@ -428,7 +449,7 @@ async fn a_tool_start_reaches_a_waiting_follower_before_its_row_without_the_stor
     assert_eq!(landed.data["live"]["tools"], json!([]));
     assert_ne!(landed.data["live"]["revision"], revision);
 
-    hook("PreToolUse", &unit.launch_id, "call-b").await?;
+    start("call-b").await?;
     follow.options.clear();
     follow.arguments = serde_json::from_value(json!({"target":unit.id,"tail":"1"}))?;
     let tail = dispatch(&service, &mut caller, &follow, None, None)
@@ -441,5 +462,28 @@ async fn a_tool_start_reaches_a_waiting_follower_before_its_row_without_the_stor
         .await
         .map_err(failure)?;
     assert!(earlier.data.get("live").is_none());
+
+    let open = || {
+        let live = observers.live.view(&unit.launch_id, SESSION);
+        live["tools"].as_array().map(Vec::len)
+    };
+    let compact = invocation("stub", "PreCompact", "")?;
+    for (launch, left) in [("another", 1), (unit.launch_id.as_str(), 0)] {
+        let mut caller = local(uid, &service.host, &unit.id, launch)?;
+        hook(&service, &mut caller, &compact).await.ok();
+        assert_eq!(open(), Some(left));
+    }
+    start("call-c").await?;
+    observers.live.retain(&[unit.launch_id.as_str()].into());
+    assert_eq!(open(), Some(1));
+    let closed = airship_engine::units::Request::Transition {
+        unit: unit.id.clone(),
+        operation: unit.operation_id.clone(),
+        phase: "closed".into(),
+        diagnostic: None,
+    };
+    airship_engine::units::request(&service.writer, closed).await?;
+    poll(&service).await.map_err(failure)?;
+    assert_eq!(open(), Some(0));
     Ok(())
 }

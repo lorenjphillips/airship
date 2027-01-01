@@ -19,8 +19,7 @@
         "Notification",
         "PreCompact",
         "SessionEnd",
-        "PreToolUse",
-        "MessageDisplay"
+        "PreToolUse"
       ]
     },
     "unit": {

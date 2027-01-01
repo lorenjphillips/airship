@@ -1,5 +1,8 @@
 use super::*;
-use airship_engine::runtimes::claude::live::{self, IDLE_LIMIT, Overlay};
+use airship_engine::{
+    delivery::transcript::Snapshot as Page,
+    runtimes::claude::live::{self, IDLE_LIMIT, Overlay},
+};
 use std::{sync::Mutex, time::Instant};
 
 const UNIT_LIMIT: usize = 256;
@@ -79,19 +82,33 @@ impl Live {
         }
     }
 
-    pub(in crate::service) fn commit(&self, launch: &str, session: &str, events: &[Value]) {
-        if !events.is_empty() {
-            self.change(launch, session, |overlay, _| overlay.commit(events));
+    pub(in crate::service) fn commit(&self, launch: &str, session: &str, read: &Page) {
+        if !read.offsets.is_empty() {
+            self.change(launch, session, |overlay, _| overlay.commit(read));
         }
     }
 
-    pub(super) fn end(&self, launch: &str, invocation: &Invocation) {
-        if live::ends(text(invocation, "event"))
-            && !dry_run(invocation)
-            && let Some(payload) = invocation.options.get("stdin")
-            && let Some(session) = payload["session_id"].as_str()
+    pub(super) fn end(&self, launch: &str) {
+        if let Ok(mut units) = self.units.lock()
+            && let (last, states) = &mut *units
+            && let Some(state) = states.get_mut(launch)
         {
-            self.change(launch, session, |overlay, now| overlay.end(payload, now));
+            state.overlay.end();
+            if state.settle(clock(), last) {
+                self.changed.send_replace(());
+            }
+        }
+    }
+
+    pub(super) fn retain(&self, active: &BTreeSet<&str>) {
+        if let Ok(mut units) = self.units.lock() {
+            let (now, held) = (clock(), units.1.len());
+            units.1.retain(|launch, state| {
+                active.contains(launch.as_str()) && now - state.touched < IDLE_LIMIT
+            });
+            if units.1.len() < held {
+                self.changed.send_replace(());
+            }
         }
     }
 
@@ -121,32 +138,60 @@ impl Live {
     }
 }
 
-pub(in crate::service) fn receive(
+async fn sender<'a>(
+    service: &'a Service,
+    caller: &'a VerifiedCaller,
+    invocation: &Invocation,
+) -> Option<(&'a Live, &'a str)> {
+    let Principal::Unit {
+        origin_host,
+        unit_id,
+        launch_id,
+    } = caller.principal()
+    else {
+        return None;
+    };
+    let evidence = caller.verification_evidence();
+    let hint = invocation.options.get("launch_hint");
+    if !matches!(evidence, identity::VerificationEvidence::Local(_))
+        || origin_host != &service.host
+        || hint.is_some_and(|hint| hint != launch_id)
+    {
+        return None;
+    }
+    let context = service.units.as_ref()?;
+    let runtime = text(invocation, "runtime");
+    let reports = |snapshot: &airship_engine::units::Snapshot| {
+        let unit = hooks::open_unit(snapshot, unit_id, launch_id)?;
+        let adapter = context.read_adapters.get(runtime);
+        Some(unit.spec.runtime == runtime && adapter.is_some_and(|found| found.live_detail()))
+    };
+    let known = match units::cached(service)
+        .await
+        .and_then(|snapshot| reports(&snapshot))
+    {
+        Some(known) => known,
+        None => reports(&*units::snapshot(service).await.ok()?)?,
+    };
+    known.then_some((&context.observers.live, launch_id))
+}
+
+pub(in crate::service) async fn receive(
     service: &Service,
     caller: &VerifiedCaller,
     invocation: &Invocation,
 ) -> Option<Value> {
-    let event = text(invocation, "event");
-    if invocation.command != CommandId::Hook || !live::starts(event) {
+    if invocation.command != CommandId::Hook || !live::starts(text(invocation, "event")) {
         return None;
     }
-    if caller.require_verified().is_ok()
-        && let Principal::Unit { launch_id, .. } = caller.principal()
-        && let Some(context) = &service.units
-        && !dry_run(invocation)
-        && invocation
-            .options
-            .get("launch_hint")
-            .is_none_or(|hint| hint == launch_id)
+    if !dry_run(invocation)
         && let Some(payload) = invocation.options.get("stdin")
         && let Some(session) = payload["session_id"]
             .as_str()
             .filter(|session| airship_engine::runtimes::claude::session::valid_id(session))
+        && let Some((live, launch)) = sender(service, caller, invocation).await
     {
-        let live = &context.observers.live;
-        live.change(launch_id, session, |overlay, now| {
-            overlay.update(event, payload, now);
-        });
+        live.change(launch, session, |overlay, now| overlay.start(payload, now));
     }
     Some(Value::Null)
 }

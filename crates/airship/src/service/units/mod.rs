@@ -305,6 +305,11 @@ pub fn initialize(
         ]),
     })
 }
+pub(super) async fn cached(service: &Service) -> Option<Arc<Snapshot>> {
+    let cached = service.units.as_ref()?.snapshot.lock().await;
+    cached.as_ref().map(|(_, snapshot)| snapshot.clone())
+}
+
 pub(super) async fn snapshot(service: &Service) -> Result<Arc<Snapshot>, ErrorRecord> {
     let Some(context) = service.units.as_ref() else {
         return read_snapshot(service).await;

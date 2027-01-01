@@ -178,7 +178,7 @@ pub(super) async fn transcript(
         && let Some(context) = &service.units
     {
         let live = &context.observers.live;
-        live.commit(&unit.launch_id, session, &snapshot.events);
+        live.commit(&unit.launch_id, session, &snapshot);
     }
     let mut result = base;
     if let Some(fields) = snapshot.page().as_object() {

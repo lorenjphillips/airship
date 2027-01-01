@@ -1025,6 +1025,7 @@ pub fn validate_invocation(
         CommandId::LaneRun | CommandId::Lane => &["caller_cwd", "caller_name"],
         command if account_fanout(command) => &["fan_out"],
         CommandId::Hook => &["stdin", "unit_hint", "launch_hint"],
+        CommandId::Transcript => &["live"],
         _ => &[],
     };
     for (key, value) in &invocation.options {

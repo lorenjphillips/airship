@@ -52,12 +52,11 @@ impl Tui {
             }
             if self.taken(marker, "tool") {
                 self.hook("PreToolUse", json!({"tool_name":"Bash","tool_use_id":"call-fixture","tool_input":{"command":"printf fixture"}}))?;
-                self.hook("MessageDisplay", json!({"message_id":"preview-fixture","index":0,"final":false,"delta":"Running the fixture.\n"}))?;
             }
             if self.taken(marker, "tool-row") {
                 append(
                     &self.transcript,
-                    &json!({"type":"assistant","sessionId":self.session,"timestamp":timestamp(),"uuid":new_session(),"message":{"role":"assistant","content":[{"type":"text","text":"Running the fixture."},{"type":"tool_use","id":"call-fixture","name":"Bash","input":{"command":"printf fixture"}}]}}),
+                    &json!({"type":"assistant","sessionId":self.session,"timestamp":timestamp(),"uuid":new_session(),"message":{"role":"assistant","content":[{"type":"tool_use","id":"call-fixture","name":"Bash","input":{"command":"printf fixture"}}]}}),
                 )?;
             }
             if self.taken(marker, "dialog") {

@@ -1,4 +1,4 @@
-use super::{File, MetadataExt, Range, Result, Snapshot, Value, json, scan};
+use super::{File, MetadataExt, Range, Result, Snapshot, Value, bound, json, scan};
 use crate::{
     delivery::{NativeReceipt, Source, attachments::REFERENCES},
     runtimes::{ReadAdapter, claude::progress::MARK},
@@ -100,6 +100,21 @@ impl NativeReceipt {
 }
 
 impl Snapshot {
+    pub fn page(self) -> Value {
+        let mut events = self.events;
+        for event in &mut events {
+            bound(event, self.full);
+        }
+        let mut page = json!({"events":events,"before":self.before,"cursor":self.cursor});
+        if self.reset {
+            page["reset"] = json!(true);
+        }
+        if let Some(tokens) = self.turn_output_tokens {
+            page["turn_output_tokens"] = json!(tokens);
+        }
+        page
+    }
+
     pub fn receipt_ids(&self) -> Vec<String> {
         self.pending
             .iter()

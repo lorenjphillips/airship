@@ -1,153 +1,159 @@
 use super::*;
+use crate::{delivery::transcript::Window, runtimes::ReadAdapter};
+use std::io::Write;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const SESSION: &str = "12345678-1234-4234-8234-123456789abc";
 
-fn recorded() -> Result<Vec<Value>> {
-    include_str!("../../../tests/fixtures/runtimes/live/claude.jsonl")
-        .lines()
-        .map(|line| Ok(serde_json::from_str(line)?))
-        .collect()
-}
+struct Session(std::path::PathBuf);
 
-fn hook(overlay: &mut Overlay, payload: &Value, now: Instant) {
-    let event = string(&payload["hook_event_name"]);
-    if ends(event) {
-        overlay.end(payload, now);
-    } else {
-        assert!(starts(event));
-        overlay.update(event, payload, now);
+impl Session {
+    fn new() -> Result<Self> {
+        let name = crate::operations::random_hex(16)?;
+        let root = std::env::temp_dir().join(format!("airship-live-{name}"));
+        std::fs::create_dir(&root)?;
+        std::fs::write(root.join("session.jsonl"), "")?;
+        Ok(Self(root))
+    }
+    fn append(&self, record: &Value) -> Result {
+        let path = self.0.join("session.jsonl");
+        let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
+        Ok(writeln!(file, "{record}")?)
+    }
+    fn tail(&self, count: usize) -> Result<Snapshot> {
+        let path = self.0.join("session.jsonl");
+        Ok(ReadAdapter::Claude.read_transcript(&path, SESSION, Window::Tail(count))?)
     }
 }
 
-fn tool(call: &str, input: Value) -> Value {
-    json!({"tool_use_id":call,"tool_name":"Bash","tool_input":input})
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
-fn delta(message: &str, index: u64, text: &str) -> Value {
-    json!({"message_id":message,"index":index,"final":false,"delta":text})
+fn tool(call: &str) -> Value {
+    json!({"tool_use_id":call,"tool_name":"Bash","tool_input":{"command":"x".repeat(20_000)}})
 }
 
-fn calls(shown: &Value) -> Vec<&str> {
+fn row(kind: &str, id: &str, ts: &str, content: Value) -> Value {
+    json!({"type":kind,"sessionId":SESSION,"uuid":id,"timestamp":ts,"message":{"content":[content]}})
+}
+
+fn calls(overlay: &mut Overlay, now: Instant) -> Vec<String> {
+    let shown = overlay.shown(now);
     let tools = shown["tools"].as_array().into_iter().flatten();
-    tools.map(|row| string(&row["tool"]["call_id"])).collect()
+    tools
+        .map(|row| string(&row["tool"]["call_id"]).to_owned())
+        .collect()
 }
 
 #[test]
 fn a_recorded_turn_hands_over_to_its_transcript_without_duplicates() -> Result {
-    let lines = recorded()?;
+    let lines = include_str!("../../../tests/fixtures/runtimes/live/claude.jsonl").lines();
+    let lines = lines.map(serde_json::from_str::<Value>);
+    let lines = lines.collect::<std::result::Result<Vec<_>, _>>()?;
     for (lag, open) in [(0, 0), (1, 1), (3, 3), (30, 4)] {
-        let now = Instant::now();
+        let (now, session) = (Instant::now(), Session::new()?);
         let mut overlay = Overlay::new(SESSION);
-        let mut parser = Parser::for_transcript(SESSION);
-        let (mut waiting, mut committed) = (VecDeque::new(), Vec::new());
-        let (mut started, mut previewed, mut starts) = (0, 0, BTreeMap::new());
+        let (mut waiting, mut started) = (VecDeque::new(), 0);
+        let mut starts = std::collections::BTreeMap::new();
         for line in &lines {
+            let hook = &line["hook"];
             if line["row"].is_object() {
                 waiting.push_back(&line["row"]);
+            } else if ends(string(&hook["hook_event_name"])) {
+                overlay.end();
             } else {
-                hook(&mut overlay, &line["hook"], now);
-                if line["hook"]["hook_event_name"] == "Stop" {
-                    assert_eq!(overlay.shown(now), json!({"tools":[]}));
-                }
+                assert!(super::starts(string(&hook["hook_event_name"])));
+                overlay.start(hook, now);
             }
             while waiting.len() > lag {
-                let record = waiting.pop_front().ok_or("row")?;
-                let events = parser.feed(record, 0);
-                let events = events.iter().map(serde_json::to_value);
-                let events = events.collect::<std::result::Result<Vec<_>, _>>()?;
-                overlay.commit(&events);
-                for mut event in events.iter().cloned() {
-                    if let Some(started) = starts.remove(string(&event["id"])) {
-                        bound(&mut event, false);
-                        event["ts"] = Value::Null;
-                        assert_eq!(started, event);
-                    }
-                }
-                committed.extend(events);
+                session.append(waiting.pop_front().ok_or("row")?)?;
+                overlay.commit(&session.tail(1)?);
             }
             let shown = overlay.shown(now);
-            for row in shown["tools"].as_array().ok_or("tools")? {
-                assert!(committed.iter().all(|event| event["id"] != row["id"]));
-                assert_eq!(row["tool"]["status"], "running");
-                assert_ne!(row["tool"]["call_id"], "toolu_fixture08");
-                let mut start = row.clone();
-                start["ts"] = Value::Null;
-                starts.insert(string(&row["id"]).to_owned(), start);
+            let committed = session.tail(200)?.page();
+            let committed = committed["events"].as_array().ok_or("events")?;
+            for start in shown["tools"].as_array().ok_or("tools")? {
+                assert!(committed.iter().all(|event| event["id"] != start["id"]));
+                assert_eq!(start["tool"]["status"], "running");
+                starts.insert(string(&start["id"]).to_owned(), start.clone());
             }
-            started = started.max(calls(&shown).len());
-            if let Some(text) = shown["reply"]["text"].as_str() {
-                previewed = previewed.max(text.len());
-                let mut replies = committed
-                    .iter()
-                    .filter(|event| event["kind"] == "assistant");
-                assert!(!replies.any(|event| string(&event["text"]).contains(text.trim())));
+            for event in committed {
+                if let Some(mut start) = starts.remove(string(&event["id"])) {
+                    start["ts"] = event["ts"].clone();
+                    assert_eq!(&start, event);
+                }
             }
+            started = started.max(calls(&mut overlay, now).len());
         }
-        assert_eq!(overlay.shown(now), json!({"tools":[]}), "lag {lag}");
+        assert!(calls(&mut overlay, now).is_empty(), "lag {lag}");
         assert_eq!(started, open, "lag {lag}");
-        assert!(previewed > 900, "lag {lag}: {previewed}");
     }
     Ok(())
 }
 
 #[test]
-fn bounds_drop_the_oldest_and_silence_expires() {
-    let now = Instant::now();
+fn a_short_page_settles_every_call_the_file_already_holds() -> Result {
+    let (now, session) = (Instant::now(), Session::new()?);
+    let (past, future) = ("2020-01-01T00:00:00Z", "2099-01-01T00:00:00Z");
+    let text = |text: &str| json!({"type":"text","text":text});
     let mut overlay = Overlay::new(SESSION);
-    for index in 0..TOOL_LIMIT + 2 {
-        let input = json!({"command":"x".repeat(20_000)});
-        overlay.update("PreToolUse", &tool(&format!("call-{index}"), input), now);
+    for call in ["finished", "earlier", "open"] {
+        overlay.start(&tool(call), now);
     }
-    let shown = overlay.shown(now);
-    assert_eq!(calls(&shown).len(), TOOL_LIMIT);
-    assert_eq!(calls(&shown)[0], "call-2");
-    assert!(shown.to_string().len() < 400 * 1024);
-
-    let later = now + IDLE_LIMIT / 2;
-    let line = format!("{}é\n", "y".repeat(1021));
-    for index in 0..70 {
-        overlay.update("MessageDisplay", &delta("long", index, &line), later);
+    let call = |id: &str| json!({"type":"tool_use","id":id,"name":"Bash","input":{}});
+    session.append(&row("assistant", "finished", past, call("finished")))?;
+    for index in 0..SEEN_LIMIT + 10 {
+        session.append(&row("user", &format!("p{index}"), past, text("next")))?;
     }
-    let shown = overlay.shown(later);
-    let text = string(&shown["reply"]["text"]);
-    assert!(text.len() <= REPLY_LIMIT && text.len() > REPLY_LIMIT - 4);
-    assert_eq!(shown["reply"]["truncated"], true);
+    let page = session.tail(1)?;
+    assert_eq!(page.events.len(), 1);
+    overlay.commit(&page);
+    assert_eq!(calls(&mut overlay, now), ["earlier", "open"]);
 
-    let shown = overlay.shown(now + IDLE_LIMIT);
-    assert!(calls(&shown).is_empty() && shown["reply"].is_object());
-    assert_eq!(overlay.shown(later + IDLE_LIMIT), json!({"tools":[]}));
+    session.append(&row("assistant", "late", past, call("late")))?;
+    overlay.commit(&session.tail(1)?);
+    overlay.start(&tool("late"), now);
+    assert_eq!(calls(&mut overlay, now), ["earlier", "open"]);
+
+    let notice = text("[Request interrupted by user for tool use]");
+    session.append(&row("user", "old stop", past, notice.clone()))?;
+    overlay.commit(&session.tail(1)?);
+    assert_eq!(calls(&mut overlay, now), ["earlier", "open"]);
+    session.append(&row("user", "stop", future, notice))?;
+    overlay.commit(&session.tail(1)?);
+    assert!(calls(&mut overlay, now).is_empty());
+
+    for (at, left) in [(past, 1), (future, 0)] {
+        overlay.start(&tool("out of the window"), now);
+        let long = "y".repeat(300 * 1024);
+        for index in 0..5 {
+            session.append(&row("assistant", &format!("{at}{index}"), at, text(&long)))?;
+        }
+        overlay.commit(&session.tail(1)?);
+        assert_eq!(calls(&mut overlay, now).len(), left, "{at}");
+    }
+    Ok(())
 }
 
 #[test]
-fn reordered_late_and_interrupted_updates_never_linger() {
+fn bounds_drop_the_oldest_silence_expires_and_agents_are_ignored() {
     let now = Instant::now();
     let mut overlay = Overlay::new(SESSION);
-    for (index, text) in [(0, "one\n"), (2, "three"), (1, "two\n"), (1, "two\n")] {
-        overlay.update("MessageDisplay", &delta("m1", index, text), now);
+    for index in 0..TOOL_LIMIT + 2 {
+        overlay.start(&tool(&format!("call-{index}")), now);
     }
-    assert_eq!(overlay.shown(now)["reply"]["text"], "one\ntwo\nthree");
-    overlay.update("MessageDisplay", &delta("m2", 4, "missed start"), now);
-    assert_eq!(overlay.shown(now)["reply"]["message_id"], "m1");
+    let mut agent = tool("inside an agent");
+    agent["agent_id"] = json!("agent-fixture");
+    overlay.start(&agent, now);
+    let open = calls(&mut overlay, now);
+    assert_eq!(open.len(), TOOL_LIMIT);
+    assert_eq!(open[0], "call-2");
+    assert!(overlay.shown(now).to_string().len() < 400 * 1024);
 
-    overlay.update("PreToolUse", &tool("call", json!({})), now);
-    let notice =
-        json!({"id":"stop","kind":"notice","text":"[Request interrupted by user for tool use]"});
-    let prompt = json!({"id":"next","kind":"user","text":"go on"});
-    overlay.commit(&[notice.clone(), prompt]);
-    assert_eq!(calls(&overlay.shown(now)), ["call"]);
-    overlay.commit(&[json!({"id":"again","kind":"notice","text":notice["text"]})]);
-    assert_eq!(overlay.shown(now), json!({"tools":[]}));
-
-    overlay.end(&json!({"prompt_id":"p1"}), now);
-    let mut late = delta("m3", 0, "late");
-    late["prompt_id"] = json!("p1");
-    overlay.update("MessageDisplay", &late, now);
-    assert_eq!(overlay.shown(now), json!({"tools":[]}));
-    late["prompt_id"] = json!("p2");
-    overlay.update("MessageDisplay", &late, now);
-    assert_eq!(overlay.shown(now)["reply"]["text"], "late");
-    overlay.end(&json!({}), now);
-    overlay.update("PreToolUse", &tool("unnamed turn", json!({})), now);
-    assert_eq!(calls(&overlay.shown(now)), ["unnamed turn"]);
+    overlay.start(&tool("later"), now + IDLE_LIMIT / 2);
+    assert_eq!(calls(&mut overlay, now + IDLE_LIMIT), ["later"]);
+    assert!(calls(&mut overlay, now + IDLE_LIMIT * 2).is_empty());
 }

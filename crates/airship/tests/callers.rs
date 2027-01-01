@@ -193,10 +193,10 @@ fn live_detail_hooks_stay_silent_and_quick_whatever_the_service_does()
     std::fs::create_dir_all(&run)?;
     let small = r#"{"session_id":"12345678-1234-4234-8234-123456789abc","tool_use_id":"call","tool_name":"Bash","tool_input":{}}"#;
     let large = format!(r#"{{"tool_input":"{}"}}"#, "x".repeat(2 * 1024 * 1024));
-    let hook = |event: &str, payload: &str| -> std::io::Result<Duration> {
+    let hook = |payload: &str| -> std::io::Result<Duration> {
         let started = Instant::now();
         let mut child = Command::new(env!("CARGO_BIN_EXE_airship"))
-            .args(["hook", "claude", event])
+            .args(["hook", "claude", "PreToolUse"])
             .env("AIRSHIP_HOME", server.root.join("home"))
             .env("AIRSHIP_TEST_NO_SERVICES", "1")
             .stdin(Stdio::piped())
@@ -208,20 +208,15 @@ fn live_detail_hooks_stay_silent_and_quick_whatever_the_service_does()
         }
         let output = child.wait_with_output()?;
         let elapsed = started.elapsed();
-        assert_eq!(output.status.code(), Some(0), "{event}");
-        assert!(
-            output.stdout.is_empty() && output.stderr.is_empty(),
-            "{event}"
-        );
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
         Ok(elapsed)
     };
-    let quickest = |event: &str| (0..8).filter_map(|_| hook(event, small).ok()).min();
-    for event in ["PreToolUse", "MessageDisplay"] {
-        for payload in ["", "not json", "[]", &large] {
-            hook(event, payload)?;
-        }
+    let quickest = || (0..8).filter_map(|_| hook(small).ok()).min();
+    for payload in ["", "not json", "[]", &large] {
+        hook(payload)?;
     }
-    let down = quickest("PreToolUse").ok_or("hook")?;
+    let down = quickest().ok_or("hook")?;
     let listener = std::os::unix::net::UnixListener::bind(run.join("service.sock"))?;
     std::thread::spawn(move || {
         let mut held = Vec::new();
@@ -231,9 +226,7 @@ fn live_detail_hooks_stay_silent_and_quick_whatever_the_service_does()
             held.push(stream);
         }
     });
-    for event in ["PreToolUse", "MessageDisplay"] {
-        let waited = quickest(event).ok_or("hook")?.saturating_sub(down);
-        assert!(waited < Duration::from_millis(100), "{event}: {waited:?}");
-    }
+    let waited = quickest().ok_or("hook")?.saturating_sub(down);
+    assert!(waited < Duration::from_millis(100), "{waited:?}");
     Ok(())
 }

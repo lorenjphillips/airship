@@ -909,18 +909,17 @@ tokens the main conversation has received since the last user prompt. It is in `
 and beside `data` in `event` on a stream line. A change alone does not emit a line; the next
 line carries the current count. Agents' tokens are not included.
 
-For Claude, tail, `--after` and follow reads also carry `live`: tool calls and reply text the
-terminal already shows and the session file does not hold yet.
+For Claude, tail, `--after` and follow reads also carry `live`: tool calls that started and are
+not in the session file yet.
 
 ```json
-{"revision": 7, "tools": [ { …tool event, status "running"… } ],
- "reply": {"message_id": "…", "text": "reply so far", "truncated": false}}
+{"revision": 7, "tools": [ { …tool event, status "running"… } ]}
 ```
 
 It is in `data` on a page. During follow a change prints
 `{"type": "transcript_live", "live": {…}}` after the committed events of the same read. Each
-value replaces the previous one and never moves the cursor. `reply` is absent when there is
-none. The [replacement rules](chat-transcript.md#live-detail-for-claude-issue-606) say how a client shows it.
+value replaces the previous one and never moves the cursor. The
+[replacement rules](chat-transcript.md#live-detail-for-claude-issue-606) say how a client shows it.
 
 ## Event
 
