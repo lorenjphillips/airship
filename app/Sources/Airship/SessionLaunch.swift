@@ -174,7 +174,18 @@ struct LaneRequest: Equatable {
     func removeAttachment(_ url: URL, from draft: ThreadDraft) {
         guard !mock, draft.editable, draft.attachments.contains(url) else { return }
         draft.attachments.removeAll { $0 == url }
+        saveNewDraft(draft)
         chat.drafts.removeCopies([url.path])
+    }
+
+    func shareDraftOwners() {
+        chat.drafts.otherOwners = { [weak self] in self?.newThreadFiles ?? [] }
+    }
+
+    private var newThreadFiles: Set<String> {
+        var paths = Set(launchFiles.values.joined()).union(savedDraft()?.files ?? [])
+        if let draft = pendingSession, draft.opened == nil { paths.formUnion(draft.attachments.map(\.path)) }
+        return paths
     }
 
     func switchNewDraft(to next: ThreadDraft?) {
@@ -244,6 +255,8 @@ struct LaneRequest: Equatable {
         let prompt = override ?? (terminal || !staged.isEmpty || text.hasPrefix("/") ? "" : text)
         let multiple = sent?.multipleAccounts ?? LaunchResolver.multipleAccounts(launchCatalog.snapshot, host: draft.target.host, runtime: draft.target.runtime)
         let role = sent?.role ?? launchRole(draft.target.host)
+        let holder = draft.owner
+        if !files.isEmpty { launchFiles[holder] = files }
         draft.starting(); draft.pendingText = prompt
         draft.message = "Starting " + RuntimeName.label(draft.target.runtime) + " on " + label(draft.target.host) + "…"
         if draft.attempt != nil, sent == nil { draft.requestID = UUID().uuidString }
@@ -251,6 +264,9 @@ struct LaneRequest: Equatable {
         saveNewDraft(draft)
         return Task {
             await finishLaunch(draft, role: role, text: text, prompt: prompt, staged: staged, multiple: multiple, terminal: terminal)
+            guard draft.opened == nil else { return }
+            launchFiles[holder] = nil
+            chat.drafts.removeCopies(files)
         }
     }
 
@@ -316,15 +332,21 @@ struct LaneRequest: Equatable {
             NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         }
         launchCatalog.invalidate()
-        if !staged.isEmpty { await deliverStaged(staged, to: target, unit: unit, showing: showing, terminal: terminal) }
+        if !staged.isEmpty { await deliverStaged(staged, to: target, unit: unit, showing: showing, terminal: terminal, holder: draft.submittedOwner) }
     }
 
-    private func deliverStaged(_ staged: [URL], to target: TermTarget, unit: Unit, showing: Bool, terminal: Bool) async {
-        if showing, acceptsFileDrop(target) { dropFiles(DroppedFiles(urls: staged), on: target, staged: true); return }
+    private func deliverStaged(_ staged: [URL], to target: TermTarget, unit: Unit, showing: Bool, terminal: Bool, holder: UUID?) async {
+        var typed = false
+        defer { if !typed, let holder { launchFiles[holder] = nil } }
+        if showing, acceptsFileDrop(target) {
+            typed = showsTerminal(target)
+            _ = await dropFiles(DroppedFiles(urls: staged), on: target, staged: true)?.value
+            return
+        }
         guard !mock else { return }
         if !terminal { terminalModes[target.id] = false }
         let scope = unit.unit_id.map { target.host + "|unit:" + $0 }
-        guard let task = chat.attachFiles(staged, target: target, store: self, scope: scope) else { return }
+        guard let task = chat.attachFiles(staged, target: target, store: self, scope: scope, access: .transfer) else { return }
         let count = await task.value
         guard count > 0 else { return }
         setToast(Toast(message: StagedFiles.kept(count, on: target.title), hint: StagedFiles.hint(terminal: terminal), error: false))

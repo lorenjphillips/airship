@@ -218,11 +218,11 @@ extension AirshipStore {
             return
         }
         let existing = draft.attachments, directory = session.attachmentDirectory
-        let capture = DropCapture(files, in: directory, remaining: AttachmentWorker.maxFiles - existing.count)
+        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles - existing.count)
         draft.preparingAttachments = true
         Task {
             defer { session.attachmentJobs.end(job); draft.preparingAttachments = false }
-            let batch = await capture.resolve(providers)
+            let batch = await capture.resolve()
             let prepared = await session.attachmentWorker.perform {
                 let attached = existing.map { url in
                     DraftAttachment(path: url.path, name: url.lastPathComponent,
@@ -240,42 +240,42 @@ extension AirshipStore {
         }
     }
 
-    func dropFiles(_ files: DroppedFiles, on target: TermTarget, providers: [NSItemProvider] = [], staged: Bool = false) {
-        guard acceptsFileDrop(target), !files.isEmpty || !providers.isEmpty else { return }
+    @discardableResult func dropFiles(_ files: DroppedFiles, on target: TermTarget, providers: [NSItemProvider] = [], staged: Bool = false) -> Task<Int, Never>? {
+        guard acceptsFileDrop(target), !files.isEmpty || !providers.isEmpty else { return nil }
         guard showsTerminal(target) else {
             let local = inventory.first(where: { $0.id == target.host })?.isLocal == true
-            chat.prepareAttachments(files, target: target, store: self, localFolders: local, providers: providers, captureDrop: !staged)
+            let task = chat.prepareAttachments(files, target: target, store: self, localFolders: local, providers: providers, access: staged ? .transfer : .capture)
             NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
-            return
+            return task
         }
-        guard !mock else { return }
+        guard !mock else { return nil }
         let destination = FileDropDestination(target, store: self)
         if staged || files.urls.contains(where: { $0.path.contains(where: \.isNewline) }) {
             dropTerminalFiles(files.urls, on: target, destination: destination)
-            return
+            return nil
         }
-        if let issue = files.limitIssue(providers: providers.count) {
+        if let issue = DroppedFiles(images: files.images, promises: files.promises).limitIssue(providers: providers.count) {
             fileTransfers[target.id] = FileTransfer(message: issue.message, hint: issue.hint, failed: true)
-            return
+            return nil
         }
         let directory = chat.attachmentDirectory, session = chat
         let job = AttachmentJob.terminal(target.id)
         guard session.attachmentJobs.start(job) else {
             setToast(Toast(message: AttachmentIssue.busy.message, hint: AttachmentIssue.busy.hint, error: true))
-            return
+            return nil
         }
-        let capture = DropCapture(files, in: directory, remaining: AttachmentWorker.maxFiles)
+        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles)
         if providers.isEmpty && capture.inPlace {
             session.attachmentJobs.end(job)
             dropTerminalFiles(files.urls, on: target, destination: destination)
-            return
+            return nil
         }
         fileTransfers[target.id] = FileTransfer(message: "Preparing files…", busy: true)
         Task {
             defer { session.attachmentJobs.end(job) }
-            let batch = await capture.resolve(providers)
+            let batch = await capture.resolve()
             let prepared = await session.attachmentWorker.perform {
-                AttachmentWorker.prepare(batch, existing: [], localFolders: true, directory: directory)
+                AttachmentWorker.prepare(batch, existing: [], localFolders: true, directory: directory, terminal: true)
             }
             if let failure = prepared.failure {
                 session.drafts.removeCopies(prepared.files.map(\.path))
@@ -289,6 +289,7 @@ extension AirshipStore {
             }
             dropTerminalFiles(urls, on: target, destination: destination)
         }
+        return nil
     }
 
     private func dropTerminalFiles(_ urls: [URL], on target: TermTarget, destination: FileDropDestination) {

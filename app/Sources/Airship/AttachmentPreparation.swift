@@ -65,7 +65,7 @@ struct AttachmentWorker: Sendable {
         }
     }
 
-    static func prepare(_ selection: DropBatch, existing: [DraftAttachment], localFolders: Bool, directory: URL) -> PreparedAttachments {
+    static func prepare(_ selection: DropBatch, existing: [DraftAttachment], localFolders: Bool, directory: URL, terminal: Bool = false) -> PreparedAttachments {
         var result = PreparedAttachments(issues: selection.issues)
         var seen = Set(existing.map(\.path))
         var count = existing.count
@@ -86,6 +86,7 @@ struct AttachmentWorker: Sendable {
 
         for source in selection.sources where seen.insert(source.url.path).inserted {
             let url = source.url
+            if terminal && source.inPlace { result.urls.append(url); continue }
             do {
                 if localFolders && source.folder {
                     guard !url.path.contains(where: \.isNewline) else {
@@ -103,6 +104,7 @@ struct AttachmentWorker: Sendable {
                 try admit(size)
                 append(try source.materialize(in: directory, size: size), size: size, image: ["png", "jpg", "jpeg", "gif", "webp"].contains(url.pathExtension.lowercased()))
             } catch {
+                if terminal, source.typable, FileManager.default.fileExists(atPath: url.path) { result.urls.append(url); continue }
                 result.issues.append(error as? AttachmentIssue ?? .unreadable(url.lastPathComponent))
             }
         }

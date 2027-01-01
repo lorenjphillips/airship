@@ -1,37 +1,55 @@
 import AppKit
 import Darwin
 
+enum DropAccess { case capture, reference, transfer }
+
 final class DropSource: Sendable {
     let url: URL
     let size: Int?
     let folder: Bool
+    let typable: Bool
     var inPlace: Bool { folder || (size != nil && handle == nil) }
     private let scoped: Bool
     private let handle: FileHandle?
 
-    init(_ url: URL, capture: Bool = true, promised: Bool = false) {
+    init(_ url: URL, in directory: URL, access: DropAccess = .capture, promised: Bool = false) {
         self.url = url
-        let fresh = capture && !promised && !Self.temporary(url) ? Self.probe(url.path) : nil
+        let fresh = access == .capture && !promised ? Self.probe(url.path) : nil
+        let fixed = !promised && !Self.temporary(url)
         scoped = url.startAccessingSecurityScopedResource()
         let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
         folder = !promised && info?.isDirectory == true
         guard info?.isRegularFile != false, let file = try? FileHandle(forReadingFrom: url) else {
             size = nil
+            typable = fixed && FileManager.default.fileExists(atPath: url.path)
             handle = nil
             return
         }
         var status = stat()
         guard fstat(file.fileDescriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG else {
             size = nil
+            typable = fixed && FileManager.default.fileExists(atPath: url.path)
             handle = nil
             return
         }
         size = Int(status.st_size)
-        handle = capture && (fresh?.st_dev != status.st_dev || fresh?.st_ino != status.st_ino) ? file : nil
+        let reachable = fresh?.st_dev == status.st_dev && fresh?.st_ino == status.st_ino
+        typable = reachable || fixed
+        let copies = switch access {
+        case .capture: !fixed || !reachable || Self.contains(directory, url)
+        case .reference: Self.contains(directory, url)
+        case .transfer: false
+        }
+        handle = copies ? file : nil
     }
 
     deinit {
         if scoped { url.stopAccessingSecurityScopedResource() }
+    }
+
+    private static func contains(_ directory: URL, _ url: URL) -> Bool {
+        url.path.hasPrefix(directory.path + "/")
+            || url.resolvingSymlinksInPath().path.hasPrefix(directory.resolvingSymlinksInPath().path + "/")
     }
 
     private static func temporary(_ url: URL) -> Bool {
@@ -87,9 +105,20 @@ struct DropBatch: Sendable {
     private var timeout: Task<Void, Never>?
     private var expected = 0
     private let receivers: [NSFilePromiseReceiver]
+    private let loads: [(name: String?, source: AsyncStream<DropSource?>)]
 
-    init(_ files: DroppedFiles, in directory: URL, remaining: Int, capture: Bool = true) {
-        batch = DropBatch(sources: files.urls.map { DropSource($0, capture: capture) }, images: files.images)
+    init(_ files: DroppedFiles, providers: [NSItemProvider], in directory: URL, remaining: Int, access: DropAccess = .capture) {
+        batch = DropBatch(sources: files.urls.enumerated().map { index, url in
+            DropSource(url, in: directory, access: index < AttachmentWorker.maxItems ? access : .reference)
+        }, images: files.images)
+        loads = providers.map { provider in
+            let (source, writer) = AsyncStream<DropSource?>.makeStream()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                writer.yield(url.flatMap { $0.isFileURL ? DropSource($0, in: directory) : nil })
+                writer.finish()
+            }
+            return (provider.suggestedName, source)
+        }
         receivers = files.promises
         guard !receivers.isEmpty else { return }
         guard receivers.reduce(0, { $0 + max(1, $1.fileTypes.count) }) <= remaining else {
@@ -114,7 +143,7 @@ struct DropBatch: Sendable {
                     writer.yield(.failure(.unreadable(url.lastPathComponent)))
                     return
                 }
-                writer.yield(.success(DropSource(url, promised: true)))
+                writer.yield(.success(DropSource(url, in: directory, promised: true)))
             }
             expected += max(1, receiver.fileNames.count, receiver.fileTypes.count)
         }
@@ -124,19 +153,16 @@ struct DropBatch: Sendable {
         }
     }
 
-    func resolve(_ providers: [NSItemProvider]) async -> DropBatch {
+    func resolve() async -> DropBatch {
         defer {
             timeout?.cancel()
             if let incoming { try? FileManager.default.removeItem(at: incoming) }
         }
-        for provider in providers {
-            let source: DropSource? = await withCheckedContinuation { continuation in
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    continuation.resume(returning: url.flatMap { $0.isFileURL ? DropSource($0) : nil })
-                }
-            }
+        for load in loads {
+            var source: DropSource?
+            for await loaded in load.source { source = loaded }
             if let source { batch.sources.append(source) }
-            else { batch.issues.append(.unreadable(provider.suggestedName ?? "dropped file")) }
+            else { batch.issues.append(.unreadable(load.name ?? "dropped file")) }
         }
         if let deliveries {
             for await result in deliveries {

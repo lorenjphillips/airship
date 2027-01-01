@@ -301,7 +301,7 @@ struct NewThreadPane: View {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
         panel.begin { response in
-            Task { @MainActor in if response == .OK { draft.attach(panel.urls) } }
+            Task { @MainActor in if response == .OK { store.dropFiles(DroppedFiles(urls: panel.urls), on: draft) } }
         }
     }
 }

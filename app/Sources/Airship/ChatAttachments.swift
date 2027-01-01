@@ -107,12 +107,12 @@ extension ChatSession {
             return (.local("attachment_upload_failed", issue?.message ?? "Could not read attachment", hint: issue?.hint ?? "No message was sent. Check the original files and retry Send."), upload)
         }
     }
-    @discardableResult func attachFiles(_ urls: [URL], target: TermTarget, store: AirshipStore, scope: String? = nil) -> Task<Int, Never>? {
-        prepareAttachments(DroppedFiles(urls: urls), target: target, store: store, scope: scope)
+    @discardableResult func attachFiles(_ urls: [URL], target: TermTarget, store: AirshipStore, scope: String? = nil, access: DropAccess = .reference) -> Task<Int, Never>? {
+        prepareAttachments(DroppedFiles(urls: urls), target: target, store: store, scope: scope, access: access)
     }
 
     @discardableResult func prepareAttachments(_ files: DroppedFiles, target: TermTarget, store: AirshipStore, scope: String? = nil,
-                                               localFolders: Bool = false, providers: [NSItemProvider] = [], captureDrop: Bool = false) -> Task<Int, Never>? {
+                                               localFolders: Bool = false, providers: [NSItemProvider] = [], access: DropAccess = .reference) -> Task<Int, Never>? {
         guard !store.mock else { return nil }
         let scope = scope ?? attachmentScope(target, store: store)
         let existing = attachments(for: target, scope: scope)
@@ -130,10 +130,10 @@ extension ChatSession {
             return nil
         }
         let directory = attachmentDirectory
-        let capture = DropCapture(files, in: directory, remaining: AttachmentWorker.maxFiles - existing.count, capture: captureDrop)
+        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles - existing.count, access: access)
         return Task {
             defer { attachmentJobs.end(job) }
-            let selection = await capture.resolve(providers)
+            let selection = await capture.resolve()
             let prepared = await attachmentWorker.perform {
                 AttachmentWorker.prepare(selection, existing: existing, localFolders: localFolders, directory: directory)
             }
