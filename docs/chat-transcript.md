@@ -247,3 +247,41 @@ Decisions beyond the issue text:
 ## Compact queue rows
 
 Unit rows omit recent delivered messages. Chat reads the full queue when a local input disappears from a row and its outcome or native receipt is still unknown, including sends confirmed immediately. A failed read retains the local input and retries; a known native receipt, settled conversation control or terminal draft placement does not trigger another read. The native receipt lets Chat settle the local input against the transcript without submitting it again.
+
+## Progress notes and tool runs in Mac Chat (issue 555)
+
+Mac Chat presents a turn the way the agent's terminal does: notes read inline and adjacent tool calls fold into one line. This is a display grouping in the client. Retention, payload budgets, paging, find results and row jumps still operate on events.
+
+**Notes.** A `thinking` event renders its text in the secondary tone. Up to 600 characters show in full. A longer note shows its first 4 laid-out lines with "Show more", then "Show less" once open. A selected find match shows the whole note.
+
+**Runs.** Two or more adjacent `tool` events form a run. Any other event between them splits it. A single call keeps its plain row.
+
+- The summary counts calls by category in first-seen order, joined with commas, with the first word capitalised.
+
+| Category | One | Several |
+| --- | --- | --- |
+| `shell` | ran 1 shell command | ran N shell commands |
+| `read` | read 1 file | read N files |
+| `edit` | edited 1 file | edited N files |
+| `search` | searched 1 time | searched N times |
+| `web` | fetched 1 page | fetched N pages |
+| `task` | started 1 agent | started N agents |
+| `plan` | updated the plan | updated the plan |
+| anything else | used 1 tool | used N tools |
+
+- While a call is running, the row has a spinner and a second line with the title of the latest running call.
+- Failed and interrupted calls count in their category and again as "N failed" or "N interrupted". Their own rows stay under the summary while the run is folded.
+- A selected find match opens its run until the selection leaves it, without changing the saved state. When find closes and the run folds, Chat returns to the first visible row, or to that run's summary if the row is now hidden.
+
+**Turn line.** An active turn with two or more tool calls after the last loaded user message adds "· N tool calls". Without a loaded user message, all loaded calls count.
+
+Decisions beyond the issue text:
+
+- The saved open state holds a key for every call in the run when it was opened, in the history's expanded set. Any one of them keeps the run open, so it survives growth at the tail, earlier calls paged in at its head and eviction of its first calls. Keys are pruned with their events.
+- Opening a single call also marks its run as open, so a second call arriving does not hide the details being read.
+- A summary row's ID comes from the run's first event. Scrolling to a hidden call goes to its summary, and a saved summary anchor follows the run if earlier calls join it.
+- Folding a run removes rows that may fill the screen, and the last visibility report can still name them. The scroll aim ignores rows hidden by a fold when it decides whether the transcript is blank. Folding a run whose summary is off screen scrolls to that summary.
+- Expand / Collapse Tool acts on the run when the selected call is hidden inside one.
+- The turn tally is hidden while the live tail is not loaded, because the last loaded user message may belong to an earlier turn.
+
+`ChatRunHarness` covers these rules, and `ChatLayoutHarness` opens, folds, searches and leaves long runs at the start, middle and end of a transcript. Run them with `app/Tests/check.sh chat-runs` and `app/Tests/check.sh chat-layout`.

@@ -292,11 +292,13 @@ struct MessageText: NSViewRepresentable {
     var query = ""
     var active: FeedMatch?
     var hugs = false
+    var lines = 0
 
     func makeNSView(context: Context) -> MessageTextView { MessageTextView.make() }
 
     func updateNSView(_ view: MessageTextView, context: Context) {
         view.show(content)
+        view.limit(lines)
         view.highlight(query, active: active?.ordinal)
         view.match = active
         if active != nil { find?.activeText = view }
@@ -379,10 +381,21 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
         placeCode()
     }
 
+    func limit(_ lines: Int) {
+        guard let textContainer, textContainer.maximumNumberOfLines != lines else { return }
+        textContainer.maximumNumberOfLines = lines
+        textContainer.lineBreakMode = lines > 0 ? .byTruncatingTail : .byWordWrapping
+        measured = nil
+        invalidateIntrinsicContentSize()
+        placeCode()
+    }
+
     private func placeCode() {
         guard !codeViews.isEmpty, bounds.width > 0, let textStorage else { return }
         for (view, range) in zip(codeViews, codeRanges) where NSMaxRange(range) <= textStorage.length {
-            guard var frame = lineRect(for: range) else { continue }
+            let placed = lineRect(for: range)
+            view.isHidden = placed == nil
+            guard var frame = placed else { continue }
             let indent = view.info?.indent ?? 0
             frame.origin.x += indent
             frame.size.width = max(0, frame.width - indent)
@@ -421,7 +434,7 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
         if textContainer.size.width != inner { textContainer.size = NSSize(width: inner, height: .greatestFiniteMagnitude) }
         layoutManager.ensureLayout(for: textContainer)
         let used = layoutManager.usedRect(for: textContainer)
-        let endsInBlankCode = textStorage.map { $0.length > 0 && $0.string.hasSuffix("\n") && $0.attribute(.airshipCode, at: $0.length - 1, effectiveRange: nil) != nil } ?? false
+        let endsInBlankCode = textContainer.maximumNumberOfLines == 0 && textStorage.map { $0.length > 0 && $0.string.hasSuffix("\n") && $0.attribute(.airshipCode, at: $0.length - 1, effectiveRange: nil) != nil } ?? false
         let height = ceil(endsInBlankCode ? layoutManager.extraLineFragmentRect.minY : used.height)
         naturalWidth = ceil(used.maxX) + 2 * textContainerInset.width + 1
         measured = (width, height)
@@ -469,7 +482,8 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
 
     private func lineRect(for range: NSRange) -> NSRect? {
         guard let layoutManager, let textContainer else { return nil }
-        let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        var glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        if textContainer.maximumNumberOfLines > 0 { glyphs = NSIntersectionRange(glyphs, layoutManager.glyphRange(for: textContainer)) }
         guard glyphs.length > 0, layoutManager.textContainer(forGlyphAt: glyphs.location, effectiveRange: nil) === textContainer else { return nil }
         let first = layoutManager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
         let last = layoutManager.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)

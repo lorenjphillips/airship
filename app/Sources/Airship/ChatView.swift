@@ -94,15 +94,21 @@ struct ChatPane: View {
                                 Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
                             }.frame(maxWidth: .infinity, minHeight: 200, alignment: .center).padding(.top, 32)
                         }
-                        let gaps = chat.history.gaps
                         let expanded = chat.history.expanded
                         let previewExpanded = store.chatPreviewExpanded
                         let findQuery = chat.find.open ? chat.find.query : ""
                         let currentMatch = chat.find.open ? chat.find.current : nil
-                        ForEach(chat.history.items) { item in
-                            ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch : nil, onToggle: { toggle(item.id) }) {
-                                Task { await chat.full(item, target: term, store: store) }
-                            }.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18)))
+                        ForEach(chat.history.rows(revealing: chat.revealed, openAll: previewExpanded)) { row in
+                            Group {
+                                switch row.content {
+                                case .run(let run, let open):
+                                    ToolRunRow(run: run, open: open) { toggle(run.id, proxy) }.equatable()
+                                case .event(let item):
+                                    ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch : nil, onToggle: { toggle(item.id, proxy) }) {
+                                        Task { await chat.full(item, target: term, store: store) }
+                                    }.equatable()
+                                }
+                            }.padding(.bottom, Space.scaled(CGFloat(row.gap)))
                         }
                         if let notice = chat.interruptNotice {
                             ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice")
@@ -128,7 +134,7 @@ struct ChatPane: View {
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { [history = chat.history] ids in
                     if history.browsing, let first = ids.first { history.scrollAnchor = first }
                 }
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.000_001) { ids in scroll.hasVisibleRows = !ids.isEmpty }
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.000_001) { ids in scroll.visibleRows = ids }
                 .onChange(of: ObjectIdentifier(chat.history), initial: true) { [anchor = chat.history.scrollAnchor] _, _ in
                     scroll.reset()
                     disclosure.cancel()
@@ -154,24 +160,28 @@ struct ChatPane: View {
                         chat.find.update(chat.history.items)
                         if let anchor = chat.contextAnchor {
                             chat.contextAnchor = nil
-                            scroll.show(anchor, in: chat.history, proxy, find: chat.find)
+                            scroll.show(anchor, in: chat, proxy, find: chat.find)
                         } else if store.mock, let anchor = store.chatPreviewAnchor {
                             chat.history.browse()
                             show(anchor, proxy)
                         } else { follow(proxy) }
                     }
                 }
+                .onChange(of: chat.revealed) { old, new in
+                    guard new == nil, let old, chat.history.folds(old) else { return }
+                    if chat.history.browsing { show(chat.history.scrollAnchor ?? old, proxy) } else { follow(proxy) }
+                }
                 .onChange(of: chat.find.revision) { _, _ in
                     if let match = chat.find.current {
                         chat.history.browse()
-                        scroll.show(match.event, in: chat.history, proxy, find: chat.find)
+                        scroll.show(match.event, in: chat, proxy, find: chat.find)
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
                     guard let id = note.object as? ShortcutID else { return }
                     if id == .chatEarlier { page(proxy) }
                     if id == .chatLatest { latest(proxy) }
-                    if id == .toolToggle, let selected = chat.selectedToolID { toggle(selected) }
+                    if id == .toolToggle, let selected = chat.selectedToolID { toggle(chat.rowID(selected), proxy) }
                 }
                 .overlay(alignment: .bottom) {
                     if chat.history.browsing && chat.contextSession == nil {
@@ -221,11 +231,11 @@ struct ChatPane: View {
         return chat.queueProjection(unit).inputs.contains { $0.id == last.id }
     }
     private func show(_ id: String, _ proxy: ScrollViewProxy) {
-        scroll.show(id, in: chat.history, proxy)
+        scroll.show(id, in: chat, proxy)
     }
     private func follow(_ proxy: ScrollViewProxy) {
-        scroll.follow(Self.transcriptID, in: chat.history, proxy, while: { disclosure.follows(chat.history) }) {
-            chat.queueProjection(unit).inputs.last?.id ?? (chat.interruptNotice == nil ? chat.history.items.last?.id : "interrupt-notice")
+        scroll.follow(Self.transcriptID, in: chat, proxy, while: { disclosure.follows(chat.history) }) {
+            chat.queueProjection(unit).inputs.last?.id ?? (chat.interruptNotice == nil ? chat.rows.last?.id : "interrupt-notice")
         }
     }
     private func latest(_ proxy: ScrollViewProxy) {
@@ -242,12 +252,14 @@ struct ChatPane: View {
         Task {
             guard chat.history === history, await chat.earlier(term, store: store),
                   chat.history === history, history.browsing else { return }
-            let retained = history.items.contains { $0.id == anchor }
+            let retained = history.items.contains { $0.id == anchor.map(ToolRun.event) }
             if let target = retained ? anchor : history.items.first?.id { show(target, proxy) }
         }
     }
-    private func toggle(_ id: String) {
+    private func toggle(_ id: String, _ proxy: ScrollViewProxy) {
+        let offscreen = ToolRun.names(id) && !scroll.visibleRows.contains(id)
         disclosure.toggle(id, chat: chat, scroll: scroll)
+        if offscreen, !chat.history.disclosure(id).open { show(id, proxy) }
     }
     @ViewBuilder private var notices: some View {
         if slashRequested && !slashOpen, let failure = commands.failure {
@@ -348,7 +360,7 @@ struct ChatPane: View {
                 }
             }
             if blocked != nil || (!launchGrace && ActivityPresentation.active(activity)) {
-                TurnActivityLine(activity: activity, blocked: blocked, started: store.activityForDisplay(term.host, term.target)?.turnStart)
+                TurnActivityLine(activity: activity, blocked: blocked, started: store.activityForDisplay(term.host, term.target)?.turnStart, toolCalls: chat.history.turnToolCalls)
             }
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {
@@ -449,10 +461,7 @@ struct ChatEventRow: View, Equatable {
                     if let attachments = item.event.attachments, !attachments.isEmpty { SentAttachments(items: attachments) }
                 }
             case "thinking":
-                VStack(alignment: .leading, spacing: 8) {
-                    AButton(expanded ? "Hide thinking" : "Thinking", kind: .quiet, size: .sm, glyph: expanded ? .chevronDown : .chevronRight, action: onToggle)
-                    if open { markdown("text2") }
-                }
+                ProgressNoteRow(item: item, expanded: expanded, query: findQuery, active: currentMatch, onToggle: onToggle)
             case "tool": tool
             case "notice" where isLongNotice:
                 longNotice
