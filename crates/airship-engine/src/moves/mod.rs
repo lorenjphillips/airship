@@ -484,10 +484,7 @@ pub fn response_timeout(
             crate::delivery::wait_duration(arguments.get("timeout"))?.max(Duration::from_secs(120))
                 + Duration::from_secs(60),
         ),
-        CommandId::RuntimesSignIn
-            if options.get("host").and_then(Value::as_str) == Some("all")
-                || options.get("fan_out").and_then(Value::as_bool) == Some(true) =>
-        {
+        CommandId::RuntimesSignIn if options.get("host").and_then(Value::as_str) == Some("all") => {
             Some(Duration::from_secs(45))
         }
         CommandId::AccountsSignOut => Some(Duration::from_secs(120)),

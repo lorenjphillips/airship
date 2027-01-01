@@ -180,6 +180,7 @@ async fn sign_out_fanout_keeps_peer_results_while_the_local_gate_is_held() -> Te
     assert_eq!(rows[2]["reachable"], true);
     assert_eq!(rows[2]["error"]["code"], "sign_out_failed");
     assert_eq!(rows[3]["host"], service.host);
+    assert_eq!(rows[3]["reachable"], true);
     assert_eq!(rows[3]["error"]["code"], "timeout");
     let partial = report.error.ok_or("missing partial")?;
     assert_eq!(partial.code, "partial");
@@ -211,8 +212,14 @@ async fn sign_in_fanout_keeps_started_attempts_when_local_or_connected_hosts_sta
         json!({"host":"box-peer","fan_out":true}),
     ] {
         invocation.options = serde_json::from_value(options)?;
-        let client =
-            airship_engine::moves::response_timeout(&invocation)?.ok_or("missing client budget")?;
+        let client = airship_engine::moves::response_timeout(&invocation)?
+            .unwrap_or(Duration::from_secs(30));
+        if invocation.options.contains_key("fan_out") {
+            assert!(client > Duration::from_secs(20));
+            assert!(client <= Duration::from_secs(30));
+        } else {
+            assert_eq!(client, Duration::from_secs(45));
+        }
         let deadline = fanout_deadline(spec, &invocation).ok_or("missing host budget")?;
         assert!(deadline > Duration::from_secs(6));
         assert!(client >= deadline + Duration::from_secs(10));

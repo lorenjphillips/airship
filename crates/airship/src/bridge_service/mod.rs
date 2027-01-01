@@ -728,7 +728,7 @@ fn aggregate(
         let (mut envelope, reachable) = match result {
             Ok(envelope) => (envelope, true),
             Err(failure) => {
-                let reachable = command == CommandId::RuntimesSignIn && failure.code == "timeout";
+                let reachable = crate::cli::account_fanout(command) && failure.code == "timeout";
                 (Envelope::failure(command.wire(), &host, failure), reachable)
             }
         };
