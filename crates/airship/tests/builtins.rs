@@ -120,12 +120,12 @@ fn native_hook_contract_matrix() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     assert_eq!(reply["ok"], true);
     for id in ["lane-done", "idle", "stall", "gate-due"] {
-        let reply = hook(
-            "default.ticks",
-            &json!({"hook":"tick.check","id":id,"input":{"units":[],"all":{"hosts":[]}},"state":{}}),
-            &mut host,
-        )?;
+        let request =
+            json!({"hook":"tick.check","id":id,"input":{"units":[],"all":{"hosts":[]}},"state":{}});
+        let reply = hook("default.ticks", &request, &mut host)?;
         assert_eq!(reply["ok"], true);
+        let direct = local("default.ticks", &request);
+        assert_eq!(direct, (id == "lane-done").then_some(reply));
     }
     Ok(())
 }

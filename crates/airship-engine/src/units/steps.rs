@@ -156,6 +156,20 @@ impl Request {
     pub(super) fn changes_state(&self) -> bool {
         !matches!(self, Self::Read { .. } | Self::Current { .. })
     }
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub(super) fn changes_completions(&self) -> bool {
+        match self {
+            Self::Read { .. } | Self::Current { .. } => false,
+            Self::MoveHold { .. }
+            | Self::MoveRelease { .. }
+            | Self::MoveReceipt { .. }
+            | Self::Finish { .. }
+            | Self::Execution { .. }
+            | Self::Bind { .. }
+            | Self::Begin { .. }
+            | Self::Transition { .. } => true,
+        }
+    }
     pub(super) fn bytes(&self) -> Result<usize> {
         Ok(match self {
             Self::MoveHold {
