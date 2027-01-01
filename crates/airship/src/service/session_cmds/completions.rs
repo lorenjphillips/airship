@@ -293,16 +293,9 @@ async fn completion_rows<'a>(
 pub(in crate::service) struct Forwarding {
     cursor: usize,
     deferred: BTreeMap<(String, String), Deferral>,
-    learned: BTreeMap<String, LearnedRoute>,
 }
 
 type LaunchKey = (String, String);
-
-struct LearnedRoute {
-    via: String,
-    host: String,
-    checked: Vec<LaunchKey>,
-}
 
 fn matches_launch(row: &Value, launches: &[LaunchKey]) -> bool {
     launches
@@ -324,23 +317,67 @@ struct Batch<'a> {
 }
 
 impl Batch<'_> {
+    async fn request(
+        &self,
+        service: &Service,
+        owner: &str,
+        rows: Value,
+    ) -> Result<Value, ErrorRecord> {
+        let mut caller = service_caller(service)?;
+        super::super::config::remote(
+            service,
+            &mut caller,
+            units::lanes::targeting(CommandId::InternalLaneDone, owner),
+            &self.host,
+            Some(rows.to_string()),
+        )
+        .await
+    }
+
+    async fn redirected(&self, service: &Service, owner: &str) -> Result<Value, ErrorRecord> {
+        let probe = self.request(service, owner, json!([])).await?;
+        if probe == json!({"completions":[]}) {
+            return self.request(service, owner, json!(self.remaining)).await;
+        }
+        let Some(next) = probe["moved_to"].as_str() else {
+            return Err(error("unreachable", "completion owner not confirmed"));
+        };
+        if probe["completions"] != json!([]) || probe.get("retry_after_s").is_some() {
+            return Err(error("unreachable", "invalid completion redirect reply"));
+        }
+        let identities = self
+            .remaining
+            .iter()
+            .map(|row| {
+                json!({
+                    "unit_id":row["unit_id"], "launch_id":row["launch_id"], "parent":owner
+                })
+            })
+            .collect();
+        let reply = self
+            .request(service, owner, Value::Array(identities))
+            .await?;
+        if reply["moved_to"] != next {
+            return Err(error(
+                "unreachable",
+                "completion owner moved during receipt lookup",
+            ));
+        }
+        Ok(reply)
+    }
+
     async fn send(&mut self, service: &Service, owner: &str) -> Result<Option<u64>, ErrorRecord> {
         const MAX_REDIRECTS: usize = 4;
         let mut visited = BTreeSet::from([service.host.clone()]);
-        for _ in 0..=MAX_REDIRECTS {
+        for hop in 0..=MAX_REDIRECTS {
             if !visited.insert(self.host.clone()) {
                 return Err(error("unreachable", "lane completion redirect cycle"));
             }
-            let mut caller = service_caller(service)?;
-            let invocation = units::lanes::targeting(CommandId::InternalLaneDone, owner);
-            let reply = super::super::config::remote(
-                service,
-                &mut caller,
-                invocation,
-                &self.host,
-                Some(json!(self.remaining).to_string()),
-            )
-            .await?;
+            let reply = if hop == 0 {
+                self.request(service, owner, json!(self.remaining)).await?
+            } else {
+                self.redirected(service, owner).await?
+            };
             let Ok(acknowledged) =
                 serde_json::from_value::<Vec<LaunchKey>>(reply["completions"].clone())
             else {
@@ -361,7 +398,12 @@ impl Batch<'_> {
             if self.remaining.is_empty() {
                 return Ok(None);
             }
-            if next.is_empty() || next.len() > 128 {
+            if next == service.host
+                || !Config::load(&service.home)?
+                    .hosts
+                    .iter()
+                    .any(|host| host == next)
+            {
                 return Err(error("unreachable", "invalid lane completion redirect"));
             }
             self.host = next.to_owned();
@@ -411,13 +453,6 @@ pub(in crate::service) async fn forward(
         }
     }
     let destinations: BTreeSet<_> = routes.values().copied().collect();
-    forwarding.learned.retain(|owner, route| {
-        destinations.contains(&(route.via.as_str(), owner.as_str()))
-            && route
-                .checked
-                .iter()
-                .any(|(id, _)| source.pending.contains(id))
-    });
     let mut retry = None;
     forwarding.deferred.retain(|(host, owner), delay| {
         if !destinations.contains(&(host.as_str(), owner.as_str())) {
@@ -466,14 +501,7 @@ pub(in crate::service) async fn forward(
         let mut pending = Vec::new();
         for ((host, owner), rows) in chunk {
             let mut batch = Batch {
-                host: forwarding
-                    .learned
-                    .get(*owner)
-                    .filter(|route| {
-                        route.via == *host
-                            && rows.iter().all(|row| matches_launch(row, &route.checked))
-                    })
-                    .map_or_else(|| (*host).to_owned(), |route| route.host.clone()),
+                host: (*host).to_owned(),
                 remaining: rows.iter().collect(),
                 receipts: Vec::new(),
             };
@@ -497,22 +525,11 @@ pub(in crate::service) async fn forward(
             let (via, owner) = route;
             let destination = (via.to_owned(), owner.to_owned());
             forwarding.deferred.remove(&destination);
-            forwarding.learned.remove(owner);
             let Batch {
                 host,
                 remaining,
                 receipts,
             } = batch;
-            if host != via && host != service.host && !remaining.is_empty() {
-                forwarding.learned.insert(
-                    owner.to_owned(),
-                    LearnedRoute {
-                        via: via.to_owned(),
-                        host: host.clone(),
-                        checked: remaining.iter().filter_map(|row| launch_key(row)).collect(),
-                    },
-                );
-            }
             let all = &waiting[&route];
             let held = || {
                 let refused = all.iter().filter(|row| !matches_launch(row, &receipts));

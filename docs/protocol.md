@@ -430,18 +430,22 @@ that controller remains in the inventory. A configured alias that fails is still
   An interrupted result can then change the set and trigger a new offer. The lane host keeps deadlines
   and holds in memory for current routes. The full tick clears them when it runs the check. After a
   service restart the lane host rechecks unacknowledged results.
-  Move-source records are not forwarded, and lanes with local owners keep the local path. When an
-  owner moves again, the former host answers `_lane-done` with `moved_to` naming the next host.
-  Its `completions` list acknowledges only the offered lane and launch IDs it already admitted.
-  Queue admission and the move lease exclude each other, so a result in flight at the move either
-  has a receipt on the former host or remains eligible for delivery on the next host. The lane host
-  sends only the remaining rows directly to the next host, keeping their original IDs.
-  Each batch follows at most four redirects within the same share of the five-second deadline.
-  It never visits a host twice in a pass. A cycle, a longer chain or an unreachable host leaves
-  unacknowledged rows eligible for retry after one minute.
-  The lane host remembers at most one route per owner in memory. It can reuse that route only for
-  launches already checked for receipts along the way. A new batch or a service restart can learn
-  the route again from the original host. The lane host drops the route when no such launch remains.
+  Move-source records are not forwarded, and lanes with local owners keep the local path. Each
+  pass starts at the host recorded for the owner. If the owner has moved again, that host answers
+  `_lane-done` with `moved_to` naming the next host. Its `completions` list acknowledges only
+  the offered lane and launch IDs it already admitted. Queue admission and the move lease exclude
+  each other.
+  The lane host accepts a redirect only from the peer it asked about this owner. The destination
+  must be another host in the lane host's own inventory. The lane host first sends `_lane-done`
+  for the same owner ID with an empty list. It sends the remaining results only when the destination
+  confirms the owner is open by returning just an empty `completions` list.
+  If the probe returns another move, the lane host checks receipts there
+  using only owner, lane and launch IDs, then probes the next host for any outstanding results.
+  Any other response or failure ends the attempt and leaves unacknowledged rows unreported.
+  Each batch follows at most four redirects within its share of the five-second deadline.
+  A cycle, an invalid redirect, a longer chain or an unreachable host schedules a retry after one minute.
+  If an acknowledgment is lost and the owner returns to an earlier host, the result can be delivered
+  twice because receipts stay on the host that admitted it (issue 654).
   Forwarding starts one hour before a host first runs a version that keeps this start time. A lane that closed
   before the start is never sent to an owner on another host, because no mark shows whether that owner already
   knows. This is a one-time exception at that upgrade, and it also drops a result that was still waiting then if

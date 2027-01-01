@@ -5,7 +5,7 @@ use super::remote_completion_tests::queue;
 use super::start_tests::{Fixture, TestResult, failure, service_on};
 use super::*;
 use airship_engine::{
-    transport::inventory,
+    transport::{AuthenticatedChannel, inventory},
     units::{Unit, session_ops},
 };
 use session_cmds::completions::{self, Forwarding};
@@ -47,6 +47,30 @@ fn owner_copy(service: &Service, owner: &Unit, moved_to: Option<&str>) -> TestRe
     Ok(())
 }
 
+async fn enroll_host(root: &Path, origin: &Service, host: &str) -> TestResult<Arc<Service>> {
+    let home = root.join(host);
+    std::fs::create_dir(&home)?;
+    let mut peer = quieted(service_on(&home, host).await?, &home)?;
+    reporting(&mut peer)?;
+    let last = enrollment(&peer).await?;
+    peer.generation = last.endpoint.generation.clone();
+    let first = enrollment(origin).await?;
+    inventory::request(&peer.writer, inventory::Request::Enroll(first)).await?;
+    inventory::request(&origin.writer, inventory::Request::Enroll(last)).await?;
+    let mut config: Value =
+        serde_json::from_slice(&std::fs::read(origin.home.join("config.json"))?)?;
+    config["hosts"][host] = json!({"ssh":host,"slots":20});
+    for service in [origin, &peer] {
+        config["self"] = json!(service.host);
+        config["controller"] = json!(service.host);
+        std::fs::write(
+            service.home.join("config.json"),
+            serde_json::to_vec(&config)?,
+        )?;
+    }
+    Ok(Arc::new(peer))
+}
+
 impl Hosts {
     async fn new(root: &Path) -> TestResult<Self> {
         let mut pair = pair(root).await?;
@@ -54,32 +78,14 @@ impl Hosts {
         reporting(Arc::get_mut(&mut pair.peer).ok_or("shared peer")?)?;
         let owner = launch(&pair.peer, "planner", None, 73).await?;
 
-        let home = root.join("third");
-        std::fs::create_dir(&home)?;
-        let mut third = quieted(service_on(&home, "third").await?, &home)?;
-        reporting(&mut third)?;
-        let last = enrollment(&third).await?;
-        third.generation = last.endpoint.generation.clone();
-        let first = enrollment(&pair.origin).await?;
-        inventory::request(&third.writer, inventory::Request::Enroll(first)).await?;
-        inventory::request(&pair.origin.writer, inventory::Request::Enroll(last)).await?;
-        let mut config: Value =
-            serde_json::from_slice(&std::fs::read(pair.origin.home.join("config.json"))?)?;
-        config["hosts"]["third"] = json!({"ssh":"third","slots":20});
-        for service in [&*pair.origin, &third] {
-            config["self"] = json!(service.host);
-            config["controller"] = json!(service.host);
-            std::fs::write(
-                service.home.join("config.json"),
-                serde_json::to_vec(&config)?,
-            )?;
-        }
+        let third = enroll_host(root, &pair.origin, "third").await?;
         std::fs::write(
             root.join("bin/ssh"),
             r#"#!/bin/sh
 cd "${0%/*}/.." || exit 1
 case " $* " in
 *" third "*) exec /usr/bin/nc -U last ;;
+*" fourth "*) exec /usr/bin/nc -U end ;;
 *" peer "*) exec /usr/bin/nc -U link ;;
 *) exit 1 ;;
 esac
@@ -87,7 +93,7 @@ esac
         )?;
         Ok(Self {
             pair,
-            third: Arc::new(third),
+            third,
             owner,
             forwarding: Forwarding::default(),
         })
@@ -101,13 +107,17 @@ esac
 
     async fn second_move(&self, cycle: bool) -> TestResult {
         owner_copy(&self.third, &self.owner, cycle.then_some("peer"))?;
+        self.redirect_peer("third").await
+    }
+
+    async fn redirect_peer(&self, destination: &str) -> TestResult {
         units::request(
             &self.pair.peer.writer,
             Request::Transition {
                 unit: self.owner.id.clone(),
                 operation: self.owner.operation_id.clone(),
                 phase: "closed".into(),
-                diagnostic: Some("moved to third".into()),
+                diagnostic: Some(format!("moved to {destination}")),
             },
         )
         .await?;
@@ -141,6 +151,20 @@ esac
             .await
             .map_err(failure)?;
         Ok((retry, actions))
+    }
+
+    async fn lose_ack(&mut self, lane: &Unit) -> TestResult {
+        self.pair.origin.writer.on_submission(Box::new(|request| {
+            if let storage::DbRequest::Units(Request::Session(op)) = request
+                && matches!(op.as_ref(), session_ops::Request::Reported(_))
+            {
+                return Err(storage::Error::StoreBusy);
+            }
+            Ok(())
+        }))?;
+        assert!(self.pass().await.is_err());
+        assert!(!self.reported(lane).await?);
+        Ok(())
     }
 
     async fn stop(self) {
@@ -188,29 +212,46 @@ async fn closed_lane_follows_its_owner_across_two_moves() -> TestResult {
 
 #[tokio::test]
 async fn lost_ack_during_move_only_redirects_unseen_launches_after_restart() -> TestResult {
+    recover_lost_ack(false).await
+}
+
+#[tokio::test]
+async fn redirected_former_owner_checks_receipts_before_forwarding_again() -> TestResult {
+    recover_lost_ack(true).await
+}
+
+async fn recover_lost_ack(via_redirect: bool) -> TestResult {
     let fixture = Fixture::new()?;
     let mut hosts = Hosts::new(&fixture.0).await?;
     with_frozen_time(boxed(|| async {
         hosts.pair.connect().await?;
         let next = launch(&hosts.pair.origin, "next", Some(&hosts.owner.id), 72).await?;
-        let first = hosts.first_move("first").await?;
+        let first = if via_redirect {
+            let first = launch(&hosts.pair.origin, "first", Some(&hosts.owner.id), 71).await?;
+            owner_copy(&hosts.pair.origin, &hosts.owner, Some("third"))?;
+            owner_copy(&hosts.third, &hosts.owner, Some("peer"))?;
+            serve(&hosts.third, UnixListener::bind(fixture.0.join("last"))?).await;
+            first
+        } else {
+            hosts.first_move("first").await?
+        };
         hosts.complete(&first).await?;
-        hosts.pair.origin.writer.on_submission(Box::new(|request| {
-            if let storage::DbRequest::Units(Request::Session(op)) = request
-                && matches!(op.as_ref(), session_ops::Request::Reported(_))
-            {
-                return Err(storage::Error::StoreBusy);
-            }
-            Ok(())
-        }))?;
-        assert!(hosts.pass().await.is_err());
-        assert!(!hosts.reported(&first).await?);
+        hosts.lose_ack(&first).await?;
         let prior = queue(&hosts.pair.peer, &hosts.owner).await?.messages;
         assert_eq!(prior.len(), 1);
         rusqlite::Connection::open(hosts.pair.peer.home.join("state/control.sqlite3"))?
             .execute("UPDATE delivery_queues SET payload=json_set(payload,'$.messages[0].status','delivered')", [])?;
-        hosts.second_move(false).await?;
-        serve(&hosts.third, UnixListener::bind(fixture.0.join("last"))?).await;
+        let destination = if via_redirect {
+            let fourth = enroll_host(&fixture.0, &hosts.pair.origin, "fourth").await?;
+            hosts.redirect_peer("fourth").await?;
+            owner_copy(&fourth, &hosts.owner, None)?;
+            serve(&fourth, UnixListener::bind(fixture.0.join("end"))?).await;
+            fourth
+        } else {
+            hosts.second_move(false).await?;
+            serve(&hosts.third, UnixListener::bind(fixture.0.join("last"))?).await;
+            hosts.third.clone()
+        };
         hosts.pair = boxed(|| hosts.pair.restart()).await?;
         hosts.forwarding = Forwarding::default();
         hosts.pair.connect().await?;
@@ -218,10 +259,11 @@ async fn lost_ack_during_move_only_redirects_unseen_launches_after_restart() -> 
         assert_eq!(hosts.pass().await?, (None, vec![]));
         assert!(hosts.reported(&first).await?);
         assert!(hosts.reported(&next).await?);
-        let delivered = queue(&hosts.third, &hosts.owner).await?.messages;
+        let delivered = queue(&destination, &hosts.owner).await?.messages;
         assert_eq!(delivered.len(), 1);
         assert_eq!(delivered[0].text.lines().count(), 1);
         assert!(delivered[0].text.contains(&next.name));
+        destination.jobs.abort().await;
         hosts.stop().await;
         Ok(())
     })).await?
@@ -283,9 +325,156 @@ async fn redirect_cycle_leaves_the_launch_pending_for_another_pass() -> TestResu
 }
 
 #[tokio::test]
-async fn redirect_shares_the_deadline_and_retries_directly_at_the_learned_host() -> TestResult {
-    async fn answer(listener: UnixListener, service: Arc<Service>, delay: Duration) -> TestResult {
-        let (stream, _) = listener.accept().await?;
+async fn redirect_outside_the_senders_host_set_is_refused_before_contact() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut hosts = Hosts::new(&fixture.0).await?;
+    with_frozen_time(boxed(|| async {
+        let lane = hosts.first_move("outside").await?;
+        hosts.second_move(false).await?;
+        let path = hosts.pair.origin.home.join("config.json");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        config["hosts"]
+            .as_object_mut()
+            .ok_or("missing hosts")?
+            .remove("third");
+        std::fs::write(path, serde_json::to_vec(&config)?)?;
+        hosts.pair.connect().await?;
+        hosts.complete(&lane).await?;
+        let last = UnixListener::bind(fixture.0.join("last"))?;
+        let Left(pass) = race(hosts.pass(), last.accept()).await else {
+            return Err("contacted a host outside the inventory".into());
+        };
+        let (retry, actions) = pass?;
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0]["host"], "peer");
+        assert_eq!(actions[0]["error"]["code"], "unreachable");
+        assert_eq!(retry, Some(Instant::now() + Duration::from_secs(60)));
+        assert!(!hosts.reported(&lane).await?);
+        hosts.stop().await;
+        Ok(())
+    }))
+    .await?
+}
+
+#[tokio::test]
+async fn redirected_host_without_the_owner_receives_only_an_empty_probe() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut hosts = Hosts::new(&fixture.0).await?;
+    with_frozen_time(boxed(|| async {
+        let lane = hosts.first_move("private").await?;
+        hosts.redirect_peer("third").await?;
+        hosts.pair.connect().await?;
+        hosts.complete(&lane).await?;
+        let last = UnixListener::bind(fixture.0.join("last"))?;
+        let third = hosts.third.clone();
+        let owner = hosts.owner.id.clone();
+        let inspect = async {
+            let inventory::Reply::Context(Some(context)) =
+                inventory::request(&third.writer, inventory::Request::Open).await?
+            else {
+                return Err("missing third host identity".into());
+            };
+            let mut channel = AuthenticatedChannel::accept_enrolled(
+                last.accept().await?.0,
+                &context.identity,
+                &context.trust,
+                &context.pool,
+            )
+            .await?;
+            let request = channel.receive_request().await?;
+            let delegated = request.request();
+            assert_eq!(delegated.invocation.command, CommandId::InternalLaneDone);
+            assert_eq!(delegated.invocation.arguments["target"], owner);
+            assert_eq!(delegated.body.as_deref(), Some("[]"));
+            let caller = identity::verify_delegate(&request, &identity::Restrictions::default())?;
+            let Err(missing) = completions::receive(
+                &third,
+                &caller,
+                &delegated.invocation,
+                delegated.body.as_deref(),
+            )
+            .await
+            else {
+                return Err("unknown owner accepted".into());
+            };
+            assert_eq!(missing.code, "unit_not_found");
+            channel
+                .respond(
+                    &request,
+                    Message::Reply {
+                        id: delegated.request_key.random.clone(),
+                        exit: missing.kind.code(),
+                        envelope: Envelope::failure(
+                            delegated.invocation.command.wire(),
+                            &third.host,
+                            missing,
+                        ),
+                        operation_id: None,
+                    },
+                )
+                .await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(channel)
+        };
+        let (retry, actions) = {
+            let mut pass = std::pin::pin!(hosts.pass());
+            let Right(channel) = race(&mut pass, inspect).await else {
+                return Err("missing probe".into());
+            };
+            let mut channel = channel?;
+            let Left(result) = race(pass, channel.receive_request()).await else {
+                return Err("sent another request after owner refusal".into());
+            };
+            result?
+        };
+        assert_eq!(retry, None);
+        assert_eq!(actions[0]["error"]["code"], "unit_not_found");
+        assert!(!hosts.reported(&lane).await?);
+        hosts.stop().await;
+        Ok(())
+    }))
+    .await?
+}
+
+#[tokio::test]
+async fn failed_redirect_retries_at_the_recorded_host_after_the_owner_returns() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut hosts = Hosts::new(&fixture.0).await?;
+    with_frozen_time(boxed(|| async {
+        let lane = hosts.first_move("returned").await?;
+        hosts.redirect_peer("third").await?;
+        hosts.pair.connect().await?;
+        hosts.complete(&lane).await?;
+        let (retry, actions) = hosts.pass().await?;
+        assert_eq!(actions[0]["host"], "third");
+        assert_eq!(retry, Some(Instant::now() + Duration::from_secs(60)));
+        assert!(!hosts.reported(&lane).await?);
+        rusqlite::Connection::open(hosts.pair.peer.home.join("state/control.sqlite3"))?.execute(
+            "UPDATE units SET phase='live',closed=NULL,launch_id=?1 WHERE id=?2",
+            rusqlite::params![units::new_launch_id()?, hosts.owner.id],
+        )?;
+        transition(&hosts.pair.peer, &hosts.owner, "live").await?;
+        advance(Duration::from_secs(60)).await;
+        assert_eq!(hosts.pass().await?, (None, vec![]));
+        assert!(hosts.reported(&lane).await?);
+        assert_eq!(hosts.pass().await?, (None, vec![]));
+        assert_eq!(
+            queue(&hosts.pair.peer, &hosts.owner).await?.messages.len(),
+            1
+        );
+        hosts.stop().await;
+        Ok(())
+    }))
+    .await?
+}
+
+#[tokio::test]
+async fn redirect_and_probe_share_the_original_deadline() -> TestResult {
+    async fn answer(
+        stream: UnixStream,
+        listener: UnixListener,
+        service: Arc<Service>,
+        delay: Duration,
+    ) {
         advance(delay).await;
         let peer = service.clone();
         service
@@ -295,7 +484,6 @@ async fn redirect_shares_the_deadline_and_retries_directly_at_the_learned_host()
             })
             .await;
         serve(&service, listener).await;
-        Ok(())
     }
 
     let fixture = Fixture::new()?;
@@ -309,20 +497,24 @@ async fn redirect_shares_the_deadline_and_retries_directly_at_the_learned_host()
         let peer = hosts.pair.peer.clone();
         let third = hosts.third.clone();
         let started = now();
-        let slow = async {
-            answer(link, peer, Duration::from_secs(3)).await?;
-            answer(last, third, Duration::from_millis(2001)).await
+        let (retry, actions) = {
+            let mut pass = std::pin::pin!(hosts.pass());
+            let slow = async {
+                answer(link.accept().await?.0, link, peer, Duration::from_secs(3)).await;
+                last.accept().await
+            };
+            let Right(connection) = race(&mut pass, slow).await else {
+                return Err("forwarding ended before contacting the third host".into());
+            };
+            answer(connection?.0, last, third, Duration::from_millis(2001)).await;
+            pass.await?
         };
-        let (pass, answered) = tokio::join!(hosts.pass(), slow);
-        answered?;
-        let (retry, actions) = pass?;
         assert_eq!(actions[0]["host"], "third");
         assert_eq!(retry, Some(Instant::now() + Duration::from_secs(60)));
         assert!(!hosts.reported(&lane).await?);
         while !bridge::health::reached_since(&hosts.pair.origin.home, "third", started) {
             tokio::task::yield_now().await;
         }
-        hosts.pair.peer.jobs.abort().await;
         advance(Duration::from_secs(60)).await;
         assert_eq!(hosts.pass().await?, (None, vec![]));
         assert!(hosts.reported(&lane).await?);
