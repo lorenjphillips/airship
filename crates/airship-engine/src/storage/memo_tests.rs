@@ -142,9 +142,20 @@ fn interrupted_snapshot_recovers_without_a_unit_write() -> Result<()> {
 fn refused_snapshots_are_read_once_per_unit_revision() -> Result<()> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     with_database(|mut database| {
+        let DbReply::Status(status) = ask(&mut database, DbRequest::ReadStatus)? else {
+            return Err(Error::Closed);
+        };
+        let mut begin = crate::units::store::tests::begin_request("fixture")?;
+        begin.generation = status.cursor.generation;
+        begin.key = crate::operations::RequestKey::generate(status.clock_floor)?;
+        let request = crate::units::Request::Begin(Box::new(begin));
+        ask(&mut database, DbRequest::Units(request))?;
         database.connection.execute_batch(
-            "WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<10001)
-             INSERT INTO launch_roots SELECT n,'unit',42,'ticks:7','fixture',1000,1000,'[null,false,false]',1 FROM ids",
+            "WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<10000)
+             INSERT INTO launch_roots SELECT n,id,42,'ticks:7','fixture',1000,1000,'[null,false,false]',1 FROM ids CROSS JOIN units;
+             INSERT INTO unit_launches(id,operation_id,unit_id,phase,root_launch,created_at)
+             SELECT r.launch_id,u.operation_id,u.id,'released',r.launch_id,1
+             FROM launch_roots r JOIN units u ON u.id=r.unit_id",
         )?;
         let reads = Arc::new(AtomicUsize::new(0));
         let count = reads.clone();
@@ -178,8 +189,8 @@ fn refused_snapshots_are_read_once_per_unit_revision() -> Result<()> {
         }
         database
             .connection
-            .execute_batch("DELETE FROM launch_roots")?;
-        units(&mut database)?;
+            .execute_batch("UPDATE units SET phase='closed',closed=started")?;
+        assert!(units(&mut database)?.launches.is_empty());
         assert_eq!(reads.load(Ordering::Relaxed), 3);
         database.connection.execute_batch(
             "INSERT INTO units VALUES('u','u','host','{','l',NULL,NULL,'stopped',NULL,1,1,NULL,'op')",

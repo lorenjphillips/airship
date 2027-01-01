@@ -1,6 +1,7 @@
 use super::read::verification_roots;
 use super::*;
 use crate::operations::InspectionScope;
+mod capacity;
 mod cascade;
 mod conversation_cost;
 mod moving;
@@ -290,6 +291,7 @@ fn live(connection: &mut Connection, name: &str) -> Result<Unit> {
         .next()
         .ok_or(Error::NotFound)
 }
+
 #[test]
 fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()> {
     let mut connection = database()?;
@@ -1132,7 +1134,8 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
     history["launch_id"] = launch_id.into();
     history["delivery_unsettled"] = false.into();
     assert_eq!(recorded(&connection)?[0].record, history);
-    let imported = read::launch(&connection, &saved.units[0].launch_id)?.ok_or(Error::NotFound)?;
+    let imported = read::launch(&connection, &saved.units[0].id, &saved.units[0].launch_id)?
+        .ok_or(Error::NotFound)?;
     assert!(imported.root.is_none() && imported.client.is_none());
     Ok(())
 }

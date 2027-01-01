@@ -169,6 +169,38 @@ fn exact_move_launch_preserves_conversation_facts() -> Result<()> {
     spec.launch.session_id = unit.session_id.clone();
     spec.launch.resume_id = unit.session_id.clone();
     let launch = crate::units::new_launch_id()?;
+    live(&mut db, "other")?;
+    super::capacity::past_launches(&db, &unit, 9997)?;
+    let mut restart = begin_request("other")?;
+    restart.command = "restart".into();
+    let Reply::Accepted { unit: pending, .. } = begin(&mut db, restart, 1005)? else {
+        return Err(Error::Closed);
+    };
+    {
+        let tx = db.transaction()?;
+        assert!(matches!(
+            move_hooks::move_launch(
+                &tx,
+                &record,
+                "moved-conversation",
+                &launch,
+                &spec,
+                false,
+                1006
+            ),
+            Err(Error::StoreBusy)
+        ));
+    }
+    apply(
+        &mut db,
+        Request::Transition {
+            unit: pending.id,
+            operation: pending.operation_id,
+            phase: "closed".into(),
+            diagnostic: None,
+        },
+        1006,
+    )?;
     let tx = db.transaction()?;
     let (moved, replacement) = move_hooks::move_launch(
         &tx,
@@ -419,9 +451,34 @@ fn returning_same_revision_preserves_retained_input_and_history() -> Result<()> 
     destination.binding = source.binding.clone();
     source.spec["conversation"]["input_seen"] = json!(false);
     source.spec["conversation"]["history_seen"] = json!(false);
+    super::capacity::past_launches(&db, &unit, 9999)?;
+    let Reply::Accepted { unit: other, .. } = begin(&mut db, begin_request("other")?, 1006)? else {
+        return Err(Error::Closed);
+    };
+    {
+        let tx = db.transaction()?;
+        assert!(matches!(
+            move_hooks::import_move(&tx, &source, &destination, 1007),
+            Err(Error::StoreBusy)
+        ));
+    }
+    let current = snapshot(&db)?;
+    assert_eq!(current.launches.len(), 1);
+    assert_eq!(current.launches[0].unit_id, other.id);
+    apply(
+        &mut db,
+        Request::Transition {
+            unit: other.id,
+            operation: other.operation_id,
+            phase: "closed".into(),
+            diagnostic: None,
+        },
+        1007,
+    )?;
     let tx = db.transaction()?;
     move_hooks::import_move(&tx, &source, &destination, 1007)?;
     tx.commit()?;
+    assert_eq!(snapshot(&db)?.launches.len(), 10000);
     let state = conversation::read(&db, &unit.id, &unit.launch_id)?;
     assert!(state.input_seen && state.history_seen);
     assert!(!state.first_input() && !state.transcript_bound);

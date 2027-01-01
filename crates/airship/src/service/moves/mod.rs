@@ -208,6 +208,34 @@ async fn unit(service: &Service, id: &str) -> Result<airship_engine::units::Unit
         .ok_or_else(|| error("unit_not_found", "move unit is unavailable"))
 }
 
+async fn move_root(
+    service: &Service,
+    saved: &airship_engine::units::Unit,
+) -> Result<storage::LaunchRoot, ErrorRecord> {
+    let snapshot = units::snapshot(service).await?;
+    if !snapshot.units.iter().any(|current| {
+        current.id == saved.id
+            && current.closed.is_none()
+            && current.phase == "live"
+            && current.launch_id == saved.launch_id
+            && current.revision == saved.revision
+            && current.conversation_revision == saved.conversation_revision
+    }) {
+        return Err(error(
+            "preflight_failed",
+            "move unit changed during inspection",
+        ));
+    }
+    snapshot
+        .launches
+        .iter()
+        .find(|launch| launch.id == saved.launch_id && launch.unit_id == saved.id)
+        .and_then(|launch| launch.root.as_ref())
+        .filter(|root| root.unit_id == saved.id && root.launch_id == saved.launch_id)
+        .cloned()
+        .ok_or_else(|| error("preflight_failed", "move requires a verified launch root"))
+}
+
 async fn wait_move(service: &Service, id: &str, timeout: Duration) -> DispatchResult {
     let until = tokio::time::Instant::now() + timeout;
     loop {

@@ -232,7 +232,7 @@ fn moved_orchestrator_keeps_its_lanes_whatever_host_prefix_they_recorded() -> Re
 }
 
 #[test]
-fn closed_launch_history_keeps_completion_and_restart_lineage() -> Result<()> {
+fn closed_launch_history_keeps_snapshot_and_begin_available() -> Result<()> {
     let mut db = database()?;
     let mut original = begin_request("archived")?;
     let spec = original.spec.as_mut().ok_or(Error::Closed)?;
@@ -314,7 +314,18 @@ fn closed_launch_history_keeps_completion_and_restart_lineage() -> Result<()> {
         record.unit.ok_or(Error::NotFound)?.launch_id,
         lane.launch_id
     );
-    let active = launch(&mut db, "active", "agent", None)?;
+    let Reply::Accepted { unit: active, .. } = begin(&mut db, begin_request("active")?, 1004)?
+    else {
+        return Err(Error::Closed);
+    };
+    let wrong = Request::Launch {
+        unit: active.id.clone(),
+        launch: lane.launch_id.clone(),
+    };
+    let Reply::Launch(record) = apply(&mut db, wrong, 1004)? else {
+        return Err(Error::Closed);
+    };
+    assert!(record.launch.is_none() && record.other_owner);
     let saved = snapshot(&db)?;
     assert_eq!(saved.launches.len(), 1);
     assert_eq!(saved.launches[0].id, active.launch_id);

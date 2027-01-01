@@ -151,6 +151,7 @@ pub struct Launch {
 pub struct LaunchRecord {
     pub unit: Option<Unit>,
     pub launch: Option<Launch>,
+    pub other_owner: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -55,7 +55,7 @@ pub(super) async fn resume(
         .as_str()
         .filter(|session| !session.is_empty())
         .ok_or_else(|| error("not_adoptable", "history record has no native session"))?;
-    let engine_units::LaunchRecord { unit, launch } =
+    let engine_units::LaunchRecord { unit, launch, .. } =
         *units::launch_record(service, &history.unit_id, &history.launch_id).await?;
     let spec = launch
         .and_then(|launch| launch.applied_spec)

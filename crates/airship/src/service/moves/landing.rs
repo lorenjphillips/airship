@@ -588,6 +588,11 @@ pub(super) async fn preflight_destination(
         &auxiliary_facts,
         &required,
     ));
+    if native_failure.is_some() {
+        checks.retain(|check| {
+            check["level"] != "pass" || (check["area"] != "shared" && check["id"] != "dest.ports")
+        });
+    }
     checks.push(if auxiliary_facts["trust_check"].is_object() {
         auxiliary_facts["trust_check"].clone()
     } else {

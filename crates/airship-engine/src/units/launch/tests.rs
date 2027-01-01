@@ -43,6 +43,7 @@ fn fresh_unit_can_retire_only_the_exact_closed_terminal_owner()
         Ok(Box::new(LaunchRecord {
             unit: Some(saved.clone()),
             launch: Some(launch.clone()),
+            other_owner: false,
         }))
     };
     let pane = tmux::Pane {

@@ -372,6 +372,36 @@ fn show_reports_authoritative_records_without_inventing_workspace_recovery() {
 }
 
 #[tokio::test]
+async fn move_process_check_rejects_a_changed_or_closed_source() -> units::start_tests::TestResult {
+    use crate::service::units::{
+        completion_tests::{launch_with, transition},
+        start_tests::{Fixture, failure, service},
+    };
+
+    let fixture = Fixture::new()?;
+    let service = service(&fixture.0).await?;
+    let started = launch_with(&service, "sample", None, 41, |_| {}).await?;
+    let saved = unit(&service, &started.id).await.map_err(failure)?;
+    assert_eq!(move_root(&service, &saved).await.map_err(failure)?.pid, 41);
+    airship_engine::units::request(
+        &service.writer,
+        airship_engine::units::Request::Transition {
+            unit: saved.id.clone(),
+            operation: saved.operation_id.clone(),
+            phase: "live".into(),
+            diagnostic: Some("changed".into()),
+        },
+    )
+    .await?;
+    assert!(move_root(&service, &saved).await.is_err());
+    let current = unit(&service, &started.id).await.map_err(failure)?;
+    move_root(&service, &current).await.map_err(failure)?;
+    transition(&service, &current, "closed").await?;
+    assert!(move_root(&service, &current).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn abort_freezes_when_a_closed_launch_has_no_matching_current_unit()
 -> units::start_tests::TestResult {
     use crate::service::units::{
