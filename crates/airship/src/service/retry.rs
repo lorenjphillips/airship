@@ -6,8 +6,34 @@ use std::time::Duration;
 const FIRST_WAIT: Duration = Duration::from_millis(5);
 const LONGEST_WAIT: Duration = Duration::from_millis(200);
 
+pub(super) struct Delay {
+    first: Duration,
+    next: Duration,
+    cap: Duration,
+}
+
+impl Delay {
+    pub(super) fn new(first: Duration, cap: Duration) -> Self {
+        Self {
+            first,
+            next: first,
+            cap: cap.max(first),
+        }
+    }
+
+    pub(super) fn next(&mut self) -> Duration {
+        let wait = self.next;
+        self.next = (wait * 2).min(self.cap);
+        wait
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.next = self.first;
+    }
+}
+
 pub(super) struct Backoff {
-    wait: Duration,
+    wait: Delay,
     remaining: u32,
     revisions: bool,
 }
@@ -15,7 +41,7 @@ pub(super) struct Backoff {
 impl Backoff {
     pub(super) fn mutation() -> Self {
         Self {
-            wait: FIRST_WAIT,
+            wait: Delay::new(FIRST_WAIT, LONGEST_WAIT),
             remaining: 23,
             revisions: true,
         }
@@ -23,7 +49,7 @@ impl Backoff {
 
     pub(super) fn writer() -> Self {
         Self {
-            wait: FIRST_WAIT,
+            wait: Delay::new(FIRST_WAIT, LONGEST_WAIT),
             remaining: 7,
             revisions: false,
         }
@@ -53,8 +79,7 @@ impl Backoff {
         if !self.admits(failure) {
             return false;
         }
-        tokio::time::sleep(self.wait).await;
-        self.wait = (self.wait * 2).min(LONGEST_WAIT);
+        tokio::time::sleep(self.wait.next()).await;
         true
     }
 }

@@ -43,6 +43,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
+    Snapshot(Arc<Error>),
     Stop {
         step: &'static str,
         cause: Box<Error>,
@@ -77,6 +78,7 @@ impl fmt::Display for Error {
                     other => other.fmt(formatter),
                 }
             }
+            Self::Snapshot(cause) => cause.fmt(formatter),
             Self::Io(error) => io_error::display(error, formatter),
             Self::Sqlite(error) => match error.sqlite_error_code() {
                 Some(code) => write!(formatter, "Storage database failure ({code:?})"),
@@ -141,6 +143,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Stop { cause, .. } => Some(cause.as_ref()),
+            Self::Snapshot(cause) => Some(cause.as_ref()),
             _ => None,
         }
     }
@@ -525,7 +528,12 @@ impl Drop for RequestCharge {
     }
 }
 
+#[cfg(feature = "test-support")]
+type Submission = Box<dyn Fn(&DbRequest) -> Result<()> + Send + Sync>;
+
 pub struct Writer {
+    #[cfg(feature = "test-support")]
+    submission: std::sync::OnceLock<Submission>,
     sender: Option<mpsc::SyncSender<Envelope>>,
     thread: Option<JoinHandle<()>>,
     pending_bytes: Arc<AtomicUsize>,
@@ -626,7 +634,7 @@ struct Database {
     checkpoint_count: usize,
     uncertain_commit: Option<(String, String)>,
     unit_changes: revision::UnitChanges,
-    unit_snapshot: Option<(u64, Arc<crate::units::Snapshot>)>,
+    unit_snapshot: Option<(u64, revision::SnapshotRead)>,
     unit_roots: Option<(u64, Vec<crate::identity::ManagedRoot>)>,
     observation_commits: crate::observations::store::CommitCache,
     helper_roots: crate::framework::jobs::RootCache,

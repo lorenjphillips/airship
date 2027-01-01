@@ -7,7 +7,8 @@ use airship_engine::{
     identity::{CallbackScope, HelperRoot, ManagedRoot, Restrictions},
     storage::LaunchRoot,
 };
-use std::{collections::BTreeMap, ffi::OsString, time::Instant};
+use std::{collections::BTreeMap, ffi::OsString};
+use tokio::time::Instant;
 
 const RESOLVER_WAIT: Duration = Duration::from_secs(12);
 const PREFLIGHT_WAIT: Duration = Duration::from_secs(3);
@@ -206,30 +207,17 @@ async fn admit(
     if patience.is_zero() {
         return begin(writer, intent, *timeout).await;
     }
-    let started = Instant::now();
     let place = writer.launches().join(&intent.framework, &intent.hook_id);
-    let mut queued = !place.is_next();
-    let mut cancelled = cancelled.clone();
-    loop {
-        let left = patience.saturating_sub(started.elapsed());
-        let turn = tokio::select! {
-            biased;
-            Ok(_) = cancelled.wait_for(|cancelled| *cancelled) => None,
-            turn = tokio::time::timeout(left, place.turn()) => turn.ok(),
-        };
-        let Some(turn) = turn else { break };
-        let turn = turn.map_err(storage_error)?;
-        if queued {
-            *timeout = (*timeout).min(limit.saturating_sub(started.elapsed()));
-        }
-        match begin(writer, intent, *timeout).await {
-            Err(failure) if failure.code == "store_busy" => place.refused(turn),
-            admitted => return admitted,
-        }
-        queued = true;
-        if started.elapsed() >= patience {
-            break;
-        }
+    if let Some(admitted) = queued(
+        place,
+        timeout,
+        (patience, limit),
+        cancelled,
+        async |remaining| begin(writer, intent, remaining).await,
+    )
+    .await?
+    {
+        return Ok(admitted);
     }
     Err(error(
         "busy",
@@ -239,6 +227,41 @@ async fn admit(
             "other launches are still resolving their roles; nothing was launched"
         },
     ))
+}
+
+async fn queued<T>(
+    place: airship_engine::framework::queue::Place<'_>,
+    timeout: &mut Duration,
+    (patience, limit): (Duration, Duration),
+    cancelled: &watch::Receiver<bool>,
+    mut attempt: impl AsyncFnMut(Duration) -> Result<T, ErrorRecord>,
+) -> Result<Option<T>, ErrorRecord> {
+    let started = Instant::now();
+    let deadline = started + patience;
+    let mut queued = !place.is_next();
+    let mut cancelled = cancelled.clone();
+    let mut delay = retry::Delay::new(Duration::from_secs(2), Duration::from_secs(8));
+    let mut retry_after = None;
+    loop {
+        let turn = tokio::select! {
+            biased;
+            Ok(_) = cancelled.wait_for(|cancelled| *cancelled) => break,
+            _ = tokio::time::sleep_until(deadline) => break,
+            turn = place.turn(retry_after) => turn.map_err(storage_error)?,
+        };
+        if queued {
+            *timeout = (*timeout).min(limit.saturating_sub(started.elapsed()));
+        }
+        match attempt(*timeout).await {
+            Err(failure) if failure.code == "store_busy" => {
+                place.refused(turn);
+                retry_after = Some(delay.next());
+                queued = true;
+            }
+            admitted => return admitted.map(Some),
+        }
+    }
+    Ok(None)
 }
 
 fn patience(isolation: &hooks::Isolation, timeout: Duration) -> (Duration, Duration) {
@@ -424,6 +447,70 @@ pub(super) fn context(
 mod tests {
     use super::*;
     use crate::service::units::start_tests::{Fixture, TestResult, failure, run, service};
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_refusals_space_launch_attempts_within_patience() -> TestResult {
+        let queue = airship_engine::framework::queue::Queue::default();
+        let (_stop, cancelled) = watch::channel(false);
+        let started = Instant::now();
+        let mut attempts = Vec::new();
+        let mut timeout = Duration::from_secs(60);
+        let result = queued(
+            queue.join("sample", "role"),
+            &mut timeout,
+            (RESOLVER_WAIT, QUEUED_LAUNCH),
+            &cancelled,
+            async |remaining| {
+                attempts.push((started.elapsed(), remaining));
+                Err::<(), _>(storage_error(storage::Error::StoreBusy))
+            },
+        )
+        .await
+        .map_err(failure)?;
+        assert!(result.is_none());
+        assert_eq!(started.elapsed(), RESOLVER_WAIT);
+        assert_eq!(attempts.len(), 3);
+        assert!(attempts[2].0 - attempts[1].0 > attempts[1].0 - attempts[0].0);
+        assert_eq!(attempts[2].1 + attempts[2].0, QUEUED_LAUNCH);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn completion_and_cancellation_interrupt_a_launch_wait() -> TestResult {
+        let queue = airship_engine::framework::queue::Queue::default();
+        for cancel in [false, true] {
+            let (stop, cancelled) = watch::channel(false);
+            let started = Instant::now();
+            let mut attempts = 0;
+            let mut timeout = Duration::from_secs(60);
+            let launch = queued(
+                queue.join("sample", "role"),
+                &mut timeout,
+                (RESOLVER_WAIT, QUEUED_LAUNCH),
+                &cancelled,
+                async |_| {
+                    attempts += 1;
+                    if attempts == 1 {
+                        Err(storage_error(storage::Error::StoreBusy))
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            let (result, ()) = tokio::join!(biased; launch, async {
+                tokio::time::advance(Duration::from_millis(100)).await;
+                if cancel {
+                    stop.send_replace(true);
+                } else {
+                    queue.completed();
+                }
+            });
+            assert_eq!(result.map_err(failure)?.is_none(), cancel);
+            assert_eq!(attempts, if cancel { 1 } else { 2 });
+            assert_eq!(started.elapsed(), Duration::from_millis(100));
+        }
+        Ok(())
+    }
 
     async fn start(
         writer: &Writer,

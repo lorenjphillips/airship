@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Airship remembers an oversized unit list or an unreadable saved spec until the unit data changes, instead of
+  reading it again for every request. Temporary read errors recover without a write. Background checks, runtime
+  observations and waiting launches slow down while storage refuses requests and return to their usual pace on
+  the first success.
 - Commands that agents read print less. `lane ls` prints the same compact lines as `ls`, and `queue ls` and
   `history ls` print one line a row; `--json` keeps every field. Unit rows carry only messages still waiting, and
   `queue ls` keeps the recent delivered ones. `guide` and the installed skill list public commands only, and a wrong

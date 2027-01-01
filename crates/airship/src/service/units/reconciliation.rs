@@ -139,9 +139,14 @@ pub async fn reconcile(service: &Service) -> Result<bool, ErrorRecord> {
         );
     }
     let jobs = snapshot(service).await?;
+    let mut refused = None;
     for job in jobs.jobs.iter().filter(|job| runnable(job, &jobs.units)) {
-        let _ = execute_job(service, &job.operation).await;
+        if let Err(failure) = execute_job(service, &job.operation).await
+            && failure.code == "store_busy"
+        {
+            refused = Some(failure);
+        }
     }
     drop(guard);
-    Ok(urgent)
+    refused.map_or(Ok(urgent), Err)
 }

@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 airship-protocol = { path = "../airship-protocol" }
 regex = { version = "=1.8.4", default-features = false, features = ["std", "unicode-perl"] }

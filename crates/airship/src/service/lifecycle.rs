@@ -131,6 +131,119 @@ pub(crate) fn admit_run(
     Ok((own, roots))
 }
 
+async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>>>(
+    service: &Arc<Service>,
+    mut stop: watch::Receiver<bool>,
+    tick: Duration,
+    mut reconcile: impl FnMut() -> F,
+) {
+    let maintenance_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut last_health = tokio::time::Instant::now();
+    let mut last_full = last_health;
+    let (mut health_interval, mut full_interval) = health_intervals(&service.home)
+        .unwrap_or((Duration::from_secs(60), Duration::from_secs(600)));
+    let mut background = audit::Background::default();
+    let mut retry: Option<tokio::task::AbortHandle> = None;
+    let mut sweep: Option<tokio::task::AbortHandle> = None;
+    let mut lanes: Option<tokio::task::AbortHandle> = None;
+    let mut starting = true;
+    let idle = tick * 4;
+    let mut delay = retry::Delay::new(
+        (idle * 2).max(Duration::from_secs(1)),
+        Duration::from_secs(8),
+    );
+    let mut wait = tick;
+    while let Right(()) = race(stop.changed(), tokio::time::sleep(wait)).await {
+        airship_engine::awake::observe();
+        service.connections.stall.progress();
+        if service
+            .maintenance
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            if service.maintenance_owner && tokio::time::Instant::now() >= maintenance_deadline {
+                service.stop.send_replace(true);
+            }
+            continue;
+        }
+        let moving = background.moves(service).await;
+        let urgent = reconcile().await;
+        let owed = if lanes.as_ref().is_none_or(|worker| worker.is_finished()) {
+            units::lanes::owed(service).await
+        } else {
+            Ok(Vec::new())
+        };
+        let lane_error = match owed {
+            Ok(operations) if !operations.is_empty() => {
+                let worker = service.clone();
+                let pass = async move {
+                    for operation in operations {
+                        let _ = units::lanes::remote_pass(&worker, &operation).await;
+                    }
+                };
+                lanes = Some(service.jobs.spawn(pass).await);
+                None
+            }
+            other => other.err(),
+        };
+        let delivering = background.delivery(service).await;
+        let notices = background.notices(service).await;
+        let tagging = background.tags(service).await;
+        let reporting = background.completions(service).await;
+        let checks = [moving, urgent, delivering, tagging];
+        let refused = checks
+            .iter()
+            .filter_map(|check| check.as_ref().err())
+            .chain(lane_error.as_ref())
+            .chain(notices.as_ref().err())
+            .chain(reporting.as_ref().err())
+            .any(|failure| failure.code == "store_busy");
+        wait = if refused {
+            delay.next()
+        } else {
+            delay.reset();
+            if checks.into_iter().any(|pending| pending.unwrap_or(true)) {
+                tick
+            } else {
+                idle
+            }
+        };
+        if retry.as_ref().is_none_or(|worker| worker.is_finished()) {
+            let worker = service.clone();
+            retry = Some(
+                service
+                    .jobs
+                    .spawn(async move {
+                        let _ = config::retry(&worker).await;
+                    })
+                    .await,
+            );
+        }
+        service.jobs.reap().await;
+        if reporting.unwrap_or(false) {
+            continue;
+        }
+        let resume = std::mem::take(&mut starting) && runners::any_marked(service).await;
+        if resume || last_health.elapsed() >= health_interval {
+            last_health = tokio::time::Instant::now();
+            let fast = last_full.elapsed() < full_interval;
+            if !fast {
+                last_full = last_health;
+            }
+            let _ = boxed(|| session_cmds::health(service, fast, false)).await;
+            if sweep.as_ref().is_none_or(|worker| worker.is_finished()) {
+                let worker = service.clone();
+                let pass = async move {
+                    let _ = session_cmds::sweep(&worker, now()).await;
+                };
+                sweep = Some(service.jobs.spawn(pass).await);
+            }
+            if let Ok(intervals) = health_intervals(&service.home) {
+                (health_interval, full_interval) = intervals;
+            }
+        }
+    }
+}
+
 pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, ErrorRecord> {
     run_inner(home, config, dry_run, false).await
 }
@@ -292,105 +405,17 @@ pub(crate) async fn run_inner(
     service.jobs.spawn(checkpoints::run(service.clone())).await;
     service.jobs.spawn(titles::run(service.clone())).await;
     service.jobs.spawn(helpers::run(service.clone())).await;
-    let tick = tick_period();
-    let periodic_service = service.clone();
-    let mut periodic_stop = service.stop.subscribe();
-    let mut periodic = tokio::spawn(async move {
-        let maintenance_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        let mut last_health = tokio::time::Instant::now();
-        let mut last_full = last_health;
-        let (mut health_interval, mut full_interval) = health_intervals(&periodic_service.home)
-            .unwrap_or((Duration::from_secs(60), Duration::from_secs(600)));
-        let mut background = audit::Background::default();
-        let mut retry: Option<tokio::task::AbortHandle> = None;
-        let mut sweep: Option<tokio::task::AbortHandle> = None;
-        let mut lanes: Option<tokio::task::AbortHandle> = None;
-        let mut busy = true;
-        let mut starting = true;
-        loop {
-            match race(
-                periodic_stop.changed(),
-                tokio::time::sleep(if busy { tick } else { tick * 4 }),
-            )
-            .await
-            {
-                Left(_) => break,
-                Right(_) => {
-                    airship_engine::awake::observe();
-                    periodic_service.connections.stall.progress();
-                    if periodic_service
-                        .maintenance
-                        .load(std::sync::atomic::Ordering::Acquire)
-                    {
-                        if periodic_service.maintenance_owner
-                            && tokio::time::Instant::now() >= maintenance_deadline
-                        {
-                            periodic_service.stop.send_replace(true);
-                            break;
-                        }
-                        continue;
-                    }
-                    let moving = background.moves(&periodic_service).await;
-                    let urgent = units::reconcile(&periodic_service).await;
-                    if lanes.as_ref().is_none_or(|worker| worker.is_finished())
-                        && let Ok(owed) = units::lanes::owed(&periodic_service).await
-                        && !owed.is_empty()
-                    {
-                        let worker = periodic_service.clone();
-                        let pass = async move {
-                            for operation in owed {
-                                let _ = units::lanes::remote_pass(&worker, &operation).await;
-                            }
-                        };
-                        lanes = Some(periodic_service.jobs.spawn(pass).await);
-                    }
-                    let delivering = background.delivery(&periodic_service).await;
-                    let _ = background.notices(&periodic_service).await;
-                    let tagging = background.tags(&periodic_service).await;
-                    let reporting = background.completions(&periodic_service).await;
-                    busy = [moving, urgent, delivering, tagging]
-                        .into_iter()
-                        .any(|pending| pending.unwrap_or(true));
-                    if retry.as_ref().is_none_or(|worker| worker.is_finished()) {
-                        let worker = periodic_service.clone();
-                        retry = Some(
-                            periodic_service
-                                .jobs
-                                .spawn(async move {
-                                    let _ = config::retry(&worker).await;
-                                })
-                                .await,
-                        );
-                    }
-                    periodic_service.jobs.reap().await;
-                    if reporting.unwrap_or(false) {
-                        continue;
-                    }
-                    let resume = std::mem::take(&mut starting)
-                        && runners::any_marked(&periodic_service).await;
-                    if resume || last_health.elapsed() >= health_interval {
-                        last_health = tokio::time::Instant::now();
-                        let fast = last_full.elapsed() < full_interval;
-                        if !fast {
-                            last_full = last_health;
-                        }
-                        let _ =
-                            boxed(|| session_cmds::health(&periodic_service, fast, false)).await;
-                        if sweep.as_ref().is_none_or(|worker| worker.is_finished()) {
-                            let worker = periodic_service.clone();
-                            let pass = async move {
-                                let _ = session_cmds::sweep(&worker, now()).await;
-                            };
-                            sweep = Some(periodic_service.jobs.spawn(pass).await);
-                        }
-                        if let Ok(intervals) = health_intervals(&periodic_service.home) {
-                            (health_interval, full_interval) = intervals;
-                        }
-                    }
-                }
-            }
-        }
-    });
+    let worker = service.clone();
+    let periodic_stop = service.stop.subscribe();
+    let periodic = Jobs::default();
+    periodic
+        .spawn(async move {
+            background_loop(&worker, periodic_stop, tick_period(), || {
+                units::reconcile(&worker)
+            })
+            .await;
+        })
+        .await;
     let listener = bridge::Listener::bind_service(&paths)?;
     let bridge_listener = bridge::Listener::bind(&paths)?;
     let admission = Arc::new(Semaphore::new(CONNECTIONS));
@@ -466,11 +491,11 @@ pub(crate) async fn run_inner(
     service.stop.send_replace(true);
     let drained = tokio::time::timeout(
         Duration::from_secs(10),
-        drain(&mut tasks, &service.jobs, &mut periodic),
+        drain(&mut tasks, &service.jobs, &periodic),
     )
     .await;
     if drained.is_err() {
-        periodic.abort();
+        periodic.abort().await;
         service.jobs.abort().await;
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
@@ -505,13 +530,9 @@ pub(crate) async fn run_inner(
     )
 }
 
-pub(super) async fn drain(
-    tasks: &mut JoinSet<()>,
-    jobs: &Jobs,
-    periodic: &mut tokio::task::JoinHandle<()>,
-) {
+pub(super) async fn drain(tasks: &mut JoinSet<()>, jobs: &Jobs, periodic: &Jobs) {
     while tasks.join_next().await.is_some() {}
-    let _ = periodic.await;
+    periodic.drain().await;
     jobs.drain().await;
 }
 
@@ -532,4 +553,96 @@ fn tick_period() -> Duration {
             .and_then(|value| value.parse::<u64>().ok())
             .map_or(250, |value| value.clamp(1, 60_000)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::units::start_tests::{Fixture, TestResult, service};
+    use tokio::time::Instant;
+
+    #[derive(Default)]
+    struct Traffic {
+        submissions: Vec<Duration>,
+        expirations: Vec<Duration>,
+        delivery: Vec<Duration>,
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_checks_slow_during_refusal_and_recover_on_the_first_success() -> TestResult {
+        let fixture = Fixture::new()?;
+        let service = Arc::new(service(&fixture.0).await?);
+        let stopped = service.stop.subscribe();
+        let start = Instant::now();
+        let tick = Duration::from_millis(250);
+        let traffic = Arc::new(std::sync::Mutex::new(Traffic::default()));
+        let log = traffic.clone();
+        service.writer.on_submission(Box::new(move |request| {
+            let at = start.elapsed();
+            let mut log = log.lock().map_err(|_| storage::Error::Closed)?;
+            log.submissions.push(at);
+            match request {
+                DbRequest::Units(airship_engine::units::Request::ExpireAccepted) => {
+                    log.expirations.push(at);
+                    match at.as_secs() {
+                        24..48 => return Err(storage::Error::StoreBusy),
+                        55 => return Err(storage::Error::InvalidRequest("unit_moving")),
+                        _ => {}
+                    }
+                }
+                DbRequest::Delivery(airship_engine::delivery::Request::WorkUnits) => {
+                    log.delivery.push(at)
+                }
+                _ => {}
+            }
+            Ok(())
+        }))?;
+        let mut passes = Vec::new();
+        background_loop(&service, stopped, tick, || {
+            let at = start.elapsed();
+            passes.push(at);
+            if at.as_secs() >= 56 {
+                service.stop.send_replace(true);
+            }
+            let service = &service;
+            async move {
+                if at == tick * 9 || at == Duration::from_secs(26) {
+                    let name = format!("pending-{}", at.as_secs());
+                    units::completion_tests::begin(service, &name, None, |_| {})
+                        .await
+                        .map_err(|e| error("internal", e.to_string()))?;
+                }
+                units::reconcile(service).await
+            }
+        })
+        .await;
+        service.jobs.drain().await;
+        let log = traffic.lock().map_err(|_| "missing submission log")?;
+        assert_eq!(&passes[..3], &[tick, tick * 5, tick * 9]);
+        let before = log
+            .submissions
+            .iter()
+            .filter(|at| at.as_secs() < 24)
+            .count();
+        let during = log
+            .submissions
+            .iter()
+            .filter(|at| (24..48).contains(&at.as_secs()))
+            .count();
+        assert!(
+            during < before,
+            "{during} requests during refusal, {before} before"
+        );
+        assert!(log.delivery.contains(&Duration::from_secs(26)));
+        let checks = &log.expirations;
+        let (healthy, later) = checks.split_at(checks.partition_point(|at| at.as_secs() < 24));
+        let (refused, recovered) = later.split_at(later.partition_point(|at| at.as_secs() < 48));
+        assert_eq!(healthy.first(), Some(&(tick * 9)));
+        assert!(healthy.windows(2).all(|pair| pair[1] - pair[0] == tick));
+        assert_eq!(refused, [24, 26, 30, 38, 46].map(Duration::from_secs));
+        assert_eq!(recovered[0], Duration::from_secs(54));
+        assert_eq!(recovered.last(), Some(&Duration::from_secs(56)));
+        assert!(recovered.windows(2).all(|pair| pair[1] - pair[0] == tick));
+        Ok(())
+    }
 }

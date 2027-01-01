@@ -123,6 +123,75 @@ fn units_are_read_again_only_after_a_write_that_can_change_them() -> Result<()> 
 }
 
 #[test]
+fn interrupted_snapshot_recovers_without_a_unit_write() -> Result<()> {
+    with_database(|mut database| {
+        database.connection.progress_handler(1, Some(|| true))?;
+        assert!(matches!(
+            database.unit_snapshot(),
+            Err(Error::Sqlite(error)) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+        ));
+        database
+            .connection
+            .progress_handler(0, None::<fn() -> bool>)?;
+        units(&mut database)?;
+        Ok(())
+    })
+}
+
+#[test]
+fn refused_snapshots_are_read_once_per_unit_revision() -> Result<()> {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    with_database(|mut database| {
+        database.connection.execute_batch(
+            "WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<10001)
+             INSERT INTO launch_roots SELECT n,'unit',42,'ticks:7','fixture',1000,1000,'[null,false,false]',1 FROM ids",
+        )?;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = reads.clone();
+        database
+            .connection
+            .authorizer(Some(move |context: AuthContext<'_>| {
+                if let AuthAction::Read {
+                    table_name: "launch_roots",
+                    column_name: "restrictions",
+                    ..
+                } = context.action
+                {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                Authorization::Allow
+            }))?;
+        for revision in 1..=2 {
+            assert!(matches!(units(&mut database), Err(Error::StoreBusy)));
+            database
+                .connection
+                .execute_batch("UPDATE meta SET clock_floor=clock_floor+1")?;
+            assert!(matches!(
+                ask(&mut database, DbRequest::UnitsAudit),
+                Err(Error::StoreBusy)
+            ));
+            assert!(matches!(units(&mut database), Err(Error::StoreBusy)));
+            assert_eq!(reads.load(Ordering::Relaxed), revision);
+            database
+                .connection
+                .execute_batch("UPDATE launch_roots SET pid=pid+1 WHERE launch_id='1'")?;
+        }
+        database
+            .connection
+            .execute_batch("DELETE FROM launch_roots")?;
+        units(&mut database)?;
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+        database.connection.execute_batch(
+            "INSERT INTO units VALUES('u','u','host','{','l',NULL,NULL,'stopped',NULL,1,1,NULL,'op')",
+        )?;
+        assert!(units(&mut database).is_err());
+        assert!(ask(&mut database, DbRequest::UnitsAudit).is_err());
+        assert_eq!(reads.load(Ordering::Relaxed), 4);
+        Ok(())
+    })
+}
+
+#[test]
 fn launch_roots_beyond_the_earlier_size_limit_still_register_and_load() -> Result<()> {
     with_database(|mut database| {
         let capabilities: std::collections::BTreeSet<String> =
