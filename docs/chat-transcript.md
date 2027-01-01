@@ -18,7 +18,7 @@ An estimated height change alone never starts a follow. Remember the history epo
 
 An in-place edit in the same epoch and viewport only needs a transcript scroll if there is a gap. Stop correcting a continuing follow once pinned. Each attempt has a fixed budget of 30 ticks. Blank landings detour through other rows and return to a row before correcting any remaining gap. User interaction and row jumps clear the remembered position.
 
-A Find jump used to keep scrolling to its old row when delivery changed the estimated height after Find closed. Corrections now belong to the active match and query. A match at the start of a message keeps the row's top anchor. Later hits and tool details can reveal individual lines. If Find closes during a blank-row detour, return from the detour before retiring the jump.
+A Find jump used to keep scrolling to its old row when delivery changed the estimated height after Find closed. Corrections now belong to the active match and query. A jump can land on a different row even when the transcript looks populated. Use the visible IDs to check for the requested row, resolving folded calls through the session. A miss uses the existing detour budget. A match at the start of a message keeps the row's top anchor. Later hits and tool details can reveal individual lines. If Find closes during a detour, return from the detour before retiring the jump.
 
 The headless layout harness sends two messages to a synthetic working agent over a 400-row history. It reverses the order of the queue receipt and native event and repeats the sequence while reading an earlier reply. After the last signal, allow at most eight run-loop turns with work and require the final eight samples to stay quiet. The counters cover app callbacks and scroll requests. They do not measure internal SwiftUI placement passes.
 
@@ -100,6 +100,10 @@ Before tool folding, both runs logged zero per-frame faults, including at the 46
 Editing a streaming reply in place and sending twice can both miss an append that stops short. The next change can start a new follow and hide the gap. The harness now pins a mixed history ending in a 90-line reply and a tool call, appends a single short or wrapped reply, and sends nothing else. It advances 36 turns to drain the correction budget. For eight more turns it requires visible rows, follow mode and a bottom gap of at most 13 points, including the 12 points of padding.
 
 With seed 99, the isolated case on the previous PR head (`3ca1c254`, macOS 27.2.1) left nine replies 358–634 points short. One additional load missed its starting position. Both reply lengths failed in both history sizes. The final harness also separates tool calls with replies in half the histories so the stack still has exactly 120 or 400 rows after tool folding.
+
+During two sends, successive scrolls to a pending input could leave zero event rows mounted while the preceding reply grew or the input disappeared. Each displayed row now keeps its own container in the lazy stack, including when a new row takes its place at the end. The last container also holds any pending inputs. The row and each input retain separate measurement anchors. With an empty history, a starting prompt or an intervening notice, the inputs keep their own position at the end. Grouping several recent events together disrupted Find and folding, so earlier rows stay independent.
+
+On macOS 26.7.4 and 27.2.1 all 16 quiet appends stayed within 12 points of the bottom. Both systems settled all 164 changes and passed 110 jumps, including folded runs. Neither logged a multiple-update-per-frame fault. Across 600 streaming revisions per system each revision requested at most one scroll, with none on stationary updates or after the stream. A separate run on macOS 26 repeated the two sends 15 times without a blank sample. The sustained hang in issue 552 remains unconfirmed.
 
 ## Paging, full messages and disclosures (UI38–UI40)
 
