@@ -206,6 +206,7 @@ enum ConnectionPhase: String {
     private var clearedDialogs: [String: String] = [:]
     var machineApprovalFailures: [String: Envelope] = [:]
     @ObservationIgnored var runtimeSignIns: [String: RuntimeSignInModel] = [:]
+    @ObservationIgnored var accountMachines: [String: AccountMachines] = [:]
     @ObservationIgnored var signInPanes: [String: SignInPane] = [:]
     let mock: Bool
     let fixtures: URL?

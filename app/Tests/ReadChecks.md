@@ -33,3 +33,23 @@ Leaving Chat cancels the read and clears its output. Returning or reconnecting c
 read the same fingerprint again. A retry after a choice can also read it again.
 `DialogHarness` holds the first reply through transcript startup and another through
 a thread switch. It also checks mode, visibility, history and conversation changes.
+
+## Accounts across machines
+
+`AccountMachinesHarness` drives the same sign-in models as Settings with synthetic
+replies. The sheet orders machines by inventory with the local machine first. It
+opens the browser and copies a device code only for the current machine. Closing
+the sheet leaves polling with the active models. A different email blocks completion.
+The comparison uses the first known signed-in identity before starting, or the first
+reported identity in machine order if none was known.
+
+The fixtures use host-tagged rows in `data.hosts` and per-host failures in
+`error.details.hosts`. Older services can refuse fan-out, locally or for one remote
+machine. Its status is then read alone, and a sign-in starts only after it reports
+signed out. Independent reads publish as each machine responds, and each write still
+passes that machine’s readiness check. Fan-out calls wait longer than the service’s own
+deadline. A missing named account is added before starting its attempt.
+A failed background check stays on its machine row and never looks like a failed
+sign-in. After an unconfirmed sign-out the login is unknown until the next check.
+A partial or uncertain sign-out never triggers another write. Only the operator’s
+choice on a busy machine sends `--force`, to that machine alone.
