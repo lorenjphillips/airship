@@ -907,6 +907,7 @@ private struct SplitMix: RandomNumberGenerator {
             await change("agent above the tail reports \(steps) steps") { chat.history.apply([task(steps, status)]) }
             await pinned("pinned below an agent at \(steps) steps")
         }
+        chat.history.browse()
 
         let brief = TranscriptEvent(id: "brief", kind: "thinking", text: "brief: " + String(repeating: "Synthetic words. ", count: 60))
         chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [brief, reply("next", lines: 60)]))
