@@ -1,5 +1,6 @@
 use super::{error, launch::APP_SERVER, session, valid_turn_id};
 use crate::{
+    doctor::{Check, Level},
     runtimes::{AdapterError, LaunchSpec, ReadAdapter, RunnerLaunch, roster},
     units::{step_exec::Execution, steps::Step},
 };
@@ -184,27 +185,89 @@ async fn select<F: Future<Output = Option<Vec<u8>>>>(
     Ok(RunnerLaunch::Exec)
 }
 
+const ACCEPTED_VERSIONS: &[&str] = &["0.177.3"];
+
+enum Fallback {
+    Version,
+    HelpUnavailable,
+    HelpChanged,
+}
+
 async fn supported<F: Future<Output = Option<Vec<u8>>>>(probe: impl Fn(Vec<String>) -> F) -> bool {
-    let Some(version) = probe(vec!["codex".into(), "--version".into()]).await else {
+    let adapter = ReadAdapter::Codex;
+    let Some(version) = probe(roster::native_argv(adapter, "version")).await else {
         return false;
     };
-    if !matches!(
-        version.as_slice(),
-        b"codex-cli 0.177.3" | b"codex-cli 0.177.3\n"
-    ) {
-        return false;
-    }
-    let Some(help) = probe(vec!["codex".into(), "app-server".into(), "--help".into()]).await else {
-        return false;
-    };
-    std::str::from_utf8(&help).is_ok_and(|help| {
-        let mut lines = help.lines().map(str::trim);
-        lines.find(|line| line.starts_with("--listen")) == Some("--listen <URL>")
-            && lines.next()
-                == Some("Transport endpoint URL. Supported values: `stdio://` (default),")
-            && lines.find(|line| line.starts_with(['-', '['])) == Some("[default: stdio://]")
-            && !lines.any(|line| line.starts_with("--listen"))
+    compatibility(&version, || {
+        probe(roster::native_argv(adapter, "runner-help"))
     })
+    .await
+    .is_ok()
+}
+
+async fn compatibility<F: Future<Output = Option<Vec<u8>>>>(
+    version: &[u8],
+    help: impl FnOnce() -> F,
+) -> Result<(), Fallback> {
+    let version = version.strip_suffix(b"\n").unwrap_or(version);
+    if !std::str::from_utf8(version)
+        .ok()
+        .and_then(|line| line.strip_prefix("codex-cli "))
+        .is_some_and(|number| ACCEPTED_VERSIONS.contains(&number))
+    {
+        return Err(Fallback::Version);
+    }
+    let help = help().await.ok_or(Fallback::HelpUnavailable)?;
+    std::str::from_utf8(&help)
+        .is_ok_and(|help| {
+            let mut lines = help.lines().map(str::trim);
+            lines.find(|line| line.starts_with("--listen")) == Some("--listen <URL>")
+                && lines.next()
+                    == Some("Transport endpoint URL. Supported values: `stdio://` (default),")
+                && lines.find(|line| line.starts_with(['-', '['])) == Some("[default: stdio://]")
+                && !lines.any(|line| line.starts_with("--listen"))
+        })
+        .then_some(())
+        .ok_or(Fallback::HelpChanged)
+}
+
+impl ReadAdapter {
+    pub fn runner_probe_stdout_only(self, kind: &str) -> bool {
+        matches!(self, Self::Codex) && matches!(kind, "version" | "runner-help")
+    }
+
+    pub async fn automatic_runner_check<F: Future<Output = Option<Vec<u8>>>>(
+        self,
+        host: &str,
+        version: &[u8],
+        installed: &str,
+        help: impl FnOnce() -> F,
+    ) -> Option<Check> {
+        if !matches!(self, Self::Codex) {
+            return None;
+        }
+        let (reason, message) = match compatibility(version, help).await.err()? {
+            Fallback::Version => (
+                "unsupported_version",
+                "the version output is outside the tested list",
+            ),
+            Fallback::HelpUnavailable => ("help_unavailable", "app-server --help failed"),
+            Fallback::HelpChanged => (
+                "help_changed",
+                "app-server --help no longer confirms the expected stdio default",
+            ),
+        };
+        let installed = if installed.is_empty() {
+            "unknown"
+        } else {
+            installed
+        };
+        Some(Check::new(
+            &format!("runtime.codex.exec.{reason}"),
+            Level::Warn,
+            format!("{host}: Codex {installed} uses exec for automatic turns because {message} (App Server disabled)"),
+        ).detail(installed))
+    }
 }
 
 fn uncertain() -> AdapterError {

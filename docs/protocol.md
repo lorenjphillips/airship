@@ -319,6 +319,12 @@ that controller remains in the inventory. A configured alias that fails is still
   `codex-cli 0.177.3` and document stdio as the default for `--listen <URL>`.
   Otherwise Airship uses `codex exec` with the same read-only sandbox and
   approval policy `never`. There is no fallback after an App Server launch.
+  For an installed runtime, `doctor` reports this automatic fallback as a warning
+  with the host in the title and the detected version in `detail`. The check ID
+  is `runtime.codex.exec.unsupported_version`, `runtime.codex.exec.help_changed`
+  or `runtime.codex.exec.help_unavailable`. Mesh reports prefix remote checks
+  with the route. A new version requires fresh, recovery and continuation
+  evidence before it joins the adapter's accepted list.
 - The runner step retains its mode across host moves. For App Server recovery,
   the first two acknowledgements within 4 KiB of stdout must identify the bound
   thread and a valid turn. Moves and subsequent readers keep that pair without
