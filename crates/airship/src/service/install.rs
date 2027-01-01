@@ -609,17 +609,21 @@ pub fn finish_uninstall(home: &Path) -> Result<Value, ErrorRecord> {
         .uid();
     let paths = Paths::resolve(home, uid).map_err(|e| error("internal", e.to_string()))?;
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut delay = retry::Delay::new(Duration::from_millis(25), Duration::from_secs(1));
     loop {
         match install::uninstall::complete(&paths, &install::manager::NativeServiceManager) {
             Ok(data) => return Ok(data),
             Err(airship_engine::storage::Error::Paths(airship_engine::paths::Error::OwnerBusy))
-                if std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(Duration::from_millis(25));
-            }
+                if wait_for_owner(deadline, &mut delay) => {}
             Err(failure) => return Err(storage_error(failure)),
         }
     }
+}
+
+fn wait_for_owner(deadline: std::time::Instant, delay: &mut retry::Delay) -> bool {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    std::thread::sleep(delay.next().min(left));
+    std::time::Instant::now() < deadline
 }
 
 fn start_maintenance_owner(home: &Path) -> Result<(), ErrorRecord> {
@@ -641,13 +645,11 @@ pub fn maintenance_owner() -> Result<Value, ErrorRecord> {
     let config = Config::load(&home)?;
     let runtime = crate::client::runtime()?;
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut delay = retry::Delay::new(Duration::from_millis(25), Duration::from_secs(1));
     loop {
         match runtime.block_on(super::run_inner(&home, &config, false, true)) {
             Err(failure)
-                if failure.code == "store_busy" && std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(Duration::from_millis(25))
-            }
+                if failure.code == "store_busy" && wait_for_owner(deadline, &mut delay) => {}
             result => return result,
         }
     }

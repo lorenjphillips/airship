@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::atomic::AtomicU64;
 
+pub(super) type SnapshotRead = std::result::Result<Arc<crate::units::Snapshot>, Arc<Error>>;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Revision {
     pub all: u64,
@@ -101,15 +103,23 @@ impl Database {
 
     pub(super) fn unit_snapshot(&mut self) -> Result<Arc<crate::units::Snapshot>> {
         let revision = self.revision().units;
-        if let Some((_, snapshot)) = self
+        let result = if let Some((_, result)) = self
             .unit_snapshot
             .as_ref()
             .filter(|(saved, _)| *saved == revision)
         {
-            return Ok(snapshot.clone());
-        }
-        let snapshot = Arc::new(crate::units::store::snapshot(&self.connection)?);
-        self.unit_snapshot = Some((revision, snapshot.clone()));
-        Ok(snapshot)
+            result.clone()
+        } else {
+            let result = crate::units::store::snapshot(&self.connection)
+                .map(Arc::new)
+                .map_err(Arc::new);
+            self.unit_snapshot = Some((revision, result.clone()));
+            result
+        };
+        result.map_err(|cause| match cause.as_ref() {
+            Error::StoreBusy => Error::StoreBusy,
+            Error::InvalidRequest(field) => Error::InvalidRequest(field),
+            _ => Error::Snapshot(cause),
+        })
     }
 }

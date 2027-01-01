@@ -10,18 +10,21 @@ fn shutdown_drains_jobs_submitted_by_the_periodic_worker() -> Result<(), Box<dyn
         let finished = Arc::new(AtomicBool::new(false));
         let worker_jobs = jobs.clone();
         let worker_finished = finished.clone();
-        let mut periodic = tokio::spawn(async move {
-            tokio::task::yield_now().await;
-            worker_jobs
-                .spawn(async move {
-                    tokio::task::yield_now().await;
-                    worker_finished.store(true, Ordering::Release);
-                })
-                .await;
-        });
+        let periodic = Jobs::default();
+        periodic
+            .spawn(async move {
+                tokio::task::yield_now().await;
+                worker_jobs
+                    .spawn(async move {
+                        tokio::task::yield_now().await;
+                        worker_finished.store(true, Ordering::Release);
+                    })
+                    .await;
+            })
+            .await;
         tokio::time::timeout(
             Duration::from_secs(1),
-            drain(&mut JoinSet::new(), &jobs, &mut periodic),
+            drain(&mut JoinSet::new(), &jobs, &periodic),
         )
         .await?;
         assert!(finished.load(Ordering::Acquire));

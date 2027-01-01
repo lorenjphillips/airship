@@ -30,19 +30,18 @@ use deadline::{Deadline, Watchdog};
 pub(crate) use migration::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::fmt;
-use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{fmt, os::unix::fs::MetadataExt};
 use tokio::sync::oneshot;
 
 pub type Result<T> = std::result::Result<T, Error>;
-
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
+    Snapshot(Arc<Error>),
     Stop {
         step: &'static str,
         cause: Box<Error>,
@@ -77,6 +76,7 @@ impl fmt::Display for Error {
                     other => other.fmt(formatter),
                 }
             }
+            Self::Snapshot(cause) => cause.fmt(formatter),
             Self::Io(error) => io_error::display(error, formatter),
             Self::Sqlite(error) => match error.sqlite_error_code() {
                 Some(code) => write!(formatter, "Storage database failure ({code:?})"),
@@ -141,6 +141,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Stop { cause, .. } => Some(cause.as_ref()),
+            Self::Snapshot(cause) => Some(cause.as_ref()),
             _ => None,
         }
     }
@@ -626,7 +627,7 @@ struct Database {
     checkpoint_count: usize,
     uncertain_commit: Option<(String, String)>,
     unit_changes: revision::UnitChanges,
-    unit_snapshot: Option<(u64, Arc<crate::units::Snapshot>)>,
+    unit_snapshot: Option<(u64, revision::SnapshotRead)>,
     unit_roots: Option<(u64, Vec<crate::identity::ManagedRoot>)>,
     observation_commits: crate::observations::store::CommitCache,
     helper_roots: crate::framework::jobs::RootCache,

@@ -188,7 +188,11 @@ fn cascade<'a>(service: &'a Service, operation: &'a str, reap: Vec<String>) -> C
                 return Ok((lanes, left));
             }
             for child in pending {
-                let _ = execute_job(service, &child).await;
+                if let Err(failure) = execute_job(service, &child).await
+                    && failure.code == "store_busy"
+                {
+                    return Err(failure);
+                }
             }
         }
         Err(error("busy", "waiting for this unit's lanes to stop"))

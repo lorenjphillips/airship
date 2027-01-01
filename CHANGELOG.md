@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- If Airship cannot read the unit list, it remembers the failure until the underlying data changes.
+  Background checks and waiting launches slow down while storage refuses requests, leaving room for
+  other commands such as `doctor`. The first successful check restores the usual pace.
 - Commands that agents read print less. `lane ls` prints the same compact lines as `ls`, and `queue ls` and
   `history ls` print one line a row; `--json` keeps every field. Unit rows carry only messages still waiting, and
   `queue ls` keeps the recent delivered ones. `guide` and the installed skill list public commands only, and a wrong

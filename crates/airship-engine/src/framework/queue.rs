@@ -2,8 +2,6 @@ use crate::storage::{Error, Result};
 use std::time::Duration;
 use tokio::sync::watch;
 
-const RETRY_FLOOR: Duration = Duration::from_secs(2);
-
 struct Waiter {
     ticket: u64,
     role: (String, String),
@@ -73,15 +71,19 @@ impl Place<'_> {
         self.line.borrow().next() == Some(self.ticket)
     }
 
-    pub async fn turn(&self) -> Result<u64> {
+    pub async fn turn(&self, retry_after: Option<Duration>) -> Result<u64> {
         let mut line = self.line.subscribe();
-        loop {
-            let next = line.wait_for(|line| line.next() == Some(self.ticket));
-            if let Ok(line) = tokio::time::timeout(RETRY_FLOOR, next).await {
-                return line.map(|line| line.completions).map_err(|_| Error::Closed);
+        let ready = |line: &Line| line.next() == Some(self.ticket);
+        if let Some(wait) = retry_after {
+            match tokio::time::timeout(wait, line.wait_for(ready)).await {
+                Ok(next) => return next.map(|line| line.completions).map_err(|_| Error::Closed),
+                Err(_) => self.mark(None),
             }
-            self.mark(None);
         }
+        line.wait_for(ready)
+            .await
+            .map(|line| line.completions)
+            .map_err(|_| Error::Closed)
     }
 
     pub fn refused(&self, turn: u64) {

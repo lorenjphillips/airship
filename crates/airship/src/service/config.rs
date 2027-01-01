@@ -91,19 +91,27 @@ pub async fn dispatch(
                     remote(service, caller, apply.clone(), id, Some(body.to_string())).await?;
                 if invocation.options.get("dry_run") != Some(&json!(true)) {
                     let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+                    let mut delay =
+                        retry::Delay::new(Duration::from_millis(100), Duration::from_secs(1));
                     while result["completed"] != true {
-                        if result["maintenance"] != true || tokio::time::Instant::now() >= deadline
+                        if result["maintenance"] != true
+                            || tokio::time::timeout_at(deadline, tokio::time::sleep(delay.next()))
+                                .await
+                                .is_err()
+                            || tokio::time::Instant::now() >= deadline
                         {
                             return Err(error(
                                 "unreachable",
                                 "remote uninstall completion is unconfirmed; inventory retained",
                             ));
                         }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
                         match remote(service, caller, apply.clone(), id, Some(body.to_string()))
                             .await
                         {
-                            Ok(data) => result = data,
+                            Ok(data) => {
+                                result = data;
+                                delay.reset();
+                            }
                             Err(failure)
                                 if ["unreachable", "service_unavailable", "busy", "store_busy"]
                                     .contains(&failure.code.as_str()) => {}

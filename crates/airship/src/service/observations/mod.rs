@@ -427,39 +427,40 @@ async fn changed(service: &Service) {
 
 pub(super) async fn run(service: Arc<Service>) {
     let mut stop = service.stop.subscribe();
+    let mut delay = retry::Delay::new(Duration::from_secs(2), Duration::from_secs(8));
+    let mut retry_after = None;
     while !*stop.borrow() {
-        match race(
-            stop.changed(),
-            race(
-                tokio::time::sleep(Duration::from_millis(
-                    if service.units.as_ref().is_some_and(|context| {
-                        context
-                            .observers
-                            .idle
-                            .load(std::sync::atomic::Ordering::Relaxed)
-                    }) {
-                        1000
-                    } else {
-                        250
-                    },
-                )),
-                changed(&service),
-            ),
-        )
-        .await
+        let idle = service.units.as_ref().is_some_and(|context| {
+            context
+                .observers
+                .idle
+                .load(std::sync::atomic::Ordering::Relaxed)
+        });
+        let normal = Duration::from_millis(if idle { 1000 } else { 250 });
+        tokio::select! {
+            biased;
+            _ = stop.changed() => break,
+            _ = tokio::time::sleep(retry_after.unwrap_or(normal)) => {}
+            _ = changed(&service), if retry_after.is_none() => {}
+        }
+        if service
+            .maintenance
+            .load(std::sync::atomic::Ordering::Acquire)
         {
-            Left(_) => break,
-            Right(_) => {
-                if service
-                    .maintenance
-                    .load(std::sync::atomic::Ordering::Acquire)
-                {
-                    continue;
-                }
-                if let Err(failure) = poll(&service).await {
-                    crate::redacted::record(crate::redacted::RuntimeFailure::Observation, &failure);
-                }
-            }
+            continue;
+        }
+        let result = poll(&service).await;
+        retry_after = if result
+            .as_ref()
+            .is_err_and(|failure| failure.code == "store_busy")
+        {
+            Some(delay.next())
+        } else {
+            delay.reset();
+            None
+        };
+        if let Err(failure) = result {
+            crate::redacted::record(crate::redacted::RuntimeFailure::Observation, &failure);
         }
     }
 }
