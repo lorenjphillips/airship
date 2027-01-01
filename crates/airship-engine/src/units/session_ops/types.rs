@@ -203,6 +203,27 @@ impl Request {
             | Self::Finish { .. } => true,
         }
     }
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub(in crate::units) fn changes_completions(&self) -> bool {
+        match self {
+            Self::Titles(_)
+            | Self::RetireAlias { .. }
+            | Self::Reported(_)
+            | Self::Health { .. }
+            | Self::Completions { .. }
+            | Self::Read(_)
+            | Self::Submitted(_) => false,
+            Self::WorkFailure { .. }
+            | Self::AdoptionComplete { .. }
+            | Self::Adopted { .. }
+            | Self::Claim(_)
+            | Self::ClaimAtPolicy { .. }
+            | Self::WorkResult { .. }
+            | Self::Refresh(_)
+            | Self::Mutate(_)
+            | Self::Finish { .. } => true,
+        }
+    }
     pub(in crate::units) fn bytes(&self) -> Result<usize> {
         Ok(match self {
             Self::Titles(request) => serde_json::to_vec(request)?.len(),

@@ -4,6 +4,7 @@ use engine_units::{Unit, lineage};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
+    hash::{Hash, Hasher},
 };
 use tokio::time::Instant;
 
@@ -258,14 +259,33 @@ async fn completion_rows<'a>(
 
 #[derive(Default)]
 pub(in crate::service) struct Forwarding {
-    pub(super) drained: u64,
     cursor: usize,
     deferred: BTreeMap<(String, String), Deferral>,
 }
 
 enum Deferral {
-    Missing,
     Wait(Instant, u64),
+    Held(u64),
+}
+
+impl Forwarding {
+    pub(super) fn recheck(&mut self) {
+        self.deferred.clear();
+    }
+
+    fn deferral(&self, (host, owner): (&str, &str)) -> Option<&Deferral> {
+        self.deferred.get(&(host.into(), owner.into()))
+    }
+}
+
+fn offered<'a>(rows: impl Iterator<Item = &'a Value>) -> u64 {
+    let mut keys = rows
+        .map(|row| (row["unit_id"].as_str(), row["launch_id"].as_str()))
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    keys.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub(in crate::service) async fn forward(
@@ -299,11 +319,8 @@ pub(in crate::service) async fn forward(
     });
     let owners = routes
         .iter()
-        .filter_map(|(&parent, &(host, owner))| {
-            (!forwarding
-                .deferred
-                .contains_key(&(host.into(), owner.into())))
-            .then_some(parent)
+        .filter_map(|(&parent, &route)| {
+            (!matches!(forwarding.deferral(route), Some(Deferral::Wait(..)))).then_some(parent)
         })
         .collect::<BTreeSet<_>>();
     let Results { rows, settling } = completion_rows(service, units, &owners, true).await?;
@@ -311,18 +328,19 @@ pub(in crate::service) async fn forward(
         .into_iter()
         .map(|parent| routes[parent])
         .collect::<BTreeSet<_>>();
-    let mut batches = BTreeMap::<_, Vec<Value>>::new();
-    let mut overflow = BTreeSet::new();
+    let mut waiting = BTreeMap::<_, Vec<Value>>::new();
     for (parent, lanes) in rows {
-        let route = routes[parent];
-        let batch = batches.entry(route).or_default();
-        batch.extend(lanes);
-        if batch.len() > native::COMPLETION_BATCH {
-            overflow.insert(route);
-            batch.truncate(native::COMPLETION_BATCH);
-        }
+        waiting.entry(routes[parent]).or_default().extend(lanes);
     }
-    let mut batches = batches.into_iter().collect::<Vec<_>>();
+    let mut batches = Vec::new();
+    for (route, rows) in &waiting {
+        if let Some(Deferral::Held(refused)) = forwarding.deferral(*route)
+            && *refused == offered(rows.iter())
+        {
+            continue;
+        }
+        batches.push((*route, &rows[..rows.len().min(native::COMPLETION_BATCH)]));
+    }
     if !batches.is_empty() {
         let offset = forwarding.cursor % batches.len();
         batches.rotate_left(offset);
@@ -348,7 +366,7 @@ pub(in crate::service) async fn forward(
                 };
                 let until = deadline.min(tokio::time::Instant::now() + attempt);
                 let response = tokio::time::timeout_at(until, request).await;
-                ((*host, *owner), rows, response)
+                ((*host, *owner), *rows, response)
             }));
         }
         while !pending.is_empty() {
@@ -364,6 +382,8 @@ pub(in crate::service) async fn forward(
             drop(pending.swap_remove(index));
             let (host, owner) = route;
             let destination = (host.to_owned(), owner.to_owned());
+            forwarding.deferred.remove(&destination);
+            let all = &waiting[&route];
             let accepted = match response {
                 Ok(Ok(value)) => value,
                 response => {
@@ -372,8 +392,8 @@ pub(in crate::service) async fn forward(
                         .as_ref()
                         .is_some_and(|failure| failure.code == "unit_not_found")
                     {
-                        forwarding.deferred.insert(destination, Deferral::Missing);
-                        settling.remove(&route);
+                        let refused = Deferral::Held(offered(all.iter()));
+                        forwarding.deferred.insert(destination, refused);
                     } else {
                         retry = sooner(retry, Some(FLOOR));
                     }
@@ -384,30 +404,41 @@ pub(in crate::service) async fn forward(
             };
             let receipts: Vec<(String, String)> =
                 serde_json::from_value(accepted["completions"].clone()).unwrap_or_default();
-            let receipts = receipts
-                .into_iter()
-                .filter(|(id, launch)| {
-                    rows.iter()
-                        .any(|row| row["unit_id"] == *id && row["launch_id"] == *launch)
-                })
+            let taken = |row: &Value| {
+                receipts
+                    .iter()
+                    .any(|(id, launch)| row["unit_id"] == *id && row["launch_id"] == *launch)
+            };
+            let receipts = rows
+                .iter()
+                .filter(|row| taken(row))
+                .filter_map(|row| Some((row["unit_id"].as_str()?, row["launch_id"].as_str()?)))
+                .map(|(id, launch)| (id.to_owned(), launch.to_owned()))
                 .collect::<Vec<_>>();
             let progressed = !receipts.is_empty();
+            let delay = if let Some(wait) = accepted["retry_after_s"].as_u64() {
+                retry = sooner(retry, Some(wait));
+                Some(Deferral::Wait(Instant::now(), wait))
+            } else if progressed && all.len() > rows.len() {
+                retry = sooner(retry, Some(FLOOR));
+                Some(Deferral::Wait(Instant::now(), FLOOR))
+            } else if receipts.len() < rows.len() {
+                let refused = all.iter().filter(|row| !taken(row));
+                Some(Deferral::Held(offered(refused)))
+            } else {
+                None
+            };
+            if let Some(delay) = delay {
+                forwarding.deferred.insert(destination, delay);
+            }
             if progressed {
                 session_ops::request(&service.writer, Request::Reported(receipts))
                     .await
                     .map_err(failure)?;
             }
-            if let Some(wait) = accepted["retry_after_s"]
-                .as_u64()
-                .or_else(|| (progressed && overflow.contains(&route)).then_some(FLOOR))
-            {
-                forwarding
-                    .deferred
-                    .insert(destination, Deferral::Wait(Instant::now(), wait));
-                retry = sooner(retry, Some(wait));
-            }
         }
     }
+    settling.retain(|route| !matches!(forwarding.deferral(*route), Some(Deferral::Held(_))));
     Ok(sooner(retry, (!settling.is_empty()).then_some(FLOOR)))
 }
 

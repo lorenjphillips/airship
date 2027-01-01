@@ -89,7 +89,7 @@ impl Database {
                 Ok(reply)
             }
             request => {
-                let completion = request.changes_completions(self.unit_changes.completions != 0);
+                let completion = request.changes_completions();
                 let reply = store::apply(&mut self.connection, request, now)?;
                 if completion && revision != self.revision().units {
                     self.unit_changes.completions += 1;

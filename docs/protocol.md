@@ -329,10 +329,13 @@ that controller remains in the inventory. A configured alias that fails is still
   lane. One exception fails the gate: a framework's own `move.rehydrate` hook that was running when
   the service stopped is never replayed, because its outcome is unknown.
 - The default `lane-done` check reports current-launch completions to their owning orchestrator, including
-  owners on another host. A saved result or a change that can make results eligible starts a pass 60 seconds
-  later, so lanes that finish close together share a message. Startup also checks for unreported results.
-  Storage maintenance and framework bookkeeping leave the schedule unchanged. A full tick checks for pending
-  work too. An idle host runs no completion pass.
+  owners on another host. Every unit-store write, such as a launch, stop, restart, finish, move or session
+  change, starts a pass 60 seconds later, so lanes that finish close together share a message. Startup also
+  checks for unreported results. Only upkeep leaves the schedule unchanged: storage maintenance, framework
+  bookkeeping, title updates, alias and orphaned-job retirement, health counters and the pass's own report
+  marks. Message delivery and observations are not unit-store writes. An idle host runs no completion pass.
+  Every full tick runs the check as well, whatever the change-driven pass has recorded, so a change that
+  pass missed delays a report by at most one full tick and never loses it.
   Each pass groups local results by owner and splits them into hook requests within the 1 MiB limit,
   including settings and space for hook state. Each owner receives at most 12 results in one message.
   Each entry leads with the framework role and reference, then status and short summary,
@@ -352,8 +355,12 @@ that controller remains in the inventory. A configured alias that fails is still
   original delivery operation. An owner host that is still inside the gap answers with `retry_after_s`, and
   the lane host waits for that owner's deadline even when another owner is due sooner. An unreachable host
   is retried after one minute. A backlog alone schedules another attempt only after the owner acknowledges
-  progress. A closed or missing owner ends retries for that destination without marking its rows reported.
-  The lane host keeps deadlines and missing-owner replies in memory for current routes. After a service
+  progress. A reply that leaves rows unacknowledged without `retry_after_s` holds that destination: its owner
+  is closed or missing there or is paused, the check is disabled or does not apply to that owner, or its host
+  runs an earlier version. Held rows stay unreported and are not retried on a timer. They are offered again
+  at the next full tick, and sooner when the results a pass reads for that owner (up to 13) change, so an
+  owner that resumes, or closes and reopens under the same ID, is served without a restart. The lane host
+  keeps deadlines and holds in memory for current routes, and a full tick clears them. After a service
   restart it rechecks unacknowledged results.
   Move-source records are not forwarded, and lanes with local owners keep the local path.
   Forwarding starts one hour before a host first runs a version that keeps this start time. A lane that closed
@@ -366,8 +373,9 @@ that controller remains in the inventory. A configured alias that fails is still
 - Lane completions wait for `ticks.completion_gap_seconds` (default 60, at least 60) after the last framework
   message to that owner, not for `ticks.min_gap_minutes`. The check, the receiving host and queue admission use the
   same value. A pass that leaves results waiting runs again when the gap ends, so a backlog drains in
-  consecutive messages. `every_minutes` does not delay `lane-done`. Other checks keep
-  `ticks.min_gap_minutes` and their own intervals.
+  consecutive messages. `every_minutes` does not apply to `lane-done`: the change-driven pass follows the gap,
+  and each full tick (`tick.every_minutes`) runs the check. Other checks keep `ticks.min_gap_minutes` and their
+  own intervals.
 - The default `idle`, `stall` and `gate-due` checks are timed nudges. The first nudge of each kind keeps
   `tick.nudge_gap_minutes` (default 60) from the last framework message. While nothing changes, each
   nudge a check sends multiplies its own next gap by `tick.nudge_backoff` (default 2), up to

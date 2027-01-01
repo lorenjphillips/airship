@@ -307,11 +307,6 @@ pub(super) async fn framework_pass(
 ) -> Result<Option<u64>, ErrorRecord> {
     let dry_run = scope == Scope::Plan;
     let prompt = scope == Scope::Completions;
-    let revision = units::revision(service).await?.completions;
-    let report = dry_run || revision != forwarding.drained;
-    if prompt && !report {
-        return Ok(None);
-    }
     let snapshot = units::snapshot(service).await?;
     let framework = match load_framework(service, None) {
         Ok(framework) => framework,
@@ -326,12 +321,7 @@ pub(super) async fn framework_pass(
         .flatten()
         .enumerate()
         .filter(|(_, check)| {
-            check["enabled"] != false
-                && if native::completion_check(check) {
-                    report
-                } else {
-                    !prompt
-                }
+            check["enabled"] != false && (!prompt || native::completion_check(check))
         });
     let applies = |check: &Value, unit: &Unit| {
         airship_engine::tick::framework::applies(
@@ -395,18 +385,17 @@ pub(super) async fn framework_pass(
             continue;
         };
         let completion = native::completion_check(check);
-        let interval = if completion {
-            completion_gap
-        } else {
-            check["every_minutes"]
-                .as_u64()
-                .unwrap_or(10)
-                .saturating_mul(60)
-        };
-        if !prompt && !framework_due(service, &framework, "tick.check", id, interval).await? {
+        let interval = check["every_minutes"]
+            .as_u64()
+            .unwrap_or(10)
+            .saturating_mul(60);
+        if !completion && !framework_due(service, &framework, "tick.check", id, interval).await? {
             continue;
         }
         if completion && !dry_run {
+            if !prompt {
+                forwarding.recheck();
+            }
             let forwarded =
                 super::completions::forward(service, &snapshot.units, forwarding, actions).await?;
             retry = super::completions::sooner(retry, forwarded);
@@ -473,7 +462,7 @@ pub(super) async fn framework_pass(
         for mut input in inputs {
             if completion {
                 expected += input["units"].as_array().map_or(0, Vec::len);
-                if prompt && expected == 0 {
+                if expected == 0 {
                     continue;
                 }
             }
@@ -656,13 +645,8 @@ pub(super) async fn framework_pass(
                 ),
             }
         }
-        if completion {
-            if sent.len() - before < expected {
-                retry = super::completions::sooner(retry, Some(super::completions::FLOOR));
-            }
-            if retry.is_none() {
-                forwarding.drained = revision;
-            }
+        if completion && sent.len() - before < expected {
+            retry = super::completions::sooner(retry, Some(super::completions::FLOOR));
         }
     }
     if dry_run {

@@ -684,30 +684,101 @@ async fn report(background: &mut Background, service: &Arc<Service>, seconds: u6
     .await?
 }
 
-#[tokio::test(start_paused = true)]
-async fn completion_pass_ignores_idle_maintenance_and_wakes_on_finish() -> TestResult {
-    let fixture = Fixture::new()?;
-    let service = Arc::new(quiet(&fixture.0).await?);
-    let mut background = Background::default();
-    for _ in 0..6 {
-        service.writer.submit(DbRequest::Maintain).await?;
-        assert!(!background.completions(&service).await.map_err(failure)?);
-        tokio::time::advance(Duration::from_secs(30)).await;
-    }
-    let lane = launch(&service, "work", Some("owner"), 71).await?;
-    assert!(!background.completions(&service).await.map_err(failure)?);
+async fn reporting(root: &Path) -> TestResult<Arc<Service>> {
+    let mut service = quiet(root).await?;
+    let context = service.units.as_mut().ok_or("missing context")?;
+    context.framework = "default".into();
+    context
+        .read_adapters
+        .insert("stub".into(), context.runtimes["stub"].read_adapter());
+    Ok(Arc::new(service))
+}
+
+async fn passed(background: &mut Background, service: &Arc<Service>) -> TestResult<bool> {
+    assert!(!background.completions(service).await.map_err(failure)?);
     tokio::time::advance(Duration::from_secs(60)).await;
-    assert!(!background.completions(&service).await.map_err(failure)?);
-    finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
-    assert!(!background.completions(&service).await.map_err(failure)?);
-    tokio::time::advance(Duration::from_secs(60)).await;
-    assert!(background.completions(&service).await.map_err(failure)?);
+    let ran = background.completions(service).await.map_err(failure)?;
     service.jobs.drain().await;
+    Ok(ran)
+}
+
+#[tokio::test(start_paused = true)]
+async fn completion_pass_sleeps_through_upkeep_and_wakes_on_any_unit_write() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = reporting(&fixture.0).await?;
+    let mut background = Background::default();
+    let owner = launch(&service, "planner", None, 71).await?;
+    let lane = launch(&service, "work", Some(&owner.id), 72).await?;
+    assert!(passed(&mut background, &service).await?);
+    let saved = snapshot(&service).await.map_err(failure)?;
+    let current = saved.units.iter().find(|unit| unit.id == owner.id);
+    let mut state = session_cmds::state(&service, &owner.id)
+        .await
+        .map_err(failure)?;
+    state.exited_seen = Some(now());
+    let health = units::session_ops::Request::Health {
+        unit: owner.id.clone(),
+        launch: owner.launch_id.clone(),
+        revision: current.ok_or("missing owner")?.revision,
+        state: Box::new(state),
+    };
+    units::session_ops::request(&service.writer, health).await?;
     for _ in 0..6 {
         service.writer.submit(DbRequest::Maintain).await?;
-        tokio::time::advance(Duration::from_secs(30)).await;
-        assert!(!background.completions(&service).await.map_err(failure)?);
+        assert!(!passed(&mut background, &service).await?);
     }
+    assert!(queue(&service, &owner).await?.messages.is_empty());
+    finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
+    assert!(passed(&mut background, &service).await?);
+    assert_eq!(queue(&service, &owner).await?.messages.len(), 1);
+    assert!(!passed(&mut background, &service).await?);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_that_never_ran_and_an_expired_stop_each_wake_the_completion_pass() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = reporting(&fixture.0).await?;
+    let planner = launch(&service, "planner", None, 71).await?;
+    let stopping = launch(&service, "stopping", None, 72).await?;
+    let ghost = begin(&service, "ghost", Some(&planner.id), |_| {}).await?;
+    let work = completed(&service, "work", &stopping.id).await?;
+    transition(&service, &work, "closed").await?;
+    let mut caller = session_cmds::service_caller(&service).map_err(failure)?;
+    let mut stop = lanes::targeting(CommandId::Stop, "stopping");
+    stop.arguments.insert("with_lanes".into(), json!(false));
+    let key = super::start_tests::request_key()?;
+    let accepted = dispatch(&service, &mut caller, &stop, Some(key)).await;
+    accepted.map_err(failure)?;
+    let mut background = Background::default();
+    assert!(passed(&mut background, &service).await?);
+    assert!(!passed(&mut background, &service).await?);
+    for owner in [&planner, &stopping] {
+        assert!(queue(&service, owner).await?.messages.is_empty());
+    }
+
+    let never = Request::NotAttempted {
+        unit: ghost.id.clone(),
+        launch: ghost.launch_id.clone(),
+        revision: ghost.revision,
+        client: None,
+    };
+    units::request(&service.writer, never).await?;
+    session_cmds::sweep(&service, now() + 40)
+        .await
+        .map_err(failure)?;
+    assert!(passed(&mut background, &service).await?);
+    assert_eq!(queue(&service, &planner).await?.messages.len(), 1);
+    units::request(&service.writer, Request::ExpireAccepted).await?;
+    assert!(!passed(&mut background, &service).await?);
+
+    rusqlite::Connection::open(service.home.join("state/control.sqlite3"))?.execute(
+        "UPDATE operations SET issued_at=issued_at-90000 WHERE phase='accepted'",
+        [],
+    )?;
+    units::request(&service.writer, Request::ExpireAccepted).await?;
+    assert!(passed(&mut background, &service).await?);
+    assert_eq!(queue(&service, &stopping).await?.messages.len(), 1);
     Ok(())
 }
 
@@ -746,18 +817,9 @@ async fn completion_backlog_larger_than_one_hook_reaches_every_owner_after_resta
         }
         tx.commit()?;
     }
-    let mut service = quiet(&fixture.0).await?;
-    let context = service.units.as_mut().ok_or("missing context")?;
-    context.framework = "default".into();
-    context
-        .read_adapters
-        .insert("stub".into(), context.runtimes["stub"].read_adapter());
-    let service = Arc::new(service);
+    let service = reporting(&fixture.0).await?;
     let mut background = Background::default();
-    assert!(!background.completions(&service).await.map_err(failure)?);
-    tokio::time::advance(Duration::from_secs(60)).await;
-    assert!(background.completions(&service).await.map_err(failure)?);
-    service.jobs.drain().await;
+    assert!(passed(&mut background, &service).await?);
     let saved = snapshot(&service).await.map_err(failure)?;
     let owners = saved
         .units
@@ -776,6 +838,76 @@ async fn completion_backlog_larger_than_one_hook_reaches_every_owner_after_resta
     Ok(())
 }
 
+async fn rewrite(
+    service: &Service,
+    unit: &str,
+    change: impl FnOnce(&mut units::session_ops::State),
+) -> TestResult {
+    let mut state = session_cmds::state(service, unit).await.map_err(failure)?;
+    change(&mut state);
+    rusqlite::Connection::open(service.home.join("state/control.sqlite3"))?.execute(
+        "INSERT INTO unit_session_state VALUES(?1,?2)
+         ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",
+        (unit, serde_json::to_string(&state)?),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_remote_owner_that_resumes_or_reopens_is_served_without_a_restart() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut pair = pair(&fixture.0).await?;
+    Arc::get_mut(&mut pair.origin)
+        .and_then(|service| service.units.as_mut())
+        .ok_or("shared origin")?
+        .framework = "default".into();
+    let peer = Arc::get_mut(&mut pair.peer).ok_or("shared peer")?;
+    let (owner, _process) = ready(peer, &fixture.0).await?;
+    pair.connect().await?;
+    let parent = format!("peer:{}", owner.id);
+    let finished = async |name: &str| -> TestResult {
+        let lane = completed(&pair.origin, name, &parent).await?;
+        transition(&pair.origin, &lane, "closed").await
+    };
+    let sent = async || -> TestResult<Vec<usize>> {
+        let messages = queue(&pair.peer, &owner).await?.messages;
+        Ok(messages
+            .iter()
+            .map(|sent| sent.text.lines().count())
+            .collect())
+    };
+    let mut origin = Background::default();
+
+    rewrite(&pair.peer, &owner.id, |state| state.disabled = true).await?;
+    finished("paused").await?;
+    report(&mut origin, &pair.origin, 60).await?;
+    rewrite(&pair.peer, &owner.id, |state| state.disabled = false).await?;
+    report(&mut origin, &pair.origin, 3600).await?;
+    assert!(sent().await?.is_empty());
+    session_cmds::health(&pair.origin, false, false)
+        .await
+        .map_err(failure)?;
+    assert_eq!(sent().await?, [1]);
+
+    transition(&pair.peer, &owner, "closed").await?;
+    finished("closed").await?;
+    report(&mut origin, &pair.origin, 60).await?;
+    let store = rusqlite::Connection::open(pair.peer.home.join("state/control.sqlite3"))?;
+    store.execute(
+        "UPDATE units SET closed=NULL,phase='live' WHERE id=?1",
+        [&owner.id],
+    )?;
+    launch(&pair.peer, "bystander", None, 73).await?;
+    rewrite(&pair.peer, &owner.id, |state| state.framework_sent_at = 0).await?;
+    report(&mut origin, &pair.origin, 3600).await?;
+    assert_eq!(sent().await?, [1]);
+    finished("reopened").await?;
+    report(&mut origin, &pair.origin, 60).await?;
+    assert_eq!(sent().await?, [1, 2]);
+    pair.peer.jobs.abort().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn completions_reach_a_recently_ticked_owner_within_the_completion_gap() -> TestResult {
     let fixture = Fixture::new()?;
@@ -788,16 +920,12 @@ async fn completions_reach_a_recently_ticked_owner_within_the_completion_gap() -
     let (owner, _process) = ready(peer, &fixture.0).await?;
     std::fs::write(fixture.0.join("screen"), "❯ unfinished draft\n")?;
     pair.connect().await?;
-    let ticked = async |seconds: u64| -> TestResult {
-        let state = session_cmds::state(&pair.peer, &owner.id).await;
-        let mut state = state.map_err(failure)?;
-        state.framework_sent_at = now().saturating_sub(seconds);
-        rusqlite::Connection::open(pair.peer.home.join("state/control.sqlite3"))?.execute(
-            "INSERT INTO unit_session_state VALUES(?1,?2)
-             ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",
-            (&owner.id, serde_json::to_string(&state)?),
-        )?;
-        Ok(())
+    let ticked = async |seconds: u64| {
+        let sent = now().saturating_sub(seconds);
+        rewrite(&pair.peer, &owner.id, |state| {
+            state.framework_sent_at = sent
+        })
+        .await
     };
     let sent = async || -> TestResult<Vec<String>> {
         let messages = queue(&pair.peer, &owner).await?.messages;

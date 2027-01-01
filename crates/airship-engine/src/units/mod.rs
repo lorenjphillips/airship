@@ -464,25 +464,39 @@ pub async fn request(writer: &storage::Writer, request: Request) -> storage::Res
 }
 
 impl Request {
-    pub(crate) fn changes_completions(&self, prior_results: bool) -> bool {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub(crate) fn changes_completions(&self) -> bool {
         match self {
-            Self::Runner(step) => matches!(**step, steps::Request::Finish { .. }),
-            Self::Begin(begin) => begin
-                .spec
-                .as_ref()
-                .and_then(|spec| spec.runner.as_ref())
-                .is_some_and(|runner| runner.failure.is_some()),
-            Self::Transition { .. } => true,
-            Self::Receipt { .. } | Self::Recover { .. } => prior_results,
-            Self::Session(action) if prior_results => match action.as_ref() {
-                session_ops::Request::Mutate(mutation) => {
-                    matches!(mutation.action, session_ops::Action::Auto(true))
-                }
-                session_ops::Request::Refresh(change) => change.cycle.is_none(),
-                session_ops::Request::Finish { .. } => true,
-                _ => false,
-            },
-            _ => false,
+            Self::Session(request) => request.changes_completions(),
+            Self::Runner(request) => request.changes_completions(),
+            Self::RetireJobs
+            | Self::Capacity
+            | Self::Conversation { .. }
+            | Self::Read
+            | Self::History(_)
+            | Self::View
+            | Self::ReadStopEvidence { .. }
+            | Self::VerificationRoots
+            | Self::Replay { .. }
+            | Self::Requested { .. }
+            | Self::Recents
+            | Self::JobResult { .. } => false,
+            Self::NotAttempted { .. }
+            | Self::ExpireAccepted
+            | Self::Cascade { .. }
+            | Self::BindSession { .. }
+            | Self::AppliedSpec { .. }
+            | Self::JobPhase { .. }
+            | Self::StopEvidence { .. }
+            | Self::Begin(_)
+            | Self::Released { .. }
+            | Self::Replace { .. }
+            | Self::Client { .. }
+            | Self::Receipt { .. }
+            | Self::Recover { .. }
+            | Self::RetirePane { .. }
+            | Self::Transition { .. }
+            | Self::Complete { .. } => true,
         }
     }
 

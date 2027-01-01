@@ -162,7 +162,6 @@ fn remote_lane_completion_retries_after_outage_and_deduplicates_a_lost_ack() -> 
         )
         .await?;
         transition(&pair.origin, &lane, "closed").await?;
-        let source = snapshot(&pair.origin).await.map_err(failure)?;
         session_cmds::health(&pair.origin, false, false)
             .await
             .map_err(failure)?;
@@ -173,15 +172,6 @@ fn remote_lane_completion_retries_after_outage_and_deduplicates_a_lost_ack() -> 
         session_cmds::health(&pair.origin, false, false)
             .await
             .map_err(failure)?;
-        assert!(queue(&pair.peer, &owner).await?.messages.is_empty());
-        session_cmds::completions::forward(
-            &pair.origin,
-            &source.units,
-            &mut Default::default(),
-            &mut vec![],
-        )
-        .await
-        .map_err(failure)?;
         let messages = queue(&pair.peer, &owner).await?.messages;
         assert_eq!(messages.len(), 1);
         assert!(
