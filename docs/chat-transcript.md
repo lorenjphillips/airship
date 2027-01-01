@@ -141,9 +141,9 @@ Five subsequent runs under compiler load recorded these startup times with event
 | 4 | 9.24 ms | 9.47 ms | 150.00 ms |
 | 5 | 5.41 ms | 9.83 ms | 142.09 ms |
 
-### Open chat layout failures (issue 552)
+### Earlier chat layout failures (issue 552)
 
-`ChatLayoutHarness` uses in-memory rows. It measures the 500 ms limit from the action to the last blank sample. A visible frame between blank samples does not reset the clock. In baseline run 3, a resize in shape 3 took 480 ms to the last blank sample, even though the longest continuous blank was 112 ms. The harness reports each failure immediately with scroll geometry and the mounted row count so earlier failures survive a later stall.
+These runs of `ChatLayoutHarness` used in-memory rows and measured the 500 ms limit from the action to the last blank sample. A visible frame between blank samples did not reset the clock. In baseline run 3, a resize in shape 3 took 480 ms to the last blank sample, even though the longest continuous blank was 112 ms. The harness reports each failure immediately with scroll geometry and the mounted row count so earlier failures survive a later stall.
 
 Three consecutive headless runs of `make check-app` on an M1 with the original scroll logic and assertions all failed in chat layout. The first run included a cold build. No fixture wait timed out.
 
@@ -153,10 +153,18 @@ Three consecutive headless runs of `make check-app` on an M1 with the original s
 | 2 | 90.98 s | 5.11 ms | 5.44 ms | 141.81 ms | Shape 4 Jump to Latest, tall reply position and all three hit checks |
 | 3 | 83.65 s | 4.18 ms | 3.93 ms | 142.12 ms | Shape 4 load and earlier paging, tall reply position and first hit |
 
-Two open product bugs explain specific failures in these runs. The load and paging samples alone do not establish why those jumps went blank.
+Two product bugs explain specific failures in these runs. The load and paging samples alone do not establish why those jumps went blank.
 
 - **Jump to Latest (issue 581).** In run 2, shape 4 exceeded the 500 ms limit with zero rows mounted. The offset was 142,263 points, exactly the content height of 142,711 minus the 448-point viewport. A zero bottom gap alone cannot establish that the chat is visible.
 - **Find after in-place replacement (issue 582).** The harness replaces the transcript in place with three lines above a 4,000-line reply. In run 1, after the three-second position wait, the reply's top was 64,917 points above the viewport with the scroll offset already at zero. The first hit was also offscreen. The check requires the reply to reach the top within 1.5 points.
+
+### Jump to Latest at the estimated bottom (issue 581)
+
+The headless harness counts turns with no mounted event row intersecting the viewport. It also records the last blank turn from the action, so seeing a row briefly cannot hide a later blank landing. For each jump it drives the same correction clock as the quiet append check. It allows 36 turns for dispatch, layout and the 30 corrections, then requires a visible row on each of eight more turns. Jump to Latest also requires follow mode and a bottom gap of at most 13 points throughout those eight turns. Only the two animated sidebar changes keep their normal cadence so the corrections advance with the animation.
+
+The persistent blank did not reproduce on `bf770860`, where follow starts at the last displayed row. In a diagnostic run on each system, we replayed the same 14 seeded histories five times, including shapes 4 and 6. Each replay loaded a history, searched, paged earlier and jumped to latest before resizing or appending another event. On each system all 70 returns ended at the bottom with a visible row. The latest blank sample occurred at turn 8 on macOS 26.7.4 and turn 15 on macOS 27.2.1. We kept the existing correction budget and added no recovery to production.
+
+As a control on macOS 26, a temporary probe gave the row markers empty frames on turn 41 of shape 6. The harness reported that turn as blank even with eight mounted markers and a zero gap (90,615 points scrolled, 91,044 content height, 429 viewport height). The regular `sh app/Tests/check.sh chat-layout` run checks the 14 histories once, three open tool runs, a late page and a return after delivery while browsing.
 
 ## Late tool results (issues 158 and 159)
 
