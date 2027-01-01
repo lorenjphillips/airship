@@ -23,7 +23,7 @@ struct SetupScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
                         if !regression || row.state != .pass {
-                            if row.offersBrowserSignIn {
+                            if row.offersSignIn {
                                 RuntimeSignInView(host: store.inventory.first(where: \.isLocal)?.id ?? "", runtime: row.kind.rawValue)
                                     .padding(.vertical, Space.x4)
                             } else {

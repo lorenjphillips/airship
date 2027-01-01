@@ -47,6 +47,7 @@ pub enum ArgType {
     Json,
     Path,
     Argv,
+    Flags,
 }
 #[derive(Clone, Copy, Debug)]
 pub enum DefaultValue {
@@ -217,6 +218,8 @@ impl CommandSpec {
                 } else {
                     format!("[{alternatives}]")
                 });
+            } else if arg.kind == ArgType::Flags {
+                tokens.push("[--FLAG[=VALUE]]…".into());
             } else if arg.flags.is_empty() {
                 let name = arg.metavar.unwrap_or(arg.name);
                 tokens.push(if arg.kind == ArgType::Argv {

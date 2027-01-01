@@ -334,29 +334,22 @@ fn ready(
     let selector = request.arguments.get("account").and_then(Value::as_str);
     let account = registry.select(name, selector).ok()?;
     let adapter = runtime.read_adapter();
-    let mut spec = runtime_cmds::probe_spec(runtime.probe_argv("status"), adapter, "status", home);
-    if let Some(home) = &account.home {
-        spec.environment
-            .insert(adapter.home_variable().into(), home.display().to_string());
-        spec.argv.truncate(1);
-        spec.argv.extend(adapter.status_arguments(true));
-    }
+    let spec = runtime_cmds::probe_spec(runtime.probe_argv("status"), adapter, "status", home);
+    let spec = adapter.account_probe(spec, account, false);
     if request.options.get("dry_run") != Some(&Value::Bool(true)) {
         launcher.server.ensure().ok()?;
     }
     let executable = std::env::current_exe().ok()?;
-    let probe = airship_engine::host::probe::run(
-        launcher.server.clone(),
-        &launcher.paths,
-        &executable,
-        spec,
-    );
-    let output = tokio::runtime::Handle::current().block_on(probe).ok()?;
+    let probe = runtime_cmds::run_probe(launcher, &executable, adapter, "status", spec);
+    let output = tokio::runtime::Handle::current().block_on(probe);
     let explicit = ["model", "runtime"]
         .iter()
         .any(|key| request.arguments.contains_key(*key));
-    Some(
-        signin::status(adapter, output.exit, &output.stdout, &output.stderr) == Some(true)
-            || (explicit && !adapter.identity_probe() && output.exit == Some(0)),
-    )
+    match output {
+        Ok(output) => {
+            Some(signin::status(adapter, output.exit, &output.stdout, &output.stderr) == Some(true))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Some(explicit),
+        Err(_) => None,
+    }
 }

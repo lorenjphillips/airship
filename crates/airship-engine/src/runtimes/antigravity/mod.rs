@@ -1,6 +1,7 @@
 mod launch;
 pub mod screen;
 pub mod session;
+pub(super) mod signin;
 pub mod usage;
 
 use super::{AdapterError, ExecEvent, LaunchPlan, LaunchSpec, ReadAdapter, Runtime, RuntimeRead};

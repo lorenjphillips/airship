@@ -2,6 +2,8 @@ use airship::framework_builtin::invocation;
 use airship_engine::framework::EntryPoint;
 use std::path::{Path, PathBuf};
 
+#[path = "builtins/gate_ref.rs"]
+mod gate_ref;
 #[path = "builtins/review.rs"]
 mod review;
 
@@ -632,7 +634,6 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
         ("topic", &local),
         ("origin/topic", &pushed),
         ("remote-only", &pushed),
-        ("main", &main),
         ("7", &pushed),
         ("#7", &pushed),
         (pushed.as_str(), &pushed),
@@ -730,7 +731,6 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
         );
         assert!(resolved["cwd"].is_null());
     }
-    assert!(checkout.resolve("", false)?["cwd"].is_null());
 
     let tested = checkout.host.root.join("tested");
     let path = tested.display().to_string();

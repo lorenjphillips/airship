@@ -65,16 +65,14 @@ pub(in crate::service) fn apply_selection(
     Ok(account)
 }
 
-async fn probed(
+pub(super) async fn probed(
     service: &Service,
-    runtime: &str,
     adapter: ReadAdapter,
     account: &Account,
     refresh: bool,
+    fan_out: bool,
 ) -> Result<Identity, ErrorRecord> {
-    if !adapter.identity_probe() {
-        return Ok(Identity::default());
-    }
+    let runtime = &account.runtime;
     let key = format!("account:{}", account.id);
     if !refresh
         && let Some(saved) = probes::current_login(service, &key, 60).await?
@@ -82,37 +80,24 @@ async fn probed(
     {
         return Ok(identity);
     }
-    let program = service
+    let argv = service
         .units
         .as_ref()
         .and_then(|context| context.runtimes.get(runtime))
-        .and_then(|runtime| runtime.probe_argv("status").into_iter().next())
-        .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?
+        .probe_argv("status");
     let (launcher, executable) = probe_context(service)?;
-    let spec = airship_engine::host::probe::Spec {
-        argv: std::iter::once(program)
-            .chain(adapter.status_arguments(account.home.is_some()))
-            .collect(),
-        cwd: service.home.clone(),
-        environment: account
-            .home
-            .iter()
-            .map(|home| (adapter.home_variable().into(), home.display().to_string()))
-            .collect(),
-        timeout_ms: 8000,
-        byte_limit: 65536,
-        terminal: false,
-        ..Default::default()
+    let spec = adapter.account_probe(
+        probe_spec(argv, adapter, "status", &service.home),
+        account,
+        false,
+    );
+    let identity = tokio::select! {
+        output = run_probe(launcher, &executable, adapter, "status", spec) => output
+            .map(|output| adapter.probed_identity(output.exit, &output.stdout, &output.stderr))
+            .unwrap_or_default(),
+        _ = tokio::time::sleep(Duration::from_secs(6)), if fan_out => Identity::default(),
     };
-    let identity = airship_engine::host::probe::run(
-        launcher.server.clone(),
-        &launcher.paths,
-        &executable,
-        spec,
-    )
-    .await
-    .map(|output| adapter.probed_identity(output.exit, &output.stdout, &output.stderr))
-    .unwrap_or_default();
     runtime_cache(
         service,
         roster::CacheRequest::Put {
@@ -134,6 +119,7 @@ async fn identity(
     adapter: ReadAdapter,
     account: &Account,
     refresh: bool,
+    fan_out: bool,
 ) -> Identity {
     let directory = account_home(account, adapter);
     let stored = tokio::task::spawn_blocking(move || adapter.stored_identity(&directory))
@@ -146,7 +132,7 @@ async fn identity(
             let _ = probes::record_stored_login(service, account, adapter).await;
             identity
         }
-        _ => probed(service, &account.runtime, adapter, account, refresh)
+        _ => probed(service, adapter, account, refresh, fan_out)
             .await
             .unwrap_or_default(),
     }
@@ -158,7 +144,9 @@ pub(in crate::service) async fn account_sign_in(
     account: &Account,
     refresh: bool,
 ) -> Option<bool> {
-    identity(service, adapter, account, refresh).await.signed_in
+    identity(service, adapter, account, refresh, false)
+        .await
+        .signed_in
 }
 
 pub(in crate::service) async fn launch_accounts(
@@ -222,7 +210,11 @@ fn merge_retained(
     true
 }
 
-async fn rows(service: &Service, refresh: bool) -> Result<(Vec<Value>, bool), ErrorRecord> {
+async fn rows(
+    service: &Service,
+    refresh: bool,
+    fan_out: bool,
+) -> Result<(Vec<Value>, bool), ErrorRecord> {
     let adapters = adapters(service)?;
     let registry = registry(service, &adapters)?;
     let mut observed: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -263,7 +255,7 @@ async fn rows(service: &Service, refresh: bool) -> Result<(Vec<Value>, bool), Er
             .filter_map(|account| {
                 adapters
                     .get(&account.runtime)
-                    .map(|adapter| identity(service, *adapter, account, refresh))
+                    .map(|adapter| identity(service, *adapter, account, refresh, fan_out))
             })
             .collect(),
     )
@@ -313,7 +305,7 @@ async fn rows(service: &Service, refresh: bool) -> Result<(Vec<Value>, bool), Er
             "id": account.id,
             "runtime": account.runtime,
             "name": account.name,
-            "home": account.home,
+            "home": if fan_out { None } else { account.home.as_ref() },
             "default": registry.is_default(account),
             "signed_in": identity.signed_in,
             "email": identity.email,
@@ -464,8 +456,9 @@ pub async fn accounts(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
+    let fan_out = invocation.options.contains_key("fan_out");
     if invocation.command == CommandId::AccountsLs {
-        let (accounts, complete) = rows(service, flag(invocation, "refresh")).await?;
+        let (accounts, complete) = rows(service, flag(invocation, "refresh"), fan_out).await?;
         return Ok((json!({"accounts":accounts,"complete":complete}), None));
     }
     caller
@@ -502,15 +495,19 @@ pub async fn accounts(
             let adapter = *adapters
                 .get(runtime)
                 .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+            let name = text(invocation, "name");
+            if fan_out
+                && engine_accounts::valid_name(name)
+                && name != "default"
+                && let Ok(existing) = registry.get(&engine_accounts::id(runtime, name))
+                && existing.runtime == runtime
+                && existing.name == name
+            {
+                return Ok((json!({"account":existing.id}), None));
+            }
             let shared = adapter.config_home(&inherited());
             registry
-                .add(
-                    &service.home,
-                    adapter,
-                    runtime,
-                    text(invocation, "name"),
-                    &shared,
-                )
+                .add(&service.home, adapter, runtime, name, &shared)
                 .map_err(failure)?
         }
         CommandId::AccountsDefault => registry
@@ -540,7 +537,10 @@ pub async fn accounts(
     };
     registry.save(&service.home).map_err(failure)?;
     drop(guard);
-    let (rows, complete) = rows(service, false).await?;
+    if fan_out {
+        return Ok((json!({"account":account.id}), None));
+    }
+    let (rows, complete) = rows(service, false, false).await?;
     Ok((
         json!({"account":rows.iter().find(|row| row["id"] == account.id),"accounts":rows,"complete":complete}),
         None,

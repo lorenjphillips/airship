@@ -1,16 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/sign-in",
-  "title": "Native runtime sign-in on one host",
+  "title": "Native runtime sign-in on one or all hosts",
   "$defs": {
     "sign_in_state": {
       "type": "object",
       "required": [
         "runtime",
+        "account",
+        "email",
         "installed",
         "logged_in",
         "state",
         "attempt",
+        "attempt_state",
         "expires_at",
         "url",
         "device_code",
@@ -18,8 +21,15 @@
         "input_required"
       ],
       "properties": {
+        "host": {"type": "string"},
         "runtime": {
           "type": "string"
+        },
+        "account": {
+          "type": "string"
+        },
+        "email": {
+          "type": ["string", "null"]
         },
         "installed": {
           "type": "boolean"
@@ -43,6 +53,9 @@
             "expired",
             "cancelled"
           ]
+        },
+        "attempt_state": {
+          "enum": [null, "starting", "waiting", "cancelling", "cancelled", "expired", "failed", "signed_in"]
         },
         "attempt": {
           "type": [
@@ -77,12 +90,53 @@
       },
       "additionalProperties": false
     },
+    "dry_run": {
+      "type": "object",
+      "required": ["runtime", "account", "dry_run"],
+      "properties": {
+        "runtime": {"type": "string"},
+        "account": {"type": "string"},
+        "dry_run": {"const": true}
+      }
+    },
+    "aggregate": {
+      "type": "object",
+      "required": ["hosts"],
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["host"],
+            "properties": {"host": {"type": "string"}},
+            "oneOf": [
+              {"$ref": "#/$defs/sign_in_state"},
+              {"$ref": "#/$defs/dry_run"},
+              {
+                "required": ["reachable", "error"],
+                "properties": {
+                  "reachable": {"type": "boolean"},
+                  "error": {"type": "object", "required": ["code", "message"]}
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
     "data_runtimes_sign-in": {
-      "$ref": "#/$defs/sign_in_state"
+      "oneOf": [
+        {"$ref": "#/$defs/sign_in_state"},
+        {"$ref": "#/$defs/dry_run"},
+        {"$ref": "#/$defs/aggregate"}
+      ]
     },
     "data_runtimes_sign-in-status": {
-      "$ref": "#/$defs/sign_in_state"
+      "oneOf": [
+        {"$ref": "#/$defs/sign_in_state"},
+        {"$ref": "#/$defs/aggregate"}
+      ]
     }
   },
-  "$ref": "#/$defs/sign_in_state"
+  "$ref": "#/$defs/data_runtimes_sign-in"
 }

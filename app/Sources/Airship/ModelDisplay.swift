@@ -49,8 +49,6 @@ enum RuntimeName {
         }
     }
 
-    static func terminalSignIn(_ runtime: String) -> Bool { runtime == "antigravity" }
-
     static func label(_ runtime: String) -> String { runtime == "claude" ? "Claude Code" : runtime == "codex" ? "Codex" : runtime.capitalized }
 }
 

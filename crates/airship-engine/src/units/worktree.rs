@@ -654,36 +654,31 @@ fn confirmed_push(home: &Path, unit: &Unit) -> Option<String> {
     push["oid"].as_str().map(String::from)
 }
 
-pub fn unsaved(home: &Path, unit: &Unit) -> storage::Result<Option<String>> {
-    unsaved_work(&unit.spec, confirmed_push(home, unit).as_deref())
-}
-
-fn unsaved_work(spec: &Spec, pushed: Option<&str>) -> storage::Result<Option<String>> {
-    let plain = spec
-        .runner
-        .as_ref()
-        .map(|runner| &runner.specification["worktree"])
-        .filter(|_| super::plain::is_plain(spec));
-    let field = |key: &str| plain.and_then(|tree| tree[key].as_str());
-    let intent = spec.worktree.as_ref().filter(|intent| intent.disposable);
-    let (executable, path, base) = match (intent, field("git"), field("path"), field("base")) {
-        (Some(intent), ..) => (&*intent.git, &*intent.path, &*intent.base),
-        (_, Some(git), Some(path), Some(base)) => (Path::new(git), Path::new(path), base),
-        _ => return Ok(None),
-    };
-    if fs::symlink_metadata(path).is_err() {
-        return Ok(None);
+fn unsaved_work(
+    executable: &Path,
+    path: &Path,
+    base: &str,
+    pushed: Option<&str>,
+    plain: bool,
+) -> storage::Result<Option<String>> {
+    let mut args = vec!["status", "--porcelain", "-z", "-uall"];
+    if plain {
+        args.push("--ignored=matching");
     }
-    let changed = git(
-        executable,
-        path,
-        &["status", "--porcelain", "--untracked-files=all"],
-    )?;
+    let changed = git(executable, path, &args)?;
     let head = git(executable, path, &["rev-parse", "HEAD"])?;
-    let work = if !changed.is_empty() {
+    let work = if changed
+        .split_terminator('\0')
+        .any(|row| !row.starts_with("!! "))
+    {
         "uncommitted changes"
     } else if !published(executable, path, &head, base, pushed)? {
         "unpushed commits"
+    } else if plain && let Err(reason) = cache::check_ignored(path, &changed) {
+        return Ok(Some(format!(
+            "Workspace {} was kept ({reason}).",
+            path.display()
+        )));
     } else {
         return Ok(None);
     };
@@ -713,42 +708,9 @@ fn published(
     Ok(!git(executable, cwd, &args)?.is_empty())
 }
 
-pub fn cleanup(paths: &Paths, unit: &Unit) -> storage::Result<Option<String>> {
-    let spec = &unit.spec;
-    let Some(intent) = spec.worktree.as_ref().filter(|intent| intent.disposable) else {
-        return Ok(None);
-    };
-    let path = intent.path.to_str().ok_or(invalid("worktree_path"))?;
-    let (executable, source) = (&intent.git, &intent.source);
-    let receipt = confirmed_push(paths.home(), unit);
-    let pushed = receipt.as_deref();
-    let present = fs::symlink_metadata(&intent.path).is_ok();
-    if present {
-        prepare(paths, spec)?;
-        if let Some(kept) = unsaved_work(spec, pushed)? {
-            return Ok(Some(kept));
-        }
-    }
-    let removal = git(executable, source, &["worktree", "remove", "--", path]);
-    if present {
-        removal?;
-    }
-    if intent.detach || intent.existing_branch {
-        return Ok(None);
-    }
-    let reference = format!("refs/heads/{}", intent.branch);
-    let Ok(tip) = git(executable, source, &["rev-parse", "--verify", &reference]) else {
-        return Ok(None);
-    };
-    if !published(executable, source, &tip, &intent.base, pushed)? {
-        return Ok(Some(format!(
-            "Branch {} was kept because it has unpushed commits.",
-            intent.branch
-        )));
-    }
-    git(executable, source, &["update-ref", "-d", &reference, &tip])?;
-    Ok(None)
-}
+pub mod cache;
+mod cleanup;
+pub use cleanup::{cleanup, unsaved};
 
 pub fn owned_path(spec: &Spec) -> Option<&Path> {
     spec.worktree

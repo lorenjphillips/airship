@@ -90,7 +90,7 @@ import AppKit
                 })
             }
         }
-        let signInScreens: [Screen] = ["signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"].map { phase in
+        let signInScreens: [Screen] = ["signed_out", "starting", "waiting", "cancelling", "signed_in", "failed", "expired", "cancelled", "not_installed"].map { phase in
             Screen(name: "sign-in-" + phase, kind: .page, note: "Per-host native account sign-in", prepare: { store in
                 RuntimeSignInPreview.seed(store, phase: phase)
             }) { store in AnyView(RuntimeSignInPreview().environment(store)) }

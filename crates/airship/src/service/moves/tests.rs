@@ -108,6 +108,7 @@ fn destination_environment_replaces_source_account_and_runtime_paths() {
             "CLAUDE_CONFIG_DIR".into(),
             "/source-home/private-runtime".into(),
         ),
+        ("GEMINI_HOME".into(), "/source-home/antigravity".into()),
         ("TMPDIR".into(), "/source-temporary".into()),
         ("AIRSHIP_ACCOUNT".into(), "claude:work".into()),
         ("PROJECT_FILE".into(), "/source-work/file".into()),
@@ -117,6 +118,7 @@ fn destination_environment_replaces_source_account_and_runtime_paths() {
         ("USER".into(), "destination-user".into()),
         ("PATH".into(), "/destination-home/bin:/usr/bin".into()),
         ("CODEX_HOME".into(), "/destination-home/runtime".into()),
+        ("GEMINI_HOME".into(), "/destination-home/antigravity".into()),
     ]);
     destination_environment(&mut source, &destination);
     for (key, value) in &destination {

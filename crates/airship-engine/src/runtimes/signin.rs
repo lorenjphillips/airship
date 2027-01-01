@@ -11,7 +11,9 @@ pub fn status(
         return None;
     }
     match adapter {
-        ReadAdapter::Antigravity => None,
+        ReadAdapter::Antigravity => {
+            super::antigravity::signin::identity(exit, stdout, stderr)?.signed_in
+        }
         ReadAdapter::Claude => {
             let value: Value = serde_json::from_slice(stdout).ok()?;
             match (exit, value.get("loggedIn").and_then(Value::as_bool)) {
@@ -56,15 +58,8 @@ pub use super::roster::status_args;
 mod shell;
 pub use shell::{compare_shell_context, context_diagnostic, shell_status_script};
 
-pub fn device_auth_supported(help: &[u8]) -> bool {
-    if help.len() > 64 * 1024 {
-        return false;
-    }
-    std::str::from_utf8(help).is_ok_and(|help| {
-        help.split_whitespace()
-            .any(|token| token == "--device-auth")
-    })
-}
+mod native;
+pub use native::supports;
 
 #[cfg(test)]
 mod tests {
@@ -180,6 +175,7 @@ mod tests {
             &["auth", "status", "--json"]
         );
         assert_eq!(status_args(ReadAdapter::Codex), &["login", "status"]);
+        let device_auth_supported = |help: &[u8]| native::has_flag(help, "--device-auth");
         assert!(device_auth_supported(
             b"Options:\n  --device-auth  Use device flow\n"
         ));
@@ -205,7 +201,9 @@ use serde_json::json;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Progress {
+    #[serde(skip_serializing)]
     pub url: Option<String>,
+    #[serde(skip_serializing)]
     pub device_code: Option<String>,
     pub manual_code: bool,
     pub input_required: bool,
@@ -213,7 +211,8 @@ pub struct Progress {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attempt {
     pub id: String,
-    pub runtime: String,
+    #[serde(alias = "runtime")]
+    pub account: String,
     pub generation: String,
     pub revision: u64,
     pub created_at: u64,
@@ -226,60 +225,38 @@ pub struct Attempt {
     #[serde(default)]
     pub cancel_requested: bool,
 }
-impl Attempt {
-    pub fn active(&self) -> bool {
-        matches!(self.state.as_str(), "starting" | "waiting" | "cancelling")
-    }
-    pub fn public(&self, installed: bool, logged_in: Option<bool>) -> Value {
-        let logged_in = if self.active() { None } else { logged_in };
-        let state = if !installed {
-            "not_installed"
-        } else if self.active() {
-            &self.state
-        } else if logged_in == Some(true) {
-            "signed_in"
-        } else if logged_in == Some(false) && self.state == "signed_in" {
-            "signed_out"
-        } else {
-            &self.state
-        };
-        let progress = if self.active() {
-            self.progress.clone()
-        } else {
-            Progress::default()
-        };
-        json!({"runtime":self.runtime,"installed":installed,"logged_in":logged_in,"state":state,"attempt":self.id,"expires_at":self.expires_at,"url":progress.url,"device_code":progress.device_code,"manual_code":progress.manual_code,"input_required":progress.input_required})
-    }
-}
+mod state;
+pub use state::public_state;
+
 pub enum Request {
     Read(String),
     Begin {
         authorization: Authorization,
         generation: String,
         key: RequestKey,
-        runtime: String,
+        account: String,
     },
     Claim {
-        runtime: String,
+        account: String,
         attempt: String,
         helper: LaunchRoot,
         pane: String,
     },
     Progress {
-        runtime: String,
+        account: String,
         attempt: String,
         progress: Progress,
     },
     Submit {
-        runtime: String,
+        account: String,
         attempt: String,
     },
     Cancel {
-        runtime: String,
+        account: String,
         attempt: String,
     },
     Complete {
-        runtime: String,
+        account: String,
         attempt: String,
         state: String,
     },
@@ -290,22 +267,6 @@ pub enum Reply {
 }
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS runtime_sign_in(attempt TEXT NOT NULL,revision INTEGER NOT NULL,runtime TEXT NOT NULL,generation TEXT NOT NULL,request_key TEXT NOT NULL,principal TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt,revision));CREATE INDEX IF NOT EXISTS runtime_sign_in_runtime ON runtime_sign_in(runtime,created_at,revision);";
 
-pub fn login_argv(adapter: ReadAdapter, device_auth: bool) -> Result<Vec<String>, ErrorRecord> {
-    match adapter {
-        ReadAdapter::Claude => Ok(["claude", "auth", "login"]
-            .into_iter()
-            .map(String::from)
-            .collect()),
-        ReadAdapter::Codex if device_auth => Ok(["codex", "login", "--device-auth"]
-            .into_iter()
-            .map(String::from)
-            .collect()),
-        _ => Err(error(
-            "sign_in_unsupported",
-            "native device sign-in is unavailable; use the runtime's terminal login",
-        )),
-    }
-}
 fn official_url(adapter: ReadAdapter, url: &str) -> bool {
     if url.len() > 8192
         || !url.is_ascii()
@@ -318,7 +279,7 @@ fn official_url(adapter: ReadAdapter, url: &str) -> bool {
         return false;
     }
     match adapter {
-        ReadAdapter::Antigravity => false,
+        ReadAdapter::Antigravity => super::antigravity::signin::authorization_url(url),
         ReadAdapter::Codex => url == "https://auth.openai.com/codex/device",
         ReadAdapter::Claude => {
             let Some((base, query)) = url.split_once('?') else {
@@ -416,7 +377,7 @@ pub fn progress(adapter: ReadAdapter, output: &[u8]) -> Progress {
             .map(String::from),
         _ => None,
     };
-    let manual_code = matches!(adapter, ReadAdapter::Claude) && url.is_some();
+    let manual_code = !matches!(adapter, ReadAdapter::Codex) && url.is_some();
     Progress {
         url,
         device_code,
@@ -426,42 +387,55 @@ pub fn progress(adapter: ReadAdapter, output: &[u8]) -> Progress {
 }
 pub(crate) fn bytes(request: &Request) -> storage::Result<usize> {
     let size = match request {
-        Request::Read(runtime) => runtime.len(),
+        Request::Read(account) => account.len(),
         Request::Begin {
             authorization,
             generation,
             key,
-            runtime,
+            account,
         } => {
-            authorization.principal_key.len() + generation.len() + key.random.len() + runtime.len()
+            authorization.principal_key.len() + generation.len() + key.random.len() + account.len()
         }
         Request::Claim {
-            runtime,
+            account,
             attempt,
             helper,
             pane,
-        } => runtime.len() + attempt.len() + serde_json::to_vec(helper)?.len() + pane.len(),
+        } => account.len() + attempt.len() + serde_json::to_vec(helper)?.len() + pane.len(),
         Request::Progress {
-            runtime,
+            account,
             attempt,
             progress,
-        } => runtime.len() + attempt.len() + serde_json::to_vec(progress)?.len(),
-        Request::Submit { runtime, attempt }
-        | Request::Cancel { runtime, attempt }
+        } => {
+            account.len()
+                + attempt.len()
+                + progress.url.as_ref().map_or(0, String::len)
+                + progress.device_code.as_ref().map_or(0, String::len)
+        }
+        Request::Submit { account, attempt }
+        | Request::Cancel { account, attempt }
         | Request::Complete {
-            runtime, attempt, ..
-        } => runtime.len() + attempt.len(),
+            account, attempt, ..
+        } => account.len() + attempt.len(),
     };
     if size > 16384 {
         return Err(storage::Error::InvalidRequest("sign_in"));
     }
     Ok(size)
 }
-fn latest(connection: &Connection, runtime: &str) -> storage::Result<Option<Attempt>> {
-    let value:Option<String>=connection.query_row("SELECT data FROM runtime_sign_in WHERE runtime=?1 ORDER BY created_at DESC,rowid DESC LIMIT 1",[runtime],|row|row.get(0)).optional()?;
-    value
-        .map(|value| serde_json::from_str(&value).map_err(Into::into))
-        .transpose()
+fn storage_key(account: &str) -> &str {
+    account.strip_suffix(":default").unwrap_or(account)
+}
+fn decode(data: &str) -> storage::Result<Attempt> {
+    let mut attempt: Attempt = serde_json::from_str(data)?;
+    if !attempt.account.contains(':') {
+        attempt.account.push_str(":default");
+    }
+    Ok(attempt)
+}
+fn latest(connection: &Connection, account: &str) -> storage::Result<Option<Attempt>> {
+    let value:Option<String>=connection.query_row("SELECT data FROM runtime_sign_in WHERE runtime=?1 ORDER BY created_at DESC,rowid DESC LIMIT 1",[storage_key(account)],|row|row.get(0)).optional()?;
+    value.map(|value| decode(&value)).transpose()
 }
 fn append(
     connection: &mut Connection,
@@ -482,7 +456,7 @@ fn append(
         params![
             attempt.id,
             storage::db(attempt.revision)?,
-            attempt.runtime,
+            storage_key(&attempt.account),
             attempt.generation,
             request_key,
             principal,
@@ -492,17 +466,17 @@ fn append(
             serde_json::to_string(attempt)?
         ],
     )?;
-    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'runtime.sign_in',?1,?2,'public',?3,?4)",params![attempt.id,storage::db(attempt.revision)?,json!({"runtime":attempt.runtime,"state":attempt.state}).to_string(),storage::db(now)?])?;
+    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'runtime.sign_in',?1,?2,'public',?3,?4)",params![attempt.id,storage::db(attempt.revision)?,json!({"runtime":attempt.runtime(),"account":attempt.account,"state":attempt.state}).to_string(),storage::db(now)?])?;
     transaction.commit()?;
     Ok(())
 }
 fn advance_expired(
     connection: &mut Connection,
-    runtime: &str,
+    account: &str,
     now: u64,
 ) -> storage::Result<Option<Attempt>> {
     use crate::host::process::{NativeProcessInspector, ProcessInspector};
-    let mut saved = latest(connection, runtime)?;
+    let mut saved = latest(connection, account)?;
     if let Some(attempt) = saved.as_mut()
         && attempt.active()
     {
@@ -538,30 +512,34 @@ pub(crate) fn apply(
     now: u64,
 ) -> storage::Result<Result<Reply, ErrorRecord>> {
     bytes(&request)?;
-    let runtime = match &request {
-        Request::Read(runtime)
-        | Request::Begin { runtime, .. }
-        | Request::Claim { runtime, .. }
-        | Request::Progress { runtime, .. }
-        | Request::Submit { runtime, .. }
-        | Request::Cancel { runtime, .. }
-        | Request::Complete { runtime, .. } => runtime,
+    let account = match &request {
+        Request::Read(account)
+        | Request::Begin { account, .. }
+        | Request::Claim { account, .. }
+        | Request::Progress { account, .. }
+        | Request::Submit { account, .. }
+        | Request::Cancel { account, .. }
+        | Request::Complete { account, .. } => account,
     };
-    if runtime.is_empty()
+    let Some((runtime, name)) = account.split_once(':') else {
+        return Err(storage::Error::InvalidRequest("account"));
+    };
+    if !super::accounts::valid_name(name)
+        || runtime.is_empty()
         || runtime.len() > 64
         || !runtime
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
-        return Err(storage::Error::InvalidRequest("runtime"));
+        return Err(storage::Error::InvalidRequest("account"));
     }
     let mut current = if matches!(
         &request,
         Request::Read(_) | Request::Begin { .. } | Request::Submit { .. } | Request::Cancel { .. }
     ) {
-        advance_expired(connection, runtime, now)?
+        advance_expired(connection, account, now)?
     } else {
-        latest(connection, runtime)?
+        latest(connection, account)?
     };
     if let Request::Read(_) = request {
         return Ok(Ok(Reply::Attempt(current)));
@@ -570,7 +548,7 @@ pub(crate) fn apply(
         authorization,
         generation,
         key,
-        runtime,
+        account,
     } = &request
     {
         let (saved_generation, policy): (String, u64) = connection.query_row(
@@ -600,17 +578,21 @@ pub(crate) fn apply(
             )
             .optional()?;
         if let Some((existing, principal, saved_generation)) = existing {
-            if principal != authorization.principal_key || saved_generation != *generation {
+            let attempt = decode(&existing)?;
+            if attempt.account != *account
+                || principal != authorization.principal_key
+                || saved_generation != *generation
+            {
                 return Err(storage::Error::IdempotencyConflict("payload_or_principal"));
             }
             return Ok(Ok(Reply::Began {
-                attempt: serde_json::from_str(&existing)?,
+                attempt,
                 created: false,
             }));
         }
         let attempt = Attempt {
             id,
-            runtime: runtime.clone(),
+            account: account.clone(),
             generation: generation.clone(),
             revision: 1,
             created_at: now,
@@ -676,7 +658,12 @@ pub(crate) fn apply(
         }
         Request::Cancel { .. } => {
             attempt.cancel_requested = true;
-            attempt.state = "cancelling".into();
+            attempt.state = if attempt.helper.is_none() {
+                "cancelled"
+            } else {
+                "cancelling"
+            }
+            .into();
             attempt.progress = Progress::default();
         }
         Request::Complete { state, .. }
@@ -745,24 +732,29 @@ mod attempt_tests {
             policy_revision: 0,
             inspect: InspectionScope::External,
         };
-        let request = || Request::Begin {
+        let request = |account: &str| Request::Begin {
             authorization: authorization.clone(),
             generation: "synthetic-generation".into(),
             key: RequestKey {
                 random: "a".repeat(32),
                 issued_at: 100,
             },
-            runtime: "synthetic".into(),
+            account: account.into(),
         };
         let Reply::Began { attempt, created } =
-            apply(&mut connection, request(), 100)?.map_err(|error| error.message)?
+            apply(&mut connection, request("synthetic:work"), 100)?
+                .map_err(|error| error.message)?
         else {
             return Err("begin".into());
         };
         assert!(created);
         assert!(matches!(
-            apply(&mut connection, request(), 101)?,
+            apply(&mut connection, request("synthetic:work"), 101)?,
             Ok(Reply::Began { created: false, .. })
+        ));
+        assert!(matches!(
+            apply(&mut connection, request("synthetic:other"), 101),
+            Err(storage::Error::IdempotencyConflict(_))
         ));
         let progress = Progress {
             url: Some("https://claude.ai/oauth/authorize?code=true&state=synthetic".into()),
@@ -773,51 +765,55 @@ mod attempt_tests {
         apply(
             &mut connection,
             Request::Progress {
-                runtime: "synthetic".into(),
+                account: "synthetic:work".into(),
                 attempt: attempt.id.clone(),
                 progress,
             },
             101,
         )?
         .map_err(|error| error.message)?;
-        apply(
-            &mut connection,
-            Request::Submit {
-                runtime: "synthetic".into(),
-                attempt: attempt.id.clone(),
-            },
-            102,
-        )?
-        .map_err(|error| error.message)?;
-        assert!(
-            apply(
-                &mut connection,
-                Request::Submit {
-                    runtime: "synthetic".into(),
-                    attempt: attempt.id.clone()
-                },
-                103
-            )?
-            .is_err()
-        );
+        let submit = || Request::Submit {
+            account: attempt.account.clone(),
+            attempt: attempt.id.clone(),
+        };
+        apply(&mut connection, submit(), 102)?.map_err(|error| error.message)?;
+        assert!(apply(&mut connection, submit(), 103)?.is_err());
         let Reply::Attempt(Some(expired)) =
-            apply(&mut connection, Request::Read("synthetic".into()), 701)?
+            apply(&mut connection, Request::Read("synthetic:work".into()), 701)?
                 .map_err(|error| error.message)?
         else {
             return Err("read".into());
         };
-        assert_eq!(expired.state, "expired");
+        let still_authorized = expired.public(true, Some(true));
+        assert_eq!(still_authorized["state"], "signed_in");
+        assert_eq!(still_authorized["attempt_state"], "expired");
         assert_eq!(expired.public(true, Some(false))["state"], "expired");
         let finished = Attempt {
             state: "signed_in".into(),
             ..expired.clone()
         };
         assert_eq!(finished.public(true, Some(false))["state"], "signed_out");
-        assert_eq!(finished.public(true, None)["state"], "signed_in");
+        assert_eq!(finished.public(true, None)["state"], "unknown");
         assert!(expired.progress.url.is_none());
         let rows: i64 =
             connection.query_row("SELECT count(*) FROM runtime_sign_in", [], |row| row.get(0))?;
         assert_eq!(rows, 4);
+        let saved: String = connection.query_row(
+            "SELECT group_concat(data) FROM runtime_sign_in",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(!saved.contains("https://"));
+        let event: String = connection.query_row(
+            "SELECT payload FROM events WHERE kind='runtime.sign_in' ORDER BY revision DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&event)?,
+            json!({"runtime":"synthetic","account":"synthetic:work","state":"expired"})
+        );
+
         Ok(())
     }
 }

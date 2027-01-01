@@ -366,7 +366,19 @@ impl ReadAdapter {
                 .filter(|event| event.kind == "user" && !event.truncated)
             {
                 let body_v1 = match self {
-                    Self::Claude => claude::paste::submitted_body(&event.text),
+                    Self::Claude => {
+                        let text = &event.text;
+                        let command = if text.starts_with("<command-name>")
+                            || text.starts_with("<command-message>")
+                        {
+                            claude::transcript::command_markup(text)
+                                .flatten()
+                                .filter(|body| body.starts_with('/'))
+                        } else {
+                            None
+                        };
+                        command.or_else(|| claude::paste::submitted_body(text))
+                    }
                     Self::Codex | Self::Antigravity => None,
                 };
                 let mut observed = source.clone();
@@ -560,6 +572,35 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn claude_receipts_only_derive_slash_commands_from_leading_command_markup()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (raw, expected) in [
+            (
+                "<command-name>/compact</command-name><command-message>compact</command-message><command-args></command-args>",
+                Some("/compact"),
+            ),
+            (
+                "<command-message>handoff</command-message><command-name>/handoff</command-name><command-args>wave two</command-args>",
+                Some("/handoff wave two"),
+            ),
+            (
+                "<local-command-stdout>/compact</local-command-stdout>",
+                None,
+            ),
+            ("Explain <command-name>/compact</command-name>", None),
+            ("<command-message>compact</command-message>", None),
+        ] {
+            let source = source(&user(raw))?;
+            let read = ReadAdapter::Claude.receipt_events(&source, "session")?;
+            fs::remove_file(source.path)?;
+            assert!(read.issue.is_none());
+            assert_eq!(read.events[0].event.text, raw);
+            assert_eq!(read.events[0].body_v1.as_deref(), expected, "{raw}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn whole_message_wrapper_has_versioned_body_and_unchanged_native_evidence()
     -> Result<(), Box<dyn std::error::Error>> {

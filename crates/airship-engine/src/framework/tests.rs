@@ -388,6 +388,38 @@ fn semver_and_strict_manifest_validation() -> std::result::Result<(), Box<dyn st
     assert_eq!(loader.load("unknown", &Value::Null)?.warnings.len(), 1);
     loader.strict = true;
     assert!(loader.load("unknown", &Value::Null).is_err());
+    for flags in [
+        json!([{"name":"title","type":"string","default":"x"}]),
+        json!([{"name":"title","default":"x"}]),
+        json!([{"name":"model","type":"text","default":"x"}]),
+        json!([{"name":"dry-run","type":"bool"}]),
+        json!([{"name":"help","type":"bool"}]),
+        json!([{"name":"--title","type":"text"}]),
+        json!([{"type":"text"}]),
+        json!([{"name":"title","type":"text"},{"name":"title","type":"bool"}]),
+        json!([{"name":"title","type":"text","default":false}]),
+        json!([{"name":"strict","type":"bool","default":"true"}]),
+        json!([{"name":"items","type":"list","default":"a,b"}]),
+        json!([{"name":"items","type":"list","default":["a"," "]}]),
+    ] {
+        fixture.layer("sample", json!({"roles":{"inspect":{"flags":flags}}}))?;
+        let failure = loader
+            .load("sample", &Value::Null)
+            .err()
+            .ok_or("invalid flags accepted")?;
+        assert_eq!(failure.code, "framework_invalid", "{flags}");
+        assert!(failure.message.contains("inspect"), "{failure}");
+        if let Some(name) = flags[0]["name"].as_str() {
+            assert!(failure.message.contains(name), "{failure}");
+        }
+    }
+    fixture.layer(
+        "sample",
+        json!({"roles":{"inspect":{"flags":[
+            {"name":"title","type":"text","default":null}
+        ]}}}),
+    )?;
+    loader.load("sample", &Value::Null)?.validate(&json!({}))?;
     Ok(())
 }
 

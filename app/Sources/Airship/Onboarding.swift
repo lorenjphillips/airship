@@ -20,9 +20,7 @@ struct SetupRow: Identifiable {
     var code: String? = nil
     var shortStatus: String? = nil
     var id: String { kind.rawValue }
-    var offersBrowserSignIn: Bool {
-        kind.isRuntime && !RuntimeName.terminalSignIn(kind.rawValue) && (state == .warn || state == .pass)
-    }
+    var offersSignIn: Bool { kind.isRuntime && (state == .warn || state == .pass) }
     var short: String { shortStatus ?? (status.hasPrefix("installed · ") ? String(status.dropFirst("installed · ".count)) : status) }
     var name: String {
         switch kind {
@@ -97,15 +95,9 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
     private func runtimeRow(_ s: AirshipStore, _ step: Int, _ name: String) -> SetupRow {
         let kind = SetupRow.Kind(rawValue: name) ?? .claude
         let login = "Sign in here, or use the runtime’s login in a terminal on this Mac"
-        let terminalSignIn = RuntimeName.terminalSignIn(name)
-        let terminalLogin = "After setup, sign in with agy login from Hosts settings."
-        let installedStatus = "installed · sign in after setup"
         if mock {
             let failing = preview == name
-            if terminalSignIn {
-                return SetupRow(kind: kind, state: failing ? .pending : .pass, status: failing ? "not detected" : installedStatus,
-                                info: failing ? "Install Google Antigravity on this Mac. \(terminalLogin)" : terminalLogin)
-            }
+            if failing, name == "antigravity" { return SetupRow(kind: kind, state: .pending, status: "not detected", info: "Install Google Antigravity and sign in; Airship re-checks when you come back.") }
             if failing { return SetupRow(kind: kind, state: .pending, status: "not detected", info: "Install \(kind.rawValue == "claude" ? "Claude Code" : "Codex") and sign in; Airship re-checks when you come back.", code: name == "claude" ? "npm install -g @anthropic-ai/claude-code" : "npm install -g @openai/codex") }
             if name == "claude" && preview != "init" { return SetupRow(kind: kind, state: .warn, status: "installed · sign in", info: login, code: "claude auth login") }
             return SetupRow(kind: kind, state: .pass, status: "installed · signed in")
@@ -119,17 +111,11 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
         let remedy = loginCheck?.remedy ?? installed?.remedy ?? rt?.remedy
         guard let isInstalled else { return SetupRow(kind: kind, state: runtimesProbed ? .pending : .running, status: runtimesProbed ? "not detected" : "checking…") }
         guard isInstalled else {
-            if terminalSignIn {
-                return SetupRow(kind: kind, state: .pending, status: "not detected", info: "Optional. Install Google Antigravity on this Mac. \(terminalLogin)")
-            }
             return SetupRow(kind: kind, state: .pending, status: "not detected", info: remedy.map { "Not required. " + $0 } ?? "Not required. Install it and sign in; Airship re-checks when you come back.", code: remedy.flatMap(commandIn))
-        }
-        if terminalSignIn {
-            return SetupRow(kind: kind, state: .pass, status: installedStatus, info: terminalLogin)
         }
         switch loggedIn {
         case .some(true): return SetupRow(kind: kind, state: .pass, status: "installed · signed in")
-        case .some(false): return SetupRow(kind: kind, state: .warn, status: "installed · sign in", info: login, code: remedy.flatMap(commandIn) ?? "\(name) login")
+        case .some(false): return SetupRow(kind: kind, state: .warn, status: "installed · sign in", info: login, code: remedy.flatMap(commandIn) ?? (name == "antigravity" ? "agy login" : "\(name) login"))
         case .none: return SetupRow(kind: kind, state: .pass, status: "installed", info: "Sign-in state could not be read; the first agent will tell you if it needs a login.")
         }
     }

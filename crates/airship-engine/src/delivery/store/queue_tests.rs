@@ -2,12 +2,17 @@ use super::*;
 
 #[test]
 fn uncertain_input_allows_next_send_and_recovers_from_late_transcript() -> Result<()> {
+    recover_late_receipt("first garden request", "first garden request")?;
+    recover_late_receipt("/compact", "<command-name>/compact</command-name>")
+}
+
+fn recover_late_receipt(sent: &str, recorded: &str) -> Result<()> {
     use std::{fs, os::unix::fs::MetadataExt};
     let mut db = database()?;
     let path = std::env::temp_dir().join(format!("airship-late-receipt-{}", random_hex(12)?));
     fs::write(&path, b"{}\n")?;
     let metadata = fs::metadata(&path)?;
-    let mut first = native_attempt(&mut db, "first garden request")?;
+    let mut first = native_attempt(&mut db, sent)?;
     first.source = Some(Source {
         path: path.display().to_string(),
         device: metadata.dev(),
@@ -34,7 +39,7 @@ fn uncertain_input_allows_next_send_and_recovers_from_late_transcript() -> Resul
         apply(&mut db, Request::InputAttempt(first.id.clone()), 1001)?,
         Reply::Attempt(None)
     ));
-    let record = json!({"type":"user","sessionId":"session","uuid":"late-first","timestamp":"1970-01-01T00:16:41Z","message":{"role":"user","content":"first garden request"}});
+    let record = json!({"type":"user","sessionId":"session","uuid":"late-first","timestamp":"1970-01-01T00:16:41Z","message":{"role":"user","content":recorded}});
     fs::write(
         &path,
         format!("{{}}\n{{\"type\":\"future-runtime-event\"}}\n{record}\n"),
@@ -45,6 +50,7 @@ fn uncertain_input_allows_next_send_and_recovers_from_late_transcript() -> Resul
     late.native_id = entry.event.id;
     late.ts = entry.event.ts;
     late.text = entry.event.text;
+    late.native_body = entry.body_v1;
     late.source = Some(entry.source);
     assert!(confirmed(&mut db, late)?);
     assert!(confirmed(&mut db, evidence(&second))?);

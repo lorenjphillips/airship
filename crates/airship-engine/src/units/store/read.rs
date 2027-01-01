@@ -225,7 +225,8 @@ pub(super) fn record_outcome(transaction: &Transaction<'_>, unit: &Unit) -> Resu
 }
 
 fn outcome(connection: &Connection, row: &mut History) -> Result<()> {
-    if row.record["role"] != "lane" {
+    let lane = row.record["role"] == "lane";
+    if !lane && row.record["owns_worktree"] != true {
         return Ok(());
     }
     let mut query = connection.prepare_cached("SELECT CASE WHEN u.launch_id=?2 THEN u.diagnostic END,o.payload FROM units u LEFT JOIN unit_outcomes o ON o.launch=?2 WHERE u.id=?1")?;
@@ -233,6 +234,12 @@ fn outcome(connection: &Connection, row: &mut History) -> Result<()> {
         .query_row([&row.unit_id, &row.launch_id], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
+    if !lane {
+        if let Some(reason) = reason {
+            row.record["reason"] = reason.into();
+        }
+        return Ok(());
+    }
     row.record["reason"] = reason.unwrap_or_default().into();
     row.record["result"] = saved
         .map(|saved| serde_json::from_str(&saved))

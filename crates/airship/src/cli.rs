@@ -87,6 +87,9 @@ pub fn command_parser(spec: &CommandSpec) -> Command {
         .args_override_self(true);
     let mut groups = BTreeSet::new();
     for arg in spec.args.iter().chain(GLOBAL_FLAGS) {
+        if arg.kind == ArgType::Flags {
+            continue;
+        }
         parser = parser.arg(argument(arg));
         if let Some(group) = arg.group {
             groups.insert(group);
@@ -170,6 +173,16 @@ fn validate_globals(spec: &CommandSpec, matches: &ArgMatches) -> Result<(), Erro
                 "`{}` does not fan out; pass one host",
                 spec.id.wire()
             )));
+        }
+        if host == "all"
+            && spec.id == CommandId::RuntimesSignIn
+            && (matches.contains_id("attempt")
+                || matches.contains_id("code")
+                || bool_arg(matches, "cancel"))
+        {
+            return Err(ErrorRecord::usage(
+                "--attempt, --code and --cancel require one host",
+            ));
         }
         if host == "auto" && spec.scope != Scope::Auto {
             return Err(ErrorRecord::usage(
@@ -258,46 +271,7 @@ pub(crate) fn resolve(args: &[String]) -> Result<(&'static CommandSpec, Vec<Stri
     leading.extend_from_slice(tail);
     Ok((spec, leading))
 }
-fn parser_arguments(spec: &CommandSpec, tail: Vec<String>) -> Vec<String> {
-    if !spec.passthrough {
-        return tail;
-    }
-    let options: Vec<&ArgSpec> = spec
-        .args
-        .iter()
-        .chain(GLOBAL_FLAGS)
-        .filter(|a| !a.flags.is_empty())
-        .collect();
-    let positional_count = spec
-        .args
-        .iter()
-        .filter(|a| a.flags.is_empty() && a.kind != ArgType::Argv)
-        .count();
-    let mut positional_used = 0;
-    let mut arguments = Vec::new();
-    let mut tokens = tail.into_iter().peekable();
-    while let Some(token) = tokens.next() {
-        let name = token.split('=').next().unwrap_or(&token);
-        if let Some(option) = options.iter().find(|a| a.flags.contains(&name)) {
-            let needs_value = option.kind != ArgType::Bool && !token.contains('=');
-            arguments.push(token);
-            if needs_value && let Some(value) = tokens.next() {
-                arguments.push(value);
-            }
-        } else if token.starts_with('-') {
-            if !token.contains('=')
-                && positional_used >= positional_count
-                && tokens.peek().is_some_and(|v| !v.starts_with('-'))
-            {
-                tokens.next();
-            }
-        } else if positional_used < positional_count {
-            positional_used += 1;
-            arguments.push(token);
-        }
-    }
-    arguments
-}
+mod arguments;
 pub fn execute(args: &[String], include_test_runtime: bool) -> Envelope {
     execute_at(
         args,
@@ -356,15 +330,7 @@ fn execute_at(
         {
             return Err(ErrorRecord::usage("--host given twice"));
         }
-        let matches = command_parser(spec)
-            .try_get_matches_from(parser_arguments(spec, tail))
-            .map_err(|e| {
-                usage(
-                    "bad_args",
-                    parse_message(&e),
-                    Some(&format!("airship help {}", spec.id.wire())),
-                )
-            })?;
+        let (matches, flags) = arguments::parse(spec, tail)?;
         if let Err(error) = validate_globals(spec, &matches) {
             config = Config::load(home).ok();
             return Err(error);
@@ -500,7 +466,13 @@ fn execute_at(
                 CommandId::Wait => return crate::attach::wait(home, invocation(spec, &matches)),
                 _ => {}
             }
-            let envelope = crate::client::execute(home, loaded, invocation(spec, &matches));
+            let mut request = invocation(spec, &matches);
+            if !flags.is_empty() {
+                request
+                    .arguments
+                    .insert("flags".into(), Value::Object(flags));
+            }
+            let envelope = crate::client::execute(home, loaded, request);
             if status_framework {
                 framework = status_framework_choices(&envelope, &loaded.host)
                     .unwrap_or_else(|| framework_choices(&loaded.framework, home));
@@ -909,6 +881,16 @@ pub fn invocation(spec: &CommandSpec, matches: &ArgMatches) -> airship_protocol:
     }
 }
 
+pub(crate) fn account_fanout(command: CommandId) -> bool {
+    matches!(
+        command,
+        CommandId::AccountsLs
+            | CommandId::AccountsAdd
+            | CommandId::RuntimesSignIn
+            | CommandId::RuntimesSignInStatus
+    )
+}
+
 pub fn validate_invocation(
     invocation: &airship_protocol::ipc::Invocation,
 ) -> Result<airship_protocol::ipc::Invocation, ErrorRecord> {
@@ -918,12 +900,16 @@ pub fn validate_invocation(
         .ok_or_else(|| ErrorRecord::usage("unknown command"))?;
     let mut tokens = Vec::new();
     let mut trailing = Vec::new();
+    let mut flags = None;
     let known = |key: &String| spec.args.iter().any(|arg| arg.name == key);
-    if !invocation.arguments.keys().all(known) {
-        return Err(ErrorRecord::usage("unknown command argument"));
+    if let Some(key) = invocation.arguments.keys().find(|k| !known(k)) {
+        return Err(ErrorRecord::usage(format!(
+            "unknown command argument: {key}"
+        )));
     }
     for (key, value) in &invocation.options {
         if !["dry_run", "host"].contains(&key.as_str())
+            && !(key == "fan_out" && account_fanout(invocation.command) && value == true)
             && !(key == "client" && matches!(value.as_str(), Some("app" | "cli")))
             && !(matches!(invocation.command, CommandId::LaneRun | CommandId::Lane)
                 && key == "caller_cwd"
@@ -944,7 +930,9 @@ pub fn validate_invocation(
                     || (["unit_hint", "launch_hint"].contains(&key.as_str())
                         && value.as_str().is_some_and(|text| text.len() <= 128))))
         {
-            return Err(ErrorRecord::usage("unknown invocation option"));
+            return Err(ErrorRecord::usage(format!(
+                "unknown invocation option: {key}"
+            )));
         }
     }
     if invocation
@@ -967,6 +955,13 @@ pub fn validate_invocation(
         let Some(value) = value else {
             continue;
         };
+        if arg.kind == ArgType::Flags {
+            if !value.is_object() {
+                return Err(ErrorRecord::usage("flags must be an object"));
+            }
+            flags = Some((arg.name, value));
+            continue;
+        }
         if arg.kind == ArgType::Bool {
             let value = value
                 .as_bool()
@@ -1016,12 +1011,16 @@ pub fn validate_invocation(
         .map_err(|e| ErrorRecord::usage(parse_message(&e)))?;
     validate_globals(spec, &matches)?;
     let mut checked = self::invocation(spec, &matches);
+    if let Some((name, value)) = flags {
+        checked.arguments.insert(name.into(), value.clone());
+    }
     checked.options.remove("client");
     if let Some(client) = invocation.options.get("client") {
         checked.options.insert("client".into(), client.clone());
     }
     let metadata: &[&str] = match invocation.command {
         CommandId::LaneRun | CommandId::Lane => &["caller_cwd", "caller_name"],
+        command if account_fanout(command) => &["fan_out"],
         CommandId::Hook => &["stdin", "unit_hint", "launch_hint"],
         _ => &[],
     };

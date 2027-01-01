@@ -1,0 +1,1 @@
+{"schema": "airship/v1", "ok": true, "command": "runtimes sign-in-status", "data": {"runtime": "codex", "account": "codex:default", "installed": true, "logged_in": null, "state": "cancelling", "attempt": "synthetic-attempt", "expires_at": 1794000000, "url": null, "device_code": null, "manual_code": false, "input_required": false}, "warnings": [], "host": "studio"}
