@@ -266,3 +266,36 @@ fn only_google_code_urls_with_the_native_redirect_are_kept() {
         assert_eq!(parsed(&other), Default::default());
     }
 }
+
+#[test]
+fn first_run_setup_needs_the_operator_only_while_it_covers_the_screen()
+-> Result<(), Box<dyn std::error::Error>> {
+    let adapter = ReadAdapter::Antigravity;
+    for fixture in [
+        include_str!("../../../tests/fixtures/runtimes/screens/antigravity/setup--theme.json"),
+        include_str!("../../../tests/fixtures/runtimes/screens/antigravity/setup--terms.json"),
+    ] {
+        let fixture: serde_json::Value = serde_json::from_str(fixture)?;
+        let frame = fixture["screen"].as_str().ok_or("screen")?;
+        let blocked = screen::detect(frame, 7).ok_or("setup missing")?;
+        assert_eq!(blocked.kind, "setup");
+        assert!(blocked.options.is_empty());
+        assert_eq!(adapter.dialog_key(frame, 1), None);
+        let moved = frame
+            .replace("  > ", "    ")
+            .replace("[Next]", "\u{1b}[1m>  Next\u{1b}[0m")
+            .replace("[Done]", ">  Done");
+        let again = screen::detect(&moved, 9).ok_or("moved selection missing")?;
+        assert_eq!(again.fingerprint, blocked.fingerprint);
+        for other in [
+            format!("{frame}\n────\n>\n────\n? for shortcuts\n"),
+            frame.replace("[Next]", "").replace("[Done]", ""),
+            frame
+                .replace("Choose your color scheme:", "Color Scheme")
+                .replace("Terms of Service & Data Use", "Terms"),
+        ] {
+            assert!(screen::detect(&other, 7).is_none(), "{other}");
+        }
+    }
+    Ok(())
+}

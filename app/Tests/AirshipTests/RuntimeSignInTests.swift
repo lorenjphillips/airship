@@ -28,7 +28,7 @@ import XCTest
     }
 
     func testRecoveryTitlesNeverUseTerminalText() {
-        for kind in ["login", "trust", "bypass_confirm", "picker", "future"] {
+        for kind in ["login", "trust", "bypass_confirm", "picker", "setup", "future"] {
             let blocked = Blocked(kind: kind, text: "unrelated screen tail")
             XCTAssertFalse(blocked.recoveryTitle(runtime: "Claude Code", host: "Box A").contains("unrelated"))
             XCTAssertNotNil(blocked.recoveryHint)
