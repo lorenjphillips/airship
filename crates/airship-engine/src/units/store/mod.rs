@@ -403,7 +403,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             .map(|step| Reply::Runner(step.map(Box::new)));
     }
     if let Request::Cascade { operation, reap } = request {
-        return cascade::apply(connection, &operation, &reap, now);
+        return cascade::apply(connection, &operation, reap.as_ref(), now);
     }
     if let Some(reply) = read::answer(connection, &request)? {
         return Ok(reply);

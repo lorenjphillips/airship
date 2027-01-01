@@ -766,6 +766,7 @@ CREATE INDEX IF NOT EXISTS decisions_asker ON decisions(asker_key,status);
 CREATE TABLE IF NOT EXISTS operations(generation TEXT NOT NULL,id TEXT PRIMARY KEY,request_key TEXT NOT NULL,issued_at INTEGER NOT NULL,principal_key TEXT NOT NULL,payload_hash TEXT NOT NULL,payload BLOB,kind TEXT NOT NULL,phase TEXT NOT NULL,outcome TEXT NOT NULL,revision INTEGER NOT NULL,result TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,deadline INTEGER,policy_revision INTEGER NOT NULL,UNIQUE(generation,request_key));
 CREATE VIEW IF NOT EXISTS active_operations AS SELECT * FROM operations WHERE (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown') AND NOT(kind='send' AND phase IN ('delivery_unknown','cancelled'));
 CREATE INDEX IF NOT EXISTS operations_retention ON operations(updated_at);
+CREATE INDEX IF NOT EXISTS operations_cascade ON operations(payload_hash) WHERE kind IN ('stop','close');
 CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,transaction_id TEXT NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,revision INTEGER NOT NULL,visibility TEXT NOT NULL,payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB))<=16384),created_at INTEGER NOT NULL);
 ";
 

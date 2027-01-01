@@ -530,6 +530,12 @@ that controller remains in the inventory. A configured alias that fails is still
   workspace stays on disk, and its history row says why in `reason`. `asking_lanes` lists each closed lane that
   still had a question, with the question as `reason`; `history ls` keeps it in `result.blocked`. Interrupted lanes
   stay open and are listed in `interrupted_lanes`, unless `--with-lanes` is given.
+- The parent operation stays pending until every local stop and close it requested has finished. Each child
+  operation gets at most one attempt per reconciliation pass. A failed attempt waits for the next scheduled
+  pass, with the usual backoff when the store is busy. Once a stop is recorded, recovery resumes at completion.
+  The service saves workspace and question reasons when it queues each close, so a retry includes lanes that
+  have already left the live list. For older operations without saved reasons it uses the closed lane's
+  diagnostic and any outstanding question.
 - An unsaved lane whose owner is already gone is held for one hour, then closed the same way. An owner on another
   host counts as gone only when that host answers that it closed there and did not move. An unreachable host, or an
   owner with no record, does not.

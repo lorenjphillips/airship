@@ -79,6 +79,17 @@ pub(in crate::service) async fn execute_job(
     service: &Service,
     operation: &str,
 ) -> Result<Value, ErrorRecord> {
+    attempt(service, operation, &mut BTreeSet::new()).await
+}
+
+pub(super) async fn attempt(
+    service: &Service,
+    operation: &str,
+    attempted: &mut BTreeSet<String>,
+) -> Result<Value, ErrorRecord> {
+    if !attempted.insert(operation.to_owned()) {
+        return Err(error("busy", "waiting for the next reconciliation pass"));
+    }
     let context = service
         .units
         .as_ref()
@@ -125,7 +136,7 @@ pub(in crate::service) async fn execute_job(
     let mut lanes = Value::Null;
     if stops {
         super::super::runners::forget_interruption(service, &unit)?;
-        lanes = super::lanes::stop(service, operation, &unit).await?;
+        lanes = super::lanes::stop(service, operation, &unit, attempted).await?;
     }
     if job.phase == "ready" {
         if matches!(job.command.as_str(), "start" | "restart") {
@@ -180,14 +191,16 @@ pub(in crate::service) async fn execute_job(
         phase(service, operation, "prepared", "stopping").await?;
         job.phase = "stopping".into();
     }
-    if job.phase == "stopping" {
+    if job.phase == "stopping"
+        && !matches!(
+            (job.command.as_str(), unit.phase.as_str()),
+            ("close", "closed") | ("stop", "stopped")
+        )
+    {
         let launcher = context.launcher.clone();
         let saved = unit.clone();
         let close = job.command == "close";
         tokio::task::spawn_blocking(move || {
-            if close && saved.phase == "closed" {
-                return Ok(());
-            }
             if close {
                 launcher.close(&saved)
             } else {
@@ -322,7 +335,7 @@ pub(in crate::service) async fn execute_job(
         _ => return Err(error("busy", "unit effect remains unconfirmed")),
     };
     if job.command == "close" || stops && super::lanes::may_own_lanes(unit) {
-        super::lanes::reap(service, &job, &unit.id, &mut lanes).await?;
+        super::lanes::reap(service, &job, &unit.id, &mut lanes, attempted).await?;
     }
     for (key, value) in lanes.as_object().into_iter().flatten() {
         if value.as_array().is_some_and(|rows| !rows.is_empty()) {

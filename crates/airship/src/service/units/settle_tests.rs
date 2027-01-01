@@ -379,3 +379,219 @@ fn stopping_an_owner_names_open_questions_and_leaves_interrupted_lanes() -> Test
         Ok(())
     })
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failure {
+    Cascade,
+    Stop,
+    Unconfirmed,
+    StopCompletion,
+    CloseCompletion,
+    ParentCompletion,
+}
+
+#[derive(Default)]
+struct Attempts {
+    failed: usize,
+    stops: usize,
+    closed: bool,
+}
+
+async fn recover_cascade(fault: Failure) -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = quiet(&fixture.0).await?;
+    let owner = launch(&service, "planner", None, 71).await?;
+    let dirty = dirty(&service, "dirty", &owner.id, 72).await?;
+    ended(&service, &dirty, done()).await?;
+    let running = fault != Failure::CloseCompletion;
+    let asking = if running {
+        let lane = launch_with(&service, "asking", Some(&owner.id), 73, |spec| {
+            spec["runner"] = Value::Null;
+            spec["oneshot"] = json!(false);
+            spec["capabilities"] = json!(["ask", "inbox"]);
+        })
+        .await?;
+        let caller = local(service.uid, &service.host, &lane.id, &lane.launch_id)?;
+        service
+            .writer
+            .submit(DbRequest::CreateDecision(CreateDecision {
+                authorization: Authorization::for_caller(&caller, false, None)?,
+                generation: service.generation.clone(),
+                key: RequestKey::generate(now())?,
+                expected_policy_revision: 0,
+                input: DecisionInput {
+                    action: None,
+                    asker: Asker::Unit {
+                        unit: lane.id.clone(),
+                    },
+                    question: "Which port?".into(),
+                    recommendation: "8080".into(),
+                    context: String::new(),
+                    options: Vec::new(),
+                },
+            }))
+            .await?;
+        lane
+    } else {
+        let lane = launch(&service, "asking", Some(&owner.id), 73).await?;
+        ended(&service, &lane, blocked()).await?;
+        lane
+    };
+    for lane in [&dirty, &asking] {
+        units::request(
+            &service.writer,
+            Request::Complete {
+                unit: lane.id.clone(),
+                operation: lane.operation_id.clone(),
+                command: "start".into(),
+                result: json!({}),
+            },
+        )
+        .await?;
+    }
+    let command = if fault == Failure::Cascade {
+        CommandId::Close
+    } else {
+        CommandId::Stop
+    };
+    let job = super::lanes_tests::accept_command(&service, command, "planner", running).await?;
+    let log = Arc::new(std::sync::Mutex::new(Attempts::default()));
+    let capture = log.clone();
+    let parent = job.clone();
+    service.writer.on_submission(Box::new(move |request| {
+        let DbRequest::Units(request) = request else {
+            return Ok(());
+        };
+        let mut attempts = capture.lock().map_err(|_| storage::Error::Closed)?;
+        let fail = match request {
+            Request::Transition { unit, phase, .. } if *unit == asking.id && phase == "stopped" => {
+                attempts.stops += 1;
+                matches!(fault, Failure::Stop | Failure::Unconfirmed)
+            }
+            Request::Complete { unit, command, .. } if *unit == asking.id => {
+                (command == "stop" && fault == Failure::StopCompletion)
+                    || (command == "close" && fault == Failure::CloseCompletion)
+            }
+            Request::Complete { unit, command, .. } if *unit == dirty.id && command == "close" => {
+                attempts.closed = true;
+                false
+            }
+            Request::Cascade { operation, .. } if *operation == parent => {
+                attempts.closed && fault == Failure::Cascade
+            }
+            Request::Complete { operation, .. } if *operation == parent => {
+                fault == Failure::ParentCompletion
+            }
+            _ => false,
+        };
+        if fail {
+            attempts.failed += 1;
+            return Err(if fault == Failure::Unconfirmed {
+                storage::Error::InvalidRequest("stop_unconfirmed")
+            } else {
+                storage::Error::StoreBusy
+            });
+        }
+        Ok(())
+    }))?;
+    let result = || {
+        units::request(
+            &service.writer,
+            Request::JobResult {
+                operation: job.clone(),
+            },
+        )
+    };
+    let initial = run_job(&service, &job).await;
+    assert!(initial.is_err(), "{fault:?}: {initial:?}");
+    assert_eq!(log.lock().map_err(|_| "attempts")?.failed, 1);
+    assert!(matches!(result().await?, Reply::Missing));
+    for pass in 2..=3 {
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let outcome = reconcile(&service).await;
+        if fault == Failure::Unconfirmed {
+            assert!(outcome.map_err(failure)?);
+        } else {
+            assert!(outcome.is_err_and(|record| record.code == "store_busy"));
+        }
+        assert!(matches!(result().await?, Reply::Missing));
+        let attempts = log.lock().map_err(|_| "attempts")?;
+        assert_eq!(attempts.failed, pass);
+        if fault == Failure::StopCompletion {
+            assert_eq!(attempts.stops, 1);
+        }
+    }
+    let path = Paths::resolve(&service.home, service.uid)?.database();
+    drop(service);
+    if fault == Failure::CloseCompletion {
+        rusqlite::Connection::open(path)?.execute(
+            "UPDATE operations SET result='{\"command\":\"stop\",\"result\":null}' WHERE id=?1",
+            [&job],
+        )?;
+    } else if fault == Failure::ParentCompletion {
+        rusqlite::Connection::open(path)?.execute_batch(
+            "UPDATE decisions SET status='resolved';
+             UPDATE operations SET result=NULL,payload=NULL WHERE phase='succeeded' AND kind IN ('stop','close');",
+        )?;
+    }
+    let service = quiet(&fixture.0).await?;
+    tokio::time::advance(Duration::from_secs(4)).await;
+    lanes::remote_pass(&service, &job).await.map_err(failure)?;
+    reconcile(&service).await.map_err(failure)?;
+    let Reply::Complete { result, .. } = units::request(
+        &service.writer,
+        Request::JobResult {
+            operation: job.clone(),
+        },
+    )
+    .await?
+    else {
+        return Err("cascade did not recover".into());
+    };
+    assert_eq!(result["reaped_lanes"], json!(["asking", "dirty"]));
+    let asked = json!([{"unit":"destination:asking","reason":"Which port?"}]);
+    assert_eq!(result["asking_lanes"], asked);
+    assert_eq!(result["kept_lanes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(result["kept_lanes"][0]["unit"], "destination:dirty");
+    assert!(
+        result["kept_lanes"][0]["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty())
+    );
+    if running {
+        assert_eq!(result["stopped_lanes"], json!(["destination:asking"]));
+    }
+    assert_eq!(run_job(&service, &job).await.map_err(failure)?, result);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_reap_after_closing_lanes_recovers_the_whole_result() -> TestResult {
+    recover_cascade(Failure::Cascade).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_lane_stop_runs_once_per_pass() -> TestResult {
+    recover_cascade(Failure::Stop).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn unconfirmed_lane_stop_waits_for_the_next_pass() -> TestResult {
+    recover_cascade(Failure::Unconfirmed).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_lane_stop_completion_does_not_repeat_the_stop() -> TestResult {
+    recover_cascade(Failure::StopCompletion).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn unflagged_parent_waits_for_closed_lane_completion_and_resumes_from_legacy_rows()
+-> TestResult {
+    recover_cascade(Failure::CloseCompletion).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_parent_completion_recovers_closed_lane_details() -> TestResult {
+    recover_cascade(Failure::ParentCompletion).await
+}

@@ -181,6 +181,12 @@ pub struct Job {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LaneNotes {
+    pub kept: Option<String>,
+    pub asking: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum SessionEvidence {
     Adopted {
         path: String,
@@ -221,7 +227,7 @@ pub enum Request {
     RetireJobs,
     Cascade {
         operation: String,
-        reap: Vec<String>,
+        reap: Option<BTreeMap<String, LaneNotes>>,
     },
     BindSession {
         unit: String,
@@ -346,6 +352,7 @@ pub enum Reply {
         pending: Vec<String>,
         lanes: Vec<String>,
         left: Vec<String>,
+        reaped: BTreeMap<String, Option<LaneNotes>>,
     },
     VerificationRoots(Vec<crate::identity::ManagedRoot>),
     Snapshot(std::sync::Arc<Snapshot>),
@@ -560,7 +567,7 @@ impl Request {
             | Self::RetireJobs => 0,
             Self::Requested { request } => request.len(),
             Self::History(key) => key.as_ref().map_or(0, String::len),
-            Self::Cascade { operation, reap } => operation.len() + reap.concat().len(),
+            Self::Cascade { operation, reap } => operation.len() + serde_json::to_vec(reap)?.len(),
             Self::ReadStopEvidence { launch } => launch.len(),
             Self::StopEvidence { launch, evidence } => {
                 launch.len() + serde_json::to_vec(evidence)?.len()

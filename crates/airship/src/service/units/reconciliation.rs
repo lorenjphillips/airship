@@ -139,9 +139,10 @@ pub async fn reconcile(service: &Service) -> Result<bool, ErrorRecord> {
         );
     }
     let jobs = snapshot(service).await?;
+    let mut attempted = BTreeSet::new();
     let mut refused = None;
     for job in jobs.jobs.iter().filter(|job| runnable(job, &jobs.units)) {
-        if let Err(failure) = execute_job(service, &job.operation).await
+        if let Err(failure) = jobs::attempt(service, &job.operation, &mut attempted).await
             && failure.code == "store_busy"
         {
             refused = Some(failure);

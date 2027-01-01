@@ -179,8 +179,17 @@ pub(super) async fn accept(
     target: &str,
     with_lanes: bool,
 ) -> TestResult<String> {
+    accept_command(service, CommandId::Stop, target, with_lanes).await
+}
+
+pub(super) async fn accept_command(
+    service: &Service,
+    command: CommandId,
+    target: &str,
+    with_lanes: bool,
+) -> TestResult<String> {
     let mut caller = session_cmds::service_caller(service).map_err(failure)?;
-    let mut stop = lanes::targeting(CommandId::Stop, target);
+    let mut stop = lanes::targeting(command, target);
     stop.arguments
         .insert("with_lanes".into(), json!(with_lanes));
     let accepted = dispatch(service, &mut caller, &stop, Some(request_key()?)).await;
