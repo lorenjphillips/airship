@@ -601,11 +601,13 @@ the same 600-character and 4-line limits, run grouping, categories and summary c
 
 - Notes read inline in the secondary color with no heading. A folded note joins the start
   of its Markdown blocks into one text, so 4 lines means 4 lines on screen at any text size.
-- Loading the full text of a truncated note leaves it open.
+- A folded note that is also truncated offers **Show full message** beside **Show more**.
+  Loading the full text leaves the note open.
 - A call is failed when its row says **Failed**, which on the phone includes a nonzero exit
   code. Interrupted calls now say **Interrupted**.
-- A find match opens its run, tool details or note until the selection leaves it. It no
-  longer saves them as open. Closing find returns to the run's summary if the row folded.
+- A find match opens its run, tool details or note until the selection leaves it. It never
+  saves them as open, and toggling one meanwhile saves it as closed. **Show less** is
+  hidden on a matched note. Closing find returns to the run's summary if the row folded.
 - A reading anchor can name a summary. It resolves as on the Mac when earlier calls join
   the run, and it protects the call it was named for from eviction.
 - **Show less** returns to the top of a note that was the first visible row.
@@ -614,6 +616,8 @@ the same 600-character and 4-line limits, run grouping, categories and summary c
 - Rows keep the phone's uniform spacing. Read-only search context shows every event open
   and does not group calls.
 
+These simulator checks are still owed: `simctl` hung on the build host for issues 558 and 602,
+where Xcode reports that CoreSimulator is older than its build needs.
 On an Xcode host check opening and folding runs, the 4-line clamp at large text sizes,
 find across a folded run, and **Show less** from the end of a long note.
 

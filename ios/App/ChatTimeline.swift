@@ -113,13 +113,13 @@ struct TurnRow: View {
                     if let exit = tool.exit { Text("Exit \(exit)").font(.caption) }
                 }
                 if turn.isTruncated && detail == nil { Text("Partial message").font(.caption) }
-                if turn.isTruncated, let detail {
-                    Button(failed ? "Retry full message" : "Show full message") {
-                        Task { await detail.full(turn.id) }
-                    }
-                    .frame(minHeight: 44)
-                    .disabled(!detail.available || detail.loading)
+            }
+            if turn.isTruncated, !folded || turn.preview != nil, let detail {
+                Button(failed ? "Retry full message" : "Show full message") {
+                    Task { await detail.full(turn.id) }
                 }
+                .frame(minHeight: 44)
+                .disabled(!detail.available || detail.loading)
             }
             if turn.preview != nil, detail != nil, !matched {
                 Button(expanded ? "Show less" : "Show more", action: toggle).frame(minHeight: 44)

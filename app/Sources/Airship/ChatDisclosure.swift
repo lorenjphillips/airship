@@ -19,7 +19,7 @@ import Foundation
         cancel()
         let history = chat.history
         pinned = history
-        history.toggle(id)
+        history.toggle(id, revealing: chat.revealed)
         let task = Task { [weak self, weak chat, weak history] in
             do { try await Task.sleep(for: delay) } catch { return }
             guard !Task.isCancelled, let self else { return }

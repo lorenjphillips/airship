@@ -156,7 +156,7 @@ public final class SessionDetailState {
     @discardableResult
     public func toggle(_ id: String) -> String? {
         guard let timeline else { return nil }
-        store.transcripts.timeline.toggle(id)
+        store.transcripts.timeline.toggle(id, revealing: revealed)
         let collapsed = timeline.expanded.contains(id) && revealed != id
         return collapsed && firstVisible == id && timeline.events.contains { $0.id == id && $0.kind == "thinking" } ? id : nil
     }

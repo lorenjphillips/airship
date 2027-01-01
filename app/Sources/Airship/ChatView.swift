@@ -262,7 +262,7 @@ struct ChatPane: View {
         let offscreen = ToolRun.names(id) ? !scroll.visibleRows.contains(id)
             : scroll.region != .top && chat.revealed != id && chat.rows.first { scroll.visibleRows.contains($0.id) }?.id == id
         disclosure.toggle(id, chat: chat, scroll: scroll)
-        if offscreen, !chat.history.disclosure(id).open { show(id, proxy) }
+        if offscreen, !chat.history.disclosure(id, revealing: chat.revealed).open { show(id, proxy) }
     }
     @ViewBuilder private var notices: some View {
         if slashRequested && !slashOpen, let failure = commands.failure {

@@ -402,7 +402,7 @@ Unit rows omit recent delivered messages. Chat reads the full queue when a local
 
 Mac Chat presents a turn the way the agent's terminal does: notes read inline and adjacent tool calls fold into one line. This is a display grouping in the client. Retention, payload budgets, paging, find results and row jumps still operate on events.
 
-**Notes.** A `thinking` event renders its text in the secondary tone. Up to 600 characters show in full. A longer note shows its first 4 laid-out lines with "Show more", then "Show less" once open. A selected find match shows the whole note and hides the button until the selection leaves it.
+**Notes.** A `thinking` event renders its text in the secondary tone. Up to 600 characters show in full. A longer note shows its first 4 laid-out lines with "Show more", then "Show less" once open. A selected find match shows the whole note and hides the button until the selection leaves it. This is intended on Mac and iOS: the match holds the note open, so "Show less" could not fold it. A note the transcript truncated keeps its button for the full text ("Load full message" on Mac, "Show full message" on iOS) while clamped.
 
 **Runs.** Two or more adjacent `tool` events form a run. Any other event between them splits it. A single call keeps its plain row.
 
@@ -422,6 +422,7 @@ Mac Chat presents a turn the way the agent's terminal does: notes read inline an
 - While a call is running, the row has a spinner and a second line with the title of the latest running call.
 - Failed and interrupted calls count in their category and again as "N failed" or "N interrupted". Their own rows stay under the summary while the run is folded.
 - A selected find match opens its run until the selection leaves it, without changing the saved state. When find closes and the run folds, Chat returns to the first visible row, or to that run's summary if the row is now hidden.
+- On Mac and iOS, toggling a run or call that a find match holds open saves it as closed, because the reader acted on a row shown open (issue 602). It stays open until the selection leaves it, then folds even if it was saved as open before. Toggling never saves it as open.
 
 **Turn line.** An active turn with two or more tool calls after the last loaded user message adds "· N tool calls". Without a loaded user message, all loaded calls count.
 
