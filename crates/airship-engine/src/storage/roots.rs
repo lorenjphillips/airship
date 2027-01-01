@@ -1,5 +1,7 @@
 use super::*;
 
+const LAUNCH_ROOT_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRoot {
     pub launch_id: String,
@@ -110,7 +112,8 @@ pub(super) fn register_launch_root(
     let (count, bytes): (u64, u64) = transaction.query_row("SELECT count(*),coalesce(sum(length(launch_id)+length(unit_id)+length(native_start)+length(boot_id)+length(restrictions)+128),0) FROM launch_roots", [], |row| {
         Ok((unsigned(row, 0)?, unsigned(row, 1)?))
     })?;
-    if count >= 10000 || bytes.saturating_add(serde_json::to_vec(&root)?.len() as u64) > 1024 * 1024
+    if count >= 10000
+        || bytes.saturating_add(serde_json::to_vec(&root)?.len() as u64) > LAUNCH_ROOT_BYTES as u64
     {
         return Err(Error::StoreBusy);
     }
@@ -240,7 +243,7 @@ pub(crate) fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoo
             created_at: unsigned(row, 8)?,
         };
         bytes += serde_json::to_vec(&root)?.len();
-        if roots.len() >= 10000 || bytes > 1024 * 1024 {
+        if roots.len() >= 10000 || bytes > LAUNCH_ROOT_BYTES {
             return Err(Error::StoreBusy);
         }
         root.managed()?;
