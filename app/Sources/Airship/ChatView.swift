@@ -158,13 +158,14 @@ struct ChatPane: View {
                 .background {
                     ChatRevisionObserver(history: chat.history) {
                         chat.observeInputs(target: term)
-                        chat.find.update(chat.history.items)
+                        let moved = scroll.updateFind(in: chat)
                         if let anchor = chat.contextAnchor {
                             chat.contextAnchor = nil
                             scroll.show(anchor, in: chat, proxy, find: chat.find)
                         } else if store.mock, let anchor = store.chatPreviewAnchor {
                             chat.history.browse()
                             show(anchor, proxy)
+                        } else if let moved { scroll.show(moved, in: chat, proxy, find: chat.find)
                         } else { follow(proxy) }
                     }
                 }
@@ -182,7 +183,7 @@ struct ChatPane: View {
                     guard let id = note.object as? ShortcutID else { return }
                     if id == .chatEarlier { page(proxy) }
                     if id == .chatLatest { latest(proxy) }
-                    if id == .toolToggle, let selected = chat.selectedToolID { toggle(chat.history.summaryID(selected) ?? chat.rowID(selected), proxy) }
+                    if id == .toolToggle, let row = chat.selectToolRow() { toggle(row, proxy) }
                 }
                 .overlay(alignment: .bottom) {
                     if chat.history.browsing && chat.contextSession == nil {

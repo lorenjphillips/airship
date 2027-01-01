@@ -130,6 +130,11 @@ extension ChatHistory {
         needsLatest ? 0 : items.reversed().prefix { $0.kind != "user" }.count { $0.kind == "tool" }
     }
 
+    func openRunKey(at index: Int) -> String? {
+        guard items.indices.contains(index), let run = run(containing: items[index].id), isOpen(run, revealing: nil) else { return nil }
+        return ToolRun.key(items[index].id)
+    }
+
     private func isOpen(_ run: ToolRun, revealing event: String?) -> Bool {
         run.calls.contains { $0.id == event || expanded.contains(ToolRun.key($0.id)) }
     }
@@ -146,4 +151,10 @@ extension ChatHistory {
     var revealed: String? { find.open ? find.current?.event : nil }
     var rows: [ChatRow] { history.rows(revealing: revealed) }
     func rowID(_ id: String) -> String { history.rowID(id, revealing: revealed) }
+    func selectToolRow() -> String? {
+        guard let selected = selectedToolID else { return nil }
+        let row = history.summaryID(selected) ?? rowID(selected)
+        if ToolRun.names(row) { selectedToolID = row }
+        return row
+    }
 }

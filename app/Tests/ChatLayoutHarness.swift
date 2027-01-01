@@ -412,6 +412,73 @@ private struct SplitMix: RandomNumberGenerator {
             }) { "the folded note is at \(places()["note"] ?? .nan)" }
         }
 
+        func opened(_ id: String) -> Bool { chat.rows.contains { $0.id == id } }
+        func printed(_ id: String, _ output: String) -> TranscriptEvent {
+            TranscriptEvent(id: id, kind: "tool", tool: TranscriptTool(category: "shell", title: "synthetic", status: "ok", result: .init(text: output)))
+        }
+        func fill(_ name: String) -> [TranscriptEvent] { (0..<30).map { reply("\(name)-\($0)", lines: 3) } }
+        let runs = ["first", "second"].map { name in (0..<6).map { printed("\(name)-\($0)", $0 == 3 ? "target \(name)" : "plain") } }
+        chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + runs[0] + fill("between") + runs[1] + fill("after")))
+        chat.selectedToolID = "first-3"
+        await jump("shortcut opens a run") { act(.toolToggle) }
+        await expect("shortcut opens a run", { opened("first-3") }) { "the run stayed folded" }
+        await jump("shortcut closes a run") { act(.toolToggle) }
+        await expect("shortcut closes a run", { !opened("first-3") && chat.history.expanded.isEmpty }) { "the run stayed open or a call expanded" }
+
+        while let id = chat.history.expanded.first { chat.history.toggle(id) }
+        chat.find.show(chat.history.items)
+        await jump("find the first of two runs") { chat.find.query = "target"; chat.find.update(chat.history.items, scroll: true) }
+        await selectedLine("first of two runs", prefix: "target first")
+        await jump("selected match disappears") { chat.history.apply([printed("first-3", "plain")]) }
+        await expect("find moves to the other run", { opened("second-3") && !opened("first-3") }) { "the other run did not open" }
+        await selectedLine("other run after its match moved", prefix: "target second")
+        chat.find.close()
+
+        for calls in [0, 1, 36] {
+            let name = "below \(calls) calls"
+            let top = (0..<calls).map { printed("top-\($0)", "plain") }
+            chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: top + fill("before") + (0..<400 - 36 - calls).map { reply("kept-\($0)", lines: 1) } + runs[1], before: "earlier"))
+            chat.find.show(chat.history.items)
+            await jump("find a match near the end \(name)") { chat.find.query = "target"; chat.find.update(chat.history.items, scroll: true) }
+            await selectedLine("match near the end \(name)", prefix: "target second")
+            chat.history.apply([reply("kept-200", lines: 1)].map { var event = $0; event.text = "kept-200: target"; return event })
+            await settle(1, "find near the end \(name)")
+            await expect("reader reaches the top \(name)", {
+                if places()["before-0"] != nil { return true }
+                guard let scroll = scroller() else { return false }
+                scroll.contentView.scroll(to: .zero)
+                scroll.reflectScrolledClipView(scroll.contentView)
+                return false
+            }) { "the first reply is not on screen" }
+            let old: [JSONValue] = (0..<120).map {
+                let id = JSONValue.string("old-\($0)")
+                return calls == 0 ? .object(["id": id, "kind": .string("assistant"), "text": .string("old-\($0): text")])
+                    : .object(["id": id, "kind": .string("tool"), "tool": .object(["title": .string("synthetic"), "status": .string("ok")])])
+            }
+            (store.cli as? MockCLI)?.useChatResponse("transcript", .success(.object(["session_id": .string("synthetic-0"), "events": .array(old)])))
+            chat.history.scrollAnchor = calls == 0 ? "before-0" : calls == 1 ? "top-0" : ToolRun.key("top-0")
+            await jump("paging evicts the selected match \(name)") { act(.chatEarlier) }
+            await expect("find moves while paging \(name)", { chat.find.current?.event == "kept-200" }) { "the selected match was not evicted" }
+            await expect("paging keeps place when find moves \(name)", {
+                places()["before-0"].map { calls == 0 ? abs($0) <= 1.5 : (0..<100).contains($0) } ?? false
+            }) { "before-0 is at \(places()["before-0"] ?? .nan)" }
+            chat.find.close()
+        }
+
+        let brief = TranscriptEvent(id: "brief", kind: "thinking", text: "brief: " + String(repeating: "Synthetic words. ", count: 60))
+        chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [brief, reply("next", lines: 60)]))
+        func belowNote() -> CGFloat {
+            guard let clip = scroller()?.contentView, let next = places()["next"],
+                  let note = views(MessageTextView.self, in: host).first(where: { $0.string.hasPrefix("brief:") }) else { return .nan }
+            return next - note.convert(note.bounds, to: clip).maxY + clip.bounds.minY
+        }
+        chat.find.show(chat.history.items)
+        await jump("find in a long note") { chat.find.query = "brief:"; chat.find.update(chat.history.items, scroll: true) }
+        await shown("find in a long note", "brief")
+        let matched = belowNote()
+        chat.find.close()
+        await expect("show more returns after find", { belowNote() > matched + 10 }) { "the note had \(matched) points below it with a match and \(belowNote()) without" }
+
         guard !failed else { _exit(1) }
         print("Chat layout checks passed: \(changes) changes settled, at most \(busiest) passes each; \(jumps) jumps showed rows within \(Int(longestBlank * 1000)) ms")
     }

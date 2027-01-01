@@ -319,6 +319,7 @@ final class ChatPreparation: @unchecked Sendable {
             else { items.append(contentsOf: additions) }
         }
         if earlier && items.count > Self.limit + Self.slack {
+            if let key = openRunKey(at: Self.limit + Self.slack - 1) { expanded.insert(key) }
             items.removeLast(items.count - Self.limit - Self.slack)
             needsLatest = true
         }
@@ -378,6 +379,7 @@ final class ChatPreparation: @unchecked Sendable {
         let boundary = anchors.compactMap { id, token in indices[id].map { ($0, token) } }
             .filter { $0.0 > 0 && $0.0 <= overflow && $0.0 >= overflow - Self.slack }.max { $0.0 < $1.0 }
         let count = boundary?.0 ?? overflow
+        if let key = openRunKey(at: count) { expanded.insert(key) }
         items.removeFirst(count)
         before = boundary?.1
         recoveryAnchor = boundary == nil ? items.first?.id : nil
