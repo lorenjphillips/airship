@@ -99,8 +99,13 @@ struct ChatPane: View {
                         let findQuery = chat.find.open ? chat.find.query : ""
                         let currentMatch = chat.find.open ? chat.find.current : nil
                         let agentsLive = chat.agentsLive(unit)
-                        ForEach(chat.history.rows(revealing: chat.revealed, openAll: previewExpanded)) { row in
-                            Group {
+                        let rows = chat.history.rows(revealing: chat.revealed, openAll: previewExpanded)
+                        let pending = ForEach(queue.inputs) { input in
+                            PendingMessage(term: term, unit: unit, chat: chat, input: input, queue: queue).padding(.bottom, Space.x16).chatRow(input.id)
+                        }
+                        let inlinePending = chat.interruptNotice == nil && starting == nil && !rows.isEmpty
+                        ForEach(rows) { row in
+                            let content = Group {
                                 switch row.content {
                                 case .run(let run, let open):
                                     ToolRunRow(run: run, open: open, live: agentsLive) { toggle(run.id, proxy) }.equatable()
@@ -111,6 +116,10 @@ struct ChatPane: View {
                                 }
                             }.padding(.bottom, Space.scaled(CGFloat(row.gap)))
                                 .chatRow(row.id)
+                            VStack(alignment: .leading, spacing: 0) {
+                                content
+                                if inlinePending && row.id == rows.last?.id { pending }
+                            }
                         }
                         if let notice = chat.interruptNotice {
                             ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice").chatRow("interrupt-notice")
@@ -118,24 +127,13 @@ struct ChatPane: View {
                         if let starting {
                             PendingInputRow(text: starting.text, attachments: [], label: launchGrace ? "Starting…" : "Awaiting confirmation").padding(.bottom, Space.x16)
                         }
-                        ForEach(queue.inputs) { input in
-                            PendingMessage(term: term, unit: unit, chat: chat, input: input, queue: queue).padding(.bottom, Space.x16).chatRow(input.id)
-                        }
+                        if !inlinePending { pending }
                     }
                     .environment(chat.find)
                     .frame(maxWidth: 720, alignment: .leading)
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
                     .frame(maxWidth: .infinity)
-                    .backgroundPreferenceValue(ChatRows.self) { rows in
-                        GeometryReader { proxyBounds in
-                            let extent = ChatExtent(proxyBounds, rows: rows)
-                            ChatMeasurement(value: extent, initial: true) { [history = chat.history] _, extent in
-                                guard history === chat.history else { return }
-                                scroll.extent = extent
-                                scroll.moved(to: extent.region, history: history, page: { page(proxy) })
-                            }
-                        }
-                    }
+                    .measureChatRows(in: chat, scroll: scroll) { page(proxy) }
                     .id(Self.transcriptID)
                 }
                 .frame(minHeight: transcriptFloor, maxHeight: .infinity)

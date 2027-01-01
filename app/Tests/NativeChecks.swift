@@ -236,6 +236,7 @@ final class NativeChecks {
                 ],
                 "ChatScroll.swift": [
                     ("Task.sleep(for: .milliseconds(16))", "ChatLayoutHarness.correctionTick()"),
+                    ("scroll.extent = extent", #"ChatLayoutHarness.record(\.geometry); scroll.extent = extent"#),
                     ("init(_ geometry: ScrollGeometry) {", "init(_ geometry: ScrollGeometry) { ChatLayoutHarness.sample(geometry)"),
                     ("proxy.scrollTo(", #"ChatLayoutHarness.record(\.scrolls); proxy.scrollTo("#),
                     ("clip.scroll(to:", #"ChatLayoutHarness.record(\.scrolls); clip.scroll(to:"#),
@@ -244,7 +245,6 @@ final class NativeChecks {
                 "ChatView.swift": [
                     ("input: input, queue: queue).padding(.bottom, Space.x16)", "input: input, queue: queue).padding(.bottom, Space.x16).modifier(ChatLayoutHarness.MeasureRow())"),
                     ("scroll.follow(", #"ChatLayoutHarness.record(\.follows); scroll.follow("#),
-                    ("scroll.extent = extent", #"ChatLayoutHarness.record(\.geometry); scroll.extent = extent"#),
                     ("viewportHeight = height", #"ChatLayoutHarness.record(\.heights); viewportHeight = height"#)
                 ]
             ]

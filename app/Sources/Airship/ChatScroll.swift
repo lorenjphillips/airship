@@ -38,6 +38,19 @@ extension View {
     func chatRow(_ id: String) -> some View {
         anchorPreference(key: ChatRows.self, value: .bounds) { [(id, $0)] }
     }
+
+    @MainActor func measureChatRows(in chat: ChatSession, scroll: ChatScroll, page: @escaping () -> Void) -> some View {
+        backgroundPreferenceValue(ChatRows.self) { rows in
+            GeometryReader { proxy in
+                let extent = ChatExtent(proxy, rows: rows)
+                ChatMeasurement(value: extent, initial: true) { [history = chat.history] _, extent in
+                    guard history === chat.history else { return }
+                    scroll.extent = extent
+                    scroll.moved(to: extent.region, history: history, page: page)
+                }
+            }
+        }
+    }
 }
 
 struct ChatExtent: Equatable {
@@ -83,10 +96,11 @@ final class ChatScroll {
         visibleRows.contains { chat.rowID($0) == $0 }
     }
 
-    @MainActor private func aim(in chat: ChatSession, toBottom: Bool = false, revision: Bool = false, detour: @escaping @MainActor (Int) -> Void,
+    @MainActor private func aim(in chat: ChatSession, row: String? = nil, revision: Bool = false, detour: @escaping @MainActor (Int) -> Void,
                                 current: @escaping @MainActor () -> Bool,
                                 reveal: (@MainActor () -> Bool)? = nil, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
+        let toBottom = row == nil
         let target = (epoch: chat.history.epoch, tail: chat.history.items.last?.id)
         let continuing = revision && pinned?.epoch == target.epoch && hasVisibleRows(in: chat)
         let startAtRow = toBottom && (!continuing || pinned?.tail != target.tail)
@@ -109,7 +123,8 @@ final class ChatScroll {
                     self.pinned = target
                     if continuing && detours == 0 { return }
                 }
-                if blank, detours < Self.detours.count {
+                let missed = !away && !returned && row.map { !self.visibleRows.contains(chat.rowID($0)) } == true
+                if blank || missed, detours < Self.detours.count {
                     self.pinned = nil
                     detours += 1
                     away = true
@@ -131,7 +146,7 @@ final class ChatScroll {
     @MainActor func show(_ id: String, in chat: ChatSession, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
         let match = find?.current, query = find?.query
         let searching = find?.open == true && match?.event == id
-        aim(in: chat, detour: { Self.detour($0, from: id, in: chat, proxy) }, current: {
+        aim(in: chat, row: id, detour: { Self.detour($0, from: id, in: chat, proxy) }, current: {
             !searching || (find?.open == true && find?.current == match && find?.query == query)
         }, reveal: {
             guard searching, let find, let match, let query, match.field != .message || match.range.location > 0,
@@ -165,7 +180,7 @@ final class ChatScroll {
 
     @MainActor func follow(_ transcript: String, in chat: ChatSession, _ proxy: ScrollViewProxy, revision: Bool, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
         guard following() else { return }
-        aim(in: chat, toBottom: true, revision: revision, detour: { Self.detour($0, from: nil, in: chat, proxy) }, current: following) { toRow in
+        aim(in: chat, revision: revision, detour: { Self.detour($0, from: nil, in: chat, proxy) }, current: following) { toRow in
             let row = toRow ? lastRow() : nil
             proxy.scrollTo(row ?? transcript, anchor: .bottom)
         }
