@@ -658,10 +658,12 @@ async fn completion_checks_follow_changes_and_keep_a_floor() {
     assert!(!schedule.due(4));
     advance(60).await;
     assert!(schedule.due(4));
-    for (wait, seconds) in [(20, 20), (1200, 60), (0, 1)] {
+    for (wait, seconds) in [(20, 20), (1200, 1200), (0, 1)] {
         schedule.retry(Some(wait));
         assert!(!schedule.due(4));
-        advance(seconds).await;
+        advance(seconds - 1).await;
+        assert!(!schedule.due(4));
+        advance(1).await;
         assert!(schedule.due(4));
         assert!(!schedule.due(4));
     }
@@ -673,13 +675,105 @@ async fn report(background: &mut Background, service: &Arc<Service>, seconds: u6
         tokio::time::advance(Duration::from_secs(seconds)).await;
         tokio::time::resume();
     }
-    for _ in 0..2000 {
-        if !background.completions(service).await.map_err(failure)? {
-            return Ok(());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while background.completions(service).await.map_err(failure)? {
+            tokio::task::yield_now().await;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test(start_paused = true)]
+async fn completion_pass_ignores_idle_maintenance_and_wakes_on_finish() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = Arc::new(quiet(&fixture.0).await?);
+    let mut background = Background::default();
+    for _ in 0..6 {
+        service.writer.submit(DbRequest::Maintain).await?;
+        assert!(!background.completions(&service).await.map_err(failure)?);
+        tokio::time::advance(Duration::from_secs(30)).await;
     }
-    Err("completion pass did not finish".into())
+    let lane = launch(&service, "work", Some("owner"), 71).await?;
+    assert!(!background.completions(&service).await.map_err(failure)?);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(!background.completions(&service).await.map_err(failure)?);
+    finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
+    assert!(!background.completions(&service).await.map_err(failure)?);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(background.completions(&service).await.map_err(failure)?);
+    service.jobs.drain().await;
+    for _ in 0..6 {
+        service.writer.submit(DbRequest::Maintain).await?;
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(!background.completions(&service).await.map_err(failure)?);
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn completion_backlog_larger_than_one_hook_reaches_every_owner_after_restart() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = quiet(&fixture.0).await?;
+    let owner = launch(&service, "planner", None, 71).await?;
+    let template = launch(&service, "template", Some(&owner.id), 72).await?;
+    let question = json!({"question":"Q".repeat(160),"recommend":"A".repeat(160)});
+    let blocked = json!({"status":"blocked","summary":"\"".repeat(512),
+        "blocked":[question,question]});
+    finish(&service, &template, blocked).await?;
+    let path = service.home.join("state/control.sqlite3");
+    drop(service);
+    {
+        let mut db = rusqlite::Connection::open(path)?;
+        let tx = db.transaction()?;
+        for index in 0..64 {
+            let id = format!("u-{}", units::new_launch_id()?);
+            tx.execute("INSERT INTO units SELECT ?1,?2,host,spec,?3,NULL,NULL,'live',NULL,1,started,NULL,operation_id
+                FROM units WHERE id=?4", (&id,format!("owner-{index}"),units::new_launch_id()?,&owner.id))?;
+            for row in 0..12 {
+                let unit = format!("u-{}", units::new_launch_id()?);
+                let launch = units::new_launch_id()?;
+                tx.execute("INSERT INTO units SELECT ?1,?2,host,json_set(spec,'$.parent',?3),?4,NULL,NULL,'closed',NULL,1,started,started,operation_id
+                    FROM units WHERE id=?5", (&unit,format!("lane-{index}-{row}"),&id,&launch,&template.id))?;
+                tx.execute(
+                    "INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at)
+                    SELECT ?1,operation_id,?2,'released',started FROM units WHERE id=?2",
+                    (&launch, &unit),
+                )?;
+                tx.execute("INSERT INTO runner_steps SELECT ?1,key,revision,?2,unfinished,payload,created_at
+                    FROM runner_steps WHERE unit=?3 AND key='_finish'", (&unit,&launch,&template.id))?;
+            }
+        }
+        tx.commit()?;
+    }
+    let mut service = quiet(&fixture.0).await?;
+    let context = service.units.as_mut().ok_or("missing context")?;
+    context.framework = "default".into();
+    context
+        .read_adapters
+        .insert("stub".into(), context.runtimes["stub"].read_adapter());
+    let service = Arc::new(service);
+    let mut background = Background::default();
+    assert!(!background.completions(&service).await.map_err(failure)?);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(background.completions(&service).await.map_err(failure)?);
+    service.jobs.drain().await;
+    let saved = snapshot(&service).await.map_err(failure)?;
+    let owners = saved
+        .units
+        .iter()
+        .filter(|unit| unit.name.starts_with("owner-"))
+        .collect::<Vec<_>>();
+    assert_eq!(owners.len(), 64);
+    for owner in owners {
+        let messages = queue(&service, owner).await?.messages;
+        assert_eq!(messages.len(), 1, "{}", owner.name);
+        assert_eq!(messages[0].text.lines().count(), 12);
+    }
+    assert!(!background.completions(&service).await.map_err(failure)?);
+    tokio::time::advance(Duration::from_secs(600)).await;
+    assert!(!background.completions(&service).await.map_err(failure)?);
+    Ok(())
 }
 
 #[tokio::test]
@@ -710,12 +804,21 @@ async fn completions_reach_a_recently_ticked_owner_within_the_completion_gap() -
         Ok(messages.into_iter().map(|message| message.text).collect())
     };
     let (mut origin, mut peer) = (Background::default(), Background::default());
+    let config = pair.peer.home.join("config.json");
+    let original = std::fs::read(&config)?;
+    let mut longer: Value = serde_json::from_slice(&original)?;
+    longer["framework_overrides"] = json!({"ticks":{"completion_gap_seconds":180}});
+    std::fs::write(&config, serde_json::to_vec(&longer)?)?;
     completed(&pair.origin, "far", &format!("peer:{}", owner.id)).await?;
     ticked(0).await?;
     report(&mut origin, &pair.origin, 60).await?;
     assert!(sent().await?.is_empty());
-    ticked(120).await?;
+    ticked(240).await?;
+    completed(&pair.origin, "other", "peer:u-missing").await?;
     report(&mut origin, &pair.origin, 60).await?;
+    assert!(sent().await?.is_empty());
+    report(&mut origin, &pair.origin, 120).await?;
+    std::fs::write(&config, original)?;
     let first = sent().await?;
     assert_eq!(first.len(), 1);
     assert!(first[0].contains("[far]"), "{}", first[0]);
@@ -732,13 +835,23 @@ async fn completions_reach_a_recently_ticked_owner_within_the_completion_gap() -
     assert_eq!(sent().await?.len(), 2);
     ticked(60).await?;
     report(&mut peer, &pair.peer, 60).await?;
+    assert_eq!(sent().await?.len(), 3);
+    let parent = format!("peer:{}", owner.id);
+    for index in 0..13 {
+        completed(&pair.origin, &format!("remote-{index}"), &parent).await?;
+    }
+    for expected in [4, 5] {
+        ticked(60).await?;
+        report(&mut origin, &pair.origin, 60).await?;
+        assert_eq!(sent().await?.len(), expected);
+    }
     for (background, service) in [(&mut origin, &pair.origin), (&mut peer, &pair.peer)] {
         ticked(60).await?;
         report(background, service, 60).await?;
     }
     let messages = sent().await?;
     let lines: Vec<_> = messages.iter().map(|text| text.lines().count()).collect();
-    assert_eq!(lines, [1, 12, 1], "{messages:?}");
+    assert_eq!(lines, [1, 12, 1, 12, 1], "{messages:?}");
     pair.peer.jobs.abort().await;
     Ok(())
 }

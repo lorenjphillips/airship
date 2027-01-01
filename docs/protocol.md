@@ -329,9 +329,12 @@ that controller remains in the inventory. A configured alias that fails is still
   lane. One exception fails the gate: a framework's own `move.rehydrate` hook that was running when
   the service stopped is never replayed, because its outcome is unknown.
 - The default `lane-done` check reports current-launch completions to their owning orchestrator, including
-  owners on another host. A change in saved state starts a pass 60 seconds later, so lanes that finish close
-  together share a message. An unchanged host runs no pass. A full tick also runs the check. Each pass covers every
-  unreported lane, with up to 12 results per owner in one message.
+  owners on another host. A saved result or a change that can make results eligible starts a pass 60 seconds
+  later, so lanes that finish close together share a message. Startup also checks for unreported results.
+  Storage maintenance and framework bookkeeping leave the schedule unchanged. A full tick checks for pending
+  work too. An idle host runs no completion pass.
+  Each pass groups local results by owner and splits them into hook requests within the 1 MiB limit,
+  including settings and space for hook state. Each owner receives at most 12 results in one message.
   Each entry leads with the framework role and reference, then status and short summary,
   including a review verdict when reported. The lane name follows in brackets. Lanes without
   framework task metadata lead with their name. Up to two blocking questions with
@@ -347,8 +350,12 @@ that controller remains in the inventory. A configured alias that fails is still
   admission. The owner records each remote lane launch atomically with that admission; a lost reply or
   service restart therefore repeats only the acknowledgment. Unconfirmed input remains attached to the
   original delivery operation. An owner host that is still inside the gap answers with `retry_after_s`, and
-  the lane host retries then. An unreachable host is retried after one minute. Closed owners receive no
-  message, move-source records are not forwarded, and lanes with local owners keep the local path.
+  the lane host waits for that owner's deadline even when another owner is due sooner. An unreachable host
+  is retried after one minute. A backlog alone schedules another attempt only after the owner acknowledges
+  progress. A closed or missing owner ends retries for that destination without marking its rows reported.
+  The lane host keeps deadlines and missing-owner replies in memory for current routes. After a service
+  restart it rechecks unacknowledged results.
+  Move-source records are not forwarded, and lanes with local owners keep the local path.
   Forwarding starts one hour before a host first runs a version that keeps this start time. A lane that closed
   before the start is never sent to an owner on another host, because no mark shows whether that owner already
   knows. This is a one-time exception at that upgrade, and it also drops a result that was still waiting then if
@@ -358,8 +365,8 @@ that controller remains in the inventory. A configured alias that fails is still
   leaves the source result eligible; receipts are never evicted to make room for a duplicate wake.
 - Lane completions wait for `ticks.completion_gap_seconds` (default 60, at least 60) after the last framework
   message to that owner, not for `ticks.min_gap_minutes`. The check, the receiving host and queue admission use the
-  same value. A pass that leaves results waiting runs again when the gap ends, at most 60 seconds later, so a
-  backlog drains in consecutive messages. `every_minutes` does not delay `lane-done`. Other checks keep
+  same value. A pass that leaves results waiting runs again when the gap ends, so a backlog drains in
+  consecutive messages. `every_minutes` does not delay `lane-done`. Other checks keep
   `ticks.min_gap_minutes` and their own intervals.
 - The default `idle`, `stall` and `gate-due` checks are timed nudges. The first nudge of each kind keeps
   `tick.nudge_gap_minutes` (default 60) from the last framework message. While nothing changes, each

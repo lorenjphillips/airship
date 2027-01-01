@@ -464,6 +464,28 @@ pub async fn request(writer: &storage::Writer, request: Request) -> storage::Res
 }
 
 impl Request {
+    pub(crate) fn changes_completions(&self, prior_results: bool) -> bool {
+        match self {
+            Self::Runner(step) => matches!(**step, steps::Request::Finish { .. }),
+            Self::Begin(begin) => begin
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.runner.as_ref())
+                .is_some_and(|runner| runner.failure.is_some()),
+            Self::Transition { .. } => true,
+            Self::Receipt { .. } | Self::Recover { .. } => prior_results,
+            Self::Session(action) if prior_results => match action.as_ref() {
+                session_ops::Request::Mutate(mutation) => {
+                    matches!(mutation.action, session_ops::Action::Auto(true))
+                }
+                session_ops::Request::Refresh(change) => change.cycle.is_none(),
+                session_ops::Request::Finish { .. } => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     pub(crate) fn changes_state(&self) -> bool {
         match self {
             Self::Session(request) => request.changes_state(),

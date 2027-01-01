@@ -174,9 +174,14 @@ fn remote_lane_completion_retries_after_outage_and_deduplicates_a_lost_ack() -> 
             .await
             .map_err(failure)?;
         assert!(queue(&pair.peer, &owner).await?.messages.is_empty());
-        session_cmds::completions::forward(&pair.origin, &source.units, &mut 0, &mut vec![])
-            .await
-            .map_err(failure)?;
+        session_cmds::completions::forward(
+            &pair.origin,
+            &source.units,
+            &mut Default::default(),
+            &mut vec![],
+        )
+        .await
+        .map_err(failure)?;
         let messages = queue(&pair.peer, &owner).await?.messages;
         assert_eq!(messages.len(), 1);
         assert!(
@@ -226,66 +231,91 @@ fn remote_lane_completion_retries_after_outage_and_deduplicates_a_lost_ack() -> 
     })
 }
 
-#[test]
-fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> TestResult {
-    run(async {
-        let fixture = Fixture::new()?;
-        let mut pair = pair(&fixture.0).await?;
-        Arc::get_mut(&mut pair.origin)
-            .and_then(|service| service.units.as_mut())
-            .ok_or("shared origin")?
-            .framework = "default".into();
-        let (owner, _process) = ready(
-            Arc::get_mut(&mut pair.peer).ok_or("shared peer")?,
-            &fixture.0,
-        )
-        .await?;
-        pair.connect().await?;
-        let parent = format!("peer:{}", owner.id);
-        let lane = completed(&pair.origin, "build", &parent).await?;
-        transition(&pair.origin, &lane, "closed").await?;
-        let moved = completed(&pair.origin, "moved", &parent).await?;
-        units::request(
-            &pair.origin.writer,
-            Request::Transition {
-                unit: moved.id,
-                operation: moved.operation_id,
-                phase: "closed".into(),
-                diagnostic: Some("moved to peer".into()),
-            },
-        )
-        .await?;
-        session_cmds::health(&pair.origin, false, false)
-            .await
-            .map_err(failure)?;
-        let messages = queue(&pair.peer, &owner).await?.messages;
-        assert_eq!(messages.len(), 1);
-        assert!(!messages[0].text.contains("moved done"));
-        let late = launch(&pair.origin, "late", Some(&parent), 72).await?;
-        finish(
-            &pair.origin,
-            &late,
-            json!({"status":"blocked","summary":"Needs input",
+#[tokio::test]
+async fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut pair = pair(&fixture.0).await?;
+    Arc::get_mut(&mut pair.origin)
+        .and_then(|service| service.units.as_mut())
+        .ok_or("shared origin")?
+        .framework = "default".into();
+    let (owner, _process) = ready(
+        Arc::get_mut(&mut pair.peer).ok_or("shared peer")?,
+        &fixture.0,
+    )
+    .await?;
+    pair.connect().await?;
+    let parent = format!("peer:{}", owner.id);
+    let lane = completed(&pair.origin, "build", &parent).await?;
+    transition(&pair.origin, &lane, "closed").await?;
+    let moved = completed(&pair.origin, "moved", &parent).await?;
+    units::request(
+        &pair.origin.writer,
+        Request::Transition {
+            unit: moved.id,
+            operation: moved.operation_id,
+            phase: "closed".into(),
+            diagnostic: Some("moved to peer".into()),
+        },
+    )
+    .await?;
+    session_cmds::health(&pair.origin, false, false)
+        .await
+        .map_err(failure)?;
+    let messages = queue(&pair.peer, &owner).await?.messages;
+    assert_eq!(messages.len(), 1);
+    assert!(!messages[0].text.contains("moved done"));
+    let late = launch(&pair.origin, "late", Some(&parent), 72).await?;
+    finish(
+        &pair.origin,
+        &late,
+        json!({"status":"blocked","summary":"Needs input",
             "blocked":[{"question":"Which fixture?","recommend":"A"}]}),
-        )
-        .await?;
-        transition(&pair.peer, &owner, "closed").await?;
-        let source = snapshot(&pair.origin).await.map_err(failure)?;
-        session_cmds::completions::forward(&pair.origin, &source.units, &mut 0, &mut vec![])
+    )
+    .await?;
+    for index in 0..12 {
+        completed(&pair.origin, &format!("extra-{index}"), &parent).await?;
+    }
+    transition(&pair.origin, &late, "stopped").await?;
+    transition(&pair.peer, &owner, "closed").await?;
+    let source = snapshot(&pair.origin).await.map_err(failure)?;
+    let mut forwarding = Default::default();
+    let mut actions = Vec::new();
+    let retry = session_cmds::completions::forward(
+        &pair.origin,
+        &source.units,
+        &mut forwarding,
+        &mut actions,
+    )
+    .await
+    .map_err(failure)?;
+    assert_eq!(actions[0]["error"]["code"], "unit_not_found");
+    assert_eq!(retry, None);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    actions.clear();
+    let retry = session_cmds::completions::forward(
+        &pair.origin,
+        &source.units,
+        &mut forwarding,
+        &mut actions,
+    )
+    .await
+    .map_err(failure)?;
+    assert_eq!(retry, None);
+    assert!(actions.is_empty(), "{actions:?}");
+    assert_ne!(
+        session_cmds::state(&pair.origin, &late.id)
             .await
-            .map_err(failure)?;
-        assert_ne!(
-            session_cmds::state(&pair.origin, &late.id)
-                .await
-                .map_err(failure)?
-                .reported_launch,
-            Some(late.launch_id)
-        );
-        assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
-        pair.peer.stop.send_replace(true);
-        pair.peer.jobs.abort().await;
-        Ok(())
-    })
+            .map_err(failure)?
+            .reported_launch,
+        Some(late.launch_id)
+    );
+    assert_eq!(queue(&pair.peer, &owner).await?.messages.len(), 1);
+    pair.peer.stop.send_replace(true);
+    pair.peer.jobs.abort().await;
+    Ok(())
 }
 
 #[test]
@@ -381,9 +411,14 @@ fn remote_lanes_are_reported_once_and_never_from_before_forwarding() -> TestResu
         let forward = async |pair: &super::lanes_tests::Pair| -> TestResult<Vec<String>> {
             let source = snapshot(&pair.origin).await.map_err(failure)?;
             let mut actions = Vec::new();
-            session_cmds::completions::forward(&pair.origin, &source.units, &mut 0, &mut actions)
-                .await
-                .map_err(failure)?;
+            session_cmds::completions::forward(
+                &pair.origin,
+                &source.units,
+                &mut Default::default(),
+                &mut actions,
+            )
+            .await
+            .map_err(failure)?;
             assert_eq!(actions, Vec::<Value>::new());
             let messages = queue(&pair.peer, &owner).await?.messages;
             Ok(messages.into_iter().map(|message| message.text).collect())
@@ -490,20 +525,30 @@ fn remote_completion_reaches_a_healthy_host_after_eight_stalled_peers() -> TestR
         let lane = completed(&pair.origin, "healthy", &format!("peer:{}", owner.id)).await?;
         pair.connect().await?;
         let source = snapshot(&pair.origin).await.map_err(failure)?;
-        let mut cursor = 0;
+        let mut forwarding = Default::default();
         let mut actions = Vec::new();
-        session_cmds::completions::forward(&pair.origin, &source.units, &mut cursor, &mut actions)
-            .await
-            .map_err(failure)?;
+        session_cmds::completions::forward(
+            &pair.origin,
+            &source.units,
+            &mut forwarding,
+            &mut actions,
+        )
+        .await
+        .map_err(failure)?;
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(9)).await;
         tokio::time::resume();
         for index in 0..8 {
             super::super::bridge::health::retry_now(&pair.origin, &format!("away-{index}")).await;
         }
-        session_cmds::completions::forward(&pair.origin, &source.units, &mut cursor, &mut actions)
-            .await
-            .map_err(failure)?;
+        session_cmds::completions::forward(
+            &pair.origin,
+            &source.units,
+            &mut forwarding,
+            &mut actions,
+        )
+        .await
+        .map_err(failure)?;
         assert_eq!(
             queue(&pair.peer, &owner).await?.messages.len(),
             1,

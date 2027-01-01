@@ -7,29 +7,31 @@ use std::{
 };
 use tokio::time::Instant;
 
-const FLOOR: u64 = 60;
+pub(super) const FLOOR: u64 = 60;
 
 #[derive(Default)]
 pub(in crate::service) struct Schedule {
-    seen: Option<u64>,
+    seen: u64,
     due: Option<Instant>,
 }
 
 impl Schedule {
     pub(in crate::service) fn due(&mut self, revision: u64) -> bool {
-        if self.due.is_none() && self.seen != Some(revision) {
-            self.retry(Some(FLOOR));
+        if self.seen != revision {
+            self.seen = revision;
+            let due = Instant::now() + Duration::from_secs(FLOOR);
+            self.due = Some(self.due.map_or(due, |prior| prior.min(due)));
         }
         if self.due.is_none_or(|due| Instant::now() < due) {
             return false;
         }
         self.due = None;
-        self.seen = Some(revision);
         true
     }
 
     pub(in crate::service) fn retry(&mut self, seconds: Option<u64>) {
-        self.due = seconds.map(|wait| Instant::now() + Duration::from_secs(wait.clamp(1, FLOOR)));
+        self.due =
+            seconds.and_then(|wait| Instant::now().checked_add(Duration::from_secs(wait.max(1))));
     }
 }
 
@@ -45,7 +47,7 @@ pub(super) fn held(last: u64, gap: u64) -> u64 {
 }
 
 pub(in crate::service) async fn pass(service: &Service) -> Option<u64> {
-    let mut cursor = service.tick_gate.lock().await;
+    let mut forwarding = service.tick_gate.lock().await;
     if service
         .maintenance
         .load(std::sync::atomic::Ordering::Acquire)
@@ -54,46 +56,87 @@ pub(in crate::service) async fn pass(service: &Service) -> Option<u64> {
     }
     let scope = super::framework_jobs::Scope::Completions;
     let mut actions = Vec::new();
-    boxed(|| framework_pass(service, scope, &mut actions, &mut cursor))
+    boxed(|| framework_pass(service, scope, &mut actions, &mut forwarding))
         .await
         .unwrap_or(Some(FLOOR))
 }
 
-fn settling(
-    service: &Service,
-    units: &[Unit],
-    owners: &BTreeSet<&str>,
-) -> Result<bool, ErrorRecord> {
-    let Some(checked) = units::settle::checked(service)? else {
-        return Ok(false);
-    };
-    Ok(lineage::reportable(units, owners)
-        .iter()
-        .any(|lane| lane.phase == "stopped" && !checked.contains_key(&lane.launch_id)))
+#[derive(Default)]
+struct Results<'a> {
+    rows: BTreeMap<&'a str, Vec<Value>>,
+    settling: BTreeSet<&'a str>,
+}
+
+fn bytes(value: &impl serde::Serialize) -> Result<usize, ErrorRecord> {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .map_err(|e| error("internal", e.to_string()))
 }
 
 pub(super) async fn local(
     service: &Service,
     units: &[Unit],
-    eligible: &[&Unit],
-    held: impl Fn(&Unit) -> u64,
-) -> Result<(Value, Option<u64>), ErrorRecord> {
-    let owners = eligible.iter().map(|unit| unit.id.as_str()).collect();
-    let mut retry = settling(service, units, &owners)?.then_some(FLOOR);
-    let rows = completion_rows(service, units, &owners, false).await?;
+    eligible: &[(&Unit, u64)],
+    framework: &airship_engine::framework::Framework,
+) -> Result<(Vec<Value>, Option<u64>), ErrorRecord> {
+    let owners = eligible.iter().map(|(unit, _)| unit.id.as_str()).collect();
+    let Results { mut rows, settling } = completion_rows(service, units, &owners, false).await?;
+    let mut retry = (!settling.is_empty()).then_some(FLOOR);
+    let input = |recipients: Vec<Value>, lanes: Vec<Value>| {
+        let mut input = json!({"all":{"hosts":[{"id":service.host}]}});
+        input["units"] = Value::Array(recipients);
+        input["all"]["hosts"][0]["units"] = Value::Array(lanes);
+        input
+    };
+    const MAX_STATE: usize = 64 * 1024;
+    const MAX_HEADER_AND_SLEEPS: usize = 16 * 1024;
+    let limit = (crate::framework_builtin::LIMIT as usize).saturating_sub(
+        MAX_STATE
+            + MAX_HEADER_AND_SLEEPS
+            + bytes(&framework.values)?
+            + bytes(&input(vec![], vec![]))?,
+    );
+    let mut inputs = Vec::new();
     let mut recipients = Vec::new();
-    for unit in eligible {
-        if !rows.iter().any(|lane| lane["parent"] == unit.id) {
+    let mut lanes = Vec::new();
+    let mut used = 0;
+    for &(unit, wait) in eligible {
+        let Some(mut batch) = rows.remove(unit.id.as_str()) else {
+            continue;
+        };
+        if wait > 0 {
+            retry = sooner(retry, Some(wait));
             continue;
         }
-        let wait = held(unit);
-        if wait == 0 {
-            recipients.push(json!({"unit_id":unit.id,"name":unit.name,"role":unit.spec.role}));
+        if batch.len() > native::COMPLETION_BATCH {
+            batch.truncate(native::COMPLETION_BATCH);
+            retry = sooner(retry, Some(native::completion_gap(&framework.document)));
         }
-        retry = sooner(retry, Some(if wait == 0 { FLOOR } else { wait }));
+        let recipient = json!({"unit_id":unit.id,"name":unit.name,"role":unit.spec.role});
+        let mut size = bytes(&(&recipient, &batch))?;
+        while size > limit && !batch.is_empty() {
+            batch.pop();
+            retry = sooner(retry, Some(FLOOR));
+            size = bytes(&(&recipient, &batch))?;
+        }
+        if batch.is_empty() {
+            continue;
+        }
+        if used + size > limit {
+            inputs.push(input(
+                std::mem::take(&mut recipients),
+                std::mem::take(&mut lanes),
+            ));
+            used = 0;
+        }
+        used += size;
+        recipients.push(recipient);
+        lanes.extend(batch);
     }
-    let input = json!({"units":recipients,"all":{"hosts":[{"id":service.host,"units":rows}]}});
-    Ok((input, retry))
+    if !recipients.is_empty() || inputs.is_empty() {
+        inputs.push(input(recipients, lanes));
+    }
+    Ok((inputs, retry))
 }
 
 #[cfg(test)]
@@ -102,43 +145,63 @@ pub(in crate::service) async fn completion_input(
     units: &[Unit],
     owners: &[&Unit],
 ) -> Result<Value, ErrorRecord> {
-    Ok(local(service, units, owners, |_| 0).await?.0)
+    let eligible = owners.iter().map(|&owner| (owner, 0)).collect::<Vec<_>>();
+    let framework = load_framework(service, Some("default"))?;
+    let (inputs, _) = local(service, units, &eligible, &framework).await?;
+    let [input] = <[_; 1]>::try_from(inputs)
+        .map_err(|_| error("internal", "expected one completion input"))?;
+    Ok(input)
 }
 
-async fn completion_rows(
+async fn completion_rows<'a>(
     service: &Service,
-    units: &[Unit],
+    units: &'a [Unit],
     owners: &BTreeSet<&str>,
     forwarded: bool,
-) -> Result<Vec<Value>, ErrorRecord> {
-    let mut rows = vec![];
-    let mut found = BTreeMap::<_, usize>::new();
-    let mut lanes = lineage::reportable(units, owners).into_iter();
+) -> Result<Results<'a>, ErrorRecord> {
+    let mut results = Results::default();
+    if owners.is_empty() {
+        return Ok(results);
+    }
+    let lanes = lineage::reportable(units, owners);
+    if let Some(checked) = units::settle::checked(service)? {
+        for lane in &lanes {
+            if lane.phase == "stopped"
+                && !checked.contains_key(&lane.launch_id)
+                && let Some(parent) = lane.spec.parent.as_deref()
+            {
+                results.settling.insert(parent);
+            }
+        }
+    }
+    let mut lanes = lanes.into_iter();
     loop {
         let chunk = lanes
             .by_ref()
             .filter(|lane| {
-                found
-                    .get(&lane.spec.parent)
-                    .is_none_or(|count| *count <= native::COMPLETION_BATCH)
+                lane.spec
+                    .parent
+                    .as_deref()
+                    .and_then(|parent| results.rows.get(parent))
+                    .is_none_or(|batch| batch.len() <= native::COMPLETION_BATCH)
             })
             .take(8)
             .collect::<Vec<_>>();
         if chunk.is_empty() {
-            return Ok(rows);
+            return Ok(results);
         }
         let request = Request::Completions {
             units: chunk.iter().map(|lane| lane.id.clone()).collect(),
             forwarded,
         };
-        let Reply::Completions(results) = session_ops::request(&service.writer, request)
+        let Reply::Completions(saved) = session_ops::request(&service.writer, request)
             .await
             .map_err(failure)?
         else {
             return Err(error("internal", "missing completion batch"));
         };
         for lane in chunk {
-            let Some(saved) = results.get(&lane.launch_id) else {
+            let Some(saved) = saved.get(&lane.launch_id) else {
                 continue;
             };
             let plain;
@@ -182,8 +245,10 @@ async fn completion_rows(
                         .collect::<String>()
                 })
                 .unwrap_or_default();
-            *found.entry(&lane.spec.parent).or_default() += 1;
-            rows.push(json!({
+            let Some(parent) = lane.spec.parent.as_deref() else {
+                continue;
+            };
+            results.rows.entry(parent).or_default().push(json!({
                 "task":task,"unit_id":lane.id,"launch_id":lane.launch_id,"name":lane.name,
                 "parent":lane.spec.parent,"role":lane.spec.role,"result":result
             }));
@@ -191,10 +256,22 @@ async fn completion_rows(
     }
 }
 
+#[derive(Default)]
+pub(in crate::service) struct Forwarding {
+    pub(super) drained: u64,
+    cursor: usize,
+    deferred: BTreeMap<(String, String), Deferral>,
+}
+
+enum Deferral {
+    Missing,
+    Wait(Instant, u64),
+}
+
 pub(in crate::service) async fn forward(
     service: &Service,
     units: &[Unit],
-    cursor: &mut usize,
+    forwarding: &mut Forwarding,
     actions: &mut Vec<Value>,
 ) -> Result<Option<u64>, ErrorRecord> {
     let mut routes = BTreeMap::new();
@@ -205,28 +282,53 @@ pub(in crate::service) async fn forward(
             routes.insert(parent, (host, unit));
         }
     }
-    let owners = routes.keys().copied().collect();
-    let mut retry = settling(service, units, &owners)?.then_some(FLOOR);
-    let rows = completion_rows(service, units, &owners, true).await?;
-    let mut batches = BTreeMap::<_, Vec<Value>>::new();
-    for row in rows {
-        if let Some(route) = row["parent"].as_str().and_then(|parent| routes.get(parent)) {
-            let batch = batches.entry(*route).or_default();
-            if batch.len() < native::COMPLETION_BATCH {
-                batch.push(row);
-            } else {
-                retry = Some(FLOOR);
+    let destinations: BTreeSet<_> = routes.values().copied().collect();
+    let mut retry = None;
+    forwarding.deferred.retain(|(host, owner), delay| {
+        if !destinations.contains(&(host.as_str(), owner.as_str())) {
+            return false;
+        }
+        if let Deferral::Wait(start, seconds) = delay {
+            let left = seconds.saturating_sub(start.elapsed().as_secs());
+            if left == 0 {
+                return false;
             }
+            retry = sooner(retry, Some(left));
+        }
+        true
+    });
+    let owners = routes
+        .iter()
+        .filter_map(|(&parent, &(host, owner))| {
+            (!forwarding
+                .deferred
+                .contains_key(&(host.into(), owner.into())))
+            .then_some(parent)
+        })
+        .collect::<BTreeSet<_>>();
+    let Results { rows, settling } = completion_rows(service, units, &owners, true).await?;
+    let mut settling = settling
+        .into_iter()
+        .map(|parent| routes[parent])
+        .collect::<BTreeSet<_>>();
+    let mut batches = BTreeMap::<_, Vec<Value>>::new();
+    let mut overflow = BTreeSet::new();
+    for (parent, lanes) in rows {
+        let route = routes[parent];
+        let batch = batches.entry(route).or_default();
+        batch.extend(lanes);
+        if batch.len() > native::COMPLETION_BATCH {
+            overflow.insert(route);
+            batch.truncate(native::COMPLETION_BATCH);
         }
     }
     let mut batches = batches.into_iter().collect::<Vec<_>>();
-    if batches.is_empty() {
-        return Ok(retry);
+    if !batches.is_empty() {
+        let offset = forwarding.cursor % batches.len();
+        batches.rotate_left(offset);
+        forwarding.cursor = (offset + 8) % batches.len();
     }
-    let offset = *cursor % batches.len();
-    batches.rotate_left(offset);
-    *cursor = (offset + 8) % batches.len();
-    let attempt = Duration::from_secs(5) / batches.len().div_ceil(8) as u32;
+    let attempt = Duration::from_secs(5) / batches.len().div_ceil(8).max(1) as u32;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     for chunk in batches.chunks(8) {
         let mut pending = Vec::new();
@@ -246,11 +348,11 @@ pub(in crate::service) async fn forward(
                 };
                 let until = deadline.min(tokio::time::Instant::now() + attempt);
                 let response = tokio::time::timeout_at(until, request).await;
-                (host, rows, response)
+                ((*host, *owner), rows, response)
             }));
         }
         while !pending.is_empty() {
-            let (index, (host, rows, response)) = std::future::poll_fn(|context| {
+            let (index, (route, rows, response)) = std::future::poll_fn(|context| {
                 for (index, request) in pending.iter_mut().enumerate() {
                     if let std::task::Poll::Ready(result) = request.as_mut().poll(context) {
                         return std::task::Poll::Ready((index, result));
@@ -260,14 +362,19 @@ pub(in crate::service) async fn forward(
             })
             .await;
             drop(pending.swap_remove(index));
+            let (host, owner) = route;
+            let destination = (host.to_owned(), owner.to_owned());
             let accepted = match response {
                 Ok(Ok(value)) => value,
                 response => {
                     let failure = response.ok().and_then(Result::err);
                     if failure
                         .as_ref()
-                        .is_none_or(|failure| failure.code != "unit_not_found")
+                        .is_some_and(|failure| failure.code == "unit_not_found")
                     {
+                        forwarding.deferred.insert(destination, Deferral::Missing);
+                        settling.remove(&route);
+                    } else {
                         retry = sooner(retry, Some(FLOOR));
                     }
                     actions.push(json!({"step":"framework","check":"lane-done","host":host,
@@ -275,7 +382,6 @@ pub(in crate::service) async fn forward(
                     continue;
                 }
             };
-            retry = sooner(retry, accepted["retry_after_s"].as_u64());
             let receipts: Vec<(String, String)> =
                 serde_json::from_value(accepted["completions"].clone()).unwrap_or_default();
             let receipts = receipts
@@ -284,13 +390,25 @@ pub(in crate::service) async fn forward(
                     rows.iter()
                         .any(|row| row["unit_id"] == *id && row["launch_id"] == *launch)
                 })
-                .collect();
-            session_ops::request(&service.writer, Request::Reported(receipts))
-                .await
-                .map_err(failure)?;
+                .collect::<Vec<_>>();
+            let progressed = !receipts.is_empty();
+            if progressed {
+                session_ops::request(&service.writer, Request::Reported(receipts))
+                    .await
+                    .map_err(failure)?;
+            }
+            if let Some(wait) = accepted["retry_after_s"]
+                .as_u64()
+                .or_else(|| (progressed && overflow.contains(&route)).then_some(FLOOR))
+            {
+                forwarding
+                    .deferred
+                    .insert(destination, Deferral::Wait(Instant::now(), wait));
+                retry = sooner(retry, Some(wait));
+            }
         }
     }
-    Ok(retry)
+    Ok(sooner(retry, (!settling.is_empty()).then_some(FLOOR)))
 }
 
 pub(in crate::service) async fn receive(

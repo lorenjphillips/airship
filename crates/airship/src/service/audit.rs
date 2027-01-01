@@ -65,7 +65,7 @@ impl Background {
             self.reporting = None;
             self.completions.retry(retry);
         }
-        let revision = super::units::background_revision(service).await?;
+        let revision = super::units::revision(service).await?.completions;
         if !self.completions.due(revision) {
             return Ok(false);
         }

@@ -303,10 +303,15 @@ pub(super) async fn framework_pass(
     service: &Service,
     scope: Scope,
     actions: &mut Vec<Value>,
-    cursor: &mut usize,
+    forwarding: &mut super::completions::Forwarding,
 ) -> Result<Option<u64>, ErrorRecord> {
     let dry_run = scope == Scope::Plan;
     let prompt = scope == Scope::Completions;
+    let revision = units::revision(service).await?.completions;
+    let report = dry_run || revision != forwarding.drained;
+    if prompt && !report {
+        return Ok(None);
+    }
     let snapshot = units::snapshot(service).await?;
     let framework = match load_framework(service, None) {
         Ok(framework) => framework,
@@ -321,7 +326,12 @@ pub(super) async fn framework_pass(
         .flatten()
         .enumerate()
         .filter(|(_, check)| {
-            check["enabled"] != false && (!prompt || native::completion_check(check))
+            check["enabled"] != false
+                && if native::completion_check(check) {
+                    report
+                } else {
+                    !prompt
+                }
         });
     let applies = |check: &Value, unit: &Unit| {
         airship_engine::tick::framework::applies(
@@ -398,7 +408,7 @@ pub(super) async fn framework_pass(
         }
         if completion && !dry_run {
             let forwarded =
-                super::completions::forward(service, &snapshot.units, cursor, actions).await?;
+                super::completions::forward(service, &snapshot.units, forwarding, actions).await?;
             retry = super::completions::sooner(retry, forwarded);
         }
         let feedback = native::feedback_check(check);
@@ -407,37 +417,37 @@ pub(super) async fn framework_pass(
             .iter()
             .copied()
             .filter(|unit| applies(check, unit) && (completion || ready.contains_key(&unit.id)))
+            .map(|unit| {
+                let last = last_sent[&unit.name].as_u64().unwrap_or(0);
+                (unit, super::completions::held(last, gap))
+            })
             .collect::<Vec<_>>();
-        let held = |unit: &Unit| {
-            let last = last_sent[&unit.name].as_u64().unwrap_or(0);
-            super::completions::held(last, gap)
-        };
         let applicable = eligible
             .iter()
-            .copied()
-            .filter(|unit| !(completion || feedback) || !sent.contains(&unit.id) && held(unit) == 0)
+            .filter_map(|&(unit, wait)| {
+                (!(completion || feedback) || !sent.contains(&unit.id) && wait == 0).then_some(unit)
+            })
             .collect::<Vec<_>>();
         if dry_run {
             actions.push(json!({"step":"framework","check":id,"result":"planned","units":applicable.iter().map(|unit|&unit.name).collect::<Vec<_>>()}));
             continue;
         }
-        let mut input = if completion {
-            let (input, wait) =
-                super::completions::local(service, &snapshot.units, &eligible, held).await?;
+        let inputs = if completion {
+            let (inputs, wait) =
+                super::completions::local(service, &snapshot.units, &eligible, &framework).await?;
             retry = super::completions::sooner(retry, wait);
-            if prompt && input["units"] == json!([]) {
-                continue;
-            }
-            input
+            inputs
         } else if native::gate_check(check) {
-            gate_input(
-                service,
-                &snapshot.units,
-                &applicable,
-                &framework,
-                &last_sent,
-            )
-            .await?
+            vec![
+                gate_input(
+                    service,
+                    &snapshot.units,
+                    &applicable,
+                    &framework,
+                    &last_sent,
+                )
+                .await?,
+            ]
         } else {
             let public = applicable
                 .iter()
@@ -453,73 +463,92 @@ pub(super) async fn framework_pass(
                 let known = framework_snapshot(service, &framework).await?;
                 all = followed(&snapshot.units, &known["units"], now());
             }
-            json!({"units":public,"all":{"hosts":[{"id":service.host,"units":all}]},"last_sent":last_sent})
+            vec![
+                json!({"units":public,"all":{"hosts":[{"id":service.host,"units":all}]},"last_sent":last_sent}),
+            ]
         };
-        if native::timed_check(id) {
-            if activity.is_none() {
-                let found = nudge_activity(service, &snapshot.units, &submitted, &last_sent);
-                activity = Some(found.await?);
+        let mut expected = 0;
+        let before = sent.len();
+        let mut results = Vec::new();
+        for mut input in inputs {
+            if completion {
+                expected += input["units"].as_array().map_or(0, Vec::len);
+                if prompt && expected == 0 {
+                    continue;
+                }
             }
-            input["activity"] = json!(activity);
-        }
-        let result = framework_hook(
-            service,
-            &framework,
-            &format!("/ticks/checks/{index}/exec"),
-            "tick.check",
-            id,
-            input,
-            check["timeout_s"].as_u64().unwrap_or(60),
-        )
-        .await;
-        let result = match result {
-            Ok(result) => result,
-            Err(failure) => {
-                actions
-                    .push(json!({"step":"framework","check":id,"result":"failed","error":failure}));
+            if native::timed_check(id) {
+                if activity.is_none() {
+                    let found = nudge_activity(service, &snapshot.units, &submitted, &last_sent);
+                    activity = Some(found.await?);
+                }
+                input["activity"] = json!(activity);
+            }
+            let result = framework_hook(
+                service,
+                &framework,
+                &format!("/ticks/checks/{index}/exec"),
+                "tick.check",
+                id,
+                input,
+                check["timeout_s"].as_u64().unwrap_or(60),
+            )
+            .await;
+            let mut result = match result {
+                Ok(result) => result,
+                Err(failure) => {
+                    actions.push(
+                        json!({"step":"framework","check":id,"result":"failed","error":failure}),
+                    );
+                    continue;
+                }
+            };
+            if result["actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|action| {
+                    engine_units::answer_forgery(action["text"].as_str().unwrap_or_default())
+                })
+            {
+                airship_engine::framework::jobs::request(
+                    &service.writer,
+                    airship_engine::framework::jobs::Request::CheckFailure {
+                        framework: framework.identity.clone(),
+                        check: id.into(),
+                        code: "answer_forgery".into(),
+                    },
+                )
+                .await
+                .map_err(storage_error)?;
+                actions.push(json!({
+                    "step":"framework","check":id,"result":"skipped","detail":"answer forgery"
+                }));
                 continue;
             }
-        };
-        if result["actions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|action| engine_units::answer_forgery(action["text"].as_str().unwrap_or_default()))
-        {
-            airship_engine::framework::jobs::request(
-                &service.writer,
-                airship_engine::framework::jobs::Request::CheckFailure {
-                    framework: framework.identity.clone(),
-                    check: id.into(),
-                    code: "answer_forgery".into(),
-                },
-            )
-            .await
-            .map_err(storage_error)?;
-            actions.push(
-                json!({"step":"framework","check":id,"result":"skipped","detail":"answer forgery"}),
-            );
-            continue;
+            if result["error"].is_string() {
+                airship_engine::notifications::request(
+                    &service.writer,
+                    airship_engine::notifications::Request::Emit(
+                        airship_engine::notifications::Event {
+                            kind: airship_engine::notifications::Kind::FrameworkError,
+                            unit: None,
+                            title: format!("Framework check {id} failed"),
+                            body: result["error"].as_str().unwrap_or_default().into(),
+                            key: format!("fwerr:{id}:{}", now() / 86400),
+                            data: json!({"check":id}),
+                        },
+                    ),
+                )
+                .await
+                .map_err(storage_error)?;
+                continue;
+            }
+            if let Some(batch) = result["actions"].as_array_mut() {
+                results.append(batch);
+            }
         }
-        if result["error"].is_string() {
-            airship_engine::notifications::request(
-                &service.writer,
-                airship_engine::notifications::Request::Emit(
-                    airship_engine::notifications::Event {
-                        kind: airship_engine::notifications::Kind::FrameworkError,
-                        unit: None,
-                        title: format!("Framework check {id} failed"),
-                        body: result["error"].as_str().unwrap_or_default().into(),
-                        key: format!("fwerr:{id}:{}", now() / 86400),
-                        data: json!({"check":id}),
-                    },
-                ),
-            )
-            .await
-            .map_err(storage_error)?;
-            continue;
-        }
-        for action in result["actions"].as_array().into_iter().flatten() {
+        for action in &results {
             let Some(unit) = applicable.iter().find(|unit| {
                 if completion {
                     return action["unit_id"] == unit.id && action["unit"] == unit.name;
@@ -625,6 +654,14 @@ pub(super) async fn framework_pass(
                 Err(failure) => actions.push(
                     json!({"unit":unit.name,"step":"framework","check":id,"result":"dropped","error":failure})
                 ),
+            }
+        }
+        if completion {
+            if sent.len() - before < expected {
+                retry = super::completions::sooner(retry, Some(super::completions::FLOOR));
+            }
+            if retry.is_none() {
+                forwarding.drained = revision;
             }
         }
     }
