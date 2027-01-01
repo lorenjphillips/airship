@@ -280,10 +280,13 @@ async fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> Tes
     .await
     .map_err(failure)?;
     assert_eq!(actions[0]["error"]["code"], "unit_not_found");
-    assert_eq!(retry, None);
+    assert_eq!(retry, Some(60));
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(60)).await;
     tokio::time::resume();
+    session_cmds::sweep(&pair.origin, now() + 60)
+        .await
+        .map_err(failure)?;
     actions.clear();
     let retry = session_cmds::completions::forward(
         &pair.origin,

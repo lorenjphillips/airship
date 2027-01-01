@@ -216,7 +216,7 @@ struct Service {
     stop: watch::Sender<bool>,
     ingress: Arc<Semaphore>,
     jobs: Jobs,
-    tick_gate: tokio::sync::Mutex<session_cmds::completions::Forwarding>,
+    tick_gate: tokio::sync::Mutex<session_cmds::completions::Tick>,
     maintenance: std::sync::atomic::AtomicBool,
     maintenance_owner: bool,
     identity_maintenance: std::sync::atomic::AtomicBool,

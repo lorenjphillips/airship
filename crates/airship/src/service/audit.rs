@@ -3,7 +3,7 @@ use airship_engine::{
     host::tmux::Pane,
     units::{self, Launcher, Snapshot},
 };
-use session_cmds::completions::{self, Schedule};
+use session_cmds::completions;
 use std::collections::BTreeMap;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
@@ -16,7 +16,6 @@ pub(super) struct Background {
     delivery: Option<(u64, bool)>,
     tags: Option<(u64, bool)>,
     notices: Option<u64>,
-    completions: Schedule,
     reporting: Option<oneshot::Receiver<Option<u64>>>,
 }
 
@@ -56,6 +55,10 @@ impl Background {
         &mut self,
         service: &Arc<Service>,
     ) -> Result<bool, ErrorRecord> {
+        let revision = super::units::revision(service).await?.completions;
+        let Ok(mut tick) = service.tick_gate.try_lock() else {
+            return Ok(true);
+        };
         if let Some(reporting) = &mut self.reporting {
             let retry = match reporting.try_recv() {
                 Ok(retry) => retry,
@@ -63,12 +66,12 @@ impl Background {
                 Err(TryRecvError::Closed) => Some(60),
             };
             self.reporting = None;
-            self.completions.retry(retry);
+            tick.schedule.retry(retry);
         }
-        let revision = super::units::revision(service).await?.completions;
-        if !self.completions.due(revision) {
+        if !tick.schedule.due(revision) {
             return Ok(false);
         }
+        drop(tick);
         let (finished, reporting) = oneshot::channel();
         self.reporting = Some(reporting);
         let worker = service.clone();

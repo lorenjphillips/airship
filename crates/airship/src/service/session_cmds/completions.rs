@@ -11,6 +11,12 @@ use tokio::time::Instant;
 pub(super) const FLOOR: u64 = 60;
 
 #[derive(Default)]
+pub(in crate::service) struct Tick {
+    pub(in crate::service) schedule: Schedule,
+    pub(super) forwarding: Forwarding,
+}
+
+#[derive(Default)]
 pub(in crate::service) struct Schedule {
     seen: u64,
     due: Option<Instant>,
@@ -20,8 +26,7 @@ impl Schedule {
     pub(in crate::service) fn due(&mut self, revision: u64) -> bool {
         if self.seen != revision {
             self.seen = revision;
-            let due = Instant::now() + Duration::from_secs(FLOOR);
-            self.due = Some(self.due.map_or(due, |prior| prior.min(due)));
+            self.retry(Some(FLOOR));
         }
         if self.due.is_none_or(|due| Instant::now() < due) {
             return false;
@@ -31,8 +36,11 @@ impl Schedule {
     }
 
     pub(in crate::service) fn retry(&mut self, seconds: Option<u64>) {
-        self.due =
-            seconds.and_then(|wait| Instant::now().checked_add(Duration::from_secs(wait.max(1))));
+        if let Some(wait) = seconds
+            && let Some(due) = Instant::now().checked_add(Duration::from_secs(wait.max(1)))
+        {
+            self.due = Some(self.due.map_or(due, |prior| prior.min(due)));
+        }
     }
 }
 
@@ -48,7 +56,7 @@ pub(super) fn held(last: u64, gap: u64) -> u64 {
 }
 
 pub(in crate::service) async fn pass(service: &Service) -> Option<u64> {
-    let mut forwarding = service.tick_gate.lock().await;
+    let mut tick = service.tick_gate.lock().await;
     if service
         .maintenance
         .load(std::sync::atomic::Ordering::Acquire)
@@ -57,7 +65,7 @@ pub(in crate::service) async fn pass(service: &Service) -> Option<u64> {
     }
     let scope = super::framework_jobs::Scope::Completions;
     let mut actions = Vec::new();
-    boxed(|| framework_pass(service, scope, &mut actions, &mut forwarding))
+    boxed(|| framework_pass(service, scope, &mut actions, &mut tick.forwarding))
         .await
         .unwrap_or(Some(FLOOR))
 }
@@ -65,7 +73,7 @@ pub(in crate::service) async fn pass(service: &Service) -> Option<u64> {
 #[derive(Default)]
 struct Results<'a> {
     rows: BTreeMap<&'a str, Vec<Value>>,
-    settling: BTreeSet<&'a str>,
+    settling: bool,
 }
 
 fn bytes(value: &impl serde::Serialize) -> Result<usize, ErrorRecord> {
@@ -82,7 +90,7 @@ pub(super) async fn local(
 ) -> Result<(Vec<Value>, Option<u64>), ErrorRecord> {
     let owners = eligible.iter().map(|(unit, _)| unit.id.as_str()).collect();
     let Results { mut rows, settling } = completion_rows(service, units, &owners, false).await?;
-    let mut retry = (!settling.is_empty()).then_some(FLOOR);
+    let mut retry = settling.then_some(FLOOR);
     let input = |recipients: Vec<Value>, lanes: Vec<Value>| {
         let mut input = json!({"all":{"hosts":[{"id":service.host}]}});
         input["units"] = Value::Array(recipients);
@@ -166,14 +174,9 @@ async fn completion_rows<'a>(
     }
     let lanes = lineage::reportable(units, owners);
     if let Some(checked) = units::settle::checked(service)? {
-        for lane in &lanes {
-            if lane.phase == "stopped"
-                && !checked.contains_key(&lane.launch_id)
-                && let Some(parent) = lane.spec.parent.as_deref()
-            {
-                results.settling.insert(parent);
-            }
-        }
+        results.settling = lanes
+            .iter()
+            .any(|lane| lane.phase == "stopped" && !checked.contains_key(&lane.launch_id));
     }
     let mut lanes = lanes.into_iter();
     loop {
@@ -324,10 +327,6 @@ pub(in crate::service) async fn forward(
         })
         .collect::<BTreeSet<_>>();
     let Results { rows, settling } = completion_rows(service, units, &owners, true).await?;
-    let mut settling = settling
-        .into_iter()
-        .map(|parent| routes[parent])
-        .collect::<BTreeSet<_>>();
     let mut waiting = BTreeMap::<_, Vec<Value>>::new();
     for (parent, lanes) in rows {
         waiting.entry(routes[parent]).or_default().extend(lanes);
@@ -438,8 +437,7 @@ pub(in crate::service) async fn forward(
             }
         }
     }
-    settling.retain(|route| !matches!(forwarding.deferral(*route), Some(Deferral::Held(_))));
-    Ok(sooner(retry, (!settling.is_empty()).then_some(FLOOR)))
+    Ok(sooner(retry, settling.then_some(FLOOR)))
 }
 
 pub(in crate::service) async fn receive(
