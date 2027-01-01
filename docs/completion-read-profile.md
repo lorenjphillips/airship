@@ -1,8 +1,8 @@
-# Completion pass reads (#628)
+# Completion pass reads (issue 628)
 
 Candidate selection loads open units, unreported candidates and their direct owners. With nothing to deliver, a completion-only pass avoids the general snapshot. The size limits still apply to the selected set. A full framework tick still uses a general snapshot for unrelated checks such as gate history.
 
-**Delivery still fails above 10,000 total units on the source (#646).** Local dispatch resolves the target through the general snapshot in `service/delivery/mod.rs`. Forwarding revalidates the caller through `verification_roots` in `units/store/read.rs`, which reads every unit's state. Both can return `StoreBusy`, as on main. The receiving host also needs a snapshot and caller verification. The candidate bound does not cover these reads.
+**Delivery still fails above 10,000 total units on the source (issue 646).** Local dispatch resolves the target through the general snapshot in `service/delivery/mod.rs`. Forwarding revalidates the caller through `verification_roots` in `units/store/read.rs`, which reads every unit's state. Both can return `StoreBusy`, as on main. The receiving host also needs a snapshot and caller verification. The candidate bound does not cover these reads.
 
 ## Measuring a pass
 
