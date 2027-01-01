@@ -725,8 +725,27 @@ private struct SplitMix: RandomNumberGenerator {
         var longReply = reply(tall, lines: 4000)
         longReply.text = longReply.text?.replacingOccurrences(of: "Line 2 of", with: "Needle 2 of")
             .replacingOccurrences(of: "Line 3998 of", with: "Needle 3998 of")
-        chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [reply("above", lines: 3), longReply, reply("below", lines: 3)]))
-        chat.find.query = tall + ":"; chat.find.update(chat.history.items, scroll: true)
+        let tallPage = TranscriptPage(session_id: "synthetic-0", events: [reply("above", lines: 3), longReply, reply("below", lines: 3)])
+        func findTallReply(_ stage: String, replace: () -> Void) async {
+            log.start(stage)
+            waiters = []
+            defer { finishFrames() }
+            replace()
+            chat.find.query = tall + ":"; chat.find.update(chat.history.items, scroll: true)
+            let drain = 36
+            var positions: [CGFloat] = []
+            for index in 1...(drain + 8) {
+                beat.withLock { $0 = (clock(), stage) }
+                await frame(host)
+                if index > drain { positions.append(places()[tall] ?? .nan) }
+            }
+            let scroll = scroller()
+            print("\(stage): \(tall) at \(positions), offset \(scroll?.contentView.bounds.minY ?? .nan), content height \(scroll?.documentView?.frame.height ?? .nan)")
+            if chat.find.current?.event != tall || !positions.allSatisfy({ abs($0) <= 1.5 }) {
+                fail("\(stage): expected Find at the top of \(tall), positions \(positions)")
+            }
+        }
+        await findTallReply("find after in-place replacement") { chat.history.replace(tallPage) }
         await shown("tall reply", tall)
         chat.history.scrollAnchor = tall
         chat.find.update(chat.history.items, scroll: true)
@@ -869,6 +888,10 @@ private struct SplitMix: RandomNumberGenerator {
         let matched = belowNote()
         chat.find.close()
         await expect("show more returns after find", { belowNote() > matched + 10 }) { "the note had \(matched) points below it with a match and \(belowNote()) without" }
+
+        await jump("load before reconciliation") { chat.history.replace(page) }
+        chat.find.show(chat.history.items)
+        await findTallReply("find after reconciliation") { chat.history.reconcile(tallPage) }
 
         window.contentView = NSView()
         await turn("unmount")

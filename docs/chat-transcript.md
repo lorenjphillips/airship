@@ -166,6 +166,23 @@ The persistent blank did not reproduce on `bf770860`, where follow starts at the
 
 As a control on macOS 26, a temporary probe gave the row markers empty frames on turn 41 of shape 6. The harness reported that turn as blank even with eight mounted markers and a zero gap (90,615 points scrolled, 91,044 content height, 429 viewport height). The regular `sh app/Tests/check.sh chat-layout` run checks the 14 histories once, three open tool runs, a late page and a return after delivery while browsing.
 
+### Find after in-place replacement (issue 582)
+
+On `2da5cbb7` the tall-reply fixture already replaced the rows in the loaded history after the 14 seeded jump histories. The harness now measures that first Find jump before assigning a reading anchor or repeating the query. A separate check loads 120 events and calls `ChatHistory.reconcile` while following the same session. Both paths keep the history object and replace its rows with three lines, a 4,000-line reply and three more lines. Find selects the prefix of the tall reply in the same turn as the replacement.
+
+Run `sh app/Tests/check.sh chat-layout`. After 36 turns for dispatch, layout and corrections, the reply must be mounted and its top must stay within 1.5 points of the viewport top on each of turns 37–44. The row position comes from the message view in clip coordinates. Offset and document height are the final AppKit readings in points. They can vary even when the reply lands in the same place.
+
+| macOS | Path | Row top on all eight turns | Offset | Content height |
+| --- | --- | ---: | ---: | ---: |
+| 26.7.4 | Replace | 0 | 331.5 | 124,679 |
+| 26.7.4 | Reconcile | 0 | 125 | 134,561 |
+| 27.2.1 | Replace | 0 | 395 | 124,828 |
+| 27.2.1 | Reconcile | 0 | 615 | 125,228 |
+
+Neither system reproduced the unreachable row or the 125-point displacement. An earlier run on macOS 27.2.1 also put the reply at 0 after reconciliation, with an offset of 125 and a content height of 124,761. We kept the existing production scroll logic and correction budget.
+
+The first full app check missed the bottom by 1,157 points while loading the 2,000-event stream, before the Find cases ran. The final harness keeps the new measurements local to the two Find jumps. The full rerun passed with the same streaming limits and all 19 Jump to Latest checks.
+
 ## Late tool results (issues 158 and 159)
 
 A completion updates the displayed or deferred call in place. When the call predates the loaded tail, keep its update within the existing deferred count and byte limits. Exclude these updates from the new message count and reconnect overlap checks. Paging supplies the call position, even when an older follower already appended the same ID. A page captured while the tool was running must preserve a completion received in the meantime.
