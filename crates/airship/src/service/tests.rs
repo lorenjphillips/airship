@@ -2,6 +2,12 @@ pub(super) const HANG_GUARD: Duration = Duration::from_secs(300);
 
 pub(super) async fn with_frozen_time<F: std::future::Future>(work: F) -> io::Result<F::Output> {
     tokio::time::pause();
+    let result = without_auto_advance(work).await;
+    tokio::time::resume();
+    result
+}
+
+pub(super) async fn without_auto_advance<F: std::future::Future>(work: F) -> io::Result<F::Output> {
     let guard = async {
         let started = std::time::Instant::now();
         while started.elapsed() < HANG_GUARD {
@@ -9,7 +15,6 @@ pub(super) async fn with_frozen_time<F: std::future::Future>(work: F) -> io::Res
         }
     };
     let result = race(work, guard).await;
-    tokio::time::resume();
     match result {
         Left(output) => Ok(output),
         Right(()) => Err(io::Error::new(
