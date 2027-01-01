@@ -152,6 +152,7 @@ struct Task {
     start: u64,
     last: u64,
     status: String,
+    yielded: bool,
 }
 
 struct Live {
@@ -278,11 +279,14 @@ impl Live {
                 start: offset,
                 last: offset,
                 status,
+                yielded: false,
             });
         }
-        if self.tasks.len() > TASKS {
-            let settled = self.tasks.iter().position(|task| !self.active(task));
-            self.tasks.remove(settled.unwrap_or(0));
+        while self.tasks.len() > TASKS {
+            let mut tasks = self.tasks.iter();
+            let yielded = tasks.position(|task| self.yielded(task));
+            let settled = || self.tasks.iter().position(|task| !self.active(task));
+            self.tasks.remove(yielded.or_else(settled).unwrap_or(0));
         }
         self.parser.index_checkpoint();
     }
@@ -382,9 +386,34 @@ impl Live {
         }
     }
 
+    fn yielded(&self, task: &Task) -> bool {
+        let agent = self.agents.get(&task.id);
+        task.yielded && agent.is_some_and(|agent| agent.ready && agent.status != "running")
+    }
+
+    fn trim(&mut self, wanted: &[String]) {
+        let mut tasks = std::mem::take(&mut self.tasks);
+        tasks.retain_mut(|task| {
+            task.yielded = !wanted.contains(&task.id);
+            if !task.yielded {
+                return true;
+            }
+            let status = self.status(&task.id, &task.status);
+            let Some(status) = status.filter(|status| *status != "running") else {
+                return false;
+            };
+            if let Some(agent) = self.agents.get_mut(&task.id) {
+                agent.status = status;
+            }
+            true
+        });
+        self.tasks = tasks;
+    }
+
     fn followed(&self) -> Vec<String> {
-        let mut excess = self.tasks.len().saturating_sub(FOLLOWED);
         let mut kept: Vec<_> = self.tasks.iter().collect();
+        kept.retain(|task| !self.yielded(task));
+        let mut excess = kept.len().saturating_sub(FOLLOWED);
         kept.retain(|task| {
             let dropped = excess > 0 && !self.active(task);
             excess -= usize::from(dropped);
@@ -484,6 +513,7 @@ pub(crate) fn attach(
             .tasks
             .iter()
             .rev()
+            .filter(|task| !live.yielded(task))
             .map(|task| task.id.clone())
             .collect();
         live.follow(path, &tasks, &mut budget);
@@ -507,7 +537,7 @@ pub(crate) fn attach(
     if current {
         updates(path, session, (&live, &wanted), seen, snapshot);
         if ready && !live.unread {
-            live.tasks.retain(|task| wanted.contains(&task.id));
+            live.trim(&wanted);
         }
     }
     let Live { tasks, agents, .. } = &mut *live;

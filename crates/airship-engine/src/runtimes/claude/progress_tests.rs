@@ -343,7 +343,7 @@ fn a_row_sent_without_progress_gets_it_once_the_file_is_readable() -> Result<()>
 
 #[test]
 fn a_running_agent_outlives_newer_finished_ones_after_a_cold_start() -> Result<()> {
-    for padding in [0, 3 * 1024 * 1024] {
+    for large in [0..0, 0..4, FOLLOWED - 1..FOLLOWED + 3] {
         let fixture = Fixture::new()?;
         fixture.main(&[prompt(0, "go"), launch(1, "old"), returned(2, "old", false)])?;
         fixture.launch("old", "old")?;
@@ -351,11 +351,19 @@ fn a_running_agent_outlives_newer_finished_ones_after_a_cold_start() -> Result<(
             let call = format!("call-{index}");
             fixture.main(&[launch(1, &call), returned(2, &call, false)])?;
             fixture.launch(&call, &call)?;
-            let size = if index < 4 { padding } else { 0 };
+            let size = usize::from(large.contains(&index)) * 3 * 1024 * 1024;
             fixture.agent(&call, &[step(3, &"x".repeat(size)), finish(4)])?;
         }
         fixture.main(&[prompt(5, "meanwhile")])?;
         let mut page = fixture.read(Window::Tail(1))?;
+        if !large.is_empty() {
+            let live = live(&fixture.path(), SESSION).ok_or(Error::Closed)?;
+            let live = live.lock().map_err(|_| Error::Closed)?;
+            assert!(live.unread);
+            assert_eq!(live.tasks.len(), FOLLOWED + 4);
+            let followed = live.followed().contains(&live.tasks[0].id);
+            assert_eq!(followed, large.start == 0);
+        }
         for _ in 0..2 {
             page = fixture.follow(&page)?;
         }
@@ -430,5 +438,72 @@ fn paging_back_keeps_the_read_positions_of_live_agents() -> Result<()> {
     let changed = std::fs::read_to_string(&path)?.replace("\"ls\"", "\"rm\"");
     std::fs::write(&path, changed)?;
     assert_eq!(fixture.follow(&tail)?["events"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn one_record_with_many_launches_stays_within_the_task_limit() {
+    let mut live = Live::starting(SESSION, 0, PENDING);
+    for index in 0..u32::try_from(TASKS).unwrap_or(0) / 10 + 2 {
+        let mut many = launch(index, "x");
+        many["message"]["content"] = (0..10)
+            .map(|call| launch(0, &format!("{index}-{call}"))["message"]["content"][0].clone())
+            .collect();
+        live.observe(&many, u64::from(index));
+    }
+    assert_eq!(live.tasks.len(), TASKS);
+    assert!(live.tasks.back().is_some_and(|task| task.start == 26));
+}
+
+#[test]
+fn every_reader_gets_the_last_status_of_an_agent_that_gave_way() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.main(&[prompt(0, "go")])?;
+    for index in 0..FOLLOWED {
+        let call = format!("call-{index}");
+        fixture.main(&[launch(1, &call), returned(2, &call, false)])?;
+        fixture.launch(&call, &call)?;
+    }
+    let page = fixture.read(Window::Tail(200))?;
+    fixture.agent("call-10", &[finish(4)])?;
+    fixture.main(&[notice(4, "call-11", "killed")])?;
+    for call in ["late", "later"] {
+        fixture.main(&[launch(5, call)])?;
+        fixture.launch(call, call)?;
+    }
+    let first = fixture.follow(&page)?;
+    let path = fixture.agent_path("call-10", "jsonl");
+    std::fs::rename(&path, fixture.0.join("away"))?;
+    let notices = (0..NOTICES).map(|_| notice(6, "other", "completed"));
+    fixture.main(&notices.collect::<Vec<_>>())?;
+    let unchanged = fixture.follow(&first)?;
+    let marks = [&first, &unchanged].map(|page| string(&page["cursor"]).split_once(MARK));
+    assert_eq!(marks[0].map(|mark| mark.1), marks[1].map(|mark| mark.1));
+    let second = fixture.follow(&page)?;
+    for reader in [&first, &second] {
+        let events = reader["events"].as_array().ok_or(Error::NotFound)?;
+        for (row, status) in [(11, "ok"), (12, "interrupted")] {
+            let id = &page["events"][row]["id"];
+            let event = events.iter().find(|event| event["id"] == *id);
+            let event = event.ok_or(Error::NotFound)?;
+            assert_eq!(event["tool"]["progress"]["status"], status);
+        }
+    }
+
+    fixture.agent("call-11", &[step(7, "resumed")])?;
+    let tail = fixture.read(Window::Tail(1))?;
+    let before = tail["before"].as_str().ok_or(Error::NotFound)?;
+    fixture.read(Window::Before(before, 200))?;
+    fixture.agent("call-0", &[finish(8)])?;
+    fixture.follow(&tail)?;
+    fixture.agent("call-11", &[finish(9)])?;
+    let resumed = fixture.follow(&page)?;
+    let events = resumed["events"].as_array().ok_or(Error::NotFound)?;
+    let id = &page["events"][12]["id"];
+    let event = events.iter().find(|event| event["id"] == *id);
+    assert_eq!(
+        event.ok_or(Error::NotFound)?["tool"]["progress"]["status"],
+        "ok"
+    );
     Ok(())
 }
