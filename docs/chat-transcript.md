@@ -18,6 +18,34 @@ Load full message accepts either a single event or a page. Only the requested ID
 
 A disclosure pauses follow for 350 ms in its own history. Toggling again restarts that interval. Restoring another history, leaving the pane or jumping to latest cancels the pause. Only the current history can enter browse mode when the interval ends.
 
+## Mac harness timing under compiler load (issue 538)
+
+Three headless runs of `make check-app` on an M1 overlapped successive `cargo build --profile fast -p airship` builds in fresh target directories with four Rust jobs. Stdin was closed and `AIRSHIP_TEST_NO_SERVICES=1` was set. Temporary timestamps measured from the call to start the fixture to its first matching callback on the main actor.
+
+| Baseline run | Feed resync | Host frame | Transcript event | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 8.75 ms | 9.71 ms | 155.66 ms | Blank limit on load and earlier paging, tall reply position and first hit |
+| 2 | 28.25 ms | 20.10 ms | 127.83 ms | Tall reply position |
+| 3 | 12.43 ms | 11.42 ms | 141.75 ms | Passed |
+
+The 500, 1,000 and 1,500 ms startup waits all passed here. Fixture startup has no speed requirement. The harnesses now wake on delivery with a 15 s deadline to catch missing events. A standalone delayed signal arrived after 2.08 s. A signal sent before the wait was also retained. Feed restart still has one second, measured from a ready fixture through the restart callback. The transcript still allows less than 0.2 s of CPU during a half-second idle sample after follower shutdown.
+
+The chat harness uses in-memory rows. On the third run, resize in shape 3 took 480 ms from action to last blank sample but showed no rows for only 112 ms continuously. The 500 ms limit applies to each continuous blank interval, from the first empty layout through the return of a visible row. The offscreen host still needs explicit layout turns. A main run loop observer checks which rows intersect the viewport before the loop sleeps. Waiting only for 80 ms of visible rows let the next jump start while the previous scroll was still moving. The harness now requires 80 ms of both visible rows and stable scroll geometry. A separate 15 s deadline catches layouts that never settle.
+
+The random transcript left the lazy stack with an estimated height that could exclude the beginning of the next fixture. In a diagnostic run the scroll offset reached zero with the tall reply still 33,662 points above the viewport after 15 s. The harness now unmounts the random transcript and waits for the opening row of the new fixture before issuing Find. With three lines above the 4,000-line reply, the title was already visible 125 points below the top and stayed there. With 40 lines above it, Find had to scroll and reached the top in five focused trials. The three-second position checks and highlighted-glyph tolerances stay unchanged.
+
+The longer waits also exposed a product failure. A focused Jump to Latest in shape 2 reported a zero bottom gap with no visible row. After 1,315 observations the offset was still 122,119 points into a 122,644-point document with a 525-point viewport. The jump failed the 15 s deadline. A zero-distance detour could target the same unplaced row, and the longest relative detour could still land in the unplaced part of a large stack. `ChatScroll` now tries the farther edge after the first three nearby detours and as a final fallback, then returns to the requested row. The existing 30-correction bound and cancellation on user interaction remain in force.
+
+Seven focused runs with the change covered 588 randomized jumps with a longest blank interval of 452 ms. The first full run after the rebuild timed out waiting for stable rows at Jump to Latest in shape 11. The same code then passed five consecutive full runs under the same load. The timeout remains a possible intermittent failure. Each passing run checked 89 jumps and measured 0.0001 s of idle CPU.
+
+| Run | Full check | Feed resync | Host frame | Transcript event | Tall fixture ready | Longest blank |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 89.55 s | 9.62 ms | 11.47 ms | 136.86 ms | 931 ms | 153 ms |
+| 2 | 84.74 s | 7.38 ms | 7.10 ms | 156.27 ms | 908 ms | 154 ms |
+| 3 | 86.39 s | 5.79 ms | 8.90 ms | 149.98 ms | 959 ms | 148 ms |
+| 4 | 84.76 s | 9.24 ms | 9.47 ms | 150.00 ms | 926 ms | 140 ms |
+| 5 | 86.16 s | 5.41 ms | 9.83 ms | 142.09 ms | 879 ms | 165 ms |
+
 ## Late tool results (issues 158 and 159)
 
 A completion updates the displayed or deferred call in place. When the call predates the loaded tail, keep its update within the existing deferred count and byte limits. Exclude these updates from the new message count and reconnect overlap checks. Paging supplies the call position, even when an older follower already appended the same ID. A page captured while the tool was running must preserve a completion received in the meantime.

@@ -45,7 +45,7 @@ final class ChatScroll {
     private var paged = false
     private var pendingTop = false
     private var aiming: Task<Void, Never>?
-    private static let corrections = 30, detours = [8, 2, 1, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
+    private static let corrections = 30, detours = [8, 2, 1, 0, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
     var extent: ChatExtent?
     var hasVisibleRows = false
 
@@ -124,7 +124,9 @@ final class ChatScroll {
         let items = history.items
         guard items.count > 1 else { return }
         let target = items.firstIndex { $0.id == id } ?? items.count - 1
-        proxy.scrollTo(items[target >= rows ? target - rows : target + rows < items.count ? target + rows : 0].id, anchor: .top)
+        let edge = target < items.count / 2 ? items.count - 1 : 0
+        let index = rows == 0 ? edge : target >= rows ? target - rows : target + rows < items.count ? target + rows : edge
+        proxy.scrollTo(items[index].id, anchor: .top)
     }
 
     func reset() {

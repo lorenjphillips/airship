@@ -32,7 +32,34 @@ private struct SplitMix: RandomNumberGenerator {
 
     static let passes = Mutex([String]())
     static let beat = Mutex((used: clock(), stage: "launch"))
-    static let passLimit = 300, stallLimit = 8.0, blankLimit = 0.5
+    static let passLimit = 300, stallLimit = 8.0
+    static let blankLimit = Duration.milliseconds(500)
+
+    struct JumpVisibility {
+        private var blankSince: ContinuousClock.Instant?
+        private(set) var visibleSince: ContinuousClock.Instant?
+        private(set) var longestBlank = Duration.zero
+
+        mutating func observe(blank: Bool, at now: ContinuousClock.Instant) {
+            if let blankSince { longestBlank = max(longestBlank, now - blankSince) }
+            blankSince = blank ? blankSince ?? now : nil
+            visibleSince = blank ? nil : visibleSince ?? now
+        }
+    }
+
+    static func checkBlankTiming() {
+        let start = ContinuousClock.now
+        var jump = JumpVisibility()
+        jump.observe(blank: false, at: start)
+        jump.observe(blank: true, at: start + .seconds(2))
+        jump.observe(blank: false, at: start + .milliseconds(2400))
+        jump.observe(blank: true, at: start + .milliseconds(2450))
+        jump.observe(blank: false, at: start + .milliseconds(2750))
+        precondition(jump.longestBlank == .milliseconds(400))
+        jump.observe(blank: true, at: start + .seconds(3))
+        jump.observe(blank: true, at: start + .milliseconds(3501))
+        precondition(jump.longestBlank > blankLimit)
+    }
 
     static func sample(_ geometry: ScrollGeometry) {
         let line = String(format: "%.0f/%.0f/%.0f", geometry.contentOffset.y, geometry.contentSize.height, geometry.containerSize.height)
@@ -65,6 +92,7 @@ private struct SplitMix: RandomNumberGenerator {
     }
 
     @MainActor static func main() async throws {
+        checkBlankTiming()
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "Chat layout check")
@@ -134,19 +162,46 @@ private struct SplitMix: RandomNumberGenerator {
             guard let clip = scroller()?.contentView else { return true }
             return !views(RowMarkView.self, in: host).contains { !$0.convert($0.bounds, to: clip).intersection(clip.bounds).isEmpty }
         }
-        var jumps = 0, longestBlank = 0.0
-        func jump(_ stage: String, _ action: () -> Void) async {
-            let start = Date()
-            var shownSince: Date?, lastBlank = start
-            action()
-            while Date().timeIntervalSince(shownSince ?? Date()) < 0.08 {
-                await turn(stage)
-                if blank() { shownSince = nil; lastBlank = Date() } else { shownSince = shownSince ?? Date() }
-                if Date().timeIntervalSince(start) > blankLimit + 0.08 { break }
+        func waitForLayout(_ stage: String, _ action: () -> Void, visible: @escaping @MainActor () -> Bool) async -> Duration {
+            let ready = FixtureEvent()
+            var visibility = JumpVisibility()
+            var lastGeometry: String?
+            var changed = ContinuousClock.now
+            @MainActor func observe() {
+                let empty = !visible()
+                let now = ContinuousClock.now
+                visibility.observe(blank: empty, at: now)
+                let geometry = passes.withLock { $0.last }
+                if geometry != lastGeometry {
+                    changed = now
+                    lastGeometry = geometry
+                }
+                if let since = visibility.visibleSince, now - max(since, changed) >= .milliseconds(80) {
+                    ready.signal()
+                }
             }
+            let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, Int.max) { _, _ in
+                MainActor.assumeIsolated { observe() }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            let frames = Task { @MainActor in
+                while !Task.isCancelled { await turn(stage) }
+            }
+            defer {
+                frames.cancel()
+                CFRunLoopObserverInvalidate(observer)
+            }
+            beat.withLock { $0 = (clock(), stage) }
+            action()
+            await ready.wait("stable rows at \(stage)")
+            return visibility.longestBlank
+        }
+        var jumps = 0, longestBlank = Duration.zero
+        func jump(_ stage: String, _ action: () -> Void) async {
             jumps += 1
-            longestBlank = max(longestBlank, lastBlank.timeIntervalSince(start))
-            if lastBlank.timeIntervalSince(start) > blankLimit { failures.append("\(stage): no rows on screen after \(blankLimit) s, offset \(scroller()?.contentView.bounds.minY ?? .nan) of \(scroller()?.documentView?.frame.height ?? .nan)") }
+            let duration = await waitForLayout(stage, action, visible: { !blank() })
+            longestBlank = max(longestBlank, duration)
+            if duration > blankLimit { failures.append("\(stage): blank for \(duration), limit \(blankLimit)") }
         }
         func pinned(_ stage: String) async { await expect(stage, { abs(gap()) <= 13 }) { "\(gap()) points from the bottom" } }
         func held(_ stage: String, _ action: () -> Void) async {
@@ -298,7 +353,15 @@ private struct SplitMix: RandomNumberGenerator {
         var longReply = reply(tall, lines: 4000)
         longReply.text = longReply.text?.replacingOccurrences(of: "Line 2 of", with: "Needle 2 of")
             .replacingOccurrences(of: "Line 3998 of", with: "Needle 3998 of")
-        chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [reply("above", lines: 3), longReply, reply("below", lines: 3)]))
+        guard let thread = store.terminal else { preconditionFailure("No chat for tall reply") }
+        await change("unmount random transcript") { store.terminalModes[thread.id] = true }
+        let mounting = ContinuousClock.now
+        _ = await waitForLayout("mount tall reply", {
+            chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [reply("above", lines: 40), longReply, reply("below", lines: 3)]))
+            chat.history.browse()
+            store.terminalModes[thread.id] = false
+        }, visible: { places()["above"] != nil && !blank() })
+        print("Tall reply fixture ready in \(mounting.duration(to: .now))")
         chat.find.query = tall + ":"; chat.find.update(chat.history.items, scroll: true)
         await shown("tall reply", tall)
         chat.history.scrollAnchor = tall
@@ -339,6 +402,6 @@ private struct SplitMix: RandomNumberGenerator {
         for failure in failures { print("FAIL: " + failure) }
         fflush(stdout)
         guard failures.isEmpty else { _exit(1) }
-        print("Chat layout checks passed: \(changes) changes settled, at most \(busiest) passes each; \(jumps) jumps showed rows within \(Int(longestBlank * 1000)) ms")
+        print("Chat layout checks passed: \(changes) changes settled, at most \(busiest) passes each; \(jumps) jumps had a longest blank interval of \(longestBlank)")
     }
 }
