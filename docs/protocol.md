@@ -1164,13 +1164,14 @@ Live or starting units using the account, including a sign-in terminal, cause
 also causes `busy`. Stopped units do not block sign-out. With `--force`, Airship
 cancels the structured attempt and stops the sign-in terminal before running
 logout. It waits up to eight seconds for a running sign-in worker to finish.
-Unconfirmed cancellation prevents logout. Other units keep running.
+If Airship cannot confirm cancellation, it returns `sign_in_changed` without
+running logout. Retrying requires a new request key. Other units keep running.
 
 The host checks unit use and reserves the account under the unit gate, then
 releases the gate before cancellation, logout and verification. Until sign-out
-finishes, starts, restarts, switches into the account, new sign-ins, concurrent
-sign-outs and removal of that account return `busy`. Other accounts remain
-available.
+finishes, starts, restarts, move arrivals, switches into the account, new sign-ins,
+concurrent sign-outs and removal of that account return `busy`. Other accounts
+remain available.
 
 With `--host all`, each host has 30 seconds, including the local unit gate wait.
 The client waits up to 120 seconds for the reply. A stalled local or connected

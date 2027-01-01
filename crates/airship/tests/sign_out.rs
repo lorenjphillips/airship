@@ -41,7 +41,9 @@ case "$runtime:$*" in
     echo "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=synthetic"
     read -r input || touch "$root/cancelled"
     exit 1 ;;
-  'claude:auth login') exec sleep 60 ;;
+  'claude:auth login')
+    test ! -t 0 || echo "https://claude.ai/oauth/authorize?code=true&state=synthetic"
+    exec sleep 60 ;;
   'claude:auth logout'|'codex:logout'|'agy:logout')
     echo "$runtime:$runtime_home" >> "$root/logout-calls"
     while test -e "$root/hold"; do sleep 0.05; done
@@ -315,36 +317,43 @@ fn sign_out_blocks_only_the_selected_account() -> Result {
     Ok(())
 }
 
-#[test]
-#[ignore = "managed sign-in helpers and terminal units"]
-fn sign_out_requires_force_and_stops_pending_sign_ins_first() -> Result {
-    let fixture = synthetic()?;
-    assert_eq!(run(&fixture, &["server", "ensure"])?["ok"], true);
-    let start = run(&fixture, &["runtimes", "sign-in", "antigravity"])?;
+fn force_pending_sign_in(fixture: &Fixture, runtime: &str) -> Result {
+    assert_eq!(run(fixture, &["server", "ensure"])?["ok"], true);
+    let start = run(fixture, &["runtimes", "sign-in", runtime])?;
     assert_eq!(start["ok"], true, "{start}");
-    let status = ["runtimes", "sign-in-status", "antigravity"];
+    let status = ["runtimes", "sign-in-status", runtime];
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let current = run(&fixture, &status)?;
+        let current = run(fixture, &status)?;
         if current["data"]["attempt_state"] == "waiting" {
             break;
         }
         assert!(Instant::now() < deadline, "{current}");
     }
-    let logout = ["accounts", "sign-out", "antigravity:default"];
-    let busy = run(&fixture, &logout)?;
+    let account = format!("{runtime}:default");
+    let logout = ["accounts", "sign-out", &account];
+    let busy = run(fixture, &logout)?;
     assert_eq!(busy["error"]["code"], "busy", "{busy}");
     assert!(!fixture.root.join("logout-calls").exists());
     assert!(!fixture.root.join("cancelled").exists());
-    let forced = run(&fixture, &[&logout[..], &["--force"]].concat())?;
+    let forced = run(fixture, &[&logout[..], &["--force"]].concat())?;
     assert_eq!(
         forced["data"]["hosts"][0]["native_exit"], "success",
         "{forced}"
     );
     assert_eq!(forced["data"]["hosts"][0]["state"], "signed_out");
-    let current = run(&fixture, &status)?;
+    let current = run(fixture, &status)?;
     assert_eq!(current["data"]["attempt"], start["data"]["attempt"]);
     assert_eq!(current["data"]["attempt_state"], "cancelled", "{current}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "managed sign-in helpers and terminal units"]
+fn sign_out_requires_force_and_stops_pending_sign_ins_first() -> Result {
+    force_pending_sign_in(&synthetic()?, "claude")?;
+    let fixture = synthetic()?;
+    force_pending_sign_in(&fixture, "antigravity")?;
     let terminal = run(&fixture, &["accounts", "sign-in", "claude:default"])?;
     let unit = terminal["data"]["unit"]
         .as_str()
