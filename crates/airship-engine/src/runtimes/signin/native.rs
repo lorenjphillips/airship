@@ -57,9 +57,14 @@ impl ReadAdapter {
 }
 
 pub fn supports(output: &Output, flag: &str) -> bool {
+    let help = if output.stdout.is_empty() {
+        &output.stderr
+    } else {
+        &output.stdout
+    };
     output.exit == Some(0)
         && output.stdout.len().saturating_add(output.stderr.len()) <= 65536
-        && has_flag(&output.stdout, flag)
+        && has_flag(help, flag)
 }
 
 pub(super) fn has_flag(help: &[u8], flag: &str) -> bool {

@@ -247,6 +247,21 @@ fn sign_in_requires_native_evidence() {
     ] {
         assert_eq!(probe(exit, body), Default::default());
     }
+    let listed = |exit, stdout: &[u8], stderr: &[u8]| {
+        let output = crate::host::probe::Output {
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            exit: Some(exit),
+        };
+        super::super::signin::supports(&output, "--status")
+    };
+    let help = b"Flags:\n  --status  Check authentication status\n";
+    assert!(listed(0, help, b""));
+    assert!(listed(0, b"", help));
+    assert!(!listed(2, b"", help));
+    assert!(!listed(0, b"", b"  --statusline\n"));
+    assert!(!listed(0, b"Usage: agy login\n", help));
+    assert!(!listed(0, &vec![b' '; 65537], help));
 }
 
 #[test]
