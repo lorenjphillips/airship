@@ -383,6 +383,13 @@ pub(super) async fn framework_pass(
             continue;
         }
         let state = state(service, &unit.id).await?;
+        if let Some(source) = &completion_source {
+            for chunk in state.local_receipts(&unit.id, source).chunks(128) {
+                session_ops::request(&service.writer, Request::Reported(chunk.to_vec()))
+                    .await
+                    .map_err(failure)?;
+            }
+        }
         if state.disabled
             || state.refresh.is_some()
             || engine_units::move_hooks::moving(&service.writer, &unit.id)

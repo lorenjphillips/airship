@@ -310,6 +310,14 @@ fn launch_key(row: &Value) -> Option<LaunchKey> {
     ))
 }
 
+fn acknowledged(reply: &Value) -> Option<Vec<LaunchKey>> {
+    serde_json::from_value(reply["completions"].clone()).ok()
+}
+
+fn retry_only(reply: &Value) -> bool {
+    reply["retry_after_s"].is_u64() && acknowledged(reply).is_none()
+}
+
 struct Batch<'a> {
     host: String,
     remaining: Vec<&'a Value>,
@@ -336,7 +344,10 @@ impl Batch<'_> {
 
     async fn redirected(&self, service: &Service, owner: &str) -> Result<Value, ErrorRecord> {
         let probe = self.request(service, owner, json!([])).await?;
-        if probe == json!({"completions":[]}) {
+        if retry_only(&probe) {
+            return Ok(probe);
+        }
+        if probe["completions"] == json!([]) && probe.get("moved_to").is_none() {
             return self.request(service, owner, json!(self.remaining)).await;
         }
         let Some(next) = probe["moved_to"].as_str() else {
@@ -357,7 +368,7 @@ impl Batch<'_> {
         let reply = self
             .request(service, owner, Value::Array(identities))
             .await?;
-        if reply["moved_to"] != next {
+        if reply["moved_to"] != next && !retry_only(&reply) {
             return Err(error(
                 "unreachable",
                 "completion owner moved during receipt lookup",
@@ -378,10 +389,8 @@ impl Batch<'_> {
             } else {
                 self.redirected(service, owner).await?
             };
-            let Ok(acknowledged) =
-                serde_json::from_value::<Vec<LaunchKey>>(reply["completions"].clone())
-            else {
-                return Ok(None);
+            let Some(acknowledged) = acknowledged(&reply) else {
+                return Ok(reply["retry_after_s"].as_u64());
             };
             self.remaining.retain(|row| {
                 if matches_launch(row, &acknowledged)
@@ -616,16 +625,12 @@ pub(in crate::service) async fn receive(
     for row in rows {
         let id = row["unit_id"].as_str().unwrap_or_default();
         let launch = row["launch_id"].as_str().unwrap_or_default();
-        if id.is_empty()
-            || id.len() > 128
-            || id.contains(':')
-            || launch.len() != 32
-            || !launch.bytes().all(|c| c.is_ascii_hexdigit())
+        if !session_ops::valid_completion(id, launch)
             || row["parent"].as_str().map(lineage::unit_id) != Some(&owner.id)
         {
             return Err(error("bad_args", "invalid completion identity"));
         }
-        if state.remote_reported.contains(&format!("{id}:{launch}")) {
+        if state.has_receipt(id, launch) {
             acknowledged.push((id.into(), launch.into()));
             continue;
         }

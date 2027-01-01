@@ -14,7 +14,8 @@ pub use candidates::CompletionUnits;
 pub(crate) use candidates::initialize_completions;
 mod refresh;
 mod types;
-pub use types::{Action, Cycle, Mutation, Reply, Request, State, Transition};
+pub(crate) use types::MAX_REMOTE_RECEIPTS;
+pub use types::{Action, Cycle, Mutation, Reply, Request, State, Transition, valid_completion};
 
 pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply> {
     match super::request(writer, super::Request::Session(Box::new(request))).await? {
@@ -34,6 +35,15 @@ pub(crate) fn state(connection: &Connection, unit: &str) -> Result<State> {
         .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
         .transpose()
         .map(Option::unwrap_or_default)
+}
+
+pub(crate) fn save(
+    transaction: &rusqlite::Transaction<'_>,
+    unit: &str,
+    state: &State,
+) -> Result<()> {
+    transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload", params![unit,serde_json::to_string(state)?])?;
+    Ok(())
 }
 
 fn changed(transaction: &rusqlite::Transaction<'_>, unit: &str, now: u64) -> Result<()> {
@@ -186,7 +196,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     continue;
                 }
                 saved.reported_launch = Some(launch);
-                transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload", params![unit, serde_json::to_string(&saved)?])?;
+                save(&transaction, &unit, &saved)?;
                 changed(&transaction, &unit, now)?;
             }
             Reply::Validated

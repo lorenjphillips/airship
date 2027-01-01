@@ -548,7 +548,7 @@ async fn completion_backlog_larger_than_one_hook_reaches_every_owner_after_resta
     Ok(())
 }
 
-async fn rewrite(
+pub(super) async fn rewrite(
     service: &Service,
     unit: &str,
     change: impl FnOnce(&mut units::session_ops::State),

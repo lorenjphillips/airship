@@ -28,20 +28,16 @@ fn framework_message(
     {
         return Err(Error::RevisionChanged);
     }
-    let save = |id: &str, state: &session_ops::State| -> Result<()> {
-        tx.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![id,serde_json::to_string(state)?])?;
-        Ok(())
-    };
     for (child, generation) in &message.completions {
-        if let Some((_, id)) = child.split_once(':') {
-            let receipt = format!("{id}:{generation}");
-            if saved.remote_reported.contains(&receipt) {
-                return Err(Error::RevisionChanged);
-            }
-            if saved.remote_reported.len() >= 4096 {
+        let id = crate::units::lineage::unit_id(child);
+        if saved.has_receipt(id, generation) {
+            return Err(Error::RevisionChanged);
+        }
+        if id != child {
+            if saved.remote_reported.len() >= session_ops::MAX_REMOTE_RECEIPTS {
                 return Err(Error::StoreBusy);
             }
-            saved.remote_reported.insert(receipt);
+            saved.remote_reported.push(format!("{id}:{generation}"));
             continue;
         }
         let owned: bool = tx.query_row(
@@ -52,13 +48,13 @@ fn framework_message(
             return Err(Error::RevisionChanged);
         }
         state.reported_launch = Some(generation.clone());
-        save(child, &state)?;
+        session_ops::save(tx, child, &state)?;
     }
     if let Some(finding) = &message.finding {
         crate::framework::jobs::remember(tx, finding)?;
     }
     saved.framework_sent_at = now;
-    save(unit, &saved)
+    session_ops::save(tx, unit, &saved)
 }
 
 fn remove(tx: &Transaction<'_>, queue: &mut Queue, message: &Message, now: u64) -> Result<()> {

@@ -35,7 +35,7 @@
     "crates/airship-engine/src/install/manager.rs": 893,
     "crates/airship-engine/src/moves/options/mod.rs": 974,
     "crates/airship-engine/src/moves/preflight/mod.rs": 947,
-    "crates/airship-engine/src/moves/store/mod.rs": 1016,
+    "crates/airship-engine/src/moves/store/mod.rs": 1010,
     "crates/airship-engine/src/moves/tests.rs": 2555,
     "crates/airship-engine/src/moves/workspace/mod.rs": 829,
     "crates/airship-engine/src/runtimes/claude/screen.rs": 872,
