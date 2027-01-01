@@ -8,9 +8,10 @@ fn warning(detail: &str) -> Check {
     Check::new(
         "storage.worktrees",
         Level::Warn,
-        "Managed worktree scan incomplete",
+        "Managed worktree scan incomplete (size not measured)",
     )
     .detail(detail)
+    .remedy("Check access to the managed worktree directory and run airship doctor again.")
 }
 
 pub(super) async fn check(service: &Service) -> Option<Check> {
@@ -37,6 +38,14 @@ pub(super) async fn check(service: &Service) -> Option<Check> {
     }
 }
 
+fn present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn scan(root: &Path, units: &[Unit], deadline: Instant) -> io::Result<Option<Check>> {
     match fs::symlink_metadata(root) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -56,26 +65,30 @@ fn scan(root: &Path, units: &[Unit], deadline: Instant) -> io::Result<Option<Che
     let mut directories = vec![root.to_owned()];
     let mut remaining = 1024;
     'scan: while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(&directory)? {
+        let Some(entries) = present(fs::read_dir(&directory))? else {
+            continue;
+        };
+        for entry in entries {
             if remaining == 0 || rows.len() == 32 || Instant::now() >= deadline {
                 rows.push("Worktree scan incomplete (limit reached)".into());
                 break 'scan;
             }
             remaining -= 1;
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
+            let Some(entry) = present(entry)? else {
+                continue;
+            };
+            if !present(entry.file_type())?.is_some_and(|kind| kind.is_dir()) {
                 continue;
             }
             let path = entry.path();
-            match fs::symlink_metadata(path.join(".git")) {
-                Ok(marker) if marker.is_file() => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match present(fs::symlink_metadata(path.join(".git")))? {
+                Some(marker) if marker.is_file() => {}
+                None => {
                     if directory == root {
                         directories.push(path);
                     }
                     continue;
                 }
-                Err(error) => return Err(error),
                 _ => continue,
             }
             let mut row = path.display().to_string();
@@ -96,8 +109,9 @@ fn scan(root: &Path, units: &[Unit], deadline: Instant) -> io::Result<Option<Che
         Check::new(
             "storage.worktrees",
             Level::Warn,
-            "Managed worktrees without an open owner",
+            "Managed worktrees without an open owner (size not measured)",
         )
         .detail(rows.join("\n"))
+        .remedy("Review each worktree and save any local work. Resume the unit if needed or use git worktree remove from its source repository when finished.")
     }))
 }

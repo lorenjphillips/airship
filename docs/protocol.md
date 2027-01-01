@@ -435,20 +435,27 @@ that controller remains in the inventory. A configured alias that fails is still
 - Closing a resumable unit keeps its managed worktree. In a retained worktree, close removes a directory
   only when Git ignores it, it has no tracked files and its regular `CACHEDIR.TAG` starts with the standard
   signature line. Candidates are direct children of the worktree or of one of its immediate subdirectories.
-  Cleanup checks directory identities, stays on one device and never follows symlinks. Discovery stops at
-  16,384 entries, 32 findings or a ten-second budget. Removal is limited to one million entries and 64
-  directory levels. The close result's `history.reason` gives the retention reason and cache outcomes,
-  including allocated file bytes removed. Shared storage and snapshots can affect actual free space.
-- A plain `lane run --worktree` uses the same unsaved-work check on every close path, even after its
-  terminal disappears. Ignored output alone does not keep a disposable worktree or its temporary branch.
-  Uncommitted work and unpublished commits keep the worktree. Only plain lanes keep a disposable
-  worktree if the scan of ignored directories finds a `.git` entry or cannot finish within two seconds,
-  one million entries and 64 directory levels. Cache removal also skips directories containing a `.git` entry
-  or whose scan is incomplete.
+  Cleanup checks directory identities, stays on one device and never follows symlinks. It inspects
+  direct children before descending. Discovery stops at 16,384 entries, 32 findings or ten seconds
+  and reports a limit once. Removal has a separate 15-second budget across all caches per close,
+  with at most one million entries and 64 directory levels. The close result's `history.reason`
+  records the unsaved-work check and cache outcomes. If removal stops early, `Partly removed`
+  gives the allocated file bytes removed so far and the cause. Shared storage and snapshots can
+  affect actual free space.
+- Plain and framework lanes use the same unsaved-work check on every close path, even after the
+  terminal disappears. Uncommitted work or unpublished commits keep a disposable worktree.
+  Ignored output, including a clean dependency clone, does not keep it or its temporary branch.
+  A nested repository under an ignored path keeps the worktree if it has uncommitted or untracked
+  files or a commit reachable from HEAD or a local branch that no remote-tracking ref or tag contains.
+  Inspection disables hooks and filesystem monitors and isolates status and history from repository
+  configuration. An inconclusive scan keeps the worktree. The scan allows at most 32 repositories,
+  two seconds, one million entries and 64 directory levels. In a retained worktree, cache removal
+  skips directories containing a `.git` entry or whose scan is incomplete.
 - On a running host, `doctor` warns in `storage.worktrees` about managed worktrees without an open owner.
-  The check includes the last known owner and close reason when available. It inspects at most 1,024 entries
-  across the two managed path layouts and lists up to 32 worktrees within 500 ms. It reports incomplete
-  scans and neither runs Git nor measures directory sizes.
+  It gives a remedy and includes the last known owner and close reason when available. It inspects at
+  most 1,024 entries across the two managed path layouts and lists up to 32 worktrees within 500 ms.
+  It skips directories that disappear, reports incomplete scans and states that size is not measured.
+  It does not run Git.
 - Stopping a recorded launch without a terminal reports the failed step. A terminal read failure may use
   verified terminal evidence to complete the stop; if that also fails, the read failure is reported.
   Process-tree confirmation and stopped-state persistence failures return directly because terminal
