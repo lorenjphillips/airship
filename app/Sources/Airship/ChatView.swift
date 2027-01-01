@@ -258,7 +258,7 @@ struct ChatPane: View {
     }
     private func toggle(_ id: String, _ proxy: ScrollViewProxy) {
         let offscreen = ToolRun.names(id) ? !scroll.visibleRows.contains(id)
-            : scroll.visibleRows.first == id && scroll.region != .top && chat.revealed != id
+            : scroll.region != .top && chat.revealed != id && chat.rows.first { scroll.visibleRows.contains($0.id) }?.id == id
         disclosure.toggle(id, chat: chat, scroll: scroll)
         if offscreen, !chat.history.disclosure(id).open { show(id, proxy) }
     }
