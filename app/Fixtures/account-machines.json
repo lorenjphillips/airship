@@ -1,0 +1,57 @@
+{
+  "markers": {"ok":false,"data":{"hosts":[
+    {"host":"studio","runtime":"codex","account":"codex:work","email":"person@example.com","installed":true,"logged_in":true,"state":"signed_in","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-a","runtime":"codex","account":"codex:work","email":null,"installed":true,"logged_in":false,"state":"signed_out","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-b","runtime":"codex","account":"codex:work","email":null,"installed":true,"logged_in":null,"state":"unknown","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-c","reachable":false,"error":{"code":"unreachable","message":"Machine unavailable","details":{}}}
+  ]},"error":{"kind":"partial","code":"partial","message":"some hosts failed","details":{"hosts":{"box-c":{"code":"unreachable","message":"Machine unavailable","details":{}}}}}},
+  "device": {"ok":false,"data":{"hosts":[
+    {"host":"studio","runtime":"codex","account":"codex:work","email":"person@example.com","installed":true,"logged_in":true,"state":"signed_in","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-a","runtime":"codex","account":"codex:work","email":null,"installed":true,"logged_in":null,"state":"waiting","attempt":"first","attempt_state":"waiting","expires_at":4102444800,"url":"https://auth.openai.com/codex/device","device_code":"ABCD-EFGH","manual_code":false,"input_required":false},
+    {"host":"box-b","runtime":"codex","account":"codex:work","email":null,"installed":true,"logged_in":null,"state":"waiting","attempt":"second","attempt_state":"waiting","expires_at":4102444800,"url":"https://auth.openai.com/codex/device","device_code":"JKLM-NPQR","manual_code":false,"input_required":false},
+    {"host":"box-c","reachable":false,"error":{"code":"unreachable","message":"Machine unavailable","details":{}}}
+  ]},"error":{"kind":"partial","code":"partial","message":"some hosts failed","details":{"hosts":{"box-c":{"code":"unreachable","message":"Machine unavailable","details":{}}}}}},
+  "manual": {"ok":false,"data":{"hosts":[
+    {"host":"studio","runtime":"claude","account":"claude:work","email":"person@example.com","installed":true,"logged_in":true,"state":"signed_in","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-a","runtime":"claude","account":"claude:work","email":null,"installed":true,"logged_in":null,"state":"waiting","attempt":"first","attempt_state":"waiting","expires_at":4102444800,"url":"https://claude.ai/oauth/authorize?state=synthetic","device_code":null,"manual_code":true,"input_required":true},
+    {"host":"box-b","runtime":"claude","account":"claude:work","email":null,"installed":true,"logged_in":null,"state":"starting","attempt":"second","attempt_state":"starting","expires_at":4102444800,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-c","reachable":true,"error":{"code":"bad_args","message":"Unknown command","details":{}}}
+  ]},"error":{"kind":"partial","code":"partial","message":"some hosts failed","details":{"hosts":{"box-c":{"code":"bad_args","message":"Unknown command","details":{}}}}}},
+  "different": {"ok":true,"data":{"hosts":[
+    {"host":"studio","runtime":"claude","account":"claude:work","email":"person@example.com","installed":true,"logged_in":true,"state":"signed_in","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-a","runtime":"claude","account":"claude:work","email":"another@example.com","installed":true,"logged_in":true,"state":"signed_in","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-b","runtime":"claude","account":"claude:work","email":null,"installed":true,"logged_in":null,"state":"waiting","attempt":"second","attempt_state":"waiting","expires_at":4102444800,"url":"https://claude.ai/oauth/authorize?state=synthetic","device_code":null,"manual_code":true,"input_required":false},
+    {"host":"box-c","runtime":"claude","account":"claude:work","email":null,"installed":true,"logged_in":null,"state":"cancelling","attempt":"third","attempt_state":"cancelling","expires_at":4102444800,"url":null,"device_code":null,"manual_code":false,"input_required":false}
+  ]},"error":null},
+  "ended": {"ok":true,"data":{"hosts":[
+    {"host":"studio","runtime":"codex","account":"codex:work","email":null,"installed":true,"logged_in":false,"state":"cancelled","attempt":"first","attempt_state":"cancelled","expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-a","runtime":"codex","account":"codex:work","email":null,"installed":true,"logged_in":false,"state":"failed","attempt":"second","attempt_state":"failed","expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-b","runtime":"codex","account":"codex:work","email":null,"installed":true,"logged_in":false,"state":"expired","attempt":"third","attempt_state":"expired","expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-c","runtime":"codex","account":"codex:work","email":null,"installed":false,"logged_in":null,"state":"not_installed","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false}
+  ]},"error":null},
+  "missing": {"ok":false,"data":{"hosts":[
+    {"host":"studio","runtime":"codex","account":"codex:work","email":"person@example.com","installed":true,"logged_in":true,"state":"signed_in","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-a","runtime":"codex","account":"codex:work","email":null,"installed":true,"logged_in":null,"state":"waiting","attempt":"first","attempt_state":"waiting","expires_at":4102444800,"url":"https://auth.openai.com/codex/device","device_code":"ABCD-EFGH","manual_code":false,"input_required":false},
+    {"host":"box-b","reachable":true,"error":{"code":"unknown_account","message":"No account here","details":{}}},
+    {"host":"box-c","reachable":false,"error":{"code":"unreachable","message":"Machine unavailable","details":{}}}
+  ]},"error":{"kind":"partial","code":"partial","message":"some hosts failed","details":{"hosts":{"box-b":{"code":"unknown_account","message":"No account here","details":{}},"box-c":{"code":"unreachable","message":"Machine unavailable","details":{}}}}}},
+  "inconclusive": {"ok":false,"data":{"hosts":[
+    {"host":"studio","runtime":"codex","account":"codex:work","email":"person@example.com","installed":true,"logged_in":true,"state":"signed_in","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-a","reachable":true,"error":{"code":"bad_args","message":"unknown command option","details":{}}},
+    {"host":"box-b","runtime":"codex","account":"codex:work","email":null,"installed":true,"logged_in":null,"state":"unknown","attempt":null,"attempt_state":null,"expires_at":null,"url":null,"device_code":null,"manual_code":false,"input_required":false},
+    {"host":"box-c","reachable":true,"error":{"code":"timeout","message":"Connected but did not answer","details":{}}}
+  ]},"error":{"kind":"partial","code":"partial","message":"some hosts failed","details":{"hosts":{"box-a":{"code":"bad_args","message":"unknown command option","details":{}},"box-c":{"code":"timeout","message":"Connected but did not answer","details":{}}}}}},
+  "results": {"ok":false,"data":{"hosts":[
+    {"host":"studio","runtime":"codex","account":"codex:work","state":"signed_out","native_exit":"success"},
+    {"host":"box-a","reachable":true,"error":{"code":"busy","message":"A thread is using this account","details":{"units":["sample"]}}},
+    {"host":"box-b","runtime":"codex","account":"codex:work","state":"unknown","native_exit":"timed_out","reachable":true,"error":{"code":"sign_out_unconfirmed","message":"Status could not verify sign-out","details":{}}},
+    {"host":"box-c","reachable":false,"error":{"code":"unreachable","message":"Machine unavailable","details":{}}}
+  ]},"error":{"kind":"partial","code":"partial","message":"some hosts failed","details":{"hosts":{"box-a":{"code":"busy","message":"A thread is using this account","details":{"units":["sample"]}},"box-b":{"code":"sign_out_unconfirmed","message":"Status could not verify sign-out","details":{}},"box-c":{"code":"unreachable","message":"Machine unavailable","details":{}}}}}},
+  "uncertain": {"ok":false,"data":{"hosts":[
+    {"host":"studio","runtime":"codex","account":"codex:work","state":"signed_out","native_exit":"success"},
+    {"host":"box-a","reachable":true,"error":{"code":"timeout","message":"Connected but did not answer","details":{}}},
+    {"host":"box-b","runtime":"codex","account":"codex:work","state":"failed","native_exit":"failure","reachable":true,"error":{"code":"sign_out_failed","message":"Status still reports signed in","details":{}}},
+    {"host":"box-c","reachable":false,"error":{"code":"unreachable","message":"Machine unavailable","details":{}}},
+    {"host":"box-d","runtime":"codex","account":"codex:work","state":"signed_out","native_exit":"success"}
+  ]},"error":{"kind":"partial","code":"partial","message":"some hosts failed","details":{"hosts":{"box-a":{"code":"timeout","message":"Connected but did not answer","details":{}},"box-b":{"code":"sign_out_failed","message":"Status still reports signed in","details":{}},"box-c":{"code":"unreachable","message":"Machine unavailable","details":{}}}}}}
+}
