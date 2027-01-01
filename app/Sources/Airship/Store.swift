@@ -116,6 +116,7 @@ enum ConnectionPhase: String {
     var framework = FrameworkDescribe()
     var frameworkList = FrameworkList()
     @ObservationIgnored lazy var newDrafts = NewThreadDrafts(sessionPreferences)
+    @ObservationIgnored var launchFiles: [UUID: [String]] = [:]
     var pendingSession: ThreadDraft? { willSet { switchNewDraft(to: newValue) } }
     let launchCatalog: LaunchCatalog
     var terminal: TermTarget? {
@@ -170,7 +171,7 @@ enum ConnectionPhase: String {
     var commandPreview: String?
     var chatPreviewAnchor: String?
     let viewer: ViewerStore
-    var chat: ChatSession
+    var chat: ChatSession { didSet { shareDraftOwners() } }
     var termGeneration = 0
     var endedTerminals: Set<String> = []
     @ObservationIgnored let terminals = TerminalCache<AttachedTerminal>()
@@ -204,7 +205,8 @@ enum ConnectionPhase: String {
     private var answeringDialogs: Set<String> = []
     private var clearedDialogs: [String: String] = [:]
     var machineApprovalFailures: [String: Envelope] = [:]
-    var runtimeSignIns: [String: RuntimeSignInModel] = [:]
+    @ObservationIgnored var runtimeSignIns: [String: RuntimeSignInModel] = [:]
+    @ObservationIgnored var signInPanes: [String: SignInPane] = [:]
     let mock: Bool
     let fixtures: URL?
     let sessionPreferences: UserDefaults
@@ -243,7 +245,7 @@ enum ConnectionPhase: String {
         if self.feedsEnabled && !mock { client = HostCommands(client, store: self) }
         reconnects.reconnect = { [weak self] host in if let self, self.isAnswering(host) { self.reloadHistory(host) } }
         frameTable.onChange = { [weak self] _ in self?.refreshStale(); self?.rebuildRows() }
-        restoreSnapshot(read: cacheReader); connectNotifications()
+        shareDraftOwners(); restoreSnapshot(read: cacheReader); connectNotifications()
     }
 
     func rebuildRows() {
@@ -544,6 +546,7 @@ enum ConnectionPhase: String {
             }
             if inventoryLive, !mock, inventoryWatch.stale(id, frame: status, inventory: inventory.first(where: { $0.id == id })) || inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             notifier.consume(host: id, label: label(id), frame: visible)
+            if visible.reachable != false, visible.error == nil, let units = visible.units { settleSignInPanes(id, units) }
             if let identity = status.framework?.identity { frameworkReads.observe(identity, host: id, store: self) }
             Task { await retryAnswers() }
         case .beat(let id, _):
@@ -731,5 +734,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { cancelRestoration(); reconnects.cancel(); viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); stopFeed(); notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { cancelRestoration(); reconnects.cancel(); runtimeSignIns.values.forEach { $0.stop() }; viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); stopFeed(); notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
 }

@@ -332,6 +332,7 @@ fn unowned_worktrees_report_closed_reasons_and_skip_open_owners_and_links()
         .await?;
         let check = worktrees::check(&service).await.ok_or("missing warning")?;
         assert_eq!(check.level, Level::Warn);
+        assert!(check.remedy.is_some());
         assert_eq!(check.detail, plain.display().to_string());
         engine::request(
             &service.writer,

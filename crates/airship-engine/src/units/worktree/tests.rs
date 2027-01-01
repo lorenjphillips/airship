@@ -661,6 +661,7 @@ fn resumable_close_only_reclaims_shallow_ignored_tagged_directories() -> Result 
     symlink(&outside, root.join("private"))?;
     symlink(&outside, root.join("out/external"))?;
     let report = fixture.cleanup(&spec)?.ok_or("missing close report")?;
+    assert!(report.contains("uncommitted changes"), "{report}");
     for name in removed {
         assert!(!root.join(name).try_exists()?, "{report}");
         assert!(report.contains(name));
@@ -674,5 +675,84 @@ fn resumable_close_only_reclaims_shallow_ignored_tagged_directories() -> Result 
     );
     prepare(&fixture.paths, &spec)?;
     assert_eq!(fixture.run(root, &["branch", "--show-current"])?, "topic");
+    Ok(())
+}
+
+#[test]
+fn removal_budget_spans_caches_and_reports_bytes_before_timeout() -> Result {
+    use std::time::{Duration, Instant};
+
+    let fixture = Fixture::new()?;
+    let spec = fixture.spec(fixture.plan("review-27", &fixture.request(true))?)?;
+    prepare(&fixture.paths, &spec)?;
+    let root = Path::new(&spec.cwd);
+    fs::write(fixture.source.join(".git/info/exclude"), "/out*/\n")?;
+    let dirs = ["out1", "out2", "out3"].map(|name| root.join(name));
+    for dir in &dirs {
+        fs::create_dir_all(dir.join("data"))?;
+        fs::write(dir.join("CACHEDIR.TAG"), SIGNATURE)?;
+        fs::write(dir.join("data/file"), [1; 8192])?;
+    }
+    let bytes = fs::metadata(dirs[0].join("data/file"))?.blocks() * 512;
+    let start = Instant::now();
+    let clock = || {
+        let removed = dirs
+            .iter()
+            .filter(|dir| !dir.join("data/file").exists())
+            .count();
+        start + Duration::from_millis(7500 * removed as u64)
+    };
+    let report = cache::clean_with(root, &fixture.git, &fs::metadata(root)?, 100, &clock)?;
+    assert_eq!(
+        dirs.iter().filter(|dir| dir.exists()).count(),
+        2,
+        "{report}"
+    );
+    let partial = dirs
+        .iter()
+        .find(|dir| dir.exists() && !dir.join("data/file").exists())
+        .ok_or("no partial cache")?;
+    assert!(partial.join("CACHEDIR.TAG").exists());
+    let name = partial.file_name().ok_or("cache name")?.to_string_lossy();
+    assert!(
+        report.contains(&format!("Partly removed {name} ({bytes} allocated bytes")),
+        "{report}"
+    );
+    assert!(report.contains("time limit"), "{report}");
+    Ok(())
+}
+
+#[test]
+fn cache_discovery_checks_direct_children_before_large_subdirectories() -> Result {
+    let fixture = Fixture::new()?;
+    let spec = fixture.spec(fixture.plan("review-27", &fixture.request(true))?)?;
+    prepare(&fixture.paths, &spec)?;
+    let root = Path::new(&spec.cwd);
+    fs::write(fixture.source.join(".git/info/exclude"), "/dir*/\n")?;
+    for i in 0..3 {
+        fs::create_dir(root.join(format!("dir{i}")))?;
+    }
+    let dirs = fs::read_dir(root)?
+        .collect::<io::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    let (cache, others) = dirs.split_last().ok_or("missing directories")?;
+    fs::write(cache.join("CACHEDIR.TAG"), SIGNATURE)?;
+    for dir in others {
+        for i in 0..20 {
+            fs::write(dir.join(format!("file{i}")), "untagged")?;
+        }
+    }
+    let report = cache::clean_with(
+        root,
+        &fixture.git,
+        &fs::metadata(root)?,
+        12,
+        &std::time::Instant::now,
+    )?;
+    assert!(!cache.exists(), "{report}");
+    assert_eq!(report.matches("limit").count(), 1, "{report}");
     Ok(())
 }

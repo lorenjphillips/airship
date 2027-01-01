@@ -107,19 +107,19 @@ extension ChatSession {
             return (.local("attachment_upload_failed", issue?.message ?? "Could not read attachment", hint: issue?.hint ?? "No message was sent. Check the original files and retry Send."), upload)
         }
     }
-    @discardableResult func attachFiles(_ urls: [URL], target: TermTarget, store: AirshipStore, scope: String? = nil) -> Task<Int, Never>? {
-        prepareAttachments(DroppedFiles(urls: urls), target: target, store: store, scope: scope)
+    @discardableResult func attachFiles(_ urls: [URL], target: TermTarget, store: AirshipStore, scope: String? = nil, access: DropAccess = .reference) -> Task<Int, Never>? {
+        prepareAttachments(DroppedFiles(urls: urls), target: target, store: store, scope: scope, access: access)
     }
 
     @discardableResult func prepareAttachments(_ files: DroppedFiles, target: TermTarget, store: AirshipStore, scope: String? = nil,
-                                               localFolders: Bool = false, providers: [NSItemProvider] = []) -> Task<Int, Never>? {
+                                               localFolders: Bool = false, providers: [NSItemProvider] = [], access: DropAccess = .reference) -> Task<Int, Never>? {
         guard !store.mock else { return nil }
         let scope = scope ?? attachmentScope(target, store: store)
         let existing = attachments(for: target, scope: scope)
         var seen = Set(existing.map(\.path))
-        let files = DroppedFiles(urls: files.urls.filter { $0.isFileURL && seen.insert($0.path).inserted }, images: files.images)
+        let files = DroppedFiles(urls: files.urls.filter { $0.isFileURL && seen.insert($0.path).inserted }, images: files.images, promises: files.promises)
         guard !files.isEmpty || !providers.isEmpty else { return nil }
-        if let issue = files.limitIssue ?? (providers.count > AttachmentWorker.maxItems ? .selectionLimit : nil) {
+        if let issue = files.limitIssue(providers: providers.count) {
             attachmentFailed(issue.envelope, command: ["help", "send"], target: target, scope: scope)
             return nil
         }
@@ -130,14 +130,10 @@ extension ChatSession {
             return nil
         }
         let directory = attachmentDirectory
+        let capture = DropCapture(files, providers: providers, in: directory, remaining: AttachmentWorker.maxFiles - existing.count, access: access)
         return Task {
             defer { attachmentJobs.end(job) }
-            let selection = providers.isEmpty ? files : DroppedFiles(urls: await FileDropDecoder.urls(providers))
-            guard !selection.isEmpty else {
-                attachmentFailed(.local("attachment_type_unsupported", "Could not read the dropped files", hint: "Select the original files and drop them again."),
-                                 command: ["help", "send"], target: target, scope: scope)
-                return 0
-            }
+            let selection = await capture.resolve()
             let prepared = await attachmentWorker.perform {
                 AttachmentWorker.prepare(selection, existing: existing, localFolders: localFolders, directory: directory)
             }
