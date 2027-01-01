@@ -227,3 +227,56 @@ fn a_message_held_by_an_open_dialog_reaches_the_real_pane_after_an_answer() -> T
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "slow service test, run by make check-full"]
+fn a_follower_sees_live_detail_before_the_row_and_loses_it_when_the_turn_ends() -> TestResult {
+    let mut fixture = working("live", "claude")?;
+    let log = fixture.root.join("follow.jsonl");
+    let mut command = fixture.command();
+    command.args(["transcript", "probe", "--follow", "--json"]);
+    command.stdin(Stdio::piped());
+    let follower = command.stdout(std::fs::File::create(&log)?).spawn()?;
+    fixture.children.push(follower);
+    let lines = || -> Vec<Value> {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        let lines = text.lines().map(serde_json::from_str);
+        lines.map_while(Result::ok).collect()
+    };
+    let live = |open: usize| {
+        lines().last().is_some_and(|line| {
+            let live = &line["event"]["live"];
+            line["event"]["type"] == "transcript_live"
+                && live["tools"].as_array().map(Vec::len) == Some(open)
+                && live["reply"].is_object() == (open > 0)
+        })
+    };
+    wait_until("first page", || lines().len() == 1)?;
+    assert_eq!(lines()[0]["data"]["live"]["tools"], serde_json::json!([]));
+    signal(&fixture, "tool")?;
+    wait_until("live detail", || live(1))?;
+    let started = lines();
+    assert!(
+        started
+            .iter()
+            .all(|line| line["event"]["type"] != "transcript")
+    );
+    let shown = started[started.len() - 1]["event"]["live"].clone();
+    assert_eq!(shown["reply"]["text"], "Running the fixture.\n");
+    signal(&fixture, "tool-row")?;
+    wait_until("committed rows", || live(0))?;
+    let rows: Vec<_> = lines()
+        .into_iter()
+        .filter(|line| line["event"]["type"] == "transcript")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["event"]["data"]["id"], shown["tools"][0]["id"]);
+
+    signal(&fixture, "tool")?;
+    signal(&fixture, "end")?;
+    until(&fixture, |row| row["activity"] == "idle")?;
+    let page = fixture.run(&["transcript", "probe"]).ok_or("page")?;
+    assert_eq!(page["data"]["live"]["tools"], serde_json::json!([]));
+    assert!(page["data"]["live"].get("reply").is_none());
+    Ok(())
+}

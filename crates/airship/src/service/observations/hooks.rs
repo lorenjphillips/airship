@@ -98,6 +98,7 @@ pub async fn hook(
     let Some(context) = &service.units else {
         return Ok((Value::Null, None));
     };
+    context.observers.live.end(launch_id, invocation);
     let _guard = context.gate.lock().await;
     let snapshot = units::snapshot(service).await?;
     let Some(unit) = snapshot.units.iter().find(|unit| {

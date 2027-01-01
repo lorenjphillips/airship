@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 
+const LIVE_LIMIT: Duration = Duration::from_millis(50);
+
 pub fn execute(args: &[String]) -> Option<std::process::ExitCode> {
     let (spec, tail) = crate::cli::resolve(args).ok()?;
     if spec.id != CommandId::Hook {
@@ -34,6 +36,7 @@ fn run(args: &[String]) -> Result<u8, ErrorRecord> {
         .get_one::<String>("event")
         .map(String::as_str)
         .unwrap_or_default();
+    let live = airship_engine::runtimes::claude::live::starts(event);
     let mut child = if event == "StatusLine"
         && let Some(command) = matches
             .get_one::<String>("statusline_command")
@@ -118,7 +121,8 @@ fn run(args: &[String]) -> Result<u8, ErrorRecord> {
             .or_else(|| {
                 std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".airship"))
             })
-            && let Ok(response) = collect(&home, invocation)
+            && let Ok(response) = collect(&home, invocation, live)
+            && !live
             && event != "StatusLine"
             && !response.is_null()
         {
@@ -141,10 +145,15 @@ fn status_code(status: ExitStatus) -> u8 {
                 .unwrap_or(1)
         })
 }
-fn collect(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
+fn collect(home: &Path, invocation: Invocation, live: bool) -> Result<Value, ErrorRecord> {
+    let limit = if live {
+        LIVE_LIMIT
+    } else {
+        Duration::from_secs(2)
+    };
     let runtime = crate::client::runtime()?;
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(limit, async {
             let (mut stream, generation, _) = crate::client::connect(home).await?;
             let key = airship_engine::operations::RequestKey::generate(crate::service::now())
                 .map_err(crate::service::storage_error)?;
