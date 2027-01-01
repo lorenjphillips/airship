@@ -153,9 +153,11 @@ A separate timer ends a switch even if the display link never fires. Cold first 
 
 The follower check measures from just before `stop()` until the original PID returns `ESRCH`. Stream loss triggers teardown internally, so that check starts at the end event. One synthetic follower ignores termination and keeps its pipe open to exercise the one-second forced exit in `Transcript.swift:368`. The 15 s wait distinguishes late termination from a surviving child. The idle CPU sample starts only after exit.
 
-Five transcript runs under continuous release builds recorded forced exits in 1.058, 1.060, 1.018, 1.075 and 1.038 s. The other 20 stop observations took at most 47 ms and the 80 stream-loss exits at most 8 ms. The shutdown budget is 1.1 s, allowing 100 ms for dispatch, reaping and observation after the forced exit. The largest measured overrun of the one-second timer was 75.2 ms.
+In the five final checks under release builds, forced exits took 1.044, 1.080, 1.052, 1.007 and 1.051 s. The other 20 stop observations took under 45 ms and the 80 stream-loss exits under 10 ms. The shutdown budget is 1.1 s, allowing 100 ms for dispatch, reaping and observation after the forced exit. The largest measured overrun of the one-second timer was 80.3 ms.
 
-The chat harness advances the correction clock once per observed run-loop turn. A one-shot observer signals after AppKit reaches `beforeWaiting`. The observer and an independent 15 s timer share a single completion on the main queue. Withholding the observer in a temporary build failed at the named quiet append. Withholding the display link in a separate headless control identified the pending switch at zero frames. An empty queue of suspended ticks alone does not prove completion because a resumed correction can still be queued on the main actor. The test build tracks the lifetime of the actual aim tasks. Quiet append and streaming setup require visible rows, follow mode and a gap within 13 points on both turn 36 and the first turn after the corrections finish. The earlier observation still counts if it fails. In a temporary control, a second load on turn 20 renewed the aim. Reporting a 1,157-point gap only on turn 36 failed the check even though the drain on turn 51 measured 12 points and passed on its own. Each load reports its first pinned turn, elapsed time and misses. The table checks still require 12 quiet turns and at most 300 passes. Earlier pages have 15 s to arrive. Interactive geometry has three seconds including 100 ms of stable observations.
+The chat harness advances the correction clock once per observed run-loop turn. A one-shot observer signals after AppKit reaches `beforeWaiting`. The observer and an independent 15 s timer share a single completion on the main queue. Withholding the observer in a temporary build failed at the named quiet append. Withholding the display link in a separate headless control identified the pending switch at zero frames. An empty queue of suspended ticks alone does not prove completion because a resumed correction can still be queued on the main actor. The test build tracks the lifetime of the actual aim tasks.
+
+Quiet append and streaming setup require visible rows, follow mode and a gap within 13 points on both turn 36 and the first turn after the corrections finish. The earlier observation still counts if it fails. In a temporary control, a second load on turn 20 renewed the aim. Reporting a 1,157-point gap only on turn 36 failed the check even though the drain on turn 51 measured 12 points and passed on its own. Each load reports its first pinned turn, elapsed time and misses. The table checks still require 12 quiet turns and at most 300 passes. Earlier pages have 15 s to arrive. Interactive geometry has three seconds including 100 ms of stable observations.
 
 ### Find during page replacement
 
@@ -164,7 +166,9 @@ The same history can replace all its rows in the turn that selects a match. The 
 - **Long note.** A detour placed the following reply on turn 5. Returning to the note left no mounted rows at offset 28 with a 1,617-point document and a 373-point viewport. In this two-row page, every detour distance except one resolves to the first row (`ChatScroll.detour`). All 13 detours ran. The missing note and following reply also explain both unavailable Show More measurements.
 - **Tall reply.** The document was only 10,810 points high. At offset 706 the selected row intersected the viewport, but its top stayed 113,903 points above the viewport. The visibility check therefore reported a hit (`ChatScroll.aim`), the height stayed constant and the first-character match uses row positioning instead of line reveal (`ChatScroll.show`).
 
-Resetting only the lazy stack left a blank quiet append with a zero gap and one mounted row outside the viewport in the third trial. Resetting the scroll view directly also recreated the revision observer. All three stream sizes then stayed at offset zero without a correction. A temporary build reused the scroll view whenever the replacement retained at least one event. It repeated the long-note and tall-reply cases 20 times keeping only the last mounted reply and 20 times keeping only the first, unmounted reply. The note’s top and Show More passed in both groups. The tall reply landed at zero on all 320 samples. This is evidence for narrowing the rebuild, without ruling out every possible stale placement.
+Resetting only the lazy stack left a blank quiet append with a zero gap and one mounted row outside the viewport in the third trial. Resetting the scroll view directly also recreated the revision observer. All three stream sizes then stayed at offset zero without a correction.
+
+A temporary build reused the scroll view whenever the replacement retained at least one event. It repeated the long-note and tall-reply cases 20 times keeping only the last mounted reply and 20 times keeping only the first, unmounted reply. In all 40 attempts the note was visible and its top was within 1.5 points. The tall reply landed at zero on all 320 samples. These probes support narrowing the rebuild to disjoint pages. The separate full runs below also required Show More to reappear after Find closed.
 
 `ChatHistory.replace` now advances the layout epoch only when a nonempty page shares no event IDs with the previous window. A stable parent keeps the revision and Find observers alive while the scroll view and lazy stack get a new identity. Overlapping pages keep the native views that own text selection and keyboard focus. The harness selects text in the last reply, reconnects with one additional reply and checks the selection.
 
@@ -174,11 +178,11 @@ Against `a5cab382`, moving the retained reply from row 31 to row 61 left the new
 
 ### Headless runs on M4
 
-Main at `d0943bf4` and the reviewed branch rebased onto it had identical production app sources. The subsequent rebase onto `d26fd09f` left the app tree unchanged. Runs of `sh app/Tests/check.sh chat-layout` were serial with closed stdin and service exclusion. Measurements sampled one-minute load and CPU usage every ten seconds during the harness. The idle group includes runs with mean load at most 5 and other compilers and harnesses averaging less than one CPU core. Main needed 43 attempts to collect 20 such runs. Across all 43, the note failed seven times, reconciliation four times and initial pinning three times. The branch needed 20 attempts.
+Main at `d0943bf4` and the reviewed branch rebased onto it had identical production app sources. The final series started on a rebase onto `0d980ea9`. The app tree stayed at `2049676f` through the rebase onto `b281bd07`. Runs of `sh app/Tests/check.sh chat-layout` were serial with closed stdin and service exclusion. Measurements sampled one-minute load and CPU usage every ten seconds during the harness. The idle group includes runs with mean load at most 5 and other compilers and harnesses averaging less than one CPU core. Main needed 43 attempts to collect 20 such runs. Across all 43, the note failed seven times, reconciliation four times and initial pinning three times. The reviewed branch needed 20 attempts. All 20 consecutive final runs qualified as idle, with mean load 2.99 and no individual mean above 3.85.
 
 Both tall-reply checks require the selected event and a top within 1.5 points on every turn from 37 through 44. The long-note failures each comprised a blank jump, an unavailable note position and unavailable Show More measurements in the same run.
 
-| Failures | Main, idle | Rebased PR before fixes, idle | Fixed, idle | Fixed, compiling |
+| Failures | Main, idle | Rebased PR before fixes, idle | Final, idle | Final, compiling |
 | --- | ---: | ---: | ---: | ---: |
 | Long-note jump | 4/20 | 4/20 | 0/20 | 0/5 |
 | Long-note top position | 4/20 | 4/20 | 0/20 | 0/5 |
@@ -186,21 +190,26 @@ Both tall-reply checks require the selected event and a top within 1.5 points on
 | Tall reply after in-place replacement | 0/20 | 0/20 | 0/20 | 0/5 |
 | Tall reply after reconciliation | 1/20 | 4/20 | 0/20 | 0/5 |
 | Initial stream pin | 0/20 | 1/20 | 0/20 | 0/5 |
+| Pin at turn 36 and correction drain | — | — | 0/20 | 0/5 |
+| Retained reading anchor | — | — | 0/20 | 0/5 |
+| Find and context override the anchor | — | — | 0/20 | 0/5 |
+| Refetch during disclosure | — | — | 0/20 | 0/5 |
+| Selection during reconnect | — | — | 0/20 | 0/5 |
 | Any failure | 5/20 | 9/20 | 0/20 | 0/5 |
 
-Mean loads for the three idle groups were 3.37, 2.89 and 2.75. The fixed runs were consecutive. Every one of the 400 tall-reply samples measured zero. All 12,000 idle and 3,000 loaded revisions had a visible row, follow mode and a gap within 13 points at the six-turn sample. This check does not measure continuous pinning between samples.
+Dashes mark cases absent from the earlier runs. Mean loads for the first two idle groups were 3.37 and 2.89. Every one of the 400 tall-reply samples measured zero. All 12,000 idle and 3,000 loaded revisions had a visible row, follow mode and a gap within 13 points at the six-turn sample. This check does not measure continuous pinning between samples.
 
-The five consecutive `make check-app` runs overlapped seven back-to-back `cargo build --release -p airship` builds with fresh target directories. Each load range uses the one-minute average at the start, every ten seconds and at exit. The first-pin columns give the observation turn and seconds from loading the in-memory history. The final column gives the turn on which the harness checked the pin after the 8,000-event correction sequence ended.
+Five consecutive `make check-app` runs passed during seven back-to-back `cargo build --release -p airship` builds with fresh target directories. Each load range uses the one-minute average at the start, every ten seconds and at exit. The first-pin columns give the observation turn and seconds from loading the in-memory history. The final column gives the turn on which the harness checked the pin after the 8,000-event correction sequence ended.
 
 | Run | Elapsed (s) | Load range | 2,000 events, first pin | 8,000 events, first pin | 8,000 events, drain |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 139.5 | 3.14–16.51 | 7 / 1.005 | 7 / 2.630 | 31 |
-| 2 | 130.7 | 10.91–14.52 | 7 / 1.985 | 8 / 1.375 | 46 |
-| 3 | 129.4 | 9.18–12.20 | 7 / 1.965 | 8 / 0.278 | 40 |
-| 4 | 132.1 | 8.90–11.85 | 7 / 1.921 | 4 / 0.337 | 43 |
-| 5 | 126.4 | 9.90–13.45 | 7 / 1.378 | 7 / 0.952 | 36 |
+| 1 | 130.3 | 3.28–10.70 | 6 / 0.184 | 12 / 0.213 | 41 |
+| 2 | 126.9 | 9.27–11.89 | 6 / 0.067 | 6 / 0.144 | 31 |
+| 3 | 127.6 | 10.14–12.24 | 6 / 0.065 | 10 / 0.151 | 31 |
+| 4 | 127.5 | 9.47–11.82 | 6 / 0.193 | 12 / 0.309 | 32 |
+| 5 | 127.2 | 9.35–11.60 | 6 / 0.065 | 6 / 0.144 | 31 |
 
-In run 1 the 8,000-event gaps before pinning were 1,231,717, 755, 931,931 (blank), 1,546, 1,546 and 1,546 points. In run 2 the 2,000-event gaps were 307,717, 755, 232,331 (blank), 1,532, 1,532 and 1,532 points. These are setup observations. The 200 revisions at each history size start only after the final pin assertion.
+Each run checked 16 quiet loads and three streaming loads. Of 475 correction sequences, 470 drained before turn 36. The other five drained on turns 38, 41, 49, 55 and 59. All passed at turn 36 and at the first drain observation. The latest first pin came on turn 20 while idle. Under load the slowest first pin took 0.309 s on turn 12 of run 4. Its preceding gaps in points were 1,821,514, 3,319 (blank), 2,374, 2,374, 2,374, 840, 1,060 (blank), 1,105, 1,105, 1,105 and 5,088 (blank). The 200 revisions at each history size start only after both pin assertions.
 
 ### Earlier chat layout failures (issue 552)
 
