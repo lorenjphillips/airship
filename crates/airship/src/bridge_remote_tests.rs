@@ -528,18 +528,16 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
         .await?;
         assert!(event(&mut client, "host_beat").await?.is_null());
 
-        tokio::time::pause();
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), requests.receive())
-                .await
-                .is_err()
-        );
-        let poll = crate::service::tests::without_auto_advance(async {
-            wire::send(&mut client, refresh).await?;
-            TestResult::Ok(requests.receive().await?)
-        })
-        .await??;
-        tokio::time::resume();
+        assert!(matches!(
+            race(
+                requests.receive(),
+                tokio::time::advance(Duration::from_secs(1))
+            )
+            .await,
+            Right(())
+        ));
+        wire::send(&mut client, refresh).await?;
+        let poll = requests.receive().await?;
         assert_eq!(poll.request().body.as_deref(), Some("null"));
         let (new, mut incoming, reply) = bridge_pair(&local, &peer, false).await?;
         replace.send_replace(new);
@@ -559,7 +557,7 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
         event(&mut client, "host_error").await?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     };
-    match tokio::time::timeout(HANG_GUARD, race(watching, exercise)).await? {
+    match with_frozen_time(race(watching, exercise)).await? {
         Left(result) => Err(format!("watch ended early: {result:?}").into()),
         Right(result) => result,
     }

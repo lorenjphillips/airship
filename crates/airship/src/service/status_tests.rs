@@ -425,49 +425,50 @@ esac
     assert_eq!(status().await?, json!([]));
     let (mut held, _) = time::timeout(super::tests::HANG_GUARD, listener.accept()).await??;
 
-    time::pause();
-    time::advance(Duration::from_secs(11)).await;
-    time::resume();
-    let (left, right) = tokio::join!(status(), status());
-    assert_eq!(left?, json!([]));
-    assert_eq!(right?, json!([]));
+    super::tests::with_frozen_time(async {
+        time::advance(Duration::from_secs(11)).await;
+        let (left, right) = tokio::join!(status(), status());
+        assert_eq!(left?, json!([]));
+        assert_eq!(right?, json!([]));
 
-    let DbReply::Subscription(mut subscription) = service
-        .writer
-        .submit(DbRequest::SnapshotAndSubscribe {
-            authorization: read_authorization(&caller()?),
-            cursor: None,
-        })
-        .await?
-    else {
-        return Err("subscription missing".into());
-    };
-    while !matches!(
-        subscription.next().await.ok_or("snapshot ended")?,
-        Frame::SnapshotEnd(_)
-    ) {}
+        let DbReply::Subscription(mut subscription) = service
+            .writer
+            .submit(DbRequest::SnapshotAndSubscribe {
+                authorization: read_authorization(&caller()?),
+                cursor: None,
+            })
+            .await?
+        else {
+            return Err("subscription missing".into());
+        };
+        while !matches!(
+            subscription.next().await.ok_or("snapshot ended")?,
+            Frame::SnapshotEnd(_)
+        ) {}
 
-    let row = format!("%1|{}|fixture|0||sample|shell||||80|24\n", runtime.0.id());
-    held.write_all(row.as_bytes()).await?;
-    held.shutdown().await?;
-    drop(held);
-    let frame = time::timeout(super::tests::HANG_GUARD, subscription.next()).await?;
-    assert!(matches!(frame, Some(Frame::ResyncRequired)));
-    service.jobs.drain().await;
+        let row = format!("%1|{}|fixture|0||sample|shell||||80|24\n", runtime.0.id());
+        held.write_all(row.as_bytes()).await?;
+        held.shutdown().await?;
+        drop(held);
+        let frame = subscription.next().await;
+        assert!(matches!(frame, Some(Frame::ResyncRequired)));
+        service.jobs.drain().await;
 
-    let events = status().await?;
-    assert_eq!(events.as_array().map(Vec::len), Some(1));
-    assert_eq!(events[0]["unit"], format!("{}:%1", path.display()));
-    assert_eq!(events[0]["type"], "blocked");
-    assert_eq!(
-        listener
-            .into_std()?
-            .accept()
-            .err()
-            .map(|error| error.kind()),
-        Some(io::ErrorKind::WouldBlock)
-    );
-    Ok(())
+        let events = status().await?;
+        assert_eq!(events.as_array().map(Vec::len), Some(1));
+        assert_eq!(events[0]["unit"], format!("{}:%1", path.display()));
+        assert_eq!(events[0]["type"], "blocked");
+        assert_eq!(
+            listener
+                .into_std()?
+                .accept()
+                .err()
+                .map(|error| error.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        Ok(())
+    })
+    .await?
 }
 
 #[test]
