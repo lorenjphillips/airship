@@ -291,6 +291,11 @@ framework helper takes precedence, and all matching restrictions apply.
 
 An initial sample supplies PIDs from ancestry and account boundaries. The service loads
 launches whose root or stop members share a PID. Rust parses start times numerically.
+On insert or update, a trigger marks the launch in `unit_stop_pids` with PID `-1`,
+which matches every lookup. Rust replaces that marker with the decoded member PIDs
+in the same transaction. At startup Rust indexes marked launches, including writes by
+older binaries. Undecodable payloads keep their marker. Every lookup includes NULL
+launch keys and root PIDs that SQLite did not store as integers in the `u32` range.
 At an account boundary, a matching boot and PID suffice for refusal if the start is unreadable.
 Offline admission checks direct launch roots and framework helpers. Later local install and
 uninstall checks fetch direct roots again. Every classification uses fresh ancestry after
@@ -299,7 +304,7 @@ the reads. A missing or replaced peer immediately gives `PeerUnavailable`.
 The 10,000-row and byte limits apply to one caller's candidates. Damaged records fail
 verification only when selected by PID or unindexable. A new PID triggers another lookup
 for the union of PIDs. A third lookup that still misses a PID refuses the caller.
-Snapshots and launch admission still read all units (#591).
+Snapshots and launch admission still read all units (issue 591).
 
 ## 7. Shared objects
 

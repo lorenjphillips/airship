@@ -162,7 +162,9 @@ fn verification_skips_closed_owners_and_their_steps() -> Result<()> {
          INSERT INTO unit_stop_evidence SELECT launch_id,'[]' FROM units WHERE closed IS NOT NULL;
          INSERT INTO runner_steps SELECT id,'run',1,launch_id,0,'{}',1 FROM units WHERE closed IS NOT NULL;"
     )?;
+    initialize(&db)?;
     db.progress_handler(10000, Some(|| true))?;
+    initialize(&db)?;
     assert_eq!(verification_roots(&db)?, [root.managed()?]);
     Ok(())
 }
@@ -196,6 +198,10 @@ fn candidates_parse_launch_and_detached_starts_and_reject_unindexable_payloads()
             "INSERT OR REPLACE INTO unit_stop_evidence VALUES(?1,?2)",
             params![unit.launch_id, payload.to_string()],
         )?;
+        if canonical.is_some() {
+            assert_eq!(candidates(44)?, candidates(42)?);
+        }
+        initialize(&db)?;
         if let Some(expected) = canonical {
             root.native_start = expected.into();
             let member = root.managed()?;
@@ -209,9 +215,24 @@ fn candidates_parse_launch_and_detached_starts_and_reject_unindexable_payloads()
         }
         assert!(candidates(44)?.is_empty());
     }
-    for payload in ["{", "[{}]", r#"[{"root":{"pid":"42"}}]"#] {
+    for payload in ["{", "[]\0garbage", "[{}]", r#"[{"root":{"pid":"42"}}]"#] {
         db.execute("UPDATE unit_stop_evidence SET payload=?1", [payload])?;
         assert!(matches!(candidates(44), Err(Error::Json(_))));
+        initialize(&db)?;
+        assert!(matches!(candidates(44), Err(Error::Json(_))));
     }
+    db.execute_batch("UPDATE unit_stop_evidence SET launch=NULL,payload='[]'")?;
+    assert!(candidates(44).is_err());
+    initialize(&db)?;
+    assert!(candidates(44).is_err());
+    db.execute_batch("DELETE FROM unit_stop_evidence")?;
+    assert!(candidates(44)?.is_empty());
+    db.execute_batch(
+        "INSERT INTO unit_stop_evidence VALUES(NULL,'[]'); DELETE FROM unit_stop_pids",
+    )?;
+    assert!(candidates(44).is_err());
+    db.execute_batch("DELETE FROM unit_stop_evidence")?;
+    db.execute_batch("INSERT INTO unit_stop_pids VALUES(NULL,43)")?;
+    assert!(candidates(44).is_err());
     Ok(())
 }

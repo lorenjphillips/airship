@@ -5,7 +5,7 @@ mod roots;
 pub(crate) use roots::load_launch_roots;
 use roots::register_launch_root;
 pub use roots::{LaunchRoot, read_helper_roots, read_launch_roots};
-pub(crate) use roots::{launch_root, load_launch_root, select_roots};
+pub(crate) use roots::{PID_LAUNCHES, candidate_roots, launch_root, load_launch_root};
 mod reader;
 mod revision;
 pub use revision::Revision;

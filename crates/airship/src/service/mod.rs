@@ -316,7 +316,13 @@ impl Service {
         origin: &str,
         mut check: impl FnMut(ManagedRoots<'_>, &[identity::HelperRoot]) -> Result<T, ErrorRecord>,
     ) -> Result<T, ErrorRecord> {
-        let sample = peer.map(|peer| identity::inspect_ancestry(peer, &NativeProcessInspector));
+        let sample = if let Some(peer) = peer {
+            let inspect = move || identity::inspect_ancestry(peer, &NativeProcessInspector);
+            let task = tokio::task::spawn_blocking(inspect);
+            Some(task.await.map_err(|e| error("internal", e.to_string()))?)
+        } else {
+            None
+        };
         let mut lookup = identity::PeerLookup::new(sample.as_ref());
         loop {
             let roots = self.current_roots(&lookup.pids).await?;

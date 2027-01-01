@@ -84,6 +84,28 @@ fn roots(database: &mut Database) -> Result<Vec<crate::identity::ManagedRoot>> {
 }
 
 #[test]
+fn service_and_offline_reads_reject_unindexable_roots() -> Result<()> {
+    with_database(|mut db| {
+        let home = db.paths.home().to_owned();
+        let uid = std::fs::metadata(&home)?.uid();
+        for (id, pid) in [
+            (None, "42"),
+            (None, "43"),
+            (Some("id"), "text"),
+            (Some("id"), "42.5"),
+            (Some("id"), "-1"),
+            (Some("id"), "4294967296"),
+        ] {
+            db.connection.execute("INSERT INTO launch_roots VALUES(?1,'unit',?2,'ticks:1','boot',501,20,'[null,false,false]',0)", params![id, pid])?;
+            assert!(roots(&mut db).is_err(), "{pid}");
+            assert!(read_launch_roots(&home, uid, &[42]).is_err(), "{pid}");
+            db.connection.execute_batch("DELETE FROM launch_roots")?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn units_are_read_again_only_after_a_write_that_can_change_them() -> Result<()> {
     with_database(|mut database| {
         let first = units(&mut database)?;

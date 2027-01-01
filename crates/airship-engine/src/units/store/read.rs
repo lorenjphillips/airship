@@ -450,13 +450,14 @@ pub(super) fn verification_roots(
 ) -> Result<Vec<crate::identity::ManagedRoot>> {
     let (launches, value) = match query {
         RootQuery::Pids(pids) => (
-            "SELECT launch_id FROM launch_roots WHERE pid IN (SELECT value FROM json_each(?1))
-             UNION SELECT launch FROM unit_stop_pids WHERE pid IN (SELECT value FROM json_each(?1) UNION ALL SELECT -1)",
+            format!("{} UNION SELECT launch FROM unit_stop_pids WHERE pid IN (SELECT value FROM json_each(?1) UNION ALL SELECT -1)
+                UNION SELECT launch FROM unit_stop_pids WHERE launch IS NULL
+                UNION SELECT launch FROM unit_stop_evidence WHERE launch IS NULL", storage::PID_LAUNCHES),
             serde_json::to_string(pids)?,
         ),
-        RootQuery::Launch(id) => ("SELECT ?1", id.clone()),
+        RootQuery::Launch(id) => ("SELECT ?1 AS candidate".into(), id.clone()),
     };
-    let roots = storage::select_roots(connection, &format!("launch_id IN ({launches})"), [&value])?;
+    let roots = storage::candidate_roots(connection, &launches, &value)?;
     let owners: Vec<_> = roots.iter().map(|root| &root.unit_id).collect();
     let mut unit_states = std::collections::BTreeMap::new();
     let mut statement = connection.prepare(
@@ -479,7 +480,8 @@ pub(super) fn verification_roots(
         unit_states.insert(id, (launch, closed, phase));
     }
     let mut statement = connection.prepare_cached(&format!(
-        "SELECT launch,payload FROM unit_stop_evidence WHERE launch IN ({launches}) LIMIT 10001"
+        "SELECT candidate,payload FROM ({launches}) LEFT JOIN unit_stop_evidence ON launch IS candidate
+         WHERE candidate IS NULL OR launch IS NOT NULL LIMIT 10001"
     ))?;
     let mut evidence = std::collections::BTreeMap::new();
     let mut bytes = 0;

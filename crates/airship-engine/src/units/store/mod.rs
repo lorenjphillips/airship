@@ -14,7 +14,9 @@ use storage::{Error, Result, db, optional_unsigned, unsigned};
 
 mod cascade;
 mod schema;
+#[cfg(test)]
 pub use schema::SCHEMA;
+pub(crate) use schema::initialize;
 
 fn event(transaction: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Result<()> {
     transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'unit.changed',id,revision,'public',?2,?3 FROM units WHERE id=?4", params![random_hex(16)?,serde_json::json!({"phase":phase}).to_string(),db(now)?,unit])?;
@@ -828,6 +830,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             )?;
             let changed=transaction.execute("INSERT INTO unit_stop_evidence VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload",params![launch,payload])?;
             if changed != 0 {
+                schema::index_stop(&transaction, &launch, &payload)?;
                 transaction.execute("UPDATE units SET revision=revision+1 WHERE id=?1", [&unit])?;
                 event(&transaction, &unit, "stop_evidence", now)?;
             }

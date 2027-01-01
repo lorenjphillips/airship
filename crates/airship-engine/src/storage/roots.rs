@@ -137,6 +137,9 @@ pub(super) fn register_launch_root(
     Ok(())
 }
 
+pub(crate) const PID_LAUNCHES: &str = "SELECT launch_id AS candidate FROM launch_roots WHERE pid IN (SELECT value FROM json_each(?1))
+    UNION SELECT launch_id FROM launch_roots WHERE launch_id IS NULL OR typeof(pid)<>'integer' OR pid NOT BETWEEN 0 AND 4294967295";
+
 pub fn read_launch_roots(home: &Path, uid: u32, pids: &[u32]) -> Result<Vec<LaunchRoot>> {
     use std::os::unix::fs::MetadataExt;
     for path in [home.to_owned(), home.join("state"), home.join("run")] {
@@ -181,8 +184,7 @@ pub fn read_launch_roots(home: &Path, uid: u32, pids: &[u32]) -> Result<Vec<Laun
         |row| row.get(0),
     )?;
     if exists {
-        let filter = "pid IN (SELECT value FROM json_each(?1))";
-        select_roots(&connection, filter, [serde_json::to_string(pids)?])
+        candidate_roots(&connection, PID_LAUNCHES, &serde_json::to_string(pids)?)
     } else {
         Ok(Vec::new())
     }
@@ -256,21 +258,30 @@ pub(crate) fn load_launch_root(
     unit: &str,
     launch: &str,
 ) -> Result<Option<LaunchRoot>> {
-    let found = select_roots(connection, "launch_id=?1 AND unit_id=?2", [launch, unit])?;
-    Ok(found.into_iter().next())
+    let source = "launch_roots WHERE launch_id=?1 AND unit_id=?2";
+    Ok(select_roots(connection, source, [launch, unit])?.pop())
 }
 
 #[cfg(test)]
 pub(crate) fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoot>> {
-    select_roots(connection, "1", [])
+    select_roots(connection, "launch_roots", [])
 }
 
-pub(crate) fn select_roots(
+pub(crate) fn candidate_roots(
     connection: &Connection,
-    filter: &str,
+    launches: &str,
+    value: &str,
+) -> Result<Vec<LaunchRoot>> {
+    let source = format!("({launches}) CROSS JOIN launch_roots ON launch_id IS candidate");
+    select_roots(connection, &source, [value])
+}
+
+fn select_roots(
+    connection: &Connection,
+    source: &str,
     args: impl rusqlite::Params,
 ) -> Result<Vec<LaunchRoot>> {
-    let mut statement = connection.prepare_cached(&format!("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots WHERE {filter} ORDER BY launch_id LIMIT 10001"))?;
+    let mut statement = connection.prepare_cached(&format!("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM {source} ORDER BY launch_id LIMIT 10001"))?;
     let mut rows = statement.query(args)?;
     let mut roots = Vec::new();
     let mut bytes = 0;

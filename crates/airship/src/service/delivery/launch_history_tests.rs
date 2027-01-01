@@ -28,11 +28,28 @@ pub(super) async fn seed(service: Service, started: u64, root: &Path) -> TestRes
     let db = rusqlite::Connection::open(database)?;
     db.execute_batch(
         "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10000)
-         INSERT INTO launch_roots SELECT 'old-'||i,id,42,'ticks:'||i,'fixture',1000,1000,'[null,false,false]',1 FROM ids CROSS JOIN units;
+         INSERT INTO launch_roots SELECT 'old-'||i,id,2147483647,'ticks:'||i,'fixture',1000,1000,'[null,false,false]',1 FROM ids CROSS JOIN units;
          INSERT INTO unit_launches(id,operation_id,unit_id,phase,root_launch,created_at)
          SELECT r.launch_id,u.operation_id,u.id,'released',r.launch_id,1 FROM launch_roots r JOIN units u ON u.id=r.unit_id WHERE r.launch_id LIKE 'old-%';
          INSERT INTO unit_stop_evidence SELECT id,'[]' FROM unit_launches;
          UPDATE launch_roots SET pid=1,native_start='ticks:2' WHERE boot_id='fixture-boot';"
+    )?;
+    let process = NativeProcessInspector.inspect(std::process::id())?;
+    let detached = ManagedRoot {
+        process: process.identity,
+        unit_id: old.id,
+        launch_id: "old-1".into(),
+        restrictions: Default::default(),
+        known_descendants: vec![],
+    };
+    let member = LaunchRoot::from_managed(&detached, process.gid, started);
+    let members = json!([{"root":member,"parent":1,"group":2,"session":3}]);
+    let payload = members
+        .to_string()
+        .replace(r#""pid":"#, r#""pid\u0000":17,"pid":"#);
+    db.execute(
+        "UPDATE unit_stop_evidence SET payload=?1 WHERE launch='old-1'",
+        [&payload],
     )?;
     drop(db);
     let service = Arc::new(service_at(root, "destination", Arc::new(Fixed(started))).await?);
@@ -62,24 +79,22 @@ pub(super) async fn seed(service: Service, started: u64, root: &Path) -> TestRes
     let caller =
         lifecycle::verify_offline(peer, &hidden, &service.host, home, false).map_err(failure)?;
     assert_eq!(caller.refusal(), Some(identity::Refusal::ManagedLaunch));
-    let process = NativeProcessInspector.inspect(std::process::id())?;
-    let root = ManagedRoot {
-        process: process.identity,
-        unit_id: old.id,
-        launch_id: old.launch_id.clone(),
-        restrictions: Default::default(),
-        known_descendants: vec![],
-    };
-    let member = LaunchRoot::from_managed(&root, process.gid, started);
     let record = |evidence| UnitRequest::StopEvidence {
-        launch: old.launch_id.clone(),
+        launch: detached.launch_id.clone(),
         evidence,
     };
-    let members = json!([{"root":member,"parent":1,"group":2,"session":3}]);
-    update(&service.writer, record(members)).await?;
-    refused(&service).await?;
-    update(&service.writer, record(json!([]))).await?;
-    assert_eq!(whoami(&service).await?["may"]["answer"], true);
+    for write in [None, Some(serde_json::from_str(&payload)?)] {
+        if let Some(members) = write {
+            update(&service.writer, record(json!([{}]))).await?;
+            assert!(service.current_roots(&[17]).await.is_err());
+            update(&service.writer, record(members)).await?;
+        }
+        let unrelated = service.current_roots(&[17]).await.map_err(failure)?;
+        assert!(unrelated.is_empty());
+        refused(&service).await?;
+        update(&service.writer, record(json!([]))).await?;
+        assert_eq!(whoami(&service).await?["may"]["answer"], true);
+    }
     Arc::try_unwrap(service).map_err(|_| "service held".into())
 }
 
