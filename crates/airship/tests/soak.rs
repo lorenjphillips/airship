@@ -340,17 +340,22 @@ fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn s
     let closed = fixture.run(&["close", "second"]).ok_or("no envelope")?;
     assert_eq!(closed["ok"], true, "{}", closed["error"]);
     lane::start(&fixture)?;
+    let started = Instant::now();
+    while !fixture.root.join("turns").exists() {
+        if started.elapsed() > Duration::from_secs(30) {
+            return Err("lane did not start its turn".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     for text in ["@busy 300", "waits for the turn"] {
         let sent = fixture
             .run(&["send", "first", "--text", text, "--queue"])
             .ok_or("send produced no envelope")?;
         assert_eq!(sent["ok"], true, "{}", sent["error"]);
     }
-    let started = Instant::now();
-    while !fixture.root.join("turns").exists()
-        || fixture
-            .run(&["show", "first"])
-            .is_none_or(|shown| shown["data"]["unit"]["activity"] != "working")
+    while fixture
+        .run(&["show", "first"])
+        .is_none_or(|shown| shown["data"]["unit"]["activity"] != "working")
     {
         if started.elapsed() > Duration::from_secs(30) {
             return Err("work did not start".into());
