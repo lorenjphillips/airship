@@ -659,12 +659,13 @@ fn unsaved_work(
     path: &Path,
     base: &str,
     pushed: Option<&str>,
+    plain: bool,
 ) -> storage::Result<Option<String>> {
-    let changed = git(
-        executable,
-        path,
-        &["status", "--porcelain", "-z", "-uall", "--ignored=matching"],
-    )?;
+    let mut args = vec!["status", "--porcelain", "-z", "-uall"];
+    if plain {
+        args.push("--ignored=matching");
+    }
+    let changed = git(executable, path, &args)?;
     let head = git(executable, path, &["rev-parse", "HEAD"])?;
     let work = if changed
         .split_terminator('\0')
@@ -673,7 +674,7 @@ fn unsaved_work(
         "uncommitted changes"
     } else if !published(executable, path, &head, base, pushed)? {
         "unpushed commits"
-    } else if let Err(reason) = cache::check_ignored(executable, path, &changed) {
+    } else if plain && let Err(reason) = cache::check_ignored(path, &changed) {
         return Ok(Some(format!(
             "Workspace {} was kept ({reason}).",
             path.display()
@@ -709,7 +710,6 @@ fn published(
 
 pub mod cache;
 mod cleanup;
-mod nested;
 pub use cleanup::{cleanup, unsaved};
 
 pub fn owned_path(spec: &Spec) -> Option<&Path> {

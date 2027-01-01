@@ -442,15 +442,12 @@ that controller remains in the inventory. A configured alias that fails is still
   records the unsaved-work check and cache outcomes. If removal stops early, `Partly removed`
   gives the allocated file bytes removed so far and the cause. Shared storage and snapshots can
   affect actual free space.
-- Plain and framework lanes use the same unsaved-work check on every close path, even after the
-  terminal disappears. Uncommitted work or unpublished commits keep a disposable worktree.
-  Ignored output, including a clean dependency clone, does not keep it or its temporary branch.
-  A nested repository under an ignored path keeps the worktree if it has uncommitted or untracked
-  files or a commit reachable from HEAD or a local branch that no remote-tracking ref or tag contains.
-  Inspection disables hooks and filesystem monitors and isolates status and history from repository
-  configuration. An inconclusive scan keeps the worktree. The scan allows at most 32 repositories,
-  two seconds, one million entries and 64 directory levels. In a retained worktree, cache removal
-  skips directories containing a `.git` entry or whose scan is incomplete.
+- A plain `lane run --worktree` uses the same unsaved-work check on every close path, even after its
+  terminal disappears. Ignored output alone does not keep a disposable worktree or its temporary branch.
+  Uncommitted work and unpublished commits keep the worktree. Only plain lanes keep a disposable
+  worktree if the scan of ignored directories finds a `.git` entry or cannot finish within two seconds,
+  one million entries and 64 directory levels. Cache removal also skips directories containing a `.git` entry
+  or whose scan is incomplete.
 - On a running host, `doctor` warns in `storage.worktrees` about managed worktrees without an open owner.
   It gives a remedy and includes the last known owner and close reason when available. It inspects at
   most 1,024 entries across the two managed path layouts and lists up to 32 worktrees within 500 ms.

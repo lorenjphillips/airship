@@ -90,12 +90,8 @@ fn isolated(mut command: Command) -> Command {
     command
 }
 
-pub(super) fn isolated_git(executable: &Path, cwd: &Path) -> Command {
-    isolated(command(executable, cwd))
-}
-
 pub fn git(executable: &Path, cwd: &Path, args: &[&str]) -> storage::Result<String> {
-    let mut command = isolated_git(executable, cwd);
+    let mut command = isolated(command(executable, cwd));
     command.args(args);
     text(run(command)?)
 }
@@ -162,14 +158,7 @@ fn text(bytes: Vec<u8>) -> storage::Result<String> {
         .map_err(|_| invalid("git_output"))
 }
 
-fn run(command: Command) -> storage::Result<Vec<u8>> {
-    run_until(command, Instant::now() + Duration::from_secs(30))
-}
-
-pub(super) fn run_until(mut command: Command, deadline: Instant) -> storage::Result<Vec<u8>> {
-    if Instant::now() >= deadline {
-        return Err(io::Error::new(io::ErrorKind::TimedOut, "git operation timed out").into());
-    }
+fn run(mut command: Command) -> storage::Result<Vec<u8>> {
     let mut child = command.spawn()?;
     let mut output = child.stdout.take().ok_or(invalid("git_output"))?;
     let reader = std::thread::spawn(move || {
@@ -187,6 +176,7 @@ pub(super) fn run_until(mut command: Command, deadline: Instant) -> storage::Res
         }
         Ok::<_, io::Error>(bytes)
     });
+    let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),

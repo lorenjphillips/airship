@@ -148,79 +148,45 @@ fn tagged(dir: &OwnedFd, device: Dev) -> Result<bool> {
     }
 }
 
-struct Repositories<'a> {
-    git: Option<&'a Path>,
+fn check_repositories(
+    dir: &OwnedFd,
     device: Dev,
-    entries: usize,
-    repositories: usize,
+    depth: usize,
+    remaining: &mut usize,
     deadline: Instant,
-}
-
-impl Repositories<'_> {
-    fn visit(&mut self, dir: &OwnedFd, path: &Path, depth: usize) -> Result<()> {
-        if depth == 0 || fs::fstat(dir)?.st_dev != self.device || Instant::now() >= self.deadline {
-            return Err("ignored directory scan limit or mount boundary reached".into());
-        }
-        for entry in Dir::read_from(dir)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name == c"." || name == c".." {
-                continue;
-            }
-            if self.entries == 0 || Instant::now() >= self.deadline {
-                return Err("ignored directory scan limit reached".into());
-            }
-            self.entries -= 1;
-            if name.to_bytes().eq_ignore_ascii_case(b".git") {
-                let git = self
-                    .git
-                    .ok_or("nested repository in an ignored directory")?;
-                self.repositories = self
-                    .repositories
-                    .checked_sub(1)
-                    .ok_or("nested repository limit reached")?;
-                let marker = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-                let kind = FileType::from_raw_mode(marker.st_mode);
-                if name != c".git"
-                    || !(kind.is_file() || kind.is_dir())
-                    || marker.st_dev != self.device
-                    || path.canonicalize()? != path
-                {
-                    return Err("unsafe nested repository path".into());
-                }
-                let identity = fs::fstat(dir)?;
-                same_directory(&identity, &fs::lstat(path)?)?;
-                super::nested::check(git, path, self.deadline)
-                    .map_err(|error| format!("nested repository {} ({error})", path.display()))?;
-                same_directory(&identity, &fs::lstat(path)?)?;
-                same_directory(&marker, &fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?)?;
-                continue;
-            }
-            if entry.file_type().is_file() {
-                continue;
-            }
-            let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-            if FileType::from_raw_mode(stat.st_mode).is_dir() {
-                let child = child_dir(dir, name, &stat)?;
-                self.visit(
-                    &child,
-                    &path.join(OsStr::from_bytes(name.to_bytes())),
-                    depth - 1,
-                )?;
-            }
-        }
-        Ok(())
+) -> Result<()> {
+    if depth == 0 || fs::fstat(dir)?.st_dev != device || Instant::now() >= deadline {
+        return Err("ignored directory scan limit or mount boundary reached".into());
     }
+    for entry in Dir::read_from(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == c"." || name == c".." {
+            continue;
+        }
+        if *remaining == 0 || Instant::now() >= deadline {
+            return Err("ignored directory scan limit reached".into());
+        }
+        *remaining -= 1;
+        if name.to_bytes().eq_ignore_ascii_case(b".git") {
+            return Err("nested repository in an ignored directory".into());
+        }
+        if entry.file_type().is_file() {
+            continue;
+        }
+        let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(stat.st_mode).is_dir() {
+            let child = child_dir(dir, name, &stat)?;
+            check_repositories(&child, device, depth - 1, remaining, deadline)?;
+        }
+    }
+    Ok(())
 }
 
-pub(super) fn check_ignored(git: &Path, root: &Path, status: &str) -> Result<()> {
-    let mut scan = Repositories {
-        git: Some(git),
-        deadline: Instant::now() + Duration::from_secs(2),
-        device: fs::lstat(root)?.st_dev,
-        entries: MAX_ENTRIES,
-        repositories: 32,
-    };
+pub(super) fn check_ignored(root: &Path, status: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let device = fs::lstat(root)?.st_dev;
+    let mut remaining = MAX_ENTRIES;
     for record in status.split_terminator('\0') {
         if let Some(path) = record.strip_prefix("!! ").and_then(|p| p.strip_suffix('/')) {
             let full = root.join(path);
@@ -228,11 +194,8 @@ pub(super) fn check_ignored(git: &Path, root: &Path, status: &str) -> Result<()>
                 return Err("ignored directory changed".into());
             }
             let dir = fs::open(&full, DIRECTORY, Mode::empty())?;
-            scan.visit(&dir, &full, MAX_DEPTH)?;
+            check_repositories(&dir, device, MAX_DEPTH, &mut remaining, deadline)?;
         }
-    }
-    if scan.repositories == 0 || scan.entries == 0 || Instant::now() >= scan.deadline {
-        return Err("ignored directory scan limit reached".into());
     }
     Ok(())
 }
@@ -326,25 +289,15 @@ impl Scan<'_> {
             return Ok(Some(stat));
         }
         let path = relative.to_str().ok_or("non-UTF-8 cache path")?;
-        let git = |args: &[&str]| {
-            let mut command = crate::units::plain::isolated_git(self.git, self.root);
-            command.args(args);
-            crate::units::plain::run_until(command, self.deadline)
-        };
+        let git = |args: &[&str]| super::git(self.git, self.root, args);
         if !git(&["ls-files", "-z", "--", &format!(":(icase,literal){path}")])?.is_empty() {
             return Err("contains tracked files".into());
         }
         git(&["check-ignore", "--", &format!("./{path}/")])
             .map_err(|_| "Git did not confirm the directory is ignored")?;
+        let mut budget = self.remaining;
+        check_repositories(&dir, stat.st_dev, MAX_DEPTH, &mut budget, self.deadline)?;
         let full = self.root.join(relative);
-        Repositories {
-            git: None,
-            deadline: self.deadline,
-            device: stat.st_dev,
-            entries: self.remaining,
-            repositories: 0,
-        }
-        .visit(&dir, &full, MAX_DEPTH)?;
         if full.canonicalize()? != full {
             return Err("cache path changed".into());
         }

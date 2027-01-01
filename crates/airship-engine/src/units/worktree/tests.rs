@@ -204,72 +204,6 @@ fn closed_review_is_removed_so_the_same_lane_can_run_again() -> Result {
 }
 
 #[test]
-fn framework_lane_keeps_nested_work_on_head_or_another_branch() -> Result {
-    let fixture = Fixture::new()?;
-    fs::write(fixture.source.join(".git/info/exclude"), "/ignored/\n")?;
-    let spec = fixture.spec(fixture.plan("review-27", &fixture.request(true))?)?;
-    prepare(&fixture.paths, &spec)?;
-    let root = Path::new(&spec.cwd);
-    fixture.run(
-        root,
-        &[
-            "clone",
-            fixture.remote.to_str().ok_or("remote")?,
-            "ignored/local",
-        ],
-    )?;
-    let nested = root.join("ignored/local");
-    fixture.run(&nested, &["checkout", "--detach"])?;
-    let local = fixture.commit_in(&nested, "local")?;
-    let reason = fixture.cleanup(&spec)?.ok_or("lost detached work")?;
-    assert!(reason.contains("unpushed commits"), "{reason}");
-    assert_eq!(fixture.run(&nested, &["rev-parse", "HEAD"])?, local);
-    fixture.run(&nested, &["branch", "draft"])?;
-    fixture.run(&nested, &["checkout", "main"])?;
-    assert!(fixture.cleanup(&spec)?.is_some());
-    assert_eq!(fixture.run(&nested, &["rev-parse", "draft"])?, local);
-    fixture.run(&nested, &["tag", "saved", "draft"])?;
-    let draft = nested.join("draft.txt");
-    fs::write(&draft, "unsaved")?;
-    assert!(fixture.cleanup(&spec)?.is_some());
-    assert_eq!(fs::read_to_string(&draft)?, "unsaved");
-    fs::remove_file(draft)?;
-    assert_eq!(fixture.cleanup(&spec)?, None);
-    assert!(!root.exists());
-    Ok(())
-}
-
-#[test]
-fn nested_inspection_cannot_run_repository_helpers() -> Result {
-    let fixture = Fixture::new()?;
-    let path = &fixture.source;
-    fs::write(path.join(".gitattributes"), "file filter=local\n")?;
-    fs::write(path.join("file"), "original")?;
-    fixture.run(path, &["add", "."])?;
-    fixture.commit_in(path, "tracked")?;
-    fixture.run(path, &["tag", "saved"])?;
-    let helper = path.join("helper");
-    fs::write(&helper, "#!/bin/sh\ntouch helper-ran\ncat\n")?;
-    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
-    fs::write(path.join(".git/info/exclude"), "/helper\n")?;
-    for key in ["core.fsmonitor", "filter.local.clean"] {
-        fixture.run(path, &["config", key, "./helper"])?;
-    }
-    let check = || {
-        nested::check(
-            &fixture.git,
-            path,
-            std::time::Instant::now() + std::time::Duration::from_secs(2),
-        )
-    };
-    check()?;
-    fs::write(path.join("file"), "modified")?;
-    assert!(check().is_err());
-    assert!(!path.join("helper-ran").exists());
-    Ok(())
-}
-
-#[test]
 fn closed_resolve_keeps_only_branches_with_unpushed_commits() -> Result {
     let fixture = Fixture::new()?;
     let spec = fixture.spec(fixture.plan("resolve-27", &fixture.request(false))?)?;
@@ -644,15 +578,6 @@ fn finished_plain_lane_removes_worktree_with_only_ignored_output() -> Result {
     assert!(fixture.cleanup(&spec)?.is_some());
     assert_eq!(fs::read_to_string(path.join("draft"))?, "local");
     fs::remove_file(path.join("draft"))?;
-    fixture.run(
-        path,
-        &[
-            "clone",
-            fixture.remote.to_str().ok_or("remote")?,
-            "output/dependency",
-        ],
-    )?;
-    assert_eq!(unsaved(fixture.paths.home(), &fixture.unit(&spec)?)?, None);
     assert_eq!(fixture.cleanup(&spec)?, None);
     assert!(!path.try_exists()?);
     assert!(
