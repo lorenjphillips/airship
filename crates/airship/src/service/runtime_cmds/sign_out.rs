@@ -123,7 +123,8 @@ pub(super) async fn sign_out(
         account,
     );
     let native_exit = logout(launcher, &executable, spec).await;
-    let identity = accounts::probed(service, &account.runtime, adapter, account, true)
+    let fan_out = invocation.options.contains_key("fan_out");
+    let identity = accounts::probed(service, adapter, account, true, fan_out)
         .await
         .unwrap_or_default();
     let state = match identity.signed_in {

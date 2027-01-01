@@ -169,6 +169,14 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         var boundSession: String? = nil
         var binding: ConversationBinding? = nil
         var title: String? = nil
+
+        var retainedPaths: Set<String> {
+            var paths = Set((attachments ?? []).map(\.path))
+            for input in inputs ?? [] where input.fenced || input.phase == .queued || input.canRecoverDraft {
+                paths.formUnion(input.attachments.map(\.path))
+            }
+            return paths
+        }
     }
     struct Recovery: Identifiable {
         let id: String
@@ -194,10 +202,27 @@ struct ConversationInput: Codable, Identifiable, Equatable {
     private var pending: Task<Void, Never>?
     private let writer: DraftWriter
 
-    init(defaults: UserDefaults = .standard) {
+    private let attachmentDirectory: URL?
+    var otherOwners: @MainActor () -> Set<String> = { [] }
+
+    init(defaults: UserDefaults = .standard, attachmentDirectory: URL? = nil) {
+        self.attachmentDirectory = attachmentDirectory
         self.defaults = defaults
         writer = DraftWriter(defaults: defaults)
         Self.live.add(self)
+    }
+
+    func removeCopies(_ paths: some Sequence<String>) {
+        guard let attachmentDirectory else { return }
+        var copies = Set(paths).filter {
+            URL(fileURLWithPath: $0, isDirectory: false).deletingLastPathComponent().path == attachmentDirectory.path
+        }
+        guard !copies.isEmpty else { return }
+        copies.subtract(otherOwners())
+        for key in durable ? stored : Set(values.keys) where !copies.isEmpty {
+            if let draft = values[key] ?? decode(key) { copies.subtract(draft.retainedPaths) }
+        }
+        for path in copies { _ = unlink(path) }
     }
 
     func configure(durable: Bool) {
@@ -243,7 +268,7 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         func age(_ key: String) -> Double { time - (seen[key] ?? time) }
         func content(_ key: String) -> Bool {
             guard let draft = decode(key) else { return false }
-            return !draft.text.isEmpty || !(draft.attachments ?? []).isEmpty || (draft.inputs ?? []).contains(where: \.canRecoverDraft)
+            return !draft.text.isEmpty || !draft.retainedPaths.isEmpty || (draft.inputs ?? []).contains(where: \.canRecoverDraft)
         }
         var expired = stored.filter { age($0) > Self.retention && (age($0) > Self.contentRetention || !content($0)) }
         let kept = stored.subtracting(expired)
@@ -253,13 +278,16 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         }
         guard !expired.isEmpty || seenDirty else { return }
         writer.drain()
+        var released = Set<String>()
         for key in expired {
+            released.formUnion(decode(key)?.retainedPaths ?? [])
             stored.remove(key); seen.removeValue(forKey: key)
             defaults.removeObject(forKey: DraftWriter.storageKey(key))
         }
         defaults.set(stored.sorted(), forKey: DraftWriter.indexKey)
         defaults.set(seen, forKey: DraftWriter.seenKey)
         seenDirty = false
+        removeCopies(released)
     }
 
     func get(_ key: String) -> Draft { load(key) ?? Draft() }
@@ -305,7 +333,11 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         if let source, source != key, var draft = load(source), draft.text == matchingText, (draft.attachments ?? []).isEmpty {
             draft.text = ""; store(draft, key: source)
         }
+        let prior = durable ? load(key) : nil
         store(saved, key: key)
+        if let prior, prior.attachments != saved.attachments || prior.inputs != saved.inputs {
+            removeCopies(prior.retainedPaths.subtracting(saved.retainedPaths))
+        }
     }
 
     private func store(_ value: Draft, key: String) {

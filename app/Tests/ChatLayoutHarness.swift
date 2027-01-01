@@ -24,7 +24,17 @@ private struct SplitMix: RandomNumberGenerator {
 }
 
 @main struct ChatLayoutHarness {
-    final class RowMarkView: NSView {}
+    final class RowMarkView: NSView {
+        private var mounted = false
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard mounted != (window != nil) else { return }
+            mounted = window != nil
+            mountedRows.withLock { $0 += mounted ? 1 : -1 }
+        }
+    }
+    static let mountedRows = Mutex(0)
+    static let lastGeometry = Mutex("unavailable")
     struct RowMark: NSViewRepresentable {
         func makeNSView(context: Context) -> RowMarkView { RowMarkView() }
         func updateNSView(_ view: RowMarkView, context: Context) {}
@@ -36,6 +46,7 @@ private struct SplitMix: RandomNumberGenerator {
 
     static func sample(_ geometry: ScrollGeometry) {
         let line = String(format: "%.0f/%.0f/%.0f", geometry.contentOffset.y, geometry.contentSize.height, geometry.containerSize.height)
+        lastGeometry.withLock { $0 = line }
         passes.withLock { $0.append(line) }
     }
 
@@ -46,6 +57,7 @@ private struct SplitMix: RandomNumberGenerator {
                 let last = beat.withLock { $0 }
                 guard Double(clock() - last.used) / Double(CLOCKS_PER_SEC) > stallLimit else { continue }
                 print("FAIL: main thread spent over \(stallLimit) s in one turn at \(last.stage): " + passes.withLock { $0.suffix(8).joined(separator: " ") })
+                print("Last offset/content height/viewport height: \(lastGeometry.withLock { $0 }), mounted rows: \(mountedRows.withLock { $0 })")
                 fflush(stdout)
                 _exit(1)
             }
@@ -85,7 +97,16 @@ private struct SplitMix: RandomNumberGenerator {
         defer { window.contentView = NSView(); window.close() }
         watch()
 
-        var failures: [String] = [], changes = 0, busiest = 0
+        var failed = false, changes = 0, busiest = 0
+        func fail(_ message: String) {
+            failed = true
+            let scroll = scroller()
+            let offset = scroll?.contentView.bounds.minY ?? .nan
+            let content = scroll?.documentView?.frame.height ?? .nan
+            let viewport = scroll?.contentView.bounds.height ?? .nan
+            print("FAIL: \(message), offset \(offset), content height \(content), viewport height \(viewport), mounted rows \(mountedRows.withLock { $0 })")
+            fflush(stdout)
+        }
         func turn(_ stage: String) async {
             beat.withLock { $0 = (clock(), stage) }
             try? await Task.sleep(for: .milliseconds(1))
@@ -108,7 +129,7 @@ private struct SplitMix: RandomNumberGenerator {
             } while quiet < 12 && total <= passLimit
             changes += 1
             busiest = max(busiest, total)
-            if total > passLimit { failures.append("\(stage): layout never settled, offset/content/viewport " + tail.joined(separator: " ")) }
+            if total > passLimit { fail("\(stage): layout never settled, offset/content/viewport " + tail.joined(separator: " ")) }
         }
         func expect(_ stage: String, _ condition: () -> Bool, _ detail: () -> String) async {
             let end = Date().addingTimeInterval(3)
@@ -118,7 +139,7 @@ private struct SplitMix: RandomNumberGenerator {
                 since = condition() ? since ?? Date() : nil
                 if let since, Date().timeIntervalSince(since) > 0.1 { return }
             }
-            failures.append(stage + ": " + detail())
+            fail(stage + ": " + detail())
         }
         func resize(_ height: Int) { window.setContentSize(NSSize(width: 900, height: height)) }
         func act(_ id: ShortcutID) { NotificationCenter.default.post(name: .airshipChatAction, object: id) }
@@ -146,11 +167,11 @@ private struct SplitMix: RandomNumberGenerator {
             }
             jumps += 1
             longestBlank = max(longestBlank, lastBlank.timeIntervalSince(start))
-            if lastBlank.timeIntervalSince(start) > blankLimit { failures.append("\(stage): no rows on screen after \(blankLimit) s, offset \(scroller()?.contentView.bounds.minY ?? .nan) of \(scroller()?.documentView?.frame.height ?? .nan)") }
+            if lastBlank.timeIntervalSince(start) > blankLimit { fail("\(stage): no rows on screen after \(blankLimit) s") }
         }
         func pinned(_ stage: String) async { await expect(stage, { abs(gap()) <= 13 }) { "\(gap()) points from the bottom" } }
         func held(_ stage: String, _ action: () -> Void) async {
-            guard let mark = places().first else { failures.append(stage + ": no reply on screen"); return }
+            guard let mark = places().first else { fail(stage + ": no reply on screen"); return }
             action()
             await settle(0.15, stage)
             await expect(stage, { places()[mark.key].map { abs($0 - mark.value) <= 1.5 } ?? false }) { "\(mark.key) moved from \(mark.value) to \(places()[mark.key] ?? .nan)" }
@@ -218,7 +239,7 @@ private struct SplitMix: RandomNumberGenerator {
         await shown("restored after session switch", "row-60")
         act(.chatLatest)
         await pinned("jump to latest")
-        if chat.history.browsing { failures.append("jump to latest left the transcript browsing") }
+        if chat.history.browsing { fail("jump to latest left the transcript browsing") }
 
         var random = SplitMix(state: 15)
         for shape in 1...20 {
@@ -303,9 +324,9 @@ private struct SplitMix: RandomNumberGenerator {
         await shown("tall reply", tall)
         chat.history.scrollAnchor = tall
         chat.find.update(chat.history.items, scroll: true)
-        for _ in 0..<60 where failures.isEmpty {
+        for _ in 0..<60 where !failed {
             await turn("tall reply")
-            if !(places()[tall].map { abs($0) <= 1.5 } ?? false) { failures.append("tall reply: a reply that fills the screen was treated as blank") }
+            if !(places()[tall].map { abs($0) <= 1.5 } ?? false) { fail("tall reply: a reply that fills the screen was treated as blank") }
         }
         await jump("find first line") { chat.find.query = "needle"; chat.find.update(chat.history.items, scroll: true) }
         await selectedLine("near start", prefix: tall)
@@ -336,9 +357,7 @@ private struct SplitMix: RandomNumberGenerator {
         await selectedLine("previous detail", prefix: "+change")
         chat.find.close()
 
-        for failure in failures { print("FAIL: " + failure) }
-        fflush(stdout)
-        guard failures.isEmpty else { _exit(1) }
+        guard !failed else { _exit(1) }
         print("Chat layout checks passed: \(changes) changes settled, at most \(busiest) passes each; \(jumps) jumps showed rows within \(Int(longestBlank * 1000)) ms")
     }
 }

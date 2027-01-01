@@ -11,7 +11,7 @@ struct NewThreadPane: View {
     @State private var resuming: String?
 
     private var snapshot: LaunchSnapshot { store.launchCatalog.snapshot }
-    private var canSend: Bool { draft.hasText && !draft.busy && store.canMutate(draft.target.host) && store.threadBlock(draft.target.host) == nil }
+    private var canSend: Bool { draft.hasText && !draft.busy && !draft.preparingAttachments && store.canMutate(draft.target.host) && store.threadBlock(draft.target.host) == nil }
     private var starts: Bool { draft.busy || !draft.pendingText.isEmpty }
 
     var body: some View {
@@ -187,7 +187,11 @@ struct NewThreadPane: View {
 
     @ViewBuilder private var footnote: some View {
         Group {
-            if let blockedHighlight {
+            if draft.preparingAttachments {
+                NewThreadNote(text: "Preparing attachments…")
+            } else if let issue = draft.attachmentIssue {
+                NewThreadNote(text: issue.message + ". " + issue.hint, warns: true)
+            } else if let blockedHighlight {
                 NewThreadNote(text: blockedHighlight, warns: true)
             } else if store.machineRemoved(draft.target.host), let removed = store.threadBlock(draft.target.host) {
                 NewThreadNote(text: removed + ". Choose another machine; the draft is kept.", warns: true)
@@ -218,7 +222,7 @@ struct NewThreadPane: View {
                     HStack(spacing: 4) {
                         Image(systemName: "doc").font(.system(size: 10)).foregroundStyle(P.text3)
                         Text(url.lastPathComponent).textStyle(.captionMedium).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160)
-                        AIconButton("xmark", size: .sm, help: "Remove " + url.lastPathComponent) { draft.attachments.removeAll { $0 == url } }
+                        AIconButton("xmark", size: .sm, help: "Remove " + url.lastPathComponent) { store.removeAttachment(url, from: draft) }
                     }
                     .padding(.leading, Space.x8).frame(height: Space.scaled(24))
                     .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
@@ -297,7 +301,7 @@ struct NewThreadPane: View {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
         panel.begin { response in
-            Task { @MainActor in if response == .OK { draft.attach(panel.urls) } }
+            Task { @MainActor in if response == .OK { store.dropFiles(DroppedFiles(urls: panel.urls), on: draft) } }
         }
     }
 }

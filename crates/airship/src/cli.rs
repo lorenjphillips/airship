@@ -174,6 +174,16 @@ fn validate_globals(spec: &CommandSpec, matches: &ArgMatches) -> Result<(), Erro
                 spec.id.wire()
             )));
         }
+        if host == "all"
+            && spec.id == CommandId::RuntimesSignIn
+            && (matches.contains_id("attempt")
+                || matches.contains_id("code")
+                || bool_arg(matches, "cancel"))
+        {
+            return Err(ErrorRecord::usage(
+                "--attempt, --code and --cancel require one host",
+            ));
+        }
         if host == "auto" && spec.scope != Scope::Auto {
             return Err(ErrorRecord::usage(
                 "--host auto only applies to commands that start units",
@@ -872,6 +882,16 @@ pub fn invocation(spec: &CommandSpec, matches: &ArgMatches) -> airship_protocol:
     }
 }
 
+pub(crate) fn account_fanout(command: CommandId) -> bool {
+    matches!(
+        command,
+        CommandId::AccountsLs
+            | CommandId::AccountsAdd
+            | CommandId::RuntimesSignIn
+            | CommandId::RuntimesSignInStatus
+    )
+}
+
 pub fn validate_invocation(
     invocation: &airship_protocol::ipc::Invocation,
 ) -> Result<airship_protocol::ipc::Invocation, ErrorRecord> {
@@ -890,6 +910,7 @@ pub fn validate_invocation(
     }
     for (key, value) in &invocation.options {
         if !["dry_run", "host"].contains(&key.as_str())
+            && !(key == "fan_out" && account_fanout(invocation.command) && value == true)
             && !(key == "client" && matches!(value.as_str(), Some("app" | "cli")))
             && !(matches!(invocation.command, CommandId::LaneRun | CommandId::Lane)
                 && key == "caller_cwd"
@@ -1000,6 +1021,7 @@ pub fn validate_invocation(
     }
     let metadata: &[&str] = match invocation.command {
         CommandId::LaneRun | CommandId::Lane => &["caller_cwd", "caller_name"],
+        command if account_fanout(command) => &["fan_out"],
         CommandId::Hook => &["stdin", "unit_hint", "launch_hint"],
         _ => &[],
     };

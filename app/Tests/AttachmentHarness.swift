@@ -219,14 +219,14 @@ import CryptoKit
         print("\(checks) production remote attachment file/range, upload/send failure and non-replay checks passed")
     }
     @MainActor static func routing(preferences: UserDefaults) async throws {
-        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"]!).appendingPathComponent("attachment-routing-" + UUID().uuidString)
+        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["AIRSHIP_CHECK_BUILD"]!).appendingPathComponent("attachment-routing-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("exact notes.md")
         try Data("Ordinary text\n  with spacing".utf8).write(to: url)
         let runner = AttachmentRunner()
         let store = AirshipStore(env: [:], runner: runner, preferences: preferences)
-        store.chat = ChatSession(draftPreferences: preferences, attachmentDirectory: directory)
+        store.chat = ChatSession(draftPreferences: preferences, attachmentDirectory: directory.appendingPathComponent("copies"))
         let target = TermTarget(host: "box-a", target: "drop", title: "drop")
         var original = Unit(name: target.target, role: "agent", runtime: "codex", activity: "idle")
         original.unit_id = "drop-original"; original.launch_id = "drop-launch"; original.conversation_revision = 0

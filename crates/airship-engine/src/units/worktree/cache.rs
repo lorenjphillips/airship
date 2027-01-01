@@ -1,5 +1,5 @@
 use rustix::fs::{self, AtFlags, Dev, Dir, FileType, Mode, OFlags, Stat};
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr};
 use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
@@ -47,51 +47,81 @@ pub fn remove_dir(parent: &OwnedFd, name: &CStr, expected: &Stat) -> Result<()> 
 }
 
 pub fn empty_dir(dir: &OwnedFd, device: Dev, depth: usize, remaining: &mut usize) -> Result<u64> {
-    if depth == 0 {
-        return Err("cache directory depth limit exceeded".into());
-    }
-    let mut names = Vec::new();
-    for entry in Dir::read_from(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == c"." || name == c".." {
-            continue;
+    let mut removal = Removal {
+        remaining,
+        bytes: 0,
+        expired: &|| false,
+    };
+    removal.empty(dir, device, depth)?;
+    Ok(removal.bytes)
+}
+
+struct Removal<'a> {
+    remaining: &'a mut usize,
+    bytes: u64,
+    expired: &'a dyn Fn() -> bool,
+}
+
+impl Removal<'_> {
+    fn check(&self) -> Result<()> {
+        if (self.expired)() {
+            return Err("cache removal time limit reached".into());
         }
-        *remaining = remaining
-            .checked_sub(1)
-            .ok_or("cache entry limit exceeded")?;
-        names.push(name.to_owned());
+        Ok(())
     }
-    if let Some(index) = names
-        .iter()
-        .position(|name| name.as_c_str() == c"CACHEDIR.TAG")
-    {
-        let last = names.len() - 1;
-        names.swap(index, last);
-    }
-    let mut bytes = 0u64;
-    for name in names {
-        let name = name.as_c_str();
-        let entry = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if entry.st_dev != device {
-            return Err("mount boundary in cache directory".into());
+
+    fn empty(&mut self, dir: &OwnedFd, device: Dev, depth: usize) -> Result<()> {
+        self.check()?;
+        if depth == 0 {
+            return Err("cache directory depth limit exceeded".into());
         }
-        if FileType::from_raw_mode(entry.st_mode).is_dir() {
-            let child = child_dir(dir, name, &entry)?;
-            bytes = bytes.saturating_add(empty_dir(&child, device, depth - 1, remaining)?);
-            remove_dir(dir, name, &entry)?;
-        } else {
-            fs::unlinkat(dir, name, AtFlags::empty())?;
-            if entry.st_nlink == 1 && FileType::from_raw_mode(entry.st_mode).is_file() {
-                bytes = bytes.saturating_add(
-                    u64::try_from(entry.st_blocks)
-                        .unwrap_or_default()
-                        .saturating_mul(512),
-                );
+        let mut names = Vec::new();
+        for entry in Dir::read_from(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name == c"." || name == c".." {
+                continue;
+            }
+            self.check()?;
+            *self.remaining = self
+                .remaining
+                .checked_sub(1)
+                .ok_or("cache entry limit exceeded")?;
+            names.push(name.to_owned());
+        }
+        if let Some(index) = names
+            .iter()
+            .position(|name| name.as_c_str() == c"CACHEDIR.TAG")
+        {
+            let last = names.len() - 1;
+            names.swap(index, last);
+        }
+        for name in names {
+            self.check()?;
+            let name = name.as_c_str();
+            let entry = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if entry.st_dev != device {
+                return Err("mount boundary in cache directory".into());
+            }
+            if FileType::from_raw_mode(entry.st_mode).is_dir() {
+                let child = child_dir(dir, name, &entry)?;
+                self.empty(&child, device, depth - 1)?;
+                self.check()?;
+                remove_dir(dir, name, &entry)?;
+            } else {
+                self.check()?;
+                fs::unlinkat(dir, name, AtFlags::empty())?;
+                if entry.st_nlink == 1 && FileType::from_raw_mode(entry.st_mode).is_file() {
+                    self.bytes = self.bytes.saturating_add(
+                        u64::try_from(entry.st_blocks)
+                            .unwrap_or_default()
+                            .saturating_mul(512),
+                    );
+                }
             }
         }
+        Ok(())
     }
-    Ok(bytes)
 }
 
 fn tagged(dir: &OwnedFd, device: Dev) -> Result<bool> {
@@ -177,15 +207,19 @@ struct Scan<'a> {
     deadline: Instant,
     entries: usize,
     remaining: usize,
+    removal_time: Duration,
+    removal_clock: &'a dyn Fn() -> Instant,
     notes: Vec<String>,
 }
 
 impl Scan<'_> {
     fn visit(&mut self, parent: &OwnedFd, relative: &Path) -> Result<()> {
         let mut names = Vec::new();
+        let mut more = false;
         for entry in Dir::read_from(parent)? {
             if self.entries == 0 || Instant::now() >= self.deadline {
-                return Err("cache scan limit reached".into());
+                more = true;
+                break;
             }
             self.entries -= 1;
             let entry = entry?;
@@ -195,39 +229,64 @@ impl Scan<'_> {
             }
             names.push(name.to_owned());
         }
+        let mut descend = Vec::new();
         for name in names {
+            if self.removal_time.is_zero() {
+                return Ok(());
+            }
             if self.notes.len() >= 32 || Instant::now() >= self.deadline {
                 return Err("cache scan limit reached".into());
             }
-            let name = name.as_c_str();
-            let child = relative.join(std::ffi::OsStr::from_bytes(name.to_bytes()));
-            if let Err(error) = self.inspect(parent, name, &child) {
-                self.notes
-                    .push(format!("Kept {} ({error}).", child.display()));
+            let child = relative.join(OsStr::from_bytes(name.to_bytes()));
+            match self.inspect(parent, &name, &child) {
+                Ok(Some(stat)) if relative.as_os_str().is_empty() => {
+                    descend.push((name, child, stat))
+                }
+                Ok(_) => {}
+                Err(_) if Instant::now() >= self.deadline => {
+                    return Err("cache scan limit reached".into());
+                }
+                Err(error) => self
+                    .notes
+                    .push(format!("Kept {} ({error}).", child.display())),
+            }
+        }
+        if more {
+            return Err("cache scan limit reached".into());
+        }
+        for (name, child, stat) in descend {
+            if self.removal_time.is_zero() {
+                break;
+            }
+            if self.entries == 0 || self.notes.len() >= 32 || Instant::now() >= self.deadline {
+                return Err("cache scan limit reached".into());
+            }
+            match child_dir(parent, &name, &stat) {
+                Ok(dir) => self.visit(&dir, &child)?,
+                Err(error) => self
+                    .notes
+                    .push(format!("Kept {} ({error}).", child.display())),
             }
         }
         Ok(())
     }
 
-    fn inspect(&mut self, parent: &OwnedFd, name: &CStr, relative: &Path) -> Result<()> {
+    fn inspect(&mut self, parent: &OwnedFd, name: &CStr, relative: &Path) -> Result<Option<Stat>> {
         let stat = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if !FileType::from_raw_mode(stat.st_mode).is_dir() {
-            return Ok(());
+            return Ok(None);
         }
         if stat.st_dev != self.identity.st_dev {
             return Err("different device".into());
         }
         let dir = child_dir(parent, name, &stat)?;
         match fs::statat(&dir, ".git", AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(_) => return Ok(()),
+            Ok(_) => return Ok(None),
             Err(rustix::io::Errno::NOENT) => {}
             Err(error) => return Err(error.into()),
         }
         if !tagged(&dir, stat.st_dev)? {
-            if relative.components().count() == 1 {
-                self.visit(&dir, relative)?;
-            }
-            return Ok(());
+            return Ok(Some(stat));
         }
         let path = relative.to_str().ok_or("non-UTF-8 cache path")?;
         let git = |args: &[&str]| super::git(self.git, self.root, args);
@@ -248,18 +307,46 @@ impl Scan<'_> {
         if !tagged(&dir, stat.st_dev)? {
             return Err("cache tag disappeared".into());
         }
-        let started = Instant::now();
-        let result = empty_dir(&dir, stat.st_dev, MAX_DEPTH, &mut self.remaining);
-        self.deadline += started.elapsed();
-        let bytes = result?;
-        remove_dir(parent, name, &stat)?;
-        self.notes
-            .push(format!("Removed {path} ({bytes} allocated bytes)."));
-        Ok(())
+        if Instant::now() >= self.deadline {
+            return Err("cache scan limit reached".into());
+        }
+        let started = (self.removal_clock)();
+        let deadline = started + self.removal_time;
+        let mut removal = Removal {
+            remaining: &mut self.remaining,
+            bytes: 0,
+            expired: &|| (self.removal_clock)() >= deadline,
+        };
+        let result = removal
+            .empty(&dir, stat.st_dev, MAX_DEPTH)
+            .and_then(|()| removal.check())
+            .and_then(|()| remove_dir(parent, name, &stat));
+        let elapsed = (self.removal_clock)() - started;
+        self.removal_time = self.removal_time.saturating_sub(elapsed);
+        self.deadline += elapsed;
+        let bytes = removal.bytes;
+        self.notes.push(match result {
+            Ok(()) if self.removal_time.is_zero() => format!(
+                "Removed {path} ({bytes} allocated bytes). Cache removal time limit reached."
+            ),
+            Ok(()) => format!("Removed {path} ({bytes} allocated bytes)."),
+            Err(error) => format!("Partly removed {path} ({bytes} allocated bytes, {error})."),
+        });
+        Ok(None)
     }
 }
 
 pub(super) fn clean(root: &Path, git: &Path, expected: &std::fs::Metadata) -> Result<String> {
+    clean_with(root, git, expected, 16_384, &Instant::now)
+}
+
+pub(super) fn clean_with(
+    root: &Path,
+    git: &Path,
+    expected: &std::fs::Metadata,
+    entries: usize,
+    removal_clock: &dyn Fn() -> Instant,
+) -> Result<String> {
     use std::os::unix::fs::MetadataExt;
     if root.canonicalize()? != root || !root.join(".git").symlink_metadata()?.is_file() {
         return Err("managed worktree path changed".into());
@@ -275,7 +362,9 @@ pub(super) fn clean(root: &Path, git: &Path, expected: &std::fs::Metadata) -> Re
         git,
         identity: fs::fstat(&dir)?,
         deadline: Instant::now() + Duration::from_secs(10),
-        entries: 16384,
+        entries,
+        removal_time: Duration::from_secs(15),
+        removal_clock,
         remaining: MAX_ENTRIES,
         notes: Vec::new(),
     };

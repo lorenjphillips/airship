@@ -251,10 +251,11 @@ struct DialogCard: View {
         owner?.runtime ?? store.frames[host]?.units?.first(where: { $0.name == target })?.runtime
         ?? store.frames[host]?.other?.first(where: { $0.id == target || $0.paneRef == target })?.runtime
     }
+    private var account: String? { blocked.account ?? (owner ?? store.frames[host]?.units?.first { $0.name == target })?.account }
     private var runtimeLabel: String { runtime == "claude" ? "Claude Code" : runtime?.capitalized ?? "Runtime" }
     private var recovered: Bool {
         guard blocked.kind == "login", let runtime else { return false }
-        return store.runtimeSignIn(host: host, runtime: runtime).recoveredLogin(since: firstBlockedSince ?? blocked.since)
+        return store.runtimeSignIn(host: host, runtime: runtime, account: account).recoveredLogin(since: firstBlockedSince ?? blocked.since)
     }
     private var title: String {
         recovered ? "Sign-in completed on \(store.label(host))" : blocked.recoveryTitle(runtime: runtimeLabel, host: store.label(host))
@@ -281,7 +282,7 @@ struct DialogCard: View {
                 }
                 if blocked.kind == "login" {
                     if let runtime {
-                        RuntimeSignInView(host: host, runtime: runtime, target: adoptFirst ? nil : restartTarget,
+                        RuntimeSignInView(host: host, runtime: runtime, account: account, target: adoptFirst ? nil : restartTarget,
                                           loginBlocked: true, blockedSince: firstBlockedSince ?? blocked.since, blockedFingerprint: blocked.fingerprint)
                     } else {
                         HostRuntimeSignIns(host: host, loginBlocked: true)

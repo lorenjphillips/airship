@@ -18,6 +18,49 @@ Load full message accepts either a single event or a page. Only the requested ID
 
 A disclosure pauses follow for 350 ms in its own history. Toggling again restarts that interval. Restoring another history, leaving the pane or jumping to latest cancels the pause. Only the current history can enter browse mode when the interval ends.
 
+## Mac harness timing (issue 538)
+
+### Fixture startup under compiler load
+
+Three headless runs of `make check-app` on an M1 overlapped successive `cargo build --profile fast -p airship` builds in fresh target directories with four Rust jobs. Stdin was closed and `AIRSHIP_TEST_NO_SERVICES=1` was set. Temporary timestamps measured from the call to start the fixture to its first matching callback on the main actor.
+
+| Baseline run | Feed resync | Host frame | Transcript event | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 8.75 ms | 9.71 ms | 155.66 ms | Blank limit on load and earlier paging, tall reply position and first hit |
+| 2 | 28.25 ms | 20.10 ms | 127.83 ms | Tall reply position |
+| 3 | 12.43 ms | 11.42 ms | 141.75 ms | Passed |
+
+All three baseline runs met the old startup deadlines of 500, 1,000 and 1,500 ms. The failures in this sample were in chat layout. These measurements do not establish how often fixture startup exceeds a short deadline under load.
+
+`ProtocolHarness` and `TranscriptHarness` now wait for callbacks or fixture writes with a 15 s deadline for missing events. A standalone check received a delayed signal after 2.08 s and another retained a signal sent before the wait. The feed restart check still requires less than one second from the start of the refresh burst on a ready fixture to the restart callback. The follower shutdown check still requires less than 0.2 s of CPU in a half-second idle sample.
+
+Five subsequent runs under compiler load recorded these startup times with event waits. Those runs also used experimental scroll logic, a different tall reply fixture and a different blank-time measurement. Only the fixture timings are comparable here.
+
+| Run | Feed resync | Host frame | Transcript event |
+| --- | ---: | ---: | ---: |
+| 1 | 9.62 ms | 11.47 ms | 136.86 ms |
+| 2 | 7.38 ms | 7.10 ms | 156.27 ms |
+| 3 | 5.79 ms | 8.90 ms | 149.98 ms |
+| 4 | 9.24 ms | 9.47 ms | 150.00 ms |
+| 5 | 5.41 ms | 9.83 ms | 142.09 ms |
+
+### Open chat layout failures (issue 552)
+
+`ChatLayoutHarness` uses in-memory rows. It measures the 500 ms limit from the action to the last blank sample. A visible frame between blank samples does not reset the clock. In baseline run 3, a resize in shape 3 took 480 ms to the last blank sample, even though the longest continuous blank was 112 ms. The harness reports each failure immediately with scroll geometry and the mounted row count so earlier failures survive a later stall.
+
+Three consecutive headless runs of `make check-app` on an M1 with the original scroll logic and assertions all failed in chat layout. The first run included a cold build. No fixture wait timed out.
+
+| Run | Full check | Feed resync | Host frame | Transcript event | Failed checks |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 344.01 s | 4.52 ms | 4.52 ms | 142.59 ms | Shape 8 earlier paging, tall reply position and first hit |
+| 2 | 90.98 s | 5.11 ms | 5.44 ms | 141.81 ms | Shape 4 Jump to Latest, tall reply position and all three hit checks |
+| 3 | 83.65 s | 4.18 ms | 3.93 ms | 142.12 ms | Shape 4 load and earlier paging, tall reply position and first hit |
+
+Two open product bugs explain specific failures in these runs. The load and paging samples alone do not establish why those jumps went blank.
+
+- **Jump to Latest (issue 581).** In run 2, shape 4 exceeded the 500 ms limit with zero rows mounted. The offset was 142,263 points, exactly the content height of 142,711 minus the 448-point viewport. A zero bottom gap alone cannot establish that the chat is visible.
+- **Find after in-place replacement (issue 582).** The harness replaces the transcript in place with three lines above a 4,000-line reply. In run 1, after the three-second position wait, the reply's top was 64,917 points above the viewport with the scroll offset already at zero. The first hit was also offscreen. The check requires the reply to reach the top within 1.5 points.
+
 ## Late tool results (issues 158 and 159)
 
 A completion updates the displayed or deferred call in place. When the call predates the loaded tail, keep its update within the existing deferred count and byte limits. Exclude these updates from the new message count and reconnect overlap checks. Paging supplies the call position, even when an older follower already appended the same ID. A page captured while the tool was running must preserve a completion received in the meantime.

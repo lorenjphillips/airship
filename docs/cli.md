@@ -611,7 +611,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: models.
 
 ## runtimes sign-in-status
 
-Check native sign-in and the current attempt on a host
+Check native sign-in and the current attempt on one host or all hosts
 
 Agent safe: true. Operator only: false. Internal: false. Output schema: sign-in.
 
@@ -622,7 +622,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: sign-in.
 
 ## runtimes sign-in
 
-Start or repeat native account sign-in on a host, or update its active attempt
+Start or repeat native sign-in on one host, or start missing sign-ins with --host all
 
 Agent safe: false. Operator only: false. Internal: false. Output schema: sign-in.
 
@@ -630,7 +630,7 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: sign-in
 |---|---|---|
 | `runtime` | true | runtime |
 | `--account` | false | account name (defaults to the host default for this runtime) |
-| `--attempt` | false | attempt returned by sign-in; required with --code or --cancel |
+| `--attempt` | false | single-host attempt returned by sign-in, required with --code or --cancel |
 | `--code` | false | browser return code; sent only to the native login process |
 | `--cancel` | false | cancel the specified attempt |
 
@@ -646,9 +646,9 @@ Agent safe: false. Operator only: true. Internal: false. Output schema: none.
 
 ## accounts ls
 
-Runtime accounts on a host with identity, plan, usage windows and limits
+Runtime accounts on one host or all hosts with identity, plan, usage windows and limits
 
-Agent safe: true. Operator only: false. Internal: false. Output schema: none.
+Agent safe: true. Operator only: false. Internal: false. Output schema: accounts.
 
 | Argument | Required | Meaning |
 |---|---|---|
@@ -656,9 +656,9 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
 ## accounts add
 
-Create a named account home for a runtime on a host
+Create a named account home on one host or ensure it exists on all hosts
 
-Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+Agent safe: false. Operator only: false. Internal: false. Output schema: accounts.
 
 | Argument | Required | Meaning |
 |---|---|---|

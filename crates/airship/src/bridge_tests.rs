@@ -76,13 +76,20 @@ fn missed_deadline_on_a_connected_peer_is_a_timeout_not_unreachability() -> Test
     let runtime = crate::client::runtime().map_err(|failure| failure.message)?;
     runtime.block_on(async {
         let short = Some(Duration::from_millis(20));
-        let cold = within_deadline(&home, "box-a", "box-b", short, std::future::pending())
-            .await
-            .err()
-            .ok_or("missing deadline")?;
+        let cold = within_deadline(
+            &home,
+            "box-a",
+            "box-b",
+            CommandId::Status,
+            short,
+            std::future::pending(),
+        )
+        .await
+        .err()
+        .ok_or("missing deadline")?;
         assert_eq!(cold.code, "unreachable");
         assert_eq!(health::peers(&home)[0]["reachable"], false);
-        let connected = within_deadline(&home, "box-a", "box-b", short, async {
+        let connected = within_deadline(&home, "box-a", "box-b", CommandId::Status, short, async {
             health::record(&home, "box-b", None);
             std::future::pending().await
         })
@@ -111,7 +118,7 @@ fn missed_deadline_on_a_connected_peer_is_a_timeout_not_unreachability() -> Test
     for command in [CommandId::Usage, CommandId::ModelsLs, CommandId::Projects] {
         assert_eq!(
             fanout_deadline(spec(command)?, &invocation(command, json!({}))),
-            Some(REPORT_DEADLINE),
+            Some(deadline::REPORT_DEADLINE),
             "{command:?}"
         );
     }
