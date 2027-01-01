@@ -306,3 +306,61 @@ fn failed_doctor_envelope_keeps_every_check() -> Result<(), ErrorRecord> {
     assert_eq!(response.data, data);
     Ok(())
 }
+
+#[test]
+fn unowned_worktrees_report_closed_reasons_and_skip_open_owners_and_links()
+-> units::start_tests::TestResult {
+    use airship_engine::units::{self as engine, Request};
+    use std::fs;
+    use units::start_tests::{Fixture, run, service};
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        let root = Paths::worktrees_in(&service.home);
+        let retained = root.join("repo/retained");
+        let plain = root.join("plain-probe");
+        let outside = fixture.0.join("outside");
+        for tree in [&retained, &plain, &outside] {
+            fs::create_dir_all(tree)?;
+            fs::write(tree.join(".git"), "fixture")?;
+        }
+        std::os::unix::fs::symlink(&outside, root.join("link"))?;
+        let owner = units::completion_tests::begin(&service, "planner", None, |spec| {
+            spec["worktree"] = json!({"source":outside,"path":retained,"branch":"topic",
+                "base":"main","git":"/usr/bin/false","common":outside,"common_identity":[1,2]});
+        })
+        .await?;
+        let check = worktrees::check(&service).await.ok_or("missing warning")?;
+        assert_eq!(check.level, Level::Warn);
+        assert_eq!(check.detail, plain.display().to_string());
+        engine::request(
+            &service.writer,
+            Request::Transition {
+                unit: owner.id,
+                operation: owner.operation_id,
+                phase: "closed".into(),
+                diagnostic: Some("draft-42".into()),
+            },
+        )
+        .await?;
+        let check = worktrees::check(&service)
+            .await
+            .ok_or("missing closed worktree")?;
+        let history = units::history(&service, Some(&owner.launch_id))
+            .await
+            .map_err(units::start_tests::failure)?;
+        assert_eq!(history[0].record["reason"], "draft-42");
+        assert!(check.detail.contains("draft-42"));
+        assert!(check.detail.contains(&retained.display().to_string()));
+        for index in 0..40 {
+            let tree = root.join(format!("extra-{index}"));
+            fs::create_dir(&tree)?;
+            fs::write(tree.join(".git"), "fixture")?;
+        }
+        let check = worktrees::check(&service)
+            .await
+            .ok_or("missing capped warning")?;
+        assert!(check.detail.lines().count() <= 33);
+        Ok(())
+    })
+}

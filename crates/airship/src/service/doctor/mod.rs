@@ -1,3 +1,4 @@
+mod worktrees;
 use super::*;
 use airship_engine::{
     config::{document::Document, permissions::Mode},
@@ -312,6 +313,7 @@ pub(super) async fn local(service: &Service) -> Result<Vec<Check>, ErrorRecord> 
     let files = tokio::task::spawn_blocking(move || local_files(&home, &host, uid, &NativeRunner));
     let mut rows = requests::checks(service);
     rows.extend(helpers::check(service));
+    rows.extend(worktrees::check(service).await);
     match service.status().await {
         Ok(status) => {
             rows.push(Check::new(
