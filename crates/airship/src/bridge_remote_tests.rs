@@ -326,7 +326,7 @@ fn remote_lane_commands_forward_home_relative_cwd() -> TestResult {
         .block_on(ROUTING.scope(probe, async {
             let service = fixture.service().await?;
             for (command, arguments) in [
-                (CommandId::Lane, json!({"role":"build","ref":"task"})),
+                (CommandId::Lane, json!({"role":"build","ref":"task","flags":{"destination-only":"a,b","draft":true}})),
                 (
                     CommandId::LaneRun,
                     json!({"name":"sample","argv":["synthetic"]}),
@@ -366,6 +366,7 @@ fn remote_lane_commands_forward_home_relative_cwd() -> TestResult {
                     .with(|probe| probe.forwarded.take())
                     .ok_or("missing forwarded invocation")?;
                 assert_eq!(forwarded.command, command);
+                assert_eq!(forwarded.arguments.get("flags"), invocation.arguments.get("flags"));
                 assert_eq!(forwarded.options["caller_cwd"], "~/work/sample project");
                 assert!(!forwarded.options.contains_key("caller_name"));
             }

@@ -75,6 +75,8 @@ fn command(executable: &Path, cwd: &Path) -> Command {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_LITERAL_PATHSPECS")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -231,7 +233,7 @@ pub fn workspace(
         return Err(invalid("worktree_base"));
     }
     let branch = format!("airship/{name}-{key}");
-    let path = paths.home().join("worktrees").join(format!("{name}-{key}"));
+    let path = paths.worktrees().join(format!("{name}-{key}"));
     Ok(json!({"source":root,"path":path,"branch":branch,"base":base,"git":git_executable}))
 }
 
@@ -245,7 +247,7 @@ pub fn prepare(paths: &Paths, spec: &Spec) -> storage::Result<()> {
         return Ok(());
     }
     paths.validate()?;
-    let directory = paths.home().join("worktrees");
+    let directory = paths.worktrees();
     match fs::DirBuilder::new().mode(0o700).create(&directory) {
         Ok(()) => {}
         Err(failure) if failure.kind() == io::ErrorKind::AlreadyExists => {}
@@ -384,59 +386,6 @@ pub fn result(paths: &Paths, unit: &super::Unit) -> storage::Result<Option<Value
 pub fn outcome(result: &Value) -> Value {
     let status = if result["exit"] == 0 { "ok" } else { "failed" };
     json!({"status":status,"summary":format!("Command exited ({})", result["exit"])})
-}
-
-pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<()> {
-    if !is_plain(spec) {
-        return Ok(());
-    }
-    let workspace = &spec
-        .runner
-        .as_ref()
-        .ok_or(invalid("command_required"))?
-        .specification["worktree"];
-    if workspace.is_null() {
-        return Ok(());
-    }
-    let field = |key: &str| workspace[key].as_str().ok_or(invalid("worktree_spec"));
-    let path = Path::new(field("path")?);
-    if !path.exists() {
-        return Ok(());
-    }
-    prepare(paths, spec)?;
-    let executable = Path::new(field("git")?);
-    let source = Path::new(field("source")?);
-    if !git(
-        executable,
-        path,
-        &[
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "--ignored=matching",
-        ],
-    )?
-    .is_empty()
-        || git(
-            executable,
-            source,
-            &["merge-base", "--is-ancestor", field("branch")?, "HEAD"],
-        )
-        .is_err()
-    {
-        return Ok(());
-    }
-    git(
-        executable,
-        source,
-        &["worktree", "remove", "--", field("path")?],
-    )?;
-    git(
-        executable,
-        source,
-        &["branch", "-d", "--", field("branch")?],
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]

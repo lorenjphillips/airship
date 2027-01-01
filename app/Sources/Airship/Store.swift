@@ -116,6 +116,7 @@ enum ConnectionPhase: String {
     var framework = FrameworkDescribe()
     var frameworkList = FrameworkList()
     @ObservationIgnored lazy var newDrafts = NewThreadDrafts(sessionPreferences)
+    @ObservationIgnored var launchFiles: [UUID: [String]] = [:]
     var pendingSession: ThreadDraft? { willSet { switchNewDraft(to: newValue) } }
     let launchCatalog: LaunchCatalog
     var terminal: TermTarget? {
@@ -170,7 +171,7 @@ enum ConnectionPhase: String {
     var commandPreview: String?
     var chatPreviewAnchor: String?
     let viewer: ViewerStore
-    var chat: ChatSession
+    var chat: ChatSession { didSet { shareDraftOwners() } }
     var termGeneration = 0
     var endedTerminals: Set<String> = []
     @ObservationIgnored let terminals = TerminalCache<AttachedTerminal>()
@@ -244,7 +245,7 @@ enum ConnectionPhase: String {
         if self.feedsEnabled && !mock { client = HostCommands(client, store: self) }
         reconnects.reconnect = { [weak self] host in if let self, self.isAnswering(host) { self.reloadHistory(host) } }
         frameTable.onChange = { [weak self] _ in self?.refreshStale(); self?.rebuildRows() }
-        restoreSnapshot(read: cacheReader); connectNotifications()
+        shareDraftOwners(); restoreSnapshot(read: cacheReader); connectNotifications()
     }
 
     func rebuildRows() {

@@ -92,7 +92,7 @@ fn without_reminders(text: &str) -> String {
     }
 }
 
-fn command_markup(body: &str) -> Option<Option<String>> {
+pub(crate) fn command_markup(body: &str) -> Option<Option<String>> {
     let trimmed = body.trim_start();
     if trimmed.starts_with("<command-name>") || trimmed.starts_with("<command-message>") {
         let name = tagged(body, "command-name")

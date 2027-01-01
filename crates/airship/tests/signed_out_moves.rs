@@ -181,7 +181,7 @@ fn a_move_to_a_signed_out_runtime_is_refused_before_the_session_stops() -> Outco
     assert_eq!(refused["error"]["hint"], check["remedy"]);
     let remedy = check["remedy"].as_str().ok_or("remedy")?;
     assert!(
-        remedy.contains("runtimes sign-in claude --host local"),
+        remedy.contains("runtimes sign-in claude --host local --account default"),
         "{remedy}"
     );
     let after = settled(&fixture)?;
@@ -196,6 +196,13 @@ fn a_slow_sign_in_check_never_uses_the_saved_answer() -> Outcome {
     let Some(fixture) = synthetic("smw", "claude")? else {
         return Ok(());
     };
+    for args in [
+        &["accounts", "add", "claude", "work"][..],
+        &["accounts", "default", "claude:work"],
+    ] {
+        let reply = fixture.run(args).ok_or("account")?;
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
     for (seconds, marker, level) in [("6", "signed-out", "fail"), ("30", "unused", "warn")] {
         let _ = std::fs::remove_file(fixture.root.join("slow"));
         let _ = std::fs::remove_file(fixture.root.join("signed-out"));

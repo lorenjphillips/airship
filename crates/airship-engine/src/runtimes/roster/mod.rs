@@ -2,9 +2,8 @@ mod native;
 mod providers;
 pub use super::permissions::permission_flags;
 pub use native::{
-    has_login_help, help_metadata, load_native, native_argv, native_files, native_roster,
-    native_version, parse_help_models, read_native_file, roster_input, status_args, toml_model,
-    tool_row,
+    help_metadata, load_native, native_argv, native_files, native_roster, native_version,
+    parse_help_models, read_native_file, roster_input, status_args, toml_model, tool_row,
 };
 mod discovery;
 pub use discovery::{discovery, discovery_request, frontmatter};

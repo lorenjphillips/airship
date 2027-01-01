@@ -37,7 +37,14 @@
       "type": [
         "object",
         "string"
-      ]
+      ],
+      "patternProperties": {
+        "^[^$]": {
+          "properties": {
+            "flags": {"$ref": "#/$defs/role_flags"}
+          }
+        }
+      }
     },
     "brief": {
       "type": [
@@ -96,6 +103,43 @@
     "requires_core"
   ],
   "$defs": {
+    "role_flags": {
+      "type": "array",
+      "description": "Flag names must be unique within the role. A null default means no default.",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "required": ["name", "type"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "not": {
+              "enum": [
+                "role", "ref", "flags", "tier", "runtime", "provider", "model",
+                "effort", "permissions", "set", "prompt", "name", "cwd",
+                "json", "host", "dry-run", "quiet", "verbose", "version", "help"
+              ]
+            }
+          },
+          "type": {"enum": ["bool", "text", "list"]},
+          "help": {"type": "string"}
+        },
+        "oneOf": [
+          {"properties": {"type": {"const": "bool"}, "default": {"type": ["boolean", "null"]}}},
+          {"properties": {"type": {"const": "text"}, "default": {"type": ["string", "null"]}}},
+          {
+            "properties": {
+              "type": {"const": "list"},
+              "default": {
+                "type": ["array", "null"],
+                "items": {"type": "string", "pattern": "\\S"}
+              }
+            }
+          }
+        ]
+      }
+    },
     "data_framework_ls": {
       "type": "object",
       "properties": {

@@ -1,25 +1,13 @@
 use super::ProcessHost;
-use rustix::fs::{self, AtFlags, Dev, Dir, FileType, Mode, OFlags, Stat};
-use std::ffi::CStr;
+use airship_engine::units::worktree::cache::{
+    DIRECTORY, MAX_DEPTH, MAX_ENTRIES, child_dir, empty_dir, remove_dir, same_directory,
+};
+use rustix::fs::{self, AtFlags, FileType, Mode};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-const MAX_DEPTH: usize = 64;
-const MAX_ENTRIES: usize = 1_000_000;
-const DIRECTORY: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-
-fn same_directory(a: &Stat, b: &Stat) -> Result<()> {
-    if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino) {
-        return Err("directory identity changed".into());
-    }
-    Ok(())
-}
 
 fn worktree_dir(path: &Path) -> Result<OwnedFd> {
     if path.canonicalize()? != path {
@@ -28,63 +16,6 @@ fn worktree_dir(path: &Path) -> Result<OwnedFd> {
     let dir = fs::open(path, DIRECTORY, Mode::empty())?;
     same_directory(&fs::fstat(&dir)?, &fs::stat(".")?)?;
     Ok(dir)
-}
-
-fn child_dir(parent: &OwnedFd, name: &CStr, expected: &Stat) -> Result<OwnedFd> {
-    #[cfg(target_os = "linux")]
-    let dir = fs::openat2(
-        parent,
-        name,
-        DIRECTORY,
-        Mode::empty(),
-        fs::ResolveFlags::NO_XDEV,
-    )?;
-    #[cfg(not(target_os = "linux"))]
-    let dir = fs::openat(parent, name, DIRECTORY, Mode::empty())?;
-    same_directory(expected, &fs::fstat(&dir)?)?;
-    Ok(dir)
-}
-
-fn remove_dir(parent: &OwnedFd, name: &CStr, expected: &Stat) -> Result<()> {
-    same_directory(
-        expected,
-        &fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?,
-    )?;
-    fs::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
-    Ok(())
-}
-
-fn empty_dir(dir: &OwnedFd, device: Dev, depth: usize, remaining: &mut usize) -> Result<()> {
-    if depth == 0 {
-        return Err("target directory depth limit exceeded".into());
-    }
-    let mut names = Vec::new();
-    for entry in Dir::read_from(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == c"." || name == c".." {
-            continue;
-        }
-        *remaining = remaining
-            .checked_sub(1)
-            .ok_or("target entry limit exceeded")?;
-        names.push(name.to_owned());
-    }
-    for name in names {
-        let name = name.as_c_str();
-        let entry = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if entry.st_dev != device {
-            return Err("mount boundary in target directory".into());
-        }
-        if FileType::from_raw_mode(entry.st_mode).is_dir() {
-            let child = child_dir(dir, name, &entry)?;
-            empty_dir(&child, device, depth - 1, remaining)?;
-            remove_dir(dir, name, &entry)?;
-        } else {
-            fs::unlinkat(dir, name, AtFlags::empty())?;
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn clean_lane_target(host: &mut ProcessHost) -> Result<()> {

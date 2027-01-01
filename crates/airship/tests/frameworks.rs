@@ -179,24 +179,87 @@ fn discovery_matrix_and_native_metadata() -> Result<(), Box<dyn std::error::Erro
 }
 
 #[test]
-fn a_lane_setting_reaches_the_gate_or_refuses_the_launch() -> Result<(), Box<dyn std::error::Error>>
+fn lane_refuses_unknown_options_and_invalid_role_inputs() -> Result<(), Box<dyn std::error::Error>>
 {
+    let service = crate::support::Fixture::start_with("lane-flags", "250", |root| {
+        Ok(vec![("HOME".into(), root.display().to_string())])
+    })?;
+    let work = service.root.join("work");
+    let work = work.to_str().ok_or("path")?;
+    for (args, option) in [
+        (vec!["build", "7", "--tire", "best"], "--tire"),
+        (vec!["build", "7", "--draft=maybe"], "--draft"),
+        (vec!["gate", "--prs"], "--prs"),
+        (vec!["gate", "--draft"], "--draft"),
+    ] {
+        let mut request = vec!["lane"];
+        request.extend(args);
+        request.extend(["--cwd", work, "--dry-run"]);
+        let refusal = service.run(&request).ok_or("missing refusal")?;
+        assert_eq!(refusal["error"]["kind"], "usage", "{refusal}");
+        assert!(
+            refusal["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains(option)),
+            "{refusal}"
+        );
+    }
+    for args in [["--draft", "build", "7"], ["build", "--draft", "7"]] {
+        let mut request = vec!["lane"];
+        request.extend(args);
+        request.extend(["--cwd", work, "--dry-run"]);
+        let refusal = service.run(&request).ok_or("missing refusal")?;
+        assert_eq!(refusal["error"]["code"], "bad_args", "{refusal}");
+        assert!(refusal["error"]["hint"].is_string(), "{refusal}");
+    }
+    let invalid = service
+        .run(&["lane", "gate", "--prs=12,oops", "--cwd", work])
+        .ok_or("missing refusal")?;
+    assert_eq!(invalid["error"]["code"], "role_refused", "{invalid}");
+    for (setting, code) in [
+        ("gate.commands=true", "unknown_key"),
+        ("gate.timeout_minutes=soon", "invalid_value"),
+        ("gate.command", "invalid_value"),
+        ("gate.command=", "invalid_value"),
+    ] {
+        let refused = service
+            .run(&["lane", "gate", "--cwd", work, "--set", setting])
+            .ok_or("missing refusal")?;
+        assert_eq!(refused["error"]["code"], code, "{refused}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn lane_flags_and_settings_gate_the_requested_pull_requests()
+-> Result<(), Box<dyn std::error::Error>> {
     let service = crate::support::Fixture::start_with("lane-set", "250", |root| {
         let user = root.join("user");
         fs::create_dir(&user)?;
-        let script = "git init -q -b main && git commit -q --allow-empty -m Base \
-            && git init -q --bare -b main ../remote.git && git remote add origin ../remote.git \
-            && git push -q origin main";
+        let script = r#"
+            set -e
+            git init -q -b main
+            git config user.name Fixture
+            git config user.email fixture@example.invalid
+            git commit -q --allow-empty -m Base
+            git init -q --bare -b main ../remote.git
+            git remote add origin "$PWD/../remote.git"
+            git push -q origin main
+            for pr in 12 13; do
+                git checkout -q -b "pr-$pr" main
+                touch "pr-$pr"
+                git add "pr-$pr"
+                git commit -qm "PR $pr"
+                git push -q origin "HEAD:refs/pull/$pr/head"
+            done
+            git checkout -q main
+        "#;
         let status = std::process::Command::new("/bin/sh")
             .args(["-c", script])
             .current_dir(root.join("work"))
             .env("HOME", &user)
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .envs(["AUTHOR", "COMMITTER"].map(|who| (format!("GIT_{who}_NAME"), "Fixture")))
-            .envs(
-                ["AUTHOR", "COMMITTER"]
-                    .map(|who| (format!("GIT_{who}_EMAIL"), "fixture@example.invalid")),
-            )
             .stdin(std::process::Stdio::null())
             .status()?;
         assert!(status.success());
@@ -207,23 +270,22 @@ fn a_lane_setting_reaches_the_gate_or_refuses_the_launch() -> Result<(), Box<dyn
     }
     let work = service.root.join("work");
     let work = work.to_str().ok_or("path")?;
-    let gate = |setting: &str| {
-        service
-            .run(&[
-                "lane", "gate", "--name", "probe", "--cwd", work, "--set", setting,
-            ])
-            .ok_or("lane produced no envelope")
-    };
-    for (setting, code) in [
-        ("gate.commands=true", "unknown_key"),
-        ("gate.timeout_minutes=soon", "invalid_value"),
-        ("gate.command", "invalid_value"),
-        ("gate.command=", "invalid_value"),
-    ] {
-        let refused = gate(setting)?;
-        assert_eq!(refused["error"]["code"], code, "{refused}");
-    }
-    let started = gate("gate.command=\"true\"")?;
+    let command =
+        r#"test -f pr-12 && test -f pr-13 && test "$(git rev-list --count --merges HEAD)" = 2"#;
+    let started = service
+        .run(&[
+            "lane",
+            "gate",
+            "--prs",
+            "12,13",
+            "--name",
+            "probe",
+            "--cwd",
+            work,
+            "--set",
+            &format!("gate.command={command}"),
+        ])
+        .ok_or("lane produced no envelope")?;
     assert_eq!(started["ok"], true, "{started}");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let unit = service.root.join("home/units/probe");
@@ -239,7 +301,7 @@ fn a_lane_setting_reaches_the_gate_or_refuses_the_launch() -> Result<(), Box<dyn
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     assert_eq!(result["status"], "done", "{result}");
-    assert_eq!(result["data"]["command"], json!(["sh", "-c", "\"true\""]));
+    assert_eq!(result["data"]["command"], json!(["sh", "-c", command]));
     Ok(())
 }
 

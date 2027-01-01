@@ -416,6 +416,7 @@ pub(super) fn resolved(value: &Value) -> Result<()> {
             if !matches!(role["kind"].as_str(), None | Some("lane" | "orchestrator")) {
                 return Err(Failure::invalid("role kind must be lane or orchestrator"));
             }
+            super::flags::declarations(name, role.get("flags"))?;
             if role["runtime"] == "none" && role["run"].is_null() {
                 return Err(Failure::invalid("runtime none requires a runner"));
             }
