@@ -311,3 +311,25 @@ Decisions beyond the issue text:
 - The turn tally is hidden while the live tail is not loaded, because the last loaded user message may belong to an earlier turn.
 
 `ChatRunHarness` covers these rules, and `ChatLayoutHarness` opens, folds, searches and leaves long runs at the start, middle and end of a transcript, and collapses a tall note from its last lines. Run them with `app/Tests/check.sh chat-runs` and `app/Tests/check.sh chat-layout`.
+
+## Agent progress and turn figures in Mac Chat (issue 556)
+
+Chat shows `tool.progress` on a task row, `turn_output_tokens` and the unit's context fill. Every one of these fields is optional. A missing or malformed figure shows nothing, never a zero, and never costs the event that carries it.
+
+**Task rows.** A second line under the title reads "12 tool calls · latest title", with either part left out when absent. The row has one spinner and one status label, in its header like any other tool row. They follow the agent when it reports `running`, also after the call itself returned `ok`. Otherwise a failed or interrupted call keeps its own status, and any other call takes the agent's. A failed background agent therefore reads "Failed".
+
+An agent that dies with its session keeps the status `running`. When the unit is stopped, done, failed or gone, or the reader is in an earlier conversation, a running task row has no spinner and reads "Stopped". An idle unit keeps the spinner, because background agents run between turns. If the unit restarts in the same session, such an agent reads as running again, since the transcript cannot tell the two apart. Other tool rows are unchanged.
+
+**Folded runs.** A task call counts as running, failed or interrupted by the same rule. While an agent runs, the folded run keeps its spinner, and its second line shows the latest running call with that agent's progress: "title · 12 tool calls · latest title". Only one agent shows there; open the run to see each. A failed or interrupted agent shows its own row under the summary. Find does not search progress text, because it is replaced as the agent works.
+
+**Turn line.** After the elapsed time and the tool tally an active turn adds "· ↓ 57.9k tokens". The count comes from the latest page or follow line, so it stays current while reading earlier messages. A line without the count clears it. An agent's own calls and tokens are in neither figure. A count of zero is hidden until the first output arrives.
+
+Context fill sits at the trailing end of the same line as "41% of 1.0M", from `ctx_tokens` and `ctx_window`. It needs both figures above zero, and any runtime that reports them gets it. Percentages round to whole numbers, below 1 reads "<1%".
+
+| Tokens | Format | Example |
+| --- | --- | --- |
+| below 1,000 | exact | 999 |
+| 1,000 to 999,949 | thousands, one decimal | 57.9k |
+| 999,950 and up | millions, one decimal | 1.0M |
+
+`ChatRunHarness` covers these rules from parsed protocol lines, and `ChatLayoutHarness` checks that a growing agent row keeps the transcript at its end.

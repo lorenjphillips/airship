@@ -5,14 +5,15 @@ struct ToolRunRow: View, Equatable {
     @FocusState private var focused: Bool
     let run: ToolRun
     let open: Bool
+    let live: Bool
     let onToggle: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.open == rhs.open && lhs.run.id == rhs.run.id && lhs.run.calls.elementsEqual(rhs.run.calls, by: ===)
+        lhs.open == rhs.open && lhs.live == rhs.live && lhs.run.id == rhs.run.id && lhs.run.calls.elementsEqual(rhs.run.calls, by: ===)
     }
 
     var body: some View {
-        let summary = run.summary
+        let summary = run.summary(live: live)
         Button { store.chat.selectedToolID = run.id; onToggle() } label: {
             VStack(alignment: .leading, spacing: Space.x4) {
                 HStack(spacing: 10) {
