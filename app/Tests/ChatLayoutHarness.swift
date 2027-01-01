@@ -875,6 +875,39 @@ private struct SplitMix: RandomNumberGenerator {
             chat.find.close()
         }
 
+        func task(_ steps: Int?, _ status: String = "running") -> TranscriptEvent {
+            let progress = steps.map { TranscriptProgress(steps: $0, latest: "synthetic step \($0)", status: status) }
+            return TranscriptEvent(id: "agent", kind: "tool", tool: TranscriptTool(category: "task", title: "synthetic agent", status: "ok", progress: progress))
+        }
+        for (place, row) in [("on screen", "before-29"), ("far above the reader", "after-20")] {
+            chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + [task(nil)] + fill("after")))
+            chat.find.show(chat.history.items)
+            await jump("read with an agent \(place)") { chat.find.query = row + ":"; chat.find.update(chat.history.items, scroll: true) }
+            await shown("read with an agent \(place)", row)
+            chat.find.close()
+            await settle(1, "close find with an agent \(place)")
+            let below = places()["after-0"] ?? .nan
+            trace.withLock { $0 = Trace(active: true) }
+            for (steps, status) in [(1, "running"), (12, "running"), (13, "ok")] {
+                let stage = "agent \(place) reports \(steps) steps"
+                await change(stage) { chat.history.apply([task(steps, status)]) }
+                await shown(stage, row)
+                if blank() || !chat.history.browsing { fail("\(stage): the reader lost their place") }
+                if row == "before-29" {
+                    await expect(stage, { (places()["after-0"] ?? .nan) > below + 10 }) { "the agent's row did not grow for its progress" }
+                }
+            }
+            let work = trace.withLock { value in defer { value = Trace() }; return value.total }
+            if work.scrolls != 0 { fail("progress of an agent \(place) scrolled the reader \(work.scrolls) times") }
+            await latest("latest after an agent \(place)")
+        }
+        chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + [task(nil)] + fill("after")))
+        await latest("latest below an agent")
+        for (steps, status) in [(1, "running"), (12, "running"), (13, "ok")] {
+            await change("agent above the tail reports \(steps) steps") { chat.history.apply([task(steps, status)]) }
+            await pinned("pinned below an agent at \(steps) steps")
+        }
+
         let brief = TranscriptEvent(id: "brief", kind: "thinking", text: "brief: " + String(repeating: "Synthetic words. ", count: 60))
         chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [brief, reply("next", lines: 60)]))
         func belowNote() -> CGFloat {

@@ -450,6 +450,8 @@ Chat shows `tool.progress` on a task row, `turn_output_tokens` and the unit's co
 
 An agent that dies with its session keeps the status `running`. When the unit is stopped, done, failed or gone, or the reader is in an earlier conversation, a running task row has no spinner and reads "Stopped". An idle unit keeps the spinner, because background agents run between turns. If the unit restarts in the same session, such an agent reads as running again, since the transcript cannot tell the two apart. Other tool rows are unchanged.
 
+**Paging (issue 605).** An earlier page can be read while an agent runs and arrive after its final update, which the follower sends only once. When the page shows a call running by the task row rule above, keep the held or displayed version if that one has settled, or if it is also running with at least as many steps. Otherwise the page wins. A tie keeps the version from the follower, because the follower still delivers anything newer.
+
 **Folded runs.** A task call counts as running, failed or interrupted by the same rule. While an agent runs, the folded run keeps its spinner, and its second line shows the latest running call with that agent's progress: "title · 12 tool calls · latest title". Only one agent shows there; open the run to see each. A failed or interrupted agent shows its own row under the summary. Find does not search progress text, because it is replaced as the agent works.
 
 **Turn line.** After the elapsed time and the tool tally an active turn adds "· ↓ 57.9k tokens". The count comes from the latest page or follow line, so it stays current while reading earlier messages. A line without the count clears it. An agent's own calls and tokens are in neither figure. A count of zero is hidden until the first output arrives.
@@ -462,4 +464,6 @@ Context fill sits at the trailing end of the same line as "41% of 1.0M", from `c
 | 1,000 to 999,949 | thousands, one decimal | 57.9k |
 | 999,950 and up | millions, one decimal | 1.0M |
 
-`ChatRunHarness` covers these rules from parsed protocol lines, and `ChatLayoutHarness` checks that a growing agent row keeps the transcript at its end.
+`ChatRunHarness` covers these rules from parsed protocol lines, and `ChatLayoutHarness` checks that a growing agent row keeps the transcript at its end and that progress on a visible agent below the reader's first row, or on one far above the reader, leaves the reader's place alone.
+
+**Known gap.** When the lazy stack still has an agent's row placed just above the viewport, its first progress line adds 22 points and pushes the reader down by that much. Nothing corrects the offset. When the stack has already dropped that row, the place holds. Three of ten harness attempts with the agent directly above the first visible reply moved, all with the row still placed, so the harness does not cover that position.
