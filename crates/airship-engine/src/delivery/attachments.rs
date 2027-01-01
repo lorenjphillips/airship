@@ -249,7 +249,7 @@ pub fn snapshots(
     File::open(&uploads)?.sync_all()?;
     Ok(result)
 }
-pub(super) const REFERENCES: &str = "Attached files (host references; use native file tools):";
+pub(crate) const REFERENCES: &str = "Attached files (host references; use native file tools):";
 
 pub fn native_text(original: &str, attachments: &[Attachment]) -> String {
     if attachments.is_empty() {

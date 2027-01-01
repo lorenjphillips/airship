@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    delivery::transcript::Window,
+    delivery::{attachments::REFERENCES, transcript::Window},
     storage::{Error, Result},
 };
 use std::io::Write;
@@ -36,6 +36,7 @@ impl Fixture {
     }
     fn read(&self, window: Window) -> Result<Value> {
         let snapshot = ReadAdapter::Claude.read_transcript(&self.path(), SESSION, window)?;
+        let snapshot = snapshot.project_receipts(ReadAdapter::Claude, SESSION, &[])?;
         Ok(snapshot.page())
     }
     fn follow(&self, page: &Value) -> Result<Value> {
@@ -47,7 +48,7 @@ impl Fixture {
     fn forget(&self) -> Result<()> {
         let key = hash(format!("{SESSION}\0{}", self.path().display()).as_bytes());
         let mut sessions = LIVE.lock().map_err(|_| Error::Closed)?;
-        sessions.retain(|(known, _)| *known != key);
+        sessions.retain(|(known, ..)| *known != key);
         Ok(())
     }
 }
@@ -85,43 +86,29 @@ fn prompt(second: u32, text: &str) -> Value {
 }
 
 fn launch(second: u32, call: &str) -> Value {
-    record(
-        second,
-        "assistant",
-        json!({"content":[{"type":"tool_use","id":call,"name":"Agent","input":{"description":"Survey","prompt":"Survey it"}}]}),
-    )
+    let message = json!({"content":[{"type":"tool_use","id":call,"name":"Agent","input":{"description":"Survey","prompt":"Survey it"}}]});
+    record(second, "assistant", message)
 }
 
 fn returned(second: u32, call: &str, failed: bool) -> Value {
-    record(
-        second,
-        "user",
-        json!({"content":[{"type":"tool_result","tool_use_id":call,"is_error":failed,"content":"launched"}]}),
-    )
+    let message = json!({"content":[{"type":"tool_result","tool_use_id":call,"is_error":failed,"content":"launched"}]});
+    record(second, "user", message)
 }
 
 fn step(second: u32, command: &str) -> Value {
-    side(
-        second,
-        "assistant",
-        json!({"stop_reason":"tool_use","content":[{"type":"tool_use","id":format!("s{second}"),"name":"Bash","input":{"command":command}}]}),
-    )
+    let message = json!({"stop_reason":"tool_use","content":[{"type":"tool_use","id":format!("s{second}"),"name":"Bash","input":{"command":command}}]});
+    side(second, "assistant", message)
 }
 
 fn finish(second: u32) -> Value {
-    side(
-        second,
-        "assistant",
-        json!({"stop_reason":"end_turn","content":[{"type":"text","text":"Survey complete"}]}),
-    )
+    let message =
+        json!({"stop_reason":"end_turn","content":[{"type":"text","text":"Survey complete"}]});
+    side(second, "assistant", message)
 }
 
 fn usage(second: u32, message: &str, output: u64) -> Value {
-    record(
-        second,
-        "assistant",
-        json!({"id":message,"usage":{"input_tokens":9,"output_tokens":output},"content":[{"type":"text","text":message}]}),
-    )
+    let message = json!({"id":message,"usage":{"input_tokens":9,"output_tokens":output},"content":[{"type":"text","text":message}]});
+    record(second, "assistant", message)
 }
 
 fn notice(second: u32, agent: &str, status: &str) -> Value {
@@ -198,15 +185,9 @@ fn an_agent_that_stops_early_reports_how_it_ended() -> Result<()> {
     let stop = json!({"content":[{"type":"text","text":"[Request interrupted by user]"}]});
     fixture.agent("esc", &[side(4, "user", stop)])?;
     let page = fixture.read(Window::Tail(50))?;
-    for (row, status) in ["error", "interrupted", "error", "interrupted"]
-        .iter()
-        .enumerate()
-    {
-        assert_eq!(
-            page["events"][row + 1]["tool"]["progress"]["status"],
-            *status
-        );
-    }
+    let status = |row: usize| &page["events"][row]["tool"]["progress"]["status"];
+    let expected = ["error", "interrupted", "error", "interrupted"];
+    assert_eq!([1, 2, 3, 4].map(status), expected);
 
     fixture.agent("killed", &[step(5, "resumed")])?;
     let resumed = fixture.follow(&page)?;
@@ -245,7 +226,7 @@ fn older_pages_and_partial_agent_records_keep_progress_exact() -> Result<()> {
 }
 
 #[test]
-fn only_a_bounded_number_of_agents_is_followed() -> Result<()> {
+fn many_agents_and_pending_rows_stay_bounded() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.main(&[prompt(0, "go")])?;
     for index in 0..FOLLOWED + 3 {
@@ -253,18 +234,36 @@ fn only_a_bounded_number_of_agents_is_followed() -> Result<()> {
         fixture.main(&[launch(1, &call), returned(2, &call, false)])?;
         fixture.launch(&format!("agent{index}"), &call)?;
     }
+    for index in 0..32 {
+        let mut row = prompt(3, REFERENCES);
+        row["uuid"] = json!(format!("reference-{index}"));
+        fixture.main(&[row])?;
+    }
     let page = fixture.read(Window::Tail(200))?;
     let shown: Vec<_> = (1..=FOLLOWED + 3)
         .map(|row| page["events"][row]["tool"].get("progress").is_some())
         .collect();
     assert_eq!(shown.iter().filter(|shown| **shown).count(), FOLLOWED);
     assert!(!shown[2] && shown[3]);
-    assert!(
-        page["cursor"]
-            .as_str()
-            .is_some_and(|cursor| cursor.len() < 1024)
-    );
+    let cursor = page["cursor"].as_str().ok_or(Error::NotFound)?;
+    assert!(cursor.contains(MARK) && cursor.contains('~'));
+    assert!(cursor.len() <= 1024, "{}", cursor.len());
     assert_eq!(fixture.follow(&page)?["cursor"], page["cursor"]);
+    Ok(())
+}
+
+#[test]
+fn nine_sessions_polled_in_turn_keep_their_read_positions() -> Result<()> {
+    let fixtures = (0..9).map(|_| Fixture::new()).collect::<Result<Vec<_>>>()?;
+    for round in 0..2 {
+        for fixture in &fixtures {
+            let live = live(&fixture.path(), SESSION).ok_or(Error::Closed)?;
+            let offset = live.lock().map_err(|_| Error::Closed)?.tail.offset;
+            assert_eq!(offset > 0, round > 0);
+            fixture.main(&[prompt(round, "go")])?;
+            fixture.read(Window::Tail(1))?;
+        }
+    }
     Ok(())
 }
 
@@ -274,12 +273,7 @@ fn turn_output_sums_messages_once_since_the_last_prompt() -> Result<()> {
     fixture.main(&[usage(0, "stray", 7)])?;
     let unknown = fixture.read(Window::Tail(50))?;
     assert!(unknown.get("turn_output_tokens").is_none());
-    assert!(
-        !unknown["cursor"]
-            .as_str()
-            .unwrap_or_default()
-            .contains(MARK)
-    );
+    assert!(!unknown.to_string().contains(MARK));
     fixture.main(&[
         prompt(1, "first"),
         usage(2, "old", 1000),

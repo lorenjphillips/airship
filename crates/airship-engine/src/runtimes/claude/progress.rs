@@ -5,7 +5,7 @@ use std::{
     os::unix::fs::MetadataExt,
     path::Path,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -21,7 +21,9 @@ use crate::{
     runtimes::ReadAdapter,
 };
 
-const SESSIONS: usize = 8;
+const IDLE_SESSIONS: usize = 8;
+const SESSIONS: usize = 64;
+const RECENT: Duration = Duration::from_secs(60);
 const FOLLOWED: usize = 32;
 const NOTICES: usize = 128;
 const LISTED: usize = 4096;
@@ -29,7 +31,9 @@ const META: u64 = 64 * 1024;
 const PRINT: usize = 8;
 pub(crate) const MARK: &str = ".agents-";
 
-static LIVE: Mutex<VecDeque<(String, Arc<Mutex<Live>>)>> = Mutex::new(VecDeque::new());
+type Cached = (String, Instant, Arc<Mutex<Live>>);
+
+static LIVE: Mutex<VecDeque<Cached>> = Mutex::new(VecDeque::new());
 
 struct Budget(u64, Instant);
 
@@ -389,13 +393,16 @@ impl Live {
 fn live(path: &Path, session: &str) -> Option<Arc<Mutex<Live>>> {
     let key = hash(format!("{session}\0{}", path.display()).as_bytes());
     let mut sessions = LIVE.lock().ok()?;
-    let found = sessions.iter().position(|(known, _)| *known == key);
-    let entry = found
-        .and_then(|index| sessions.remove(index))
-        .unwrap_or_else(|| (key, Arc::new(Mutex::new(Live::starting(session, 0)))));
-    let shared = entry.1.clone();
-    sessions.push_back(entry);
-    if sessions.len() > SESSIONS {
+    let found = sessions.iter().position(|(known, ..)| *known == key);
+    let shared = match found.and_then(|index| sessions.remove(index)) {
+        Some((.., shared)) => shared,
+        None => Arc::new(Mutex::new(Live::starting(session, 0))),
+    };
+    let now = Instant::now();
+    sessions.push_back((key, now, shared.clone()));
+    while sessions.len() > SESSIONS
+        || (sessions.len() > IDLE_SESSIONS && now.duration_since(sessions[0].1) > RECENT)
+    {
         sessions.pop_front();
     }
     Some(shared)

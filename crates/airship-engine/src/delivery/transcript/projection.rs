@@ -17,8 +17,7 @@ fn has_references(text: &str) -> bool {
 }
 
 fn append_pending(cursor: &mut String, pending: &[(u64, String)]) {
-    let agents = cursor.find(MARK).unwrap_or(cursor.len());
-    let mut size = agents;
+    let mut size = cursor.len();
     let mut entries = Vec::new();
     for (offset, id) in pending.iter().rev().take(MAX_PENDING) {
         let entry = format!("{offset}:{id}");
@@ -30,7 +29,8 @@ fn append_pending(cursor: &mut String, pending: &[(u64, String)]) {
     }
     entries.reverse();
     if !entries.is_empty() {
-        let end = cursor.rfind(".receipts-").unwrap_or(agents);
+        let end = cursor.rfind(".receipts-").or_else(|| cursor.find(MARK));
+        let end = end.unwrap_or(cursor.len());
         cursor.insert_str(end, &format!("~{}", entries.join(",")));
     }
 }
