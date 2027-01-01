@@ -6,6 +6,9 @@ pub struct CompletionUnits {
     pub pending: BTreeSet<String>,
 }
 
+pub(super) const BEFORE_FORWARDING: &str =
+    "u.closed IS NOT NULL AND u.closed <= (SELECT since FROM completion_forwarding)";
+
 const POSSIBLE_RESULT: &str = "u.phase='stopped'
     OR json_extract(u.spec,'$.runner.failure') IS NOT NULL
     OR json_extract(u.spec,'$.runner.specification.kind')='command'
@@ -21,6 +24,8 @@ pub(crate) fn initialize_completions(connection: &Connection) -> Result<bool> {
            AND json_extract(u.spec,'$.parent') IS NOT NULL
            AND json_extract(u.spec,'$.runner') IS NOT NULL
            AND json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
+           AND NOT ({BEFORE_FORWARDING} AND instr(parent,':')>0
+                    AND substr(parent,1,instr(parent,':')-1)<>u.host)
            AND (u.closed IS NULL OR {POSSIBLE_RESULT});
          CREATE TEMP TABLE completion_candidates(unit TEXT PRIMARY KEY, parent TEXT NOT NULL);
          INSERT INTO completion_candidates SELECT * FROM unreported_lanes;
@@ -32,7 +37,7 @@ pub(crate) fn initialize_completions(connection: &Connection) -> Result<bool> {
         ("launch", "INSERT ON main.units", "NEW.id"),
         (
             "restart",
-            "UPDATE OF launch_id,spec,closed,phase ON main.units",
+            "UPDATE OF launch_id,spec,host,closed,phase ON main.units",
             "NEW.id",
         ),
         (

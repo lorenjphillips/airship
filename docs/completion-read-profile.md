@@ -1,12 +1,25 @@
 # Completion pass reads (#628)
 
-Run `AIRSHIP_TEST_NO_SERVICES=1 cargo test -p airship --lib completion_pass_cost -- --ignored --nocapture </dev/null` on a quiet host. Each sample times one call to `completions::pass` in a debug test build on an M4. The test opens a fresh scratch service with four live lanes and one owner. For forwarding, the owner is a qualified peer ID on the source. No network send is due. Each closed lane has a finished current `_finish` step and a matching `reported_launch`.
+Candidate selection loads open units, unreported candidates and their direct owners. With nothing to deliver, a completion-only pass avoids the general snapshot. The size limits still apply to the selected set. A full framework tick still uses a general snapshot for unrelated checks such as gate history.
 
-Setup, opening the writer and rebuilding its temporary index are outside the timer. The submission probe counts all store requests, including completion batches. Unit rows count the units loaded for the pass. The test checks this count by repeating the candidate read after timing on the unchanged store. Lane lookups count the IDs sent for result and receipt checks, including those removed by the receipt predicate. These are logical row counts, excluding SQLite page and index accesses.
+**Delivery still fails above 10,000 total units on the source (#646).** Local dispatch resolves the target through the general snapshot in `service/delivery/mod.rs`. Forwarding revalidates the caller through `verification_roots` in `units/store/read.rs`, which reads every unit's state. Both can return `StoreBusy`, as on main. The receiving host also needs a snapshot and caller verification. The candidate bound does not cover these reads.
+
+## Measuring a pass
+
+Run `AIRSHIP_TEST_NO_SERVICES=1 cargo test -p airship --lib completion_pass_cost -- --ignored --nocapture </dev/null`. Each row below times one call to `completions::pass` in a debug test build on an M4. Timings vary with load. The test checks counts and delivery outcomes.
+
+Each sample starts with four live lanes and one owner, either local or on a disposable peer connected over a private socket. Every closed lane has a finished current `_finish` step. All have matching receipts except the single pending lane in the delivery cases. The pending lane counts toward the closed total. Opening the writers, rebuilding the index and checking candidate rows happen before the timer. The test probes writer submissions during the pass and checks the queue and source receipt afterward.
+
+Requests count store submissions, including writes. Unit rows count the rows returned for selection. Lane lookups count IDs sent for result and receipt checks. These are logical counts, excluding SQLite page and index accesses.
 
 ## Before
 
-On `b92b1cbc` the first pass after opening used the general unit snapshot. At 10,000 closed lanes it hit the 10,000 **total** unit limit and scheduled a retry before reading any results. The extra 9,995 case fits both paths. The baseline fixture stored just the receipt field in the session JSON. The checked-in test also supplies default session fields.
+The baseline was a single run of a temporary test on `b92b1cbc`, before the candidate API existed. To reproduce the counts in a scratch checkout of that revision, register a test module beside `completion_tests` and use the following procedure.
+
+1. Use `quiet`, `launch`, `completed` and `transition` to create a local planner or use the parent string `peer:planner` without a local owner. Finish and close one lane, then launch four live lanes for the same parent.
+2. Drop the service. In one transaction use `copy_finished_lane` for the other closed lanes. Populate `unit_session_state` with `SELECT id,json_object('reported_launch',launch_id) FROM units WHERE closed IS NOT NULL`. The indexed fixture also supplies default state fields.
+3. Reopen with `quiet` and set the context framework to `default`. Attach `writer.on_submission` to count every request and, for each `session_ops::Request::Completions`, count one batch and add `units.len()` lookups. Time the first `completions::pass` with default forwarding state. Omit the candidate calls and indexed assertions.
+4. The old pass requested every unit. Count the closed lanes plus four live lanes and the local owner if present. At 10,000 closed lanes the snapshot stops on row 10,001 and schedules a retry before any batch.
 
 | Closed | Path | Wall ms | Requests | Unit rows | Batches | Lane lookups |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
@@ -17,27 +30,39 @@ On `b92b1cbc` the first pass after opening used the general unit snapshot. At 10
 | 10,000 | Local | 170.24 | 1 | 10,001 (failed) | 0 | 0 |
 | 10,000 | Forward | 172.01 | 1 | 10,001 (failed) | 0 | 0 |
 
-## With the candidate index
+## Indexed passes with nothing to deliver
 
-Times below are medians of three independent single-pass runs. Counts were identical across the runs. The baseline above used one run. Timing varied, particularly on the first local pass at 1,000 closed lanes (3.57–23.06 ms). The regression assertions cover the read counts.
-
-| Closed | Path | Wall ms | Requests | Unit rows | Batches | Lane lookups |
+| Closed | Path | Wall ms | Source requests | Unit rows | Batches | Lane lookups |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | Local | 4.99 | 4 | 5 | 1 | 4 |
-| 1,000 | Forward | 3.03 | 2 | 4 | 1 | 4 |
-| 9,995 | Local | 4.49 | 4 | 5 | 1 | 4 |
-| 9,995 | Forward | 3.50 | 2 | 4 | 1 | 4 |
-| 10,000 | Local | 3.09 | 4 | 5 | 1 | 4 |
-| 10,000 | Forward | 3.24 | 2 | 4 | 1 | 4 |
+| 1,000 | Local | 5.32 | 4 | 5 | 1 | 4 |
+| 1,000 | Forward | 5.72 | 2 | 4 | 1 | 4 |
+| 9,995 | Local | 3.35 | 4 | 5 | 1 | 4 |
+| 9,995 | Forward | 9.29 | 2 | 4 | 1 | 4 |
+| 10,000 | Local | 6.01 | 4 | 5 | 1 | 4 |
+| 10,000 | Forward | 5.88 | 2 | 4 | 1 | 4 |
 
-The bound is open units plus candidates and their direct owners. A full framework tick still needs the general snapshot for unrelated checks such as gate history. Its completion checks use the same candidate filter. The existing size limits still apply if the active and unreported set itself is too large.
+Every pass made one selection and one batch request. None requested a snapshot, caller verification or peer work.
 
-### Which rows decide delivery
+## Indexed passes delivering one closed lane
+
+| Closed | Path | Wall ms | Source requests | Peer requests | Selected rows | Source units per full read |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | Local | 132.87 | 28 | 0 | 6 | 1,005 |
+| 1,000 | Forward | 207.36 | 11 | 20 | 5 | 1,004 |
+| 9,995 | Local | 857.41 | 28 | 0 | 6 | 10,000 |
+| 9,995 | Forward | 240.18 | 11 | 25 | 5 | 9,999 |
+
+Each pass queried five lanes in one batch, enqueued one message and recorded the matching launch receipt. Local delivery requested two snapshots and one verification read on the source. Forwarding requested one verification read on the source and two snapshots and one verification read on the single-unit peer. Snapshot requests include any cache hits.
+
+The test checks four and two source requests for empty passes, eleven for forwarding a result and 26 plus explicit revision requests for local delivery. Local delivery made two revision requests in these samples. A snapshot lookup can request another revision while the writer publishes its latest revision. Peer totals can vary with how much asynchronous queue processing runs before the acknowledgment reaches the source.
+
+## Which rows decide delivery
 
 The sole writer builds a temporary SQLite index once when it opens. This costs one pass over saved units and avoids a persistent schema change. Triggers refresh the affected unit inside transactions that change the launch, spec, phase, close time, session receipt or append a finish step. A rollback restores the prior entry. A restart reconstructs it from committed rows.
 
 * A candidate is a runner lane in `units` with a parent. Its current `launch_id` must differ from `unit_session_state.payload.reported_launch` for that unit. A missing state or receipt qualifies. A receipt from a previous launch leaves the current launch eligible.
 * Keep open candidates even before a finish step exists. Keep closed candidates with a stopped phase, saved runner failure, plain command result source, or completed `runner_steps` row for that unit, current launch and `_finish` key. This preserves the settling, failed-launch and file-backed command paths.
+* For a parent qualified with another host, exclude lanes closed at or before `completion_forwarding.since` during both rebuild and maintenance. The batch query enforces the same cutoff for forwarding. Keep unqualified and same-host parents eligible for local resolution and moves.
 * Load all open units for owner eligibility, plus candidates and their direct parents by ID, including closed parents for move routing. Only pending IDs enter result batches. The lineage checks still exclude stop intents and moved sources.
 * The batch query checks the current receipt again. It reads the latest `_finish` revision only when the launch matches, `unfinished=0` and the payload marks the result finished. The existing runner failure fallback, plain command file read, settled interruption handling and forwarding cutoff still apply.
 * Local enqueue and the receipt commit together. Forwarding keeps its destination deduplication and records the source receipt after acknowledgment. Neither indexing a lane nor reading its result acknowledges it.

@@ -140,7 +140,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
         return candidates::read(connection).map(Reply::CompletionUnits);
     }
     if let Request::Completions { units, forwarded } = request {
-        let mut query = connection.prepare(
+        let mut query = connection.prepare(&format!(
             "SELECT u.launch_id, coalesce(json_extract(s.payload,'$.result.result'),
                     json_extract(u.spec,'$.runner.failure'),'null')
              FROM json_each(?1) i CROSS JOIN units u ON u.id=i.value
@@ -149,8 +149,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                AND s.unfinished=0 AND json_extract(s.payload,'$.result.finished')=1
                AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=u.id AND key='_finish')
              WHERE json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
-               AND NOT (?2 AND u.closed IS NOT NULL
-                 AND u.closed <= (SELECT since FROM completion_forwarding)) LIMIT 8")?;
+               AND NOT (?2 AND {}) LIMIT 8", candidates::BEFORE_FORWARDING))?;
         let mut rows = query.query(params![serde_json::to_string(&units)?, forwarded])?;
         let mut results = BTreeMap::new();
         while let Some(row) = rows.next()? {

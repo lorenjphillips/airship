@@ -411,27 +411,35 @@ fn remote_lanes_are_reported_once_and_never_from_before_forwarding() -> TestResu
             "UPDATE completion_forwarding SET since=since-?1",
             [2 * 3600],
         )?;
+        store(&pair.origin)?.execute(
+            "UPDATE units SET closed=(SELECT since FROM completion_forwarding) WHERE name='old-0'",
+            [],
+        )?;
         let open = completed(&pair.origin, "open", &parent).await?;
         pair = pair.restart().await?;
         pair.connect().await?;
-        let forward = async |pair: &super::lanes_tests::Pair| -> TestResult<Vec<String>> {
-            let source = session_cmds::completions::candidates(&pair.origin)
+        let forward =
+            async |pair: &super::lanes_tests::Pair, expected: usize| -> TestResult<Vec<String>> {
+                let reads = super::completion_cost::Reads::observe(&pair.origin, true)?;
+                let source = session_cmds::completions::candidates(&pair.origin)
+                    .await
+                    .map_err(failure)?;
+                assert_eq!(source.units.len(), expected);
+                let mut actions = Vec::new();
+                session_cmds::completions::forward(
+                    &pair.origin,
+                    &source,
+                    &mut Default::default(),
+                    &mut actions,
+                )
                 .await
                 .map_err(failure)?;
-            let mut actions = Vec::new();
-            session_cmds::completions::forward(
-                &pair.origin,
-                &source,
-                &mut Default::default(),
-                &mut actions,
-            )
-            .await
-            .map_err(failure)?;
-            assert_eq!(actions, Vec::<Value>::new());
-            let messages = queue(&pair.peer, &owner).await?.messages;
-            Ok(messages.into_iter().map(|message| message.text).collect())
-        };
-        let sent = forward(&pair).await?;
+                reads.check_batch(expected);
+                assert_eq!(actions, Vec::<Value>::new());
+                let messages = queue(&pair.peer, &owner).await?.messages;
+                Ok(messages.into_iter().map(|message| message.text).collect())
+            };
+        let sent = forward(&pair, 3).await?;
         assert_eq!(sent.len(), 1);
         for name in ["[held]", "[slow]", "[open]"] {
             assert!(sent[0].contains(name), "{name}: {}", sent[0]);
@@ -465,7 +473,7 @@ fn remote_lanes_are_reported_once_and_never_from_before_forwarding() -> TestResu
         pair = pair.restart().await?;
         pair.connect().await?;
         let next = completed(&pair.origin, "next", &parent).await?;
-        let sent = forward(&pair).await?;
+        let sent = forward(&pair, 1).await?;
         assert_eq!(sent.len(), 2);
         assert!(sent[1].contains("[next]"));
         assert_eq!(sent[1].lines().count(), 1, "{}", sent[1]);
