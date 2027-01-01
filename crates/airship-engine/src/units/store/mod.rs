@@ -1,8 +1,8 @@
 mod read;
 pub(crate) use read::history;
-pub(super) use read::open_units;
 pub use read::snapshot;
 use read::units;
+pub(super) use read::{open_units, select_units};
 
 mod import;
 pub(crate) use import::{Stopped, import_stopped};

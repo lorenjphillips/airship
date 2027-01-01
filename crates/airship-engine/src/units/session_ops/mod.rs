@@ -9,6 +9,9 @@ CREATE TABLE IF NOT EXISTS unit_session_state(unit TEXT PRIMARY KEY REFERENCES u
 CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL);
 ";
 
+mod candidates;
+pub use candidates::CompletionUnits;
+pub(crate) use candidates::initialize_completions;
 mod refresh;
 mod types;
 pub use types::{Action, Cycle, Mutation, Reply, Request, State, Transition};
@@ -18,24 +21,6 @@ pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply
         super::Reply::Session(reply) => Ok(reply),
         _ => Err(Error::Closed),
     }
-}
-
-pub(crate) fn pending_completions(connection: &Connection) -> Result<bool> {
-    connection
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM units u LEFT JOIN unit_session_state st ON st.unit=u.id
-                WHERE json_extract(u.spec,'$.role')='lane'
-                  AND json_extract(u.spec,'$.parent') IS NOT NULL
-                  AND json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
-                  AND (u.phase='stopped' OR json_extract(u.spec,'$.runner.failure') IS NOT NULL
-                    OR json_extract(u.spec,'$.runner.specification.kind')='command'
-                    OR EXISTS(SELECT 1 FROM runner_steps s WHERE s.unit=u.id AND s.key='_finish'
-                              AND s.launch=u.launch_id AND s.unfinished=0)))",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(Error::from)
 }
 
 pub(crate) fn state(connection: &Connection, unit: &str) -> Result<State> {
@@ -151,6 +136,9 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
         Request::ClaimAtPolicy { policy, .. } => Some(*policy),
         _ => None,
     };
+    if let Request::CompletionUnits = request {
+        return candidates::read(connection).map(Reply::CompletionUnits);
+    }
     if let Request::Completions { units, forwarded } = request {
         let mut query = connection.prepare(
             "SELECT u.launch_id, coalesce(json_extract(s.payload,'$.result.result'),
@@ -587,7 +575,10 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2,revision=revision+1 WHERE id=?3", params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
             Reply::Complete { operation, result }
         }
-        Request::Read(_) | Request::Submitted(_) | Request::Completions { .. } => {
+        Request::CompletionUnits
+        | Request::Read(_)
+        | Request::Submitted(_)
+        | Request::Completions { .. } => {
             return Err(Error::Closed);
         }
     };

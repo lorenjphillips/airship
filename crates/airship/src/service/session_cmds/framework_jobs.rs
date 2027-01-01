@@ -309,7 +309,6 @@ pub(super) async fn framework_pass(
     use tokio::time::Instant;
     let dry_run = scope == Scope::Plan;
     let prompt = scope == Scope::Completions;
-    let snapshot = units::snapshot(service).await?;
     let framework = match load_framework(service, None) {
         Ok(framework) => framework,
         Err(failure) => {
@@ -325,6 +324,25 @@ pub(super) async fn framework_pass(
         .filter(|(_, check)| {
             check["enabled"] != false && (!prompt || native::completion_check(check))
         });
+    if prompt && checks.clone().next().is_none() {
+        return Ok(());
+    }
+    let completion_source = if !dry_run
+        && checks
+            .clone()
+            .any(|(_, check)| native::completion_check(check))
+    {
+        Some(super::completions::candidates(service).await?)
+    } else {
+        None
+    };
+    let snapshot;
+    let all_units = if prompt && let Some(source) = &completion_source {
+        &source.units
+    } else {
+        snapshot = units::snapshot(service).await?;
+        &snapshot.units
+    };
     let applies = |check: &Value, unit: &Unit| {
         airship_engine::tick::framework::applies(
             &check["applies_to"],
@@ -346,8 +364,7 @@ pub(super) async fn framework_pass(
     let mut last_sent = json!({});
     let mut submitted = Vec::new();
     let mut activity = None;
-    for unit in snapshot
-        .units
+    for unit in all_units
         .iter()
         .filter(|unit| unit.closed.is_none() && unit.phase == "live")
     {
@@ -393,12 +410,13 @@ pub(super) async fn framework_pass(
         if !completion && !framework_due(service, &framework, "tick.check", id, interval).await? {
             continue;
         }
-        if completion && !dry_run {
+        let source = completion_source.as_ref().filter(|_| completion);
+        if let Some(source) = source {
             if !prompt {
                 forwarding.recheck();
             }
             let forwarded =
-                super::completions::forward(service, &snapshot.units, forwarding, actions).await?;
+                super::completions::forward(service, source, forwarding, actions).await?;
             schedule(service, forwarded);
         }
         let feedback = native::feedback_check(check);
@@ -423,36 +441,26 @@ pub(super) async fn framework_pass(
             actions.push(json!({"step":"framework","check":id,"result":"planned","units":applicable.iter().map(|unit|&unit.name).collect::<Vec<_>>()}));
             continue;
         }
-        let inputs = if completion {
+        let inputs = if let Some(source) = source {
             let (inputs, wait) =
-                super::completions::local(service, &snapshot.units, &eligible, &framework).await?;
+                super::completions::local(service, source, &eligible, &framework).await?;
             schedule(service, wait.and_then(|seconds| deadline(checked, seconds)));
             inputs
         } else if native::gate_check(check) {
-            vec![
-                gate_input(
-                    service,
-                    &snapshot.units,
-                    &applicable,
-                    &framework,
-                    &last_sent,
-                )
-                .await?,
-            ]
+            vec![gate_input(service, all_units, &applicable, &framework, &last_sent).await?]
         } else {
             let public = applicable
                 .iter()
                 .map(|unit| &ready[&unit.id])
                 .collect::<Vec<_>>();
-            let mut all = snapshot
-                .units
+            let mut all = all_units
                 .iter()
                 .filter(|unit| unit.closed.is_none())
                 .map(engine_units::public_unit)
                 .collect::<Vec<_>>();
             if feedback {
                 let known = framework_snapshot(service, &framework).await?;
-                all = followed(&snapshot.units, &known["units"], now());
+                all = followed(all_units, &known["units"], now());
             }
             vec![
                 json!({"units":public,"all":{"hosts":[{"id":service.host,"units":all}]},"last_sent":last_sent}),
@@ -470,7 +478,7 @@ pub(super) async fn framework_pass(
             }
             if native::timed_check(id) {
                 if activity.is_none() {
-                    let found = nudge_activity(service, &snapshot.units, &submitted, &last_sent);
+                    let found = nudge_activity(service, all_units, &submitted, &last_sent);
                     activity = Some(found.await?);
                 }
                 input["activity"] = json!(activity);

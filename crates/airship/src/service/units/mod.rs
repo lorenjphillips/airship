@@ -723,3 +723,6 @@ mod settle_tests;
 
 #[cfg(test)]
 mod remote_completion_tests;
+
+#[cfg(test)]
+mod completion_cost;

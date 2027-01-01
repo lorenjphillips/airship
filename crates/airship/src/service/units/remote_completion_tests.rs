@@ -268,18 +268,16 @@ async fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> Tes
     }
     transition(&pair.origin, &late, "stopped").await?;
     transition(&pair.peer, &owner, "closed").await?;
-    let source = snapshot(&pair.origin).await.map_err(failure)?;
+    let source = session_cmds::completions::candidates(&pair.origin)
+        .await
+        .map_err(failure)?;
     let mut forwarding = Default::default();
     let mut actions = Vec::new();
     let started = tokio::time::Instant::now();
-    let retry = session_cmds::completions::forward(
-        &pair.origin,
-        &source.units,
-        &mut forwarding,
-        &mut actions,
-    )
-    .await
-    .map_err(failure)?;
+    let retry =
+        session_cmds::completions::forward(&pair.origin, &source, &mut forwarding, &mut actions)
+            .await
+            .map_err(failure)?;
     assert_eq!(actions[0]["error"]["code"], "unit_not_found");
     let due = retry.ok_or("missing settling retry")?;
     assert!(due >= started + Duration::from_secs(60));
@@ -291,14 +289,10 @@ async fn remote_lane_completion_uses_the_tick_and_spares_a_closed_owner() -> Tes
         .await
         .map_err(failure)?;
     actions.clear();
-    let retry = session_cmds::completions::forward(
-        &pair.origin,
-        &source.units,
-        &mut forwarding,
-        &mut actions,
-    )
-    .await
-    .map_err(failure)?;
+    let retry =
+        session_cmds::completions::forward(&pair.origin, &source, &mut forwarding, &mut actions)
+            .await
+            .map_err(failure)?;
     assert_eq!(retry, None);
     assert!(actions.is_empty(), "{actions:?}");
     assert_ne!(
@@ -421,11 +415,13 @@ fn remote_lanes_are_reported_once_and_never_from_before_forwarding() -> TestResu
         pair = pair.restart().await?;
         pair.connect().await?;
         let forward = async |pair: &super::lanes_tests::Pair| -> TestResult<Vec<String>> {
-            let source = snapshot(&pair.origin).await.map_err(failure)?;
+            let source = session_cmds::completions::candidates(&pair.origin)
+                .await
+                .map_err(failure)?;
             let mut actions = Vec::new();
             session_cmds::completions::forward(
                 &pair.origin,
-                &source.units,
+                &source,
                 &mut Default::default(),
                 &mut actions,
             )
@@ -536,31 +532,23 @@ fn remote_completion_reaches_a_healthy_host_after_eight_stalled_peers() -> TestR
         )?;
         let lane = completed(&pair.origin, "healthy", &format!("peer:{}", owner.id)).await?;
         pair.connect().await?;
-        let source = snapshot(&pair.origin).await.map_err(failure)?;
+        let source = session_cmds::completions::candidates(&pair.origin)
+            .await
+            .map_err(failure)?;
         let mut forwarding = Default::default();
         let mut actions = Vec::new();
-        session_cmds::completions::forward(
-            &pair.origin,
-            &source.units,
-            &mut forwarding,
-            &mut actions,
-        )
-        .await
-        .map_err(failure)?;
+        session_cmds::completions::forward(&pair.origin, &source, &mut forwarding, &mut actions)
+            .await
+            .map_err(failure)?;
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(9)).await;
         tokio::time::resume();
         for index in 0..8 {
             super::super::bridge::health::retry_now(&pair.origin, &format!("away-{index}")).await;
         }
-        session_cmds::completions::forward(
-            &pair.origin,
-            &source.units,
-            &mut forwarding,
-            &mut actions,
-        )
-        .await
-        .map_err(failure)?;
+        session_cmds::completions::forward(&pair.origin, &source, &mut forwarding, &mut actions)
+            .await
+            .map_err(failure)?;
         assert_eq!(
             queue(&pair.peer, &owner).await?.messages.len(),
             1,

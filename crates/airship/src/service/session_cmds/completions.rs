@@ -96,14 +96,26 @@ fn bytes(value: &impl serde::Serialize) -> Result<usize, ErrorRecord> {
         .map_err(|e| error("internal", e.to_string()))
 }
 
+pub(in crate::service) async fn candidates(
+    service: &Service,
+) -> Result<session_ops::CompletionUnits, ErrorRecord> {
+    match session_ops::request(&service.writer, Request::CompletionUnits)
+        .await
+        .map_err(failure)?
+    {
+        Reply::CompletionUnits(source) => Ok(source),
+        _ => Err(error("internal", "missing completion units")),
+    }
+}
+
 pub(super) async fn local(
     service: &Service,
-    units: &[Unit],
+    source: &session_ops::CompletionUnits,
     eligible: &[(&Unit, u64)],
     framework: &airship_engine::framework::Framework,
 ) -> Result<(Vec<Value>, Option<u64>), ErrorRecord> {
     let owners = eligible.iter().map(|(unit, _)| unit.id.as_str()).collect();
-    let Results { mut rows, settling } = completion_rows(service, units, &owners, false).await?;
+    let Results { mut rows, settling } = completion_rows(service, source, &owners, false).await?;
     let mut retry = settling.then_some(FLOOR);
     let input = |recipients: Vec<Value>, lanes: Vec<Value>| {
         let mut input = json!({"all":{"hosts":[{"id":service.host}]}});
@@ -170,7 +182,9 @@ pub(in crate::service) async fn completion_input(
 ) -> Result<Value, ErrorRecord> {
     let eligible = owners.iter().map(|&owner| (owner, 0)).collect::<Vec<_>>();
     let framework = load_framework(service, Some("default"))?;
-    let (inputs, _) = local(service, units, &eligible, &framework).await?;
+    let mut source = candidates(service).await?;
+    source.units = units.to_vec();
+    let (inputs, _) = local(service, &source, &eligible, &framework).await?;
     let [input] = <[_; 1]>::try_from(inputs)
         .map_err(|_| error("internal", "expected one completion input"))?;
     Ok(input)
@@ -178,7 +192,7 @@ pub(in crate::service) async fn completion_input(
 
 async fn completion_rows<'a>(
     service: &Service,
-    units: &'a [Unit],
+    source: &'a session_ops::CompletionUnits,
     owners: &BTreeSet<&str>,
     forwarded: bool,
 ) -> Result<Results<'a>, ErrorRecord> {
@@ -186,7 +200,8 @@ async fn completion_rows<'a>(
     if owners.is_empty() {
         return Ok(results);
     }
-    let lanes = lineage::reportable(units, owners);
+    let mut lanes = lineage::reportable(&source.units, owners);
+    lanes.retain(|lane| source.pending.contains(&lane.id));
     if let Some(checked) = units::settle::checked(service)? {
         results.settling = lanes
             .iter()
@@ -307,14 +322,15 @@ fn offered<'a>(rows: impl Iterator<Item = &'a Value>) -> u64 {
 
 pub(in crate::service) async fn forward(
     service: &Service,
-    units: &[Unit],
+    source: &session_ops::CompletionUnits,
     forwarding: &mut Forwarding,
     actions: &mut Vec<Value>,
 ) -> Result<Option<Instant>, ErrorRecord> {
     let mut routes = BTreeMap::new();
-    for lane in units {
-        if let Some(parent) = lane.spec.parent.as_deref()
-            && let lineage::Owner::Elsewhere { host, unit } = lineage::owner(units, lane)
+    for lane in &source.units {
+        if source.pending.contains(&lane.id)
+            && let Some(parent) = lane.spec.parent.as_deref()
+            && let lineage::Owner::Elsewhere { host, unit } = lineage::owner(&source.units, lane)
         {
             routes.insert(parent, (host, unit));
         }
@@ -340,7 +356,7 @@ pub(in crate::service) async fn forward(
             (!matches!(forwarding.deferral(route), Some(Deferral::Wait(..)))).then_some(parent)
         })
         .collect::<BTreeSet<_>>();
-    let Results { rows, settling } = completion_rows(service, units, &owners, true).await?;
+    let Results { rows, settling } = completion_rows(service, source, &owners, true).await?;
     if settling {
         retry = sooner(retry, deadline(Instant::now(), FLOOR));
     }
