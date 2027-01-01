@@ -470,6 +470,7 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
                 .as_str()
                 .unwrap_or("ask");
             if let Some(spec) = begin.spec.as_mut() {
+                super::super::runtime_cmds::launchable(service, spec)?;
                 spec.inputs.runtime_capabilities = context
                     .runtimes
                     .get(&spec.runtime)

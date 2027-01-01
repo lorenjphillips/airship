@@ -38,6 +38,7 @@ pub(super) async fn account_switch(
         Some(selector),
         &mut spec.launch.env,
     )?;
+    super::super::runtime_cmds::launchable(service, spec)?;
     let to = adapter.config_home(&spec.launch.env);
     if account.id == previous || from == to {
         return Ok(());

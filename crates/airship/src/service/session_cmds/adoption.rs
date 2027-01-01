@@ -260,6 +260,7 @@ pub(super) async fn adopt(
         .map_err(storage_error)?
         .at_policy(super::super::framework::policy(service).await?);
     let _guard = context.gate.lock().await;
+    super::super::runtime_cmds::launchable(service, &spec)?;
     caller
         .revalidate(
             &NativeProcessInspector,
