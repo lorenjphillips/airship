@@ -162,11 +162,42 @@ private struct SplitMix: RandomNumberGenerator {
 
     @MainActor static func streams(_ chat: ChatSession, unit: Unit, host: NSView, gap: () -> CGFloat, blank: () -> Bool) async -> [String] {
         var failures: [String] = []
+        waiters = []
+        for count in [120, 400] {
+            for offset in 0..<4 {
+                let rows = (0..<count).map { index -> TranscriptEvent in
+                    let id = "mixed-\(count)-\(offset)-\(index)"
+                    switch (index + offset) % 4 {
+                    case 0, 2: return tool(id)
+                    case 1: return reply(id, lines: 1)
+                    default: return TranscriptEvent(id: id, kind: "assistant", text: String(repeating: "Wrapped synthetic response. ", count: 40 + index % 100))
+                    }
+                }
+                for length in [1, 40] {
+                    let stage = "quiet append \(count) offset \(offset) length \(length)"
+                    beat.withLock { $0 = (clock(), stage) }
+                    chat.history.replace(TranscriptPage(session_id: "live-session", events: rows))
+                    for _ in 0..<36 { await frame(host) }
+                    guard abs(gap()) <= 13, !blank(), !chat.history.browsing else {
+                        failures.append("\(stage) failed to pin at load, gap \(gap())")
+                        continue
+                    }
+                    chat.history.apply([TranscriptEvent(id: stage, kind: "assistant", text: String(repeating: "One more reply. ", count: length))])
+                    for _ in 0..<36 { await frame(host) }
+                    for _ in 0..<8 {
+                        await frame(host)
+                        if abs(gap()) > 13 || blank() || chat.history.browsing {
+                            failures.append("\(stage) failed to stay pinned, gap \(gap())")
+                            break
+                        }
+                    }
+                }
+            }
+        }
         let pending = ConversationInput(text: "Review the results", command: ["send", "live"], phase: .queued)
         chat.inputs = [pending]
         let normalLimit = ChatHistory.limit
         ChatHistory.limit = 8000
-        waiters = []
         for count in [200, 2000, 8000] {
             let stage = "stream \(count)"
             beat.withLock { $0 = (clock(), stage) }
