@@ -99,8 +99,13 @@ struct ChatPane: View {
                         let findQuery = chat.find.open ? chat.find.query : ""
                         let currentMatch = chat.find.open ? chat.find.current : nil
                         let agentsLive = chat.agentsLive(unit)
-                        ForEach(chat.history.rows(revealing: chat.revealed, openAll: previewExpanded)) { row in
-                            Group {
+                        let rows = chat.history.rows(revealing: chat.revealed, openAll: previewExpanded)
+                        let pending = ForEach(queue.inputs) { input in
+                            PendingMessage(term: term, unit: unit, chat: chat, input: input, queue: queue).padding(.bottom, Space.x16).chatRow(input.id)
+                        }
+                        let inlinePending = chat.interruptNotice == nil && starting == nil && !rows.isEmpty
+                        ForEach(rows) { row in
+                            let content = Group {
                                 switch row.content {
                                 case .run(let run, let open):
                                     ToolRunRow(run: run, open: open, live: agentsLive) { toggle(run.id, proxy) }.equatable()
@@ -110,32 +115,31 @@ struct ChatPane: View {
                                     }.equatable()
                                 }
                             }.padding(.bottom, Space.scaled(CGFloat(row.gap)))
+                                .chatRow(row.id)
+                            VStack(alignment: .leading, spacing: 0) {
+                                content
+                                if inlinePending && row.id == rows.last?.id { pending }
+                            }
                         }
                         if let notice = chat.interruptNotice {
-                            ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice")
+                            ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice").chatRow("interrupt-notice")
                         }
                         if let starting {
                             PendingInputRow(text: starting.text, attachments: [], label: launchGrace ? "Starting…" : "Awaiting confirmation").padding(.bottom, Space.x16)
                         }
-                        ForEach(queue.inputs) { input in
-                            PendingMessage(term: term, unit: unit, chat: chat, input: input, queue: queue).padding(.bottom, Space.x16)
-                        }
+                        if !inlinePending { pending }
                     }
                     .environment(chat.find)
-                    .scrollTargetLayout()
                     .frame(maxWidth: 720, alignment: .leading)
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
                     .frame(maxWidth: .infinity)
+                    .measureChatRows(in: chat, scroll: scroll) { page(proxy) }
                     .id(Self.transcriptID)
                 }
                 .frame(minHeight: transcriptFloor, maxHeight: .infinity)
                 .clipped()
                 .padding(.top, 1)
                 .id(ObjectIdentifier(chat.history))
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { [history = chat.history] ids in
-                    if history.browsing, let first = ids.first { history.scrollAnchor = first }
-                }
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.000_001) { ids in scroll.visibleRows = ids }
                 .onChange(of: ObjectIdentifier(chat.history), initial: true) { [anchor = chat.history.scrollAnchor] _, _ in
                     scroll.reset()
                     disclosure.cancel()
@@ -146,17 +150,9 @@ struct ChatPane: View {
                 .onScrollPhaseChange { _, phase, context in
                     scroll.phase(phase, at: ChatScrollRegion(context.geometry), history: chat.history, context: chat.contextSession != nil, page: { page(proxy) })
                 }
-                .onScrollGeometryChange(for: ChatExtent.self) { ChatExtent(measuring: $0) } action: { _, extent in
-                    scroll.extent = extent
-                    scroll.moved(to: extent.region, history: chat.history, page: { page(proxy) })
-                }
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                    if size.width > 0, size.height > 0 { follow(proxy) }
-                }
-                .onChange(of: queue.inputs) { _, _ in follow(proxy) }
-                .onChange(of: chat.interruptNotice) { _, _ in follow(proxy) }
                 .background {
-                    ChatRevisionObserver(history: chat.history) {
+                    ChatRevisionObserver(history: chat.history, inputs: queue.inputs, notice: chat.interruptNotice) { revised, resized in
+                        guard revised else { follow(proxy); return }
                         chat.observeInputs(target: term)
                         let moved = scroll.updateFind(in: chat)
                         if let anchor = chat.contextAnchor {
@@ -166,7 +162,7 @@ struct ChatPane: View {
                             chat.history.browse()
                             show(anchor, proxy)
                         } else if let moved { scroll.show(moved, in: chat, proxy, find: chat.find)
-                        } else { follow(proxy) }
+                        } else { follow(proxy, revision: !resized) }
                     }
                 }
                 .onChange(of: chat.revealed) { old, new in
@@ -235,12 +231,15 @@ struct ChatPane: View {
     private func show(_ id: String, _ proxy: ScrollViewProxy) {
         scroll.show(id, in: chat, proxy)
     }
-    private func follow(_ proxy: ScrollViewProxy) {
-        scroll.follow(Self.transcriptID, in: chat, proxy, while: { disclosure.follows(chat.history) }) {
+    private func follow(_ proxy: ScrollViewProxy, revision: Bool = false) {
+        let history = chat.history
+        guard disclosure.follows(history) else { return }
+        scroll.follow(Self.transcriptID, in: chat, proxy, revision: revision, while: { chat.history === history && disclosure.follows(history) }) {
             chat.queueProjection(unit).inputs.last?.id ?? (chat.interruptNotice == nil ? chat.rows.last?.id : "interrupt-notice")
         }
     }
     private func latest(_ proxy: ScrollViewProxy) {
+        scroll.cancelPageRestore()
         disclosure.cancel()
         Task {
             await chat.latest(term, store: store)
@@ -249,11 +248,12 @@ struct ChatPane: View {
     }
     private func page(_ proxy: ScrollViewProxy) {
         guard !chat.paging, chat.history.canPage else { return }
-        let history = chat.history
+        let history = chat.history, generation = scroll.pageGeneration
         let anchor = history.scrollAnchor ?? history.items.first?.id
         Task {
-            guard chat.history === history, await chat.earlier(term, store: store),
-                  chat.history === history, history.browsing else { return }
+            guard chat.history === history, scroll.pageGeneration == generation,
+                  await chat.earlier(term, store: store), chat.history === history,
+                  history.browsing, scroll.pageGeneration == generation else { return }
             let retained = history.items.contains { $0.id == anchor.map(ToolRun.event) }
             if let target = retained ? anchor : history.items.first?.id { show(target, proxy) }
         }

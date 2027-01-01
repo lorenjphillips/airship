@@ -1,6 +1,6 @@
 # Chat transcript retention and layout (issue 41)
 
-The transcript uses the remaining height in the chat's vertical stack. Its composer is a sibling, not a safe-area inset that participates in measuring the scroll content. The outer viewport reports height only when its size changes; it does not propose list sizes through a GeometryReader. Scroll targets, initial bottom alignment, explicit find anchors and visibility tracking remain in place. Earlier paging restores the visible row after prepending and evicting distant rows.
+The transcript uses the remaining height in the chat's vertical stack. Its composer is a sibling outside the scroll content. Background geometry readers measure the space already assigned by layout. Earlier paging restores the visible row after prepending and evicting distant rows unless the reader has moved on.
 
 Retain at most 500 displayed events (400 plus 100 rows of slack) and up to 400 deferred live events totaling at most 4 MiB per conversation. Live overflow trims from the front; earlier paging trims from the back. A usable server page token is preferred. When none aligns with the bounded window, recover an older page with `transcript --around <first-retained-event>`; never manufacture an opaque cursor or keep growing while waiting for one. Expanded IDs, spacing and paging anchors are pruned with the retained rows. A page larger than the window also needs event-anchor recovery.
 
@@ -10,9 +10,106 @@ On a same-session reconnect while browsing (issue 150), the incoming tail must s
 
 While following live or returning to latest (issue 154), a successful tail with an explicit empty event list replaces the retained history even when the session ID stays the same. Discard deferred rows and the old paging cursor before accepting new turns. Unavailable pages, missing event lists and empty poll updates leave the history intact.
 
+## Two sends during a working turn (issue 552)
+
+A delivery can replace the pending input, advance the transcript and shrink the queue in the same layout update. Observe the projected inputs, interrupt notice, transcript revision and available scroll viewport together in the background of the scroll view. The background reads the space assigned by the parent. It never proposes a size for the transcript. Keep the pending input's local ID until the matching native event is confirmed. Resolve the last row at scroll time so a queued scroll uses the current target even if delivery has replaced that row.
+
+An estimated height change alone never starts a follow. Remember the history epoch and last event ID only when a row is visible and the transcript reaches the bottom. A new tail starts with a scroll to the last displayed row. If the lazy stack leaves a gap above the bottom padding, aim subsequent corrections at the transcript. Repeating the same row scroll can leave the newest reply out of view indefinitely. If a revision interrupts an append before it lands, the replacement attempt still starts at the row.
+
+An in-place edit in the same epoch and viewport only needs a transcript scroll if there is a gap. Stop correcting a continuing follow once pinned. Each attempt has a fixed budget of 30 ticks. Blank landings detour through other rows and return to a row before correcting any remaining gap. User interaction and row jumps clear the remembered position.
+
+A Find jump used to keep scrolling to its old row when delivery changed the estimated height after Find closed. Corrections now belong to the active match and query. A jump can land on a different row even when the transcript looks populated. Use the visible IDs to check for the requested row, resolving folded calls through the session. A miss uses the existing detour budget. A match at the start of a message keeps the row's top anchor. Later hits and tool details can reveal individual lines. If Find closes during a detour, return from the detour before retiring the jump.
+
+The headless layout harness sends two messages to a synthetic working agent over a 400-row history. It reverses the order of the queue receipt and native event and repeats the sequence while reading an earlier reply. After the last signal, allow at most eight run-loop turns with work and require the final eight samples to stay quiet. The counters cover app callbacks and scroll requests. They do not measure internal SwiftUI placement passes.
+
+Both systems reproduced scrolling after Find closed. Neither reproduced a sustained main-thread hang. These are observations after the second confirmation in one run per build. Geometry counts scroll geometry actions, size counts viewport size changes and writes count changes to the outer viewport height.
+
+| macOS | Position | Build | Follow calls | Scroll requests | Geometry | Size | Writes | Busy turns |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 26.7.4 | Following | Before | 2 | 2 | 5 | 1 | 0 | 3 |
+| 26.7.4 | Following | After | 1 | 1 | 3 | 1 | 0 | 3 |
+| 26.7.4 | Browsing | Before | 0 | 2 | 1 | 0 | 0 | 2 |
+| 26.7.4 | Browsing | After | 0 | 0 | 1 | 0 | 0 | 1 |
+| 27.2.1 | Following | Before | 2 | 1 | 1 | 1 | 0 | 2 |
+| 27.2.1 | Following | After | 1 | 1 | 1 | 1 | 0 | 2 |
+| 27.2.1 | Browsing | Before | 0 | 2 | 1 | 0 | 0 | 2 |
+| 27.2.1 | Browsing | After | 0 | 0 | 1 | 0 | 0 | 1 |
+
+Across both sends including the final confirmation while browsing, scroll requests fell from nine to zero on macOS 26.7.4 and from eight to zero on macOS 27.2.1. The builds used SDKs 27.3 and 15.5 respectively.
+
+### Sustained revisions (issue 552)
+
+The production window holds at most 500 rows. Only the staged layout harness lifts the limit to exercise larger histories. It checks the loaded count, a single projected pending input, follow mode, visible rows and the bottom gap on every revision. Short replies, long wrapped replies and tool rows share the stack. The last reply cycles through five lengths. Each text update is followed by a timestamp-only revision with the same text.
+
+The harness drives six run-loop turns per revision, advancing the 16 ms correction wait explicitly each turn. It drains another 36 turns after the stream. A SwiftUI `Layout` around each event and pending row counts calls to `placeSubviews`. This measures row placement work exposed to the app. Private stack passes, anchor translations and prefetch calls are outside that count. Main-thread CPU time covers applying the revision and driving layout. It excludes initial loading and is observational only.
+
+Each row summarizes 200 revisions. Parentheses give the maximum for one revision. Stationary counts requests across the 100 timestamp-only revisions. The regression allows one request per revision, zero stationary or drain requests and at most 40 row placements per revision at every history size. All six runs after the follow changes stayed pinned, with 80 requests and 240 placements each. These timings predate the change to visibility measurement below.
+
+| macOS | Events | Build | Requests/revision (max) | Stationary | Placements/revision (max) | CPU ms/revision |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| 26.7.4 | 200 | Before | 2.00 (2) | 200 | 1.40 (4) | 4.079 |
+| 26.7.4 | 200 | After | 0.40 (1) | 0 | 1.20 (4) | 2.659 |
+| 26.7.4 | 2,000 | Before | 1.00 (1) | 100 | 1.20 (4) | 5.497 |
+| 26.7.4 | 2,000 | After | 0.40 (1) | 0 | 1.20 (4) | 2.653 |
+| 26.7.4 | 8,000 | Before | 1.00 (1) | 100 | 1.70 (5) | 9.914 |
+| 26.7.4 | 8,000 | After | 0.40 (1) | 0 | 1.20 (4) | 3.077 |
+| 27.2.1 | 200 | Before | 1.00 (1) | 100 | 1.60 (6) | 8.547 |
+| 27.2.1 | 200 | After | 0.40 (1) | 0 | 1.20 (4) | 8.175 |
+| 27.2.1 | 2,000 | Before | 1.00 (1) | 100 | 1.60 (6) | 9.287 |
+| 27.2.1 | 2,000 | After | 0.40 (1) | 0 | 1.20 (4) | 5.958 |
+| 27.2.1 | 8,000 | Before | 1.00 (1) | 100 | 1.60 (6) | 10.047 |
+| 27.2.1 | 8,000 | After | 0.40 (1) | 0 | 1.20 (4) | 6.512 |
+
+The pre-PR code repeated scrolls and spent more CPU time per revision as history grew in the runs above. The effect varied. The macOS 26 baseline and an earlier macOS 27 baseline wrapped rows directly in the placement probe. The shared harness enables it only during streaming. The earlier macOS 27 baseline made 538, 544 and 200 requests respectively, peaking at three per revision, with CPU times of 13.826, 13.543 and 11.273 ms. This confirms redundant work. Neither system showed an unbounded correction loop, and larger histories did not consistently multiply requests. These measurements cannot establish the cause of the sustained hang in issue 552.
+
+### Multiple layout updates in one frame (issue 552)
+
+Four samples across two incidents showed repeated lazy placement and `LazyLayoutCacheItem.AllItemsPhaseMutation` within `GraphHost.flushTransactions()`. The earlier incident had two `ScrollTargetVisibilityChange` faults and one `OnScrollGeometryChange` fault. App scroll counts cannot detect a loop that stays inside the framework.
+
+The headless harness reads `OSLogStore` for its own process after unmounting Chat. It fails on any multiple-update-per-frame diagnostic, including ones from other modifiers, and requires its own completion marker. A separate control that changed row height from a geometry callback produced the geometry diagnostic on macOS 27.2.1.
+
+On macOS 26.7.4 the first sweep used a working mock unit and real AppKit message views. Each variant sent twice while following, then twice while reading an earlier reply. Receipts and events arrived in opposite orders. The full window started at 500 rows. Live delivery trimmed the front while appending at the back. While reading, Chat deferred new events until Jump to latest. Counts below describe one run. The exact frame varied between runs.
+
+| Change from the 400-row mixed history | Faults observed |
+| --- | --- |
+| Initial load, height changes, Find and paging | 2 visibility, 1 geometry across this group |
+| Switch back from tables and prepare the live history | 1 geometry |
+| Two sends | 2 visibility during the final browsing and return-to-latest interval |
+| Full window, unanimated 320-point width changes, or a tool disclosure | None in each case |
+| Width changes with the sidebar's `Motion.panel` | 1 revision observer `onChange` while following the first pending send |
+| Toggle the ended-terminal flag, then separately put `.animation(Motion.fast, value:)` above Chat | None in either case. The production modifier is on the separate Terminal branch. |
+| Animate the mutations, with and without front trimming | None in either case |
+| Replace tool rows with wrapped AppKit replies | None |
+| Lay out each mutation synchronously, with and without trimming, then combine trimming, disclosure and both animations | None in these three cases |
+| Randomized history replacements | 2 visibility, 1 geometry |
+
+Clearing animation on the scroll view alone still produced the incident's pair of visibility faults and one geometry fault at a 460-point window height and again with the first send pending. The animated width case still logged a revision observer fault. With two sends outstanding together, the first inline input moved into a two-entry queue. Neither short nor multiline messages logged a fault in that trial, including the combined resize and disclosure case.
+
+The stack supplies bounds anchors for placed events, folded tool runs, notices and pending inputs. One background measurement intersects them with the scroll viewport. A visible fraction of 0.01 selects the first reading anchor. The same pass collects all row IDs visible by at least 0.000001 so a small slice of a tall message still counts for blank recovery. The scroller checks those IDs against the session's current folds. When a gesture reaches the top, paging waits for a top measurement with a readable row, even if the gesture has already ended. Chat saves that row as the anchor before requesting earlier messages. This replaces both target observers and the scroll geometry observer.
+
+Using `.task(id:)` for each extent still logged four `onChange` faults on each of macOS 26.7.4 and 27.2.1. Each background reader now passes values to a zero-size AppKit view. Its coordinator keeps one pending value and schedules at most one main-actor task to consume the latest layout. Dismantling the view discards pending work. The separate viewport and revision measurement uses the same mechanism so intermediate layouts cannot synchronously change the queue, Find results or browsing state.
+
+The first run with coalesced measurements logged no faults on macOS 26.7.4, but two samples during the first send showed no event row. Targeting the last row on every revision caused 100 stationary scrolls over the 200-event fixture on macOS 27.2.1. The follow task therefore distinguishes a new tail from an in-place edit. Both cases keep the same correction budget.
+
+To repeat the regression, run `sh app/Tests/check.sh chat-layout`. It grows the last reply, resizes the 900-point-wide window from 760 to 460 points tall, then exercises paging and session switches. At 520 points tall it sends twice over the mixed history, first while pinned and then while reading row 150. Each send adds a tool and a two-line reply while the input is pending, expands the reply to eleven lines, and replaces the input with the confirmed user event. Before the third pair, the harness fills the 500-row window. It animates a 320-point sidebar inset during insertion and confirmation. Paging must now restore the measured anchor without the harness assigning it.
+
+Before tool folding, both runs logged zero per-frame faults, including at the 460-point resize and the first pending send. All 164 changes settled. The 91 jumps showed rows within 203 ms on macOS 26.7.4 and 111 ms on macOS 27.2.1. Each system stayed pinned through 600 revisions, with at most one scroll per revision and zero stationary or drain requests. Neither scrolled during delivery while browsing. The sustained hang itself did not reproduce. The regression covers its observed precursor.
+
+### One last reply (issue 552)
+
+Editing a streaming reply in place and sending twice can both miss an append that stops short. The next change can start a new follow and hide the gap. The harness now pins a mixed history ending in a 90-line reply and a tool call, appends a single short or wrapped reply, and sends nothing else. It advances 36 turns to drain the correction budget. For eight more turns it requires visible rows, follow mode and a bottom gap of at most 13 points, including the 12 points of padding.
+
+With seed 99, the isolated case on the previous PR head (`3ca1c254`, macOS 27.2.1) left nine replies 358–634 points short. One additional load missed its starting position. Both reply lengths failed in both history sizes. The final harness also separates tool calls with replies in half the histories so the stack still has exactly 120 or 400 rows after tool folding.
+
+During two sends, successive scrolls to a pending input could leave zero event rows mounted while the preceding reply grew or the input disappeared. Each displayed row now keeps its own container in the lazy stack, including when a new row takes its place at the end. The last container also holds any pending inputs. The row and each input retain separate measurement anchors. With an empty history, a starting prompt or an intervening notice, the inputs keep their own position at the end. Grouping several recent events together disrupted Find and folding, so earlier rows stay independent.
+
+On macOS 26.7.4 and 27.2.1 all 16 quiet appends stayed within 12 points of the bottom. Both systems settled all 164 changes and passed 110 jumps, including folded runs. Neither logged a multiple-update-per-frame fault. Across 600 streaming revisions per system each revision requested at most one scroll, with none on stationary updates or after the stream. A separate run on macOS 26 repeated the two sends 15 times without a blank sample. The sustained hang in issue 552 remains unconfirmed.
+
 ## Paging, full messages and disclosures (UI38–UI40)
 
-Jump to latest and scrolling back to the live tail retire the outstanding earlier-page request. Its response can no longer change the visible rows, cursor, failure or loading state, even if the user starts another page read. Only a successful prepend restores the prior visible anchor. The existing bounded scroll recovery handles that jump.
+Jump to latest and scrolling back to the live tail retire the outstanding earlier-page request. Its response can no longer change the visible rows, cursor, failure or loading state, even if the user starts another page read. A successful prepend restores the prior visible anchor using the existing bounded scroll recovery. A new gesture, scrolling away from the top during the same gesture, a newer jump such as Find, or leaving the view cancels that restoration. A page that is still valid can load without scrolling back.
+
+On `dada3219`, `ChatScrollHarness` paged with row 120 still measured when the gesture ended at the top. It now requires the page to wait for row 0. `ChatLayoutHarness` suspends a page at row 60, jumps to row 30 with Find and releases the response. The earlier rows must load without another scroll request.
 
 Load full message accepts either a single event or a page. Only the requested ID can update the original row. A stream edit, eviction or history replacement while the read is pending invalidates it. Other rows and the pending count stay intact.
 

@@ -27,47 +27,113 @@ enum ChatScrollRegion: Equatable {
     }
 }
 
+struct ChatRows: PreferenceKey {
+    static var defaultValue: [(id: String, bounds: Anchor<CGRect>)] { [] }
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+extension View {
+    func chatRow(_ id: String) -> some View {
+        anchorPreference(key: ChatRows.self, value: .bounds) { [(id, $0)] }
+    }
+
+    @MainActor func measureChatRows(in chat: ChatSession, scroll: ChatScroll, page: @escaping () -> Void) -> some View {
+        backgroundPreferenceValue(ChatRows.self) { rows in
+            GeometryReader { proxy in
+                let extent = ChatExtent(proxy, rows: rows)
+                ChatMeasurement(value: extent, initial: true) { [history = chat.history] _, extent in
+                    guard history === chat.history else { return }
+                    scroll.extent = extent
+                    scroll.moved(to: extent.region, history: history, page: page)
+                }
+            }
+        }
+    }
+}
+
 struct ChatExtent: Equatable {
     let region: ChatScrollRegion
     let height: CGFloat
     let short: Bool
+    let visibleRows: [String]
+    let first: String?
+}
 
-    init(measuring geometry: ScrollGeometry) {
+extension ChatExtent {
+    init(_ proxy: GeometryProxy, rows: ChatRows.Value) {
+        let viewport = proxy.bounds(of: .scrollView(axis: .vertical)) ?? .zero
+        let geometry = ScrollGeometry(contentOffset: viewport.origin, contentSize: proxy.size, contentInsets: EdgeInsets(), containerSize: viewport.size)
         region = ChatScrollRegion(geometry)
-        height = geometry.contentSize.height
-        short = height - geometry.visibleRect.maxY > 12
+        height = proxy.size.height
+        short = height - viewport.maxY > 12
+        var visible: [String] = [], anchor: String?
+        for row in rows {
+            let frame = proxy[row.bounds]
+            guard frame.height > 0, frame.intersects(viewport) else { continue }
+            let fraction = frame.intersection(viewport).height / frame.height
+            if fraction >= 0.000_001 { visible.append(row.id) }
+            if fraction >= 0.01, anchor == nil { anchor = row.id }
+        }
+        visibleRows = visible
+        first = anchor
     }
 }
 
 final class ChatScroll {
+    private enum Top { case none, reached, awaitingRows }
     private(set) var region = ChatScrollRegion.unavailable
     private var interacting = false
     private var paged = false
-    private var pendingTop = false
+    private var top = Top.none
+    private(set) var pageGeneration = 0
     private var aiming: Task<Void, Never>?
     private static let corrections = 30, detours = [8, 2, 1, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
     var extent: ChatExtent?
-    var visibleRows: [String] = []
+    var visibleRows: [String] { extent?.visibleRows ?? [] }
+    private var pinned: (epoch: Int, tail: String?)?
 
-    @MainActor private func aim(in chat: ChatSession, toBottom: Bool, detour: @escaping @MainActor (Int) -> Void,
+    @MainActor private func hasVisibleRows(in chat: ChatSession) -> Bool {
+        visibleRows.contains { chat.rowID($0) == $0 }
+    }
+
+    @MainActor private func aim(in chat: ChatSession, row: String? = nil, revision: Bool = false, detour: @escaping @MainActor (Int) -> Void,
+                                current: @escaping @MainActor () -> Bool,
                                 reveal: (@MainActor () -> Bool)? = nil, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
+        let toBottom = row == nil
+        let target = (epoch: chat.history.epoch, tail: chat.history.items.last?.id)
+        let continuing = revision && pinned?.epoch == target.epoch && hasVisibleRows(in: chat)
+        let startAtRow = toBottom && (!continuing || pinned?.tail != target.tail)
+        if !continuing { pinned = nil }
         aiming = Task { @MainActor [weak self] in
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, current() else { return }
             var height = self?.extent?.height
-            scroll(toBottom)
+            if !continuing || startAtRow || self?.extent?.short == true { scroll(startAtRow) }
             var detours = 0, away = false, returned = false
             for _ in 0..<Self.corrections {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-                guard let self else { return }
-                let blank = !self.visibleRows.contains { chat.rowID($0) == $0 }, short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
-                if blank, detours < Self.detours.count {
+                guard !Task.isCancelled, let self else { return }
+                guard current() else {
+                    if away && !toBottom { scroll(true) }
+                    return
+                }
+                let blank = !self.hasVisibleRows(in: chat)
+                let short = toBottom && (self.extent?.short ?? self.region.awayFromBottom)
+                if toBottom && !away && !returned && !blank && !short && self.extent?.region == .bottom {
+                    self.pinned = target
+                    if continuing && detours == 0 { return }
+                }
+                let missed = !away && !returned && row.map { !self.visibleRows.contains(chat.rowID($0)) } == true
+                if blank || missed, detours < Self.detours.count {
+                    self.pinned = nil
                     detours += 1
                     away = true
                     detour(Self.detours[detours - 1])
                 } else if !away, !returned, !blank, reveal?() == true {
                     height = self.extent?.height
-                } else if away || returned || short || self.extent?.height != height {
+                } else if away || returned || short || (!toBottom && self.extent?.height != height) {
                     let toRow = detours > 0 && (away || returned || blank || !short)
                     returned = away
                     away = false
@@ -75,14 +141,18 @@ final class ChatScroll {
                     scroll(toRow)
                 }
             }
-            if away { scroll(true) }
+            if away && (!toBottom || current()) { scroll(true) }
         }
     }
 
     @MainActor func show(_ id: String, in chat: ChatSession, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
+        cancelPageRestore()
         let match = find?.current, query = find?.query
-        aim(in: chat, toBottom: false, detour: { Self.detour($0, from: id, in: chat, proxy) }, reveal: {
-            guard let find, let match, let query, match.event == id, find.open, find.current == match, find.query == query,
+        let searching = find?.open == true && match?.event == id
+        aim(in: chat, row: id, detour: { Self.detour($0, from: id, in: chat, proxy) }, current: {
+            !searching || (find?.open == true && find?.current == match && find?.query == query)
+        }, reveal: {
+            guard searching, let find, let match, let query, match.field != .message || match.range.location > 0,
                   let text = find.activeText, text.window != nil, let rect = text.lineRect(for: match, query: query) else { return false }
             if text.visibleRect.contains(rect) { return true }
             return Self.reveal(rect, in: text)
@@ -119,10 +189,9 @@ final class ChatScroll {
         return placed
     }
 
-    @MainActor func follow(_ transcript: String, in chat: ChatSession, _ proxy: ScrollViewProxy, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
+    @MainActor func follow(_ transcript: String, in chat: ChatSession, _ proxy: ScrollViewProxy, revision: Bool, while following: @escaping @MainActor () -> Bool, lastRow: @escaping @MainActor () -> String?) {
         guard following() else { return }
-        aim(in: chat, toBottom: true, detour: { if following() { Self.detour($0, from: nil, in: chat, proxy) } }) { toRow in
-            guard following() else { return }
+        aim(in: chat, revision: revision, detour: { Self.detour($0, from: nil, in: chat, proxy) }, current: following) { toRow in
             let row = toRow ? lastRow() : nil
             proxy.scrollTo(row ?? transcript, anchor: .bottom)
         }
@@ -135,12 +204,18 @@ final class ChatScroll {
         proxy.scrollTo(shown[target >= rows ? target - rows : target + rows < shown.count ? target + rows : 0].id, anchor: .top)
     }
 
+    func cancelPageRestore() {
+        pageGeneration &+= 1
+        if top == .awaitingRows { top = .none }
+    }
+
     func reset() {
+        cancelPageRestore()
         aiming?.cancel()
+        pinned = nil
         region = .unavailable
-        visibleRows = []
         extent = nil
-        pendingTop = false
+        top = .none
         interacting = false
         paged = false
     }
@@ -148,7 +223,9 @@ final class ChatScroll {
     func phase(_ phase: ScrollPhase, at current: ChatScrollRegion, history: ChatHistory, context: Bool, page: () -> Void) {
         switch phase {
         case .interacting:
+            cancelPageRestore()
             aiming?.cancel()
+            pinned = nil
             if !interacting {
                 interacting = true
                 paged = false
@@ -160,24 +237,29 @@ final class ChatScroll {
             moved(to: current, history: history, page: page)
             let shouldFollow = interacting && !paged && current == .bottom && !context && history.browsing
             interacting = false
-            pendingTop = false
+            if top != .awaitingRows || current != .top { top = .none }
             if shouldFollow { history.follow() }
         default:
+            if phase == .tracking { cancelPageRestore() }
             interacting = false
-            pendingTop = false
+            top = .none
         }
     }
 
     func moved(to current: ChatScrollRegion, history: ChatHistory, page: () -> Void) {
         guard current != .unavailable else { return }
         if current != region {
-            pendingTop = current == .top && region != .unavailable
+            if interacting && paged { cancelPageRestore() }
+            top = current == .top && region != .unavailable ? .reached : .none
             region = current
         }
-        guard interacting, !paged, current.awayFromBottom else { return }
-        if !history.browsing { history.browse() }
-        guard pendingTop else { return }
-        pendingTop = false
+        let reading = interacting && !paged && current.awayFromBottom
+        if reading && !history.browsing { history.browse() }
+        if reading && top == .reached { top = .awaitingRows }
+        guard history.browsing, let extent, extent.region == current, let first = extent.first else { return }
+        history.scrollAnchor = first
+        guard top == .awaitingRows else { return }
+        top = .none
         if history.canPage {
             paged = true
             page()
@@ -185,8 +267,66 @@ final class ChatScroll {
     }
 }
 
+struct ChatMeasurement<Value: Equatable>: NSViewRepresentable {
+    let value: Value
+    var initial = false
+    let action: (Value, Value) -> Void
+
+    @MainActor final class Coordinator {
+        var previous: Value?
+        var pending: ChatMeasurement?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        let coordinator = Coordinator()
+        if !initial { coordinator.previous = value }
+        return coordinator
+    }
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? { .zero }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let coordinator = context.coordinator
+        if coordinator.pending != nil { coordinator.pending = self; return }
+        guard coordinator.previous != value else { return }
+        coordinator.pending = self
+        Task { @MainActor [weak coordinator] in
+            guard let coordinator, let next = coordinator.pending else { return }
+            coordinator.pending = nil
+            guard coordinator.previous != next.value else { return }
+            let previous = coordinator.previous ?? next.value
+            coordinator.previous = next.value
+            next.action(previous, next.value)
+        }
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.pending = nil
+    }
+}
+
 struct ChatRevisionObserver: View {
+    private struct Change: Equatable {
+        let revision: Int
+        let inputs: [ConversationInput]
+        let notice: String?
+        let viewport: CGSize
+    }
+
     let history: ChatHistory
-    let action: () -> Void
-    var body: some View { Color.clear.onChange(of: history.revision) { _, _ in action() } }
+    let inputs: [ConversationInput]
+    let notice: String?
+    let action: (Bool, Bool) -> Void
+    var body: some View {
+        GeometryReader { viewport in
+            let change = Change(revision: history.revision, inputs: inputs, notice: notice, viewport: viewport.size)
+            ChatMeasurement(value: change) { previous, next in
+                let revised = previous.revision != next.revision
+                if revised || (next.viewport.width > 0 && next.viewport.height > 0) {
+                    action(revised, previous.viewport != next.viewport)
+                }
+            }
+        }
+    }
 }

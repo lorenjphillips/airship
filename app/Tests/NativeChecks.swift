@@ -230,14 +230,37 @@ final class NativeChecks {
                 ("ConnectionStatus.swift", "{ store.recoverConnection(host) }", "Reconnect"),
                 ("DesignSystem/States.swift", ".chord(KeyCap.copyCommand)", "Copy")
             ]
-            let scroll = sources.appendingPathComponent("ChatScroll.swift"), entry = "init(_ geometry: ScrollGeometry) {"
-            let original = try String(contentsOf: scroll, encoding: .utf8)
-            guard original.contains(entry) else { throw CheckFailure(description: "Missing chat layout probe") }
-            try original.replacingOccurrences(of: entry, with: entry + "\n        ChatLayoutHarness.sample(geometry)").write(to: scroll, atomically: true, encoding: .utf8)
+            let layoutProbes = [
+                "ChatHistory.swift": [
+                    ("static let limit = 400", "static var limit = 400")
+                ],
+                "ChatScroll.swift": [
+                    ("Task.sleep(for: .milliseconds(16))", "ChatLayoutHarness.correctionTick()"),
+                    ("scroll.extent = extent", #"ChatLayoutHarness.record(\.geometry); scroll.extent = extent"#),
+                    ("init(_ geometry: ScrollGeometry) {", "init(_ geometry: ScrollGeometry) { ChatLayoutHarness.sample(geometry)"),
+                    ("proxy.scrollTo(", #"ChatLayoutHarness.record(\.scrolls); proxy.scrollTo("#),
+                    ("clip.scroll(to:", #"ChatLayoutHarness.record(\.scrolls); clip.scroll(to:"#),
+                    ("let revised = previous.revision", #"if previous.viewport != next.viewport { ChatLayoutHarness.record(\.sizes) }; let revised = previous.revision"#)
+                ],
+                "ChatView.swift": [
+                    ("input: input, queue: queue).padding(.bottom, Space.x16)", "input: input, queue: queue).padding(.bottom, Space.x16).modifier(ChatLayoutHarness.MeasureRow())"),
+                    ("scroll.follow(", #"ChatLayoutHarness.record(\.follows); scroll.follow("#),
+                    ("viewportHeight = height", #"ChatLayoutHarness.record(\.heights); viewportHeight = height"#)
+                ]
+            ]
+            for (file, replacements) in layoutProbes {
+                let url = sources.appendingPathComponent(file)
+                var source = try String(contentsOf: url, encoding: .utf8)
+                for (old, new) in replacements {
+                    guard source.contains(old) else { throw CheckFailure(description: "Missing chat layout probe: " + old) }
+                    source = source.replacingOccurrences(of: old, with: new)
+                }
+                try source.write(to: url, atomically: true, encoding: .utf8)
+            }
             let chatView = sources.appendingPathComponent("ChatView.swift"), row = "}.padding(.bottom, Space.scaled(CGFloat(row.gap)))"
             let transcript = try String(contentsOf: chatView, encoding: .utf8)
             guard transcript.contains(row) else { throw CheckFailure(description: "Missing chat row probe") }
-            try transcript.replacingOccurrences(of: row, with: row + ".background(ChatLayoutHarness.RowMark())").write(to: chatView, atomically: true, encoding: .utf8)
+            try transcript.replacingOccurrences(of: row, with: row + ".background(ChatLayoutHarness.RowMark()).modifier(ChatLayoutHarness.MeasureRow())").write(to: chatView, atomically: true, encoding: .utf8)
             for (file, anchor, label) in markers {
                 let url = sources.appendingPathComponent(file)
                 var source = try String(contentsOf: url, encoding: .utf8)

@@ -29,8 +29,15 @@ enum ChatScrollHarness {
         history.replace(TranscriptPage(events: rows, before: "older"))
         let revision = history.revision
         var pages = 0
+        let middle = ChatExtent(region: .middle, height: 10000, short: true, visibleRows: ["row-120", "row-121"], first: "row-120")
+        let top = ChatExtent(region: .top, height: 10000, short: true, visibleRows: ["row-0", "row-1"], first: "row-0")
         func move(_ region: ChatScrollRegion) {
-            scroll.moved(to: region, history: history) { pages += 1 }
+            if region == .middle { scroll.extent = middle }
+            if region == .top { scroll.extent = top }
+            scroll.moved(to: region, history: history) {
+                precondition(history.scrollAnchor == "row-0")
+                pages += 1
+            }
         }
         func phase(_ phase: ScrollPhase, _ region: ChatScrollRegion, context: Bool = false) {
             scroll.phase(phase, at: region, history: history, context: context) { pages += 1 }
@@ -48,7 +55,7 @@ enum ChatScrollHarness {
         move(.unavailable)
         precondition(!history.browsing)
         move(.middle)
-        precondition(history.browsing)
+        precondition(history.browsing && history.scrollAnchor == "row-120")
         history.apply([TranscriptEvent(id: "new", kind: "assistant", text: "New message")])
         precondition(history.pending == 1)
         phase(.decelerating, .middle)
@@ -56,8 +63,11 @@ enum ChatScrollHarness {
         phase(.idle, .bottom)
         precondition(pages == 1 && history.browsing && history.pending == 1)
         phase(.interacting, .middle)
+        move(.middle)
         phase(.idle, .top)
-        precondition(pages == 2)
+        precondition(pages == 1, "Paged from the middle before the top measurement arrived")
+        move(.top)
+        precondition(pages == 2 && history.scrollAnchor == "row-0")
 
         phase(.animating, .middle)
         move(.top)
@@ -81,13 +91,19 @@ enum ChatScrollHarness {
         precondition(history.browsing && pages == 2)
 
         for geometryFirst in [false, true] {
+            history.resume()
+            history.scrollAnchor = nil
             phase(.tracking, .middle)
             move(.middle)
             let before = pages
+            scroll.extent = top
             if geometryFirst { move(.top) }
             move(.unavailable)
             precondition(pages == before)
-            phase(.interacting, .top)
+            scroll.phase(.interacting, at: .top, history: history, context: false) {
+                precondition(history.browsing && history.scrollAnchor == "row-0")
+                pages += 1
+            }
             precondition(pages == before + 1)
             move(.top)
             move(.middle)
@@ -101,7 +117,7 @@ enum ChatScrollHarness {
     }
 }
 
-private final class SuspendedTranscript: CLIRunner {
+final class SuspendedTranscript: CLIRunner {
     let path: String? = nil
     let reads = AsyncStream<CheckedContinuation<Envelope, Never>>.makeStream()
 
