@@ -727,4 +727,7 @@ mod settle_tests;
 mod remote_completion_tests;
 
 #[cfg(test)]
+mod moved_completion_tests;
+
+#[cfg(test)]
 mod completion_cost;

@@ -25,7 +25,9 @@ impl Drop for SearchPath {
     }
 }
 
-async fn enrollment(service: &Service) -> TestResult<airship_engine::transport::Enrollment> {
+pub(super) async fn enrollment(
+    service: &Service,
+) -> TestResult<airship_engine::transport::Enrollment> {
     let request = inventory::Request::InitializeIdentity;
     let inventory::Reply::Identity(identity) = inventory::request(&service.writer, request).await?
     else {
@@ -122,23 +124,26 @@ impl Pair {
     }
 
     pub(super) async fn connect(&self) -> TestResult {
-        let listener = UnixListener::bind(&self.link)?;
-        let peer = self.peer.clone();
-        self.peer
-            .jobs
-            .spawn(async move {
-                while let Ok((stream, _)) = listener.accept().await {
-                    let served = peer.clone();
-                    peer.jobs
-                        .spawn(async move {
-                            let _ = inbound(stream, served).await;
-                        })
-                        .await;
-                }
-            })
-            .await;
+        serve(&self.peer, UnixListener::bind(&self.link)?).await;
         Ok(())
     }
+}
+
+pub(super) async fn serve(service: &Arc<Service>, listener: UnixListener) {
+    let peer = service.clone();
+    service
+        .jobs
+        .spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let served = peer.clone();
+                peer.jobs
+                    .spawn(async move {
+                        let _ = inbound(stream, served).await;
+                    })
+                    .await;
+            }
+        })
+        .await;
 }
 
 #[tokio::test]
