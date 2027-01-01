@@ -83,3 +83,22 @@ fn runner_start_records_its_request_without_a_recent_project() -> Result<()> {
     assert_eq!(recorded, (1, 0));
     Ok(())
 }
+
+#[test]
+fn saved_specs_beyond_the_earlier_size_limits_still_read() -> Result<()> {
+    let mut connection = database()?;
+    let padding = "x".repeat(5700 * 1024);
+    for index in 0..3 {
+        let mut request = begin_request(&format!("fixture-{index}"))?;
+        request.slots = 4;
+        if let Some(spec) = request.spec.as_mut() {
+            spec.tags.insert("padding".into(), padding.clone());
+        }
+        apply(&mut connection, Request::Begin(Box::new(request)), 1000)?;
+    }
+    let snapshot = snapshot(&connection)?;
+    assert_eq!(snapshot.units.len(), 3);
+    assert_eq!(snapshot.launches.len(), 3);
+    assert_eq!(snapshot.jobs.len(), 3);
+    Ok(())
+}
