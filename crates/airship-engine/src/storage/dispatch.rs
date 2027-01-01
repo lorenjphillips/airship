@@ -17,7 +17,7 @@ impl Database {
                 &request,
                 DbRequest::ReadStatus
                     | DbRequest::UnitsRevision
-                    | DbRequest::LoadLaunchRoots
+                    | DbRequest::CheckClosedLaunch(_)
                     | DbRequest::Maintain
                     | DbRequest::Install(_)
                     | DbRequest::Units(
@@ -61,7 +61,7 @@ impl Database {
                 &request,
                 DbRequest::ReadStatus
                     | DbRequest::UnitsRevision
-                    | DbRequest::LoadLaunchRoots
+                    | DbRequest::CheckClosedLaunch(_)
                     | DbRequest::Maintain
                     | DbRequest::Install(_)
                     | DbRequest::UninstallHandoff
@@ -604,8 +604,13 @@ impl Database {
                         .map(|()| DbReply::LaunchRootRegistered),
                 );
             }
-            DbRequest::LoadLaunchRoots => {
-                reply.send(load_launch_roots(&self.connection).map(DbReply::LaunchRoots));
+            DbRequest::CheckClosedLaunch(keys) => {
+                reply.send(keys.closed_launch(&self.connection).map(|matched| {
+                    DbReply::ClosedLaunch {
+                        revision: self.revision().units,
+                        matched,
+                    }
+                }));
             }
             DbRequest::ReadStatus => reader.submit(ReadJob::Status {
                 now: self.clock.now(),

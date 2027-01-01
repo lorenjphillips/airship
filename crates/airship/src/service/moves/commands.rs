@@ -216,7 +216,7 @@ pub(super) async fn dispatch_request(
                 let source = &source;
                 async move {
                     let _permit = permits.acquire().await.map_err(|failure|error("internal",failure.to_string()))?;
-                    let mut caller = origin.fan_out_copy(&NativeProcessInspector,&scope(&service.host,service.uid,&service.current_roots().await?),&framework::roots(service).await?).map_err(fan_out_refusal)?;
+                    let mut caller = origin.fan_out_copy(&NativeProcessInspector,&service.caller_scope(origin).await?,&framework::roots(service).await?).map_err(fan_out_refusal)?;
                     let mut resolved = invocation.clone();
                     resolved.arguments.insert("to".into(),json!(destination));
                     resolved.options.insert("fan_out".into(),json!(true));

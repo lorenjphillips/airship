@@ -147,3 +147,47 @@ fn snapshot_orders_units_by_name_and_launches_by_creation_time_with_id_ties() ->
     assert_eq!(launches, ["d", "b", "c"]);
     Ok(())
 }
+
+#[test]
+fn verification_skips_closed_owners_and_their_steps() -> Result<()> {
+    let mut db = database()?;
+    let start = begin_request("current")?;
+    let Reply::Accepted { unit, .. } = apply(&mut db, Request::Begin(Box::new(start)), 1000)?
+    else {
+        return Err(Error::Closed);
+    };
+    let root = LaunchRoot {
+        launch_id: unit.launch_id.clone(),
+        unit_id: unit.id.clone(),
+        pid: 42,
+        native_start: "ticks:1".into(),
+        boot_id: "fixture".into(),
+        uid: 1000,
+        gid: 1000,
+        capabilities: None,
+        oneshot: false,
+        read_only: false,
+        created_at: 1001,
+    };
+    apply(
+        &mut db,
+        Request::Receipt {
+            launch: unit.launch_id.clone(),
+            pane: "%1".into(),
+            root: root.clone(),
+        },
+        1001,
+    )?;
+    db.execute_batch(
+        "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10001)
+         INSERT INTO units SELECT 'past-'||i,'past','host',spec,'past-'||i,NULL,NULL,'closed',NULL,1,1,2,operation_id FROM ids CROSS JOIN units;
+         INSERT INTO launch_roots SELECT launch_id,id,42,'ticks:2','fixture',1000,1000,'[null,false,false]',1 FROM units WHERE closed IS NOT NULL;
+         INSERT INTO unit_launches(id,operation_id,unit_id,phase,root_launch,created_at)
+         SELECT launch_id,operation_id,id,'released',launch_id,1 FROM units WHERE closed IS NOT NULL;
+         INSERT INTO unit_stop_evidence SELECT launch_id,'[]' FROM units WHERE closed IS NOT NULL;
+         INSERT INTO runner_steps SELECT id,'run',1,launch_id,0,'{}',1 FROM units WHERE closed IS NOT NULL;"
+    )?;
+    db.progress_handler(10000, Some(|| true))?;
+    assert_eq!(verification_roots(&db)?, [root.managed()?]);
+    Ok(())
+}

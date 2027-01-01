@@ -57,9 +57,18 @@ struct Conversation {
 impl Conversation {
     async fn new() -> TestResult<Self> {
         let fixture = Fixture::new()?;
-        let root = &fixture.0;
         let started = now();
-        let mut service = service_at(root, "destination", Arc::new(Fixed(started))).await?;
+        let service = service_at(&fixture.0, "destination", Arc::new(Fixed(started))).await?;
+        Self::start(fixture, started, service, Some(SESSION)).await
+    }
+
+    async fn start(
+        fixture: Fixture,
+        started: u64,
+        mut service: Service,
+        session: Option<&str>,
+    ) -> TestResult<Self> {
+        let root = &fixture.0;
         let client = root.join("tmux");
         fs::write(&client, TERMINAL)?;
         fs::set_permissions(&client, fs::Permissions::from_mode(0o755))?;
@@ -89,7 +98,7 @@ impl Conversation {
             .read_adapters
             .insert("stub".into(), ReadAdapter::Claude);
         let unit = begin(&service, "probe", None, |spec| {
-            spec["launch"]["session_id"] = json!(SESSION);
+            spec["launch"]["session_id"] = json!(session);
         })
         .await?;
         fs::write(root.join("launch"), &unit.launch_id)?;
@@ -227,6 +236,9 @@ impl Conversation {
         Ok(())
     }
 }
+
+#[path = "launch_history_tests.rs"]
+mod launch_history;
 
 #[tokio::test(start_paused = true)]
 async fn disconnected_send_recovers_only_after_the_same_request_is_acknowledged() -> TestResult {

@@ -264,7 +264,7 @@ async fn attempt(
     caller
         .revalidate(
             &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &service.caller_scope(caller).await?,
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
     let change = policy::Change {

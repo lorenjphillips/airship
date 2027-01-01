@@ -618,11 +618,9 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             root,
             evidence,
         } => {
-            let saved = units(&transaction)?
-                .into_iter()
-                .find(|row| {
-                    row.id == unit
-                        && row.launch_id == launch
+            let saved = read::unit(&transaction, &unit)?
+                .filter(|row| {
+                    row.launch_id == launch
                         && row.revision == revision
                         && row.session_id == expected
                         && row.spec.runtime == runtime
@@ -675,9 +673,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             {
                 return Err(Error::InvalidRequest("session_binding"));
             }
-            let current = storage::load_launch_roots(&transaction)?
-                .into_iter()
-                .find(|current| current.launch_id == launch && current.unit_id == unit)
+            let current = storage::load_launch_root(&transaction, &unit, &launch)?
                 .ok_or(Error::RevisionChanged)?;
             if current.managed()?.process != root.managed()?.process
                 || root.launch_id != launch

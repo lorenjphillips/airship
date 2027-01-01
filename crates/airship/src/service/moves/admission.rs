@@ -185,7 +185,7 @@ pub(super) async fn admit_move(
                 caller
                     .revalidate_with_helpers(
                         &NativeProcessInspector,
-                        &scope(&service.host, service.uid, &service.current_roots().await?),
+                        &service.caller_scope(caller).await?,
                         &framework::roots(service).await?,
                     )
                     .map_err(|failure| error(failure.code(), failure.to_string()))?;

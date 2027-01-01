@@ -114,7 +114,7 @@ async fn dispatch_inner(
             caller
                 .revalidate_with_helpers(
                     &NativeProcessInspector,
-                    &scope(&service.host, service.uid, &service.current_roots().await?),
+                    &service.caller_scope(caller).await?,
                     &framework::roots(service).await?,
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
@@ -275,7 +275,7 @@ async fn dispatch_inner(
             caller
                 .admit_with_helpers(
                     &NativeProcessInspector,
-                    &scope(&service.host, service.uid, &service.current_roots().await?),
+                    &service.caller_scope(caller).await?,
                     &framework::roots(service).await?,
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;

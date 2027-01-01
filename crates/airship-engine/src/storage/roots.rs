@@ -1,4 +1,5 @@
 use super::*;
+use crate::identity::{NativeStartIdentity, PeerEvidence, ProcessInspector};
 
 const LAUNCH_ROOT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -17,21 +18,23 @@ pub struct LaunchRoot {
     pub created_at: u64,
 }
 
+fn start_key(start: &NativeStartIdentity) -> String {
+    match start {
+        NativeStartIdentity::LinuxTicks(ticks) => format!("ticks:{ticks}"),
+        NativeStartIdentity::MacOs {
+            seconds,
+            microseconds,
+        } => format!("time:{seconds}:{microseconds}"),
+    }
+}
+
 impl LaunchRoot {
     pub fn from_managed(root: &crate::identity::ManagedRoot, gid: u32, created_at: u64) -> Self {
-        use crate::identity::NativeStartIdentity;
-        let native_start = match root.process.start {
-            NativeStartIdentity::LinuxTicks(ticks) => format!("ticks:{ticks}"),
-            NativeStartIdentity::MacOs {
-                seconds,
-                microseconds,
-            } => format!("time:{seconds}:{microseconds}"),
-        };
         Self {
             launch_id: root.launch_id.clone(),
             unit_id: root.unit_id.clone(),
             pid: root.process.pid,
-            native_start,
+            native_start: start_key(&root.process.start),
             boot_id: root.process.boot_id.clone(),
             uid: root.process.uid,
             gid,
@@ -136,7 +139,10 @@ pub(super) fn register_launch_root(
     Ok(())
 }
 
-pub fn read_launch_roots(home: &std::path::Path, uid: u32) -> Result<Vec<LaunchRoot>> {
+fn checked_reader(
+    home: &std::path::Path,
+    uid: u32,
+) -> Result<Option<(Connection, Option<std::fs::File>)>> {
     use std::os::unix::fs::MetadataExt;
     for path in [home.to_owned(), home.join("state"), home.join("run")] {
         match std::fs::symlink_metadata(&path) {
@@ -170,20 +176,51 @@ pub fn read_launch_roots(home: &std::path::Path, uid: u32) -> Result<Vec<LaunchR
             Err(failure) => return Err(failure.into()),
         }
     }
-    if !exists {
+    exists.then(|| identity_reader(home, &database)).transpose()
+}
+
+#[cfg(test)]
+pub(crate) fn read_launch_roots(home: &std::path::Path, uid: u32) -> Result<Vec<LaunchRoot>> {
+    let Some((connection, _idle)) = checked_reader(home, uid)? else {
         return Ok(Vec::new());
-    }
-    let (connection, _idle) = identity_reader(home, &database)?;
+    };
+    load_launch_roots(&connection)
+}
+
+pub fn read_peer_roots(
+    home: &std::path::Path,
+    uid: u32,
+    keys: &ProcessKeys,
+) -> Result<Vec<LaunchRoot>> {
+    let Some((connection, _idle)) = checked_reader(home, uid)? else {
+        return Ok(Vec::new());
+    };
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='launch_roots')",
         [],
         |row| row.get(0),
     )?;
-    if exists {
-        load_launch_roots(&connection)
-    } else {
-        Ok(Vec::new())
+    if !exists {
+        return Ok(Vec::new());
     }
+    let transaction = connection.unchecked_transaction()?;
+    let mut roots = Vec::new();
+    let mut bytes = 0;
+    for (pid, boot, start) in &keys.0 {
+        let mut statement = transaction.prepare_cached(if start.is_some() {
+            "SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots WHERE pid=?1 AND boot_id=?2 AND native_start=?3 ORDER BY launch_id LIMIT 10001"
+        } else {
+            "SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots WHERE pid=?1 AND boot_id=?2 AND ?3 IS NULL LIMIT 1"
+        })?;
+        let mut rows = statement.query(params![pid, boot, start])?;
+        while let Some(row) = rows.next()? {
+            if roots.len() >= 10000 {
+                return Err(Error::StoreBusy);
+            }
+            roots.push(launch_root(row, 0, &mut bytes)?);
+        }
+    }
+    Ok(roots)
 }
 
 pub(super) fn identity_reader(
@@ -249,6 +286,22 @@ pub(crate) fn launch_root(
     Ok(root)
 }
 
+pub(crate) fn load_launch_root(
+    connection: &Connection,
+    unit: &str,
+    launch: &str,
+) -> Result<Option<LaunchRoot>> {
+    let mut statement = connection.prepare_cached(
+        "SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at
+         FROM launch_roots WHERE launch_id=?1 AND unit_id=?2",
+    )?;
+    let mut rows = statement.query([launch, unit])?;
+    rows.next()?
+        .map(|row| launch_root(row, 0, &mut 0))
+        .transpose()
+}
+
+#[cfg(test)]
 pub(crate) fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoot>> {
     let mut statement = connection.prepare("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots ORDER BY launch_id LIMIT 10001")?;
     let mut rows = statement.query([])?;
@@ -267,12 +320,9 @@ pub fn read_helper_roots(
     home: &std::path::Path,
     uid: u32,
 ) -> Result<Vec<crate::identity::HelperRoot>> {
-    read_launch_roots(home, uid)?;
-    let database = home.join("state/control.sqlite3");
-    if !database.exists() {
+    let Some((mut connection, _idle)) = checked_reader(home, uid)? else {
         return Ok(Vec::new());
-    }
-    let (mut connection, _idle) = identity_reader(home, &database)?;
+    };
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='framework_jobs')",
         [],
@@ -288,5 +338,57 @@ pub fn read_helper_roots(
     )? {
         crate::framework::jobs::Reply::Roots(roots) => Ok(std::sync::Arc::unwrap_or_clone(roots)),
         _ => Err(Error::Closed),
+    }
+}
+
+pub struct ProcessKeys(Vec<(u32, String, Option<String>)>);
+
+impl ProcessKeys {
+    pub fn new(evidence: &PeerEvidence, inspector: &impl ProcessInspector) -> Self {
+        let mut keys = Vec::new();
+        for process in &evidence.ancestry {
+            let id = &process.identity;
+            keys.push((id.pid, id.boot_id.clone(), Some(start_key(&id.start))));
+        }
+        for boundary in evidence.other_accounts.iter().chain(&evidence.boundary) {
+            let id = &boundary.identity;
+            let start = inspector
+                .inspect_metadata(id.pid)
+                .ok()
+                .map(|p| start_key(&p.identity.start));
+            keys.push((id.pid, id.boot_id.clone(), start));
+        }
+        Self(keys)
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.0
+            .iter()
+            .map(|(_, boot, start)| 64 + boot.len() + start.as_ref().map_or(0, String::len))
+            .sum()
+    }
+
+    pub(super) fn closed_launch(&self, connection: &Connection) -> Result<bool> {
+        for (pid, boot, start) in &self.0 {
+            let filter = if start.is_some() {
+                "p.native_start=?3"
+            } else {
+                "?3 IS NULL"
+            };
+            let mut query = connection.prepare_cached(&format!(
+                "SELECT EXISTS(
+                   SELECT 1 FROM launch_roots p CROSS JOIN units u ON u.id=p.unit_id
+                   WHERE p.pid=?1 AND p.boot_id=?2 AND {filter} AND u.closed IS NOT NULL
+                   UNION ALL
+                   SELECT 1 FROM unit_stop_processes p CROSS JOIN launch_roots r ON r.launch_id=p.launch
+                   CROSS JOIN units u ON u.id=r.unit_id
+                   WHERE p.pid=?1 AND p.boot_id=?2 AND {filter} AND u.closed IS NOT NULL
+                )"
+            ))?;
+            if query.query_row(params![pid, boot, start], |row| row.get(0))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }

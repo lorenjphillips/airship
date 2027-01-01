@@ -81,10 +81,11 @@ pub(in crate::service) async fn mesh(
                 PEER_DEADLINE
             };
             let answer = Box::pin(async {
+                let peer = peer.clone()?;
                 let mut caller = identity::verify_local_with_helpers(
-                    peer.clone()?,
+                    peer,
                     &NativeProcessInspector,
-                    &scope(&service.host, service.uid, &service.current_roots().await?),
+                    &service.peer_scope(peer).await?,
                     &framework::roots(service).await?,
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
@@ -265,7 +266,7 @@ pub(in crate::service) async fn revalidate_mutation(
         caller
             .revalidate_with_helpers(
                 &NativeProcessInspector,
-                &scope(&service.host, service.uid, &service.current_roots().await?),
+                &service.caller_scope(caller).await?,
                 &framework::roots(service).await?,
             )
             .map_err(|e| error(e.code(), e.to_string()))?;

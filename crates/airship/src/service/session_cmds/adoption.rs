@@ -13,7 +13,7 @@ pub(super) async fn admit_adoption(
     caller
         .revalidate(
             &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &service.caller_scope(caller).await?,
         )
         .map_err(|e| error(e.code(), e.to_string()))?;
     let authorization = Authorization::for_caller(caller, false, None)
@@ -264,7 +264,7 @@ pub(super) async fn adopt(
     caller
         .revalidate(
             &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &service.caller_scope(caller).await?,
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
     let launch = engine_units::new_launch_id().map_err(storage_error)?;

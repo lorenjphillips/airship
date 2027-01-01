@@ -139,10 +139,27 @@ pub struct ManagedRoot {
     pub known_descendants: Vec<ProcessIdentity>,
 }
 
+pub struct CheckedPeer {
+    pub evidence: PeerEvidence,
+    pub closed_launch: bool,
+}
+
 pub struct ManagedRoots<'a> {
     pub origin_host: &'a str,
     pub owner_uid: u32,
-    pub roots: &'a [ManagedRoot],
+    pub roots: std::borrow::Cow<'a, [ManagedRoot]>,
+    pub checked_peer: Option<Box<CheckedPeer>>,
+}
+
+impl<'a> ManagedRoots<'a> {
+    pub fn new(origin_host: &'a str, owner_uid: u32, roots: &'a [ManagedRoot]) -> Self {
+        Self {
+            origin_host,
+            owner_uid,
+            roots: roots.into(),
+            checked_peer: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -421,7 +438,11 @@ pub fn verify_local(
     if peer.uid != managed.owner_uid {
         return Err(CallerUnverified);
     }
-    let evidence = inspect_ancestry(peer, inspector);
+    let evidence = match &managed.checked_peer {
+        Some(checked) if checked.evidence.peer == peer => checked.evidence.clone(),
+        Some(_) => return Err(CallerUnverified),
+        None => inspect_ancestry(peer, inspector),
+    };
     let outcome = classify(&evidence, inspector, managed);
     let mut caller = VerifiedCaller {
         origin_host: managed.origin_host.into(),
@@ -480,6 +501,13 @@ fn classify(
     if evidence.coverage != Coverage::Complete {
         return Err(Refusal::AncestryUnreadable);
     }
+    if managed
+        .checked_peer
+        .as_ref()
+        .is_some_and(|peer| peer.closed_launch)
+    {
+        return Err(Refusal::ManagedLaunch);
+    }
     for boundary in evidence
         .other_accounts
         .iter()
@@ -497,7 +525,7 @@ fn classify(
     let mut bindings = Vec::new();
     for snapshot in &evidence.ancestry {
         let mut at_depth = Vec::new();
-        for root in managed.roots {
+        for root in managed.roots.iter() {
             let direct = recorded(&root.process, &snapshot.identity);
             let mut detached = false;
             for known in &root.known_descendants {

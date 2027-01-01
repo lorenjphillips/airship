@@ -367,7 +367,7 @@ pub(in crate::service) async fn dispatch_settled(
     caller
         .revalidate_with_helpers(
             &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &service.caller_scope(caller).await?,
             &super::super::framework::roots(service).await?,
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
@@ -545,7 +545,7 @@ pub(in crate::service) async fn dispatch_settled(
     caller
         .revalidate(
             &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &service.caller_scope(caller).await?,
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
     let authorization = Authorization::for_caller(caller, false, None)

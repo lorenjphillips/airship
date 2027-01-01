@@ -2,8 +2,10 @@
 use roots::identity_reader;
 mod roots;
 use roots::register_launch_root;
-pub use roots::{LaunchRoot, read_helper_roots, read_launch_roots};
-pub(crate) use roots::{launch_root, load_launch_roots};
+pub use roots::{LaunchRoot, ProcessKeys, read_helper_roots, read_peer_roots};
+pub(crate) use roots::{launch_root, load_launch_root};
+#[cfg(test)]
+pub(crate) use roots::{load_launch_roots, read_launch_roots};
 mod reader;
 mod revision;
 pub use revision::Revision;
@@ -301,7 +303,7 @@ pub enum DbRequest {
         unit: Option<String>,
     },
     RegisterLaunchRoot(LaunchRoot),
-    LoadLaunchRoots,
+    CheckClosedLaunch(ProcessKeys),
     ServiceStop(ServiceStop),
     CreateDecision(CreateDecision),
     ValidateDecision(CreateDecision),
@@ -355,7 +357,10 @@ pub enum DbReply {
     Sessions(serde_json::Value),
     Status(Status),
     Operations(Vec<Operation>),
-    LaunchRoots(Vec<LaunchRoot>),
+    ClosedLaunch {
+        revision: u64,
+        matched: bool,
+    },
     LaunchRootRegistered,
     Committed(Box<CommitReceipt>),
     DecisionValidated,
@@ -501,7 +506,7 @@ impl RequestCharge {
                     ..
                 } => authorization_bytes(authorization) + unit.as_ref().map_or(0, String::len),
                 DbRequest::RegisterLaunchRoot(root) => serde_json::to_vec(root)?.len(),
-                DbRequest::LoadLaunchRoots => 0,
+                DbRequest::CheckClosedLaunch(keys) => keys.bytes(),
                 DbRequest::ReadStatus
                 | DbRequest::UnitsRevision
                 | DbRequest::UnitsAudit

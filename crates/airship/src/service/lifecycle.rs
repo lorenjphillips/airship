@@ -112,7 +112,12 @@ pub(crate) fn admit_run(
     provisional
         .require_verified()
         .map_err(|e| error(e.code(), e.to_string()))?;
-    let roots = storage::read_launch_roots(home, own.identity.uid)
+    let evidence = provisional
+        .evidence()
+        .map_err(|e| error(e.code(), e.to_string()))?
+        .clone();
+    let keys = storage::ProcessKeys::new(&evidence, inspector);
+    let roots = storage::read_peer_roots(home, own.identity.uid, &keys)
         .map_err(|failure| error("caller_unverified", failure.to_string()))?
         .iter()
         .map(|root| root.managed())
@@ -120,13 +125,13 @@ pub(crate) fn admit_run(
         .map_err(storage_error)?;
     let helpers = storage::read_helper_roots(home, own.identity.uid)
         .map_err(|failure| error("caller_unverified", failure.to_string()))?;
-    let caller = identity::verify_local_with_helpers(
-        peer,
-        inspector,
-        &scope(host, own.identity.uid, &roots),
-        &helpers,
-    )
-    .map_err(|e| error(e.code(), e.to_string()))?;
+    let mut managed = scope(host, own.identity.uid, &roots);
+    managed.checked_peer = Some(Box::new(identity::CheckedPeer {
+        evidence,
+        closed_launch: false,
+    }));
+    let caller = identity::verify_local_with_helpers(peer, inspector, &managed, &helpers)
+        .map_err(|e| error(e.code(), e.to_string()))?;
     external(&caller)?;
     Ok((own, roots))
 }

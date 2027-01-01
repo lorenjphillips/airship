@@ -275,6 +275,23 @@ rejection also includes `host`. Dry-run slot preflight `detail` includes `host` 
 - Text matching `(?i)\[\s*answer\b` is refused (6 `answer_forgery`) everywhere except core's
   own answer relay, which writes `[answer <id>] Q: … — A: …` byte-exact.
 
+The service checks the following evidence for a local caller. A refused match anywhere
+in the ancestry prevents fallback to external authority. At one depth, matches must agree
+on the unit and launch. The nearest match sets the principal and all matches narrow its
+permissions.
+
+| Evidence | Rows that can identify a unit | Refusal or exclusion |
+|---|---|---|
+| Launch root | `launch_roots` with the current `units.launch_id` of an open unit in `live`, `stop_intent` or `restart_intent`. A standalone registration with no unit row keeps its restrictions. | A matching closed, replaced, stopped or otherwise inactive launch refuses the caller. |
+| Stop evidence | Members in `unit_stop_evidence.payload` for that root's launch can identify a detached descendant. The root process must still verify. | Members inherit the same refusals. Evidence without a root grants nothing. |
+| Step root | The latest `runner_steps` revision per unit and key must be unfinished, on the current open launch and have an execution with a root and `stopped=false`. Its members count too. | The same three active phases qualify. A match in `launch_unknown` refuses. Other phases, closed units, replaced launches and stopped executions contribute no step evidence. |
+| Launch receipt | A receipt records the process in `launch_roots`, links `unit_launches.root_launch` and makes only the current open launch live. | A receipt for an old launch cannot restore its authority. Neither a launch identifier nor a client PID alone grants authority. |
+
+At the same units revision as the open roots, the service checks the sampled ancestry
+against indexed launch and stop identities of closed units. At an account boundary, if
+the start time cannot be read, a matching boot and PID suffice for refusal. Offline
+service startup checks the operator against direct launch roots and framework helpers.
+
 ## 7. Shared objects
 
 All fields are optional to readers; clients must tolerate missing and unknown fields. Times are

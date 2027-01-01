@@ -45,11 +45,7 @@ mod local {
                 pid: Some(own.identity.pid),
             },
             &NativeProcessInspector,
-            &ManagedRoots {
-                origin_host: "fixture",
-                owner_uid: own.identity.uid,
-                roots: &[],
-            },
+            &ManagedRoots::new("fixture", own.identity.uid, &[]),
         )?;
         assert!(matches!(caller.principal(), Principal::External { .. }));
         assert_eq!(caller.evidence()?.ancestry, [own]);

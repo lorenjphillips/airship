@@ -166,7 +166,7 @@ pub(super) async fn resolve(
                 let mut caller = identity::verify_local_with_helpers(
                     peer,
                     &NativeProcessInspector,
-                    &scope(&service.host, service.uid, &service.current_roots().await?),
+                    &service.peer_scope(peer).await?,
                     &framework::roots(&service).await?,
                 )
                 .map_err(|failure| error(failure.code(), failure.to_string()))?;

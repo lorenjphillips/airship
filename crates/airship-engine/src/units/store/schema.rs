@@ -29,6 +29,41 @@ END;
 CREATE TRIGGER IF NOT EXISTS delete_provisional_titles AFTER DELETE ON units BEGIN
  DELETE FROM conversation_titles WHERE unit=OLD.id AND key LIKE 'launch:%';
 END;
+CREATE INDEX IF NOT EXISTS launch_roots_unit ON launch_roots(unit_id);
+CREATE INDEX IF NOT EXISTS launch_roots_process ON launch_roots(pid,boot_id,native_start);
+CREATE TABLE IF NOT EXISTS standalone_roots AS
+ SELECT launch_id FROM launch_roots r WHERE NOT EXISTS(SELECT 1 FROM units WHERE id=r.unit_id);
+CREATE UNIQUE INDEX IF NOT EXISTS standalone_launch ON standalone_roots(launch_id);
+CREATE TRIGGER IF NOT EXISTS standalone_insert AFTER INSERT ON launch_roots
+ WHEN NOT EXISTS(SELECT 1 FROM units WHERE id=NEW.unit_id) BEGIN
+ INSERT INTO standalone_roots VALUES(NEW.launch_id);
+END;
+CREATE TRIGGER IF NOT EXISTS standalone_delete AFTER DELETE ON launch_roots BEGIN
+ DELETE FROM standalone_roots WHERE launch_id=OLD.launch_id;
+END;
+CREATE TRIGGER IF NOT EXISTS standalone_owned AFTER INSERT ON units BEGIN
+ DELETE FROM standalone_roots WHERE launch_id IN (SELECT launch_id FROM launch_roots WHERE unit_id=NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS standalone_unowned AFTER DELETE ON units BEGIN
+ INSERT INTO standalone_roots SELECT launch_id FROM launch_roots WHERE unit_id=OLD.id;
+END;
+CREATE VIEW IF NOT EXISTS stop_processes AS
+ SELECT s.launch, json_extract(m.value,'$.root.pid') AS pid, json_extract(m.value,'$.root.boot_id') AS boot_id,
+        json_extract(m.value,'$.root.native_start') AS native_start
+ FROM unit_stop_evidence s CROSS JOIN json_each(s.payload) m;
+CREATE TABLE IF NOT EXISTS unit_stop_processes AS SELECT * FROM stop_processes;
+CREATE INDEX IF NOT EXISTS stop_process ON unit_stop_processes(pid,boot_id,native_start);
+CREATE INDEX IF NOT EXISTS stop_launch ON unit_stop_processes(launch);
+CREATE TRIGGER IF NOT EXISTS stop_insert AFTER INSERT ON unit_stop_evidence BEGIN
+ INSERT INTO unit_stop_processes SELECT * FROM stop_processes WHERE launch=NEW.launch;
+END;
+CREATE TRIGGER IF NOT EXISTS stop_update AFTER UPDATE ON unit_stop_evidence BEGIN
+ DELETE FROM unit_stop_processes WHERE launch=OLD.launch;
+ INSERT INTO unit_stop_processes SELECT * FROM stop_processes WHERE launch=NEW.launch;
+END;
+CREATE TRIGGER IF NOT EXISTS stop_delete AFTER DELETE ON unit_stop_evidence BEGIN
+ DELETE FROM unit_stop_processes WHERE launch=OLD.launch;
+END;
 CREATE UNIQUE INDEX IF NOT EXISTS units_active_name ON units(name) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS unit_launches(id TEXT PRIMARY KEY,operation_id TEXT NOT NULL REFERENCES operations(id),unit_id TEXT NOT NULL REFERENCES units(id),previous TEXT,phase TEXT NOT NULL,client_pid INTEGER,client_start TEXT,client_boot TEXT,client_uid INTEGER,root_launch TEXT REFERENCES launch_roots(launch_id),created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS unit_launches_unit ON unit_launches(unit_id);

@@ -267,7 +267,7 @@ pub(super) fn verification_roots(
     connection: &Connection,
 ) -> Result<Vec<crate::identity::ManagedRoot>> {
     let mut statement = connection.prepare(
-        "SELECT s.payload,u.phase='launch_unknown' FROM runner_steps s JOIN units u ON u.id=s.unit AND u.launch_id=s.launch WHERE u.closed IS NULL AND u.phase IN ('live','launch_unknown','stop_intent','restart_intent') AND s.unfinished=1 AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 10001",
+        "SELECT s.payload,u.phase='launch_unknown' FROM units u INDEXED BY units_active_name CROSS JOIN runner_steps s ON u.id=s.unit AND u.launch_id=s.launch WHERE u.closed IS NULL AND u.phase IN ('live','launch_unknown','stop_intent','restart_intent') AND s.unfinished=1 AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 10001",
     )?;
     let mut roots = Vec::new();
     let mut bytes = 0;

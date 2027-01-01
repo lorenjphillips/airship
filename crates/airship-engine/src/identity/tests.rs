@@ -117,11 +117,7 @@ fn root(pid: u32, unit: &str) -> ManagedRoot {
 }
 
 fn managed(roots: &[ManagedRoot]) -> ManagedRoots<'_> {
-    ManagedRoots {
-        origin_host: "test-host",
-        owner_uid: 501,
-        roots,
-    }
+    ManagedRoots::new("test-host", 501, roots)
 }
 
 #[test]

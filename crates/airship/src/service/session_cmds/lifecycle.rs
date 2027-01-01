@@ -136,7 +136,7 @@ async fn start_saved(
     caller
         .revalidate(
             &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &service.caller_scope(caller).await?,
         )
         .map_err(|e| error(e.code(), e.to_string()))?;
     let authorization = Authorization::for_caller(caller, false, None)
