@@ -251,7 +251,7 @@ pub fn public_unit(
         Some("stopped" | "done" | "failed" | "refreshing" | "moving")
     ) && matches!(
         value["blocked"]["kind"].as_str(),
-        Some("trust" | "login" | "picker" | "bypass_confirm" | "permission" | "question")
+        Some("trust" | "login" | "picker" | "setup" | "bypass_confirm" | "permission" | "question")
     ) {
         value["activity"] = serde_json::json!("needs_you");
         value["reason"] = value["blocked"]["text"].clone();
@@ -296,6 +296,7 @@ mod tests {
             "trust",
             "login",
             "picker",
+            "setup",
             "bypass_confirm",
             "permission",
             "question",

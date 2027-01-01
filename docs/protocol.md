@@ -564,13 +564,23 @@ that controller remains in the inventory. A configured alias that fails is still
   Recent failures retain their reason and remedy after recovery. A failed move that kept the original source process uses `state:"rolled_back"` for attention even when its authoritative source record is `cancelled`; explicit user cancellation without an error remains `done`.
 
 **blocked** (schema `blocked`): `{kind, text, options[], fingerprint, since, source}`;
-`kind` ∈ `permission question bypass_confirm trust login picker input_held`; `source` ∈
+`kind` ∈ `permission question bypass_confirm trust login picker setup input_held`; `source` ∈
 `hook session screen queue`. `input_held` means the input box of an idle session holds text while a
 message is pending or the latest one is unconfirmed; `text` gives the cause and the action to take.
 Native sign-in-required and expired-authentication screens use `kind: "login"` with
 `activity: "needs_you"`, even if an input composer remains visible. These use the same blocked
 notifications and sign-in recovery UI as other login blocks; authentication words in ordinary
 assistant output do not imply a block.
+
+`setup` means agy's first-run setup covers an Antigravity session and takes its typed input. The
+unit reads `activity: "needs_you"`, `options` is empty, `dialog --choose` and `interrupt` send no key,
+and the operator finishes the setup in Terminal. The setup has two pages: a color scheme, then the Terms
+of Service with a consent box for data collection that can already be ticked. agy 1.5.29 records both
+together as `onboardingComplete` and `consumerOnboardingComplete` in
+`<gemini home>/antigravity-cli/cache/onboarding.json`, so finishing it once covers later sessions in that
+account home. No launch flag or environment variable skips it: `--settings` rejects the key, and neither
+`colorScheme` nor `AGY_CLI_THEME` has an effect. Airship never writes that file, not even in an account
+home it creates, because doing so would skip the terms and the data choice on the operator's behalf.
 
 **other** (schema `other`): a pane airship doesn't manage —
 `{id:"default:%7", server, socket, target, session, window, pane_id, pane_pid, command, cwd,

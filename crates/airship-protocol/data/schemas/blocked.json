@@ -15,7 +15,8 @@
             "trust",
             "login",
             "input_held",
-            "picker"
+            "picker",
+            "setup"
           ]
         },
         "text": {
