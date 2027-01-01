@@ -52,6 +52,7 @@ pub const SCHEMAS: &[(&str, &str)] = schemas![
     "search",
     "host-setup",
     "usage",
+    "accounts",
     "sign-in",
     "mobile",
 ];

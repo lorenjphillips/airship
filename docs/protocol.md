@@ -992,11 +992,24 @@ those hosts in `stale`, and the controller's retry delivers them. Read-only call
 more than 15 minutes ago or over a minute in the future. A window past its reset reports zero
 percent and a null `resets_at`.
 
+`accounts ls [--refresh] --host all` returns `data.hosts[]` with `{host,accounts,complete}`
+per inventory host. Each host reads identity, email and plan as it does for a single-host
+listing. The account home stays on the host and `home` is null.
+`accounts add RUNTIME NAME --host all` returns `{host,account}` per host with the account
+id. A matching named account succeeds unchanged. Single-host creation still rejects duplicates.
+
+These commands and both structured sign-in commands use the same fan-out error format.
+Each failed host has a `{host,reachable,error}` row. Exit 8 (`partial`) preserves the
+successful rows and indexes failures by host id in `error.details.hosts`. The two reads
+bound each host to eight seconds, including the local host. Each fan-out status probe
+has six seconds including any help command. A timeout leaves that account's login
+state unknown and preserves the other rows.
+
 `signed_in` is true or false only when the runtime itself reported it. Null means unknown: the
-runtime has no status command, or the command failed, took over 8 seconds or answered in another
+runtime has no status command, or the command failed, timed out or answered in another
 form. Clients must not show null as signed out. Claude is read from `claude auth status --json`,
 which exits 1 when it reports `loggedIn: false`, and Codex from its own login file or
-`codex login status`. Antigravity has no status command, so it is always unknown.
+`codex login status`. Antigravity uses `agy login --status` when supported.
 
 These commands run for a read and with the launch catalog refresh about every nine minutes; the
 service adds no other schedule. An `accounts ls` answer is kept for 60 seconds. `logged_in` in
@@ -1096,24 +1109,43 @@ native login state and current attempt. Both commands select the host's default 
 the runtime when `--account` is omitted. The `sign-in` schema includes the resolved account
 id and the email reported by the status probe, or null if unavailable.
 
+Both commands accept `--host all` and return `data.hosts[]`. Each successful row adds
+`host` to the single-host result. Each host resolves its own default. A missing named
+account gives a per-host `unknown_account` error. Fan-out sign-in probes each host
+before starting a login. It returns a live attempt when present. A new attempt
+requires a confirmed signed-out reading. A signed-in host reports `signed_in`,
+an absent runtime reports `not_installed` and an inconclusive probe starts nothing.
+With no active attempt, an inconclusive sign-in write reports `state: unknown`.
+Only `attempt_state` reports the previous outcome.
+A single host still allows a fresh sign-in on an authorized account. Attempts started
+together have distinct host-specific ids.
+`--attempt`, `--code` and `--cancel` require one host. With `--host all` they fail
+with `bad_args` before dispatch.
+
 ```json
 {"runtime":"codex","account":"codex:default","email":null,
  "installed":true,"logged_in":null,"state":"waiting",
- "attempt":"<attempt-id>","expires_at":1794000000,
+ "attempt":"<attempt-id>","attempt_state":"waiting","expires_at":1794000000,
  "url":"https://auth.openai.com/codex/device","device_code":"ABCD-EFGH",
  "manual_code":false,"input_required":false}
 ```
 
 States are `signed_out`, `unknown`, `not_installed`, `starting`, `waiting`, `cancelling`,
-`signed_in`, `failed`, `expired`, `cancelled`. All fields remain optional to consumers.
+`signed_in`, `failed`, `expired`, `cancelled`. The independent `attempt_state` is null
+without an attempt. Otherwise it is `starting`, `waiting`, `cancelling`, `cancelled`,
+`expired`, `failed` or `signed_in`. An expired reauthorization can leave `state` at
+`signed_in` while `attempt_state` is `expired`. The `runtime.sign_in` event payload
+contains only `runtime`, `account` (the resolved id) and the attempt's `state`.
+All fields remain optional to consumers.
 `logged_in` is a boolean or null (unknown/active). `manual_code` means the browser may
 return a code to submit. Send it with `runtimes sign-in RUNTIME --attempt ID --code CODE`;
 `--attempt ID --cancel` cancels. Both require the current id and account. Return codes travel directly
 to native stdin through a private pipe and are never stored or logged. Repeated starts
 rejoin an active attempt. Hosts are addressed individually through the existing transport;
 no browser callback or credential is forwarded between hosts. Native success also requires
-a successful native status check. Attempts expire after 10 minutes; terminal state removes
-URLs/device codes. A cancelled flow does not log out a previously authorized account.
+a successful native status check. Attempts expire after 10 minutes. Only the live
+worker keeps the authorization URL and device code in memory. They disappear on
+completion or service restart. A cancelled flow does not log out a previously authorized account.
 
 Attempts are independent. Include `--account NAME` on each command to keep using the same account
 if the host default changes. An inconclusive probe reports `unknown` even after a successful login.
