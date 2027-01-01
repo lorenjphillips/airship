@@ -12,12 +12,33 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use summary::{headline, runtime_error};
 
-fn review_verdict(message: &str) -> Result<&'static str> {
-    match message.trim_end().lines().next_back().map(str::trim) {
-        Some("VERDICT: ready") => Ok("ready"),
-        Some("VERDICT: changes-needed") => Ok("changes-needed"),
-        _ => Err("Review must end with VERDICT: ready or VERDICT: changes-needed".into()),
+fn verdict_line(line: &str) -> Option<&'static str> {
+    match line.trim() {
+        "VERDICT: ready" => Some("ready"),
+        "VERDICT: changes-needed" => Some("changes-needed"),
+        _ => None,
     }
+}
+
+fn review_verdict(message: &str) -> Result<&'static str> {
+    let mut verdicts = message.lines().filter_map(verdict_line);
+    let verdict = verdicts
+        .next()
+        .ok_or("Review must include the line VERDICT: ready or VERDICT: changes-needed")?;
+    if verdicts.any(|other| other != verdict) {
+        return Err("Review verdicts disagree".into());
+    }
+    Ok(verdict)
+}
+
+fn final_verdict(message: &str) -> Result<&'static str> {
+    message
+        .trim_end()
+        .lines()
+        .next_back()
+        .and_then(verdict_line)
+        .ok_or("Review must end with VERDICT: ready or VERDICT: changes-needed")?;
+    review_verdict(message)
 }
 
 fn read(path: &Path) -> Value {

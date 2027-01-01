@@ -10,11 +10,16 @@ fn resume_replaces_only_a_definitively_failed_or_invalid_review()
     let host = &mut checkout.host;
     let mode = "default.review";
     let busy = r#"{"ok":false,"error":{"code":"store_busy"}}"#;
-    for (name, exit, reply) in [
-        ("invalid", 0, r#"{"ok":true}"#),
-        ("failed", 1, r#"{"ok":true}"#),
-        ("projected", 0, busy),
-        ("lost-retry", 0, r#"{"ok":true}"#),
+    let success = r#"{"ok":true}"#;
+    let missing = "[MAJOR] Missing check";
+    let split = "VERDICT: changes-needed\nVERDICT: ready";
+    for (name, exit, reply, message) in [
+        ("invalid", 0, success, missing),
+        ("disagreeing", 0, success, split),
+        ("failed", 1, success, missing),
+        ("projected", 0, busy, missing),
+        ("unfinished", 0, busy, "VERDICT: ready\nChecking"),
+        ("lost-retry", 0, success, missing),
     ] {
         let dir = host.root.join(name);
         fs::create_dir(&dir)?;
@@ -25,7 +30,7 @@ fn resume_replaces_only_a_definitively_failed_or_invalid_review()
         host.turns.clear();
         host.turn = reply.into();
         host.projection = Some(json!({"key":"agent","session_id":"first","exit":exit,
-            "timed_out":false,"last_message":"[MAJOR] Missing check","denied":[]}));
+            "timed_out":false,"last_message":message,"denied":[]}));
         let first = runner(mode, spec.clone(), &dir, host)?;
         assert_eq!(first["status"], "failed", "{name}: {first}");
         assert_eq!(host.turns.len(), 1);
@@ -34,7 +39,7 @@ fn resume_replaces_only_a_definitively_failed_or_invalid_review()
         spec["launch_id"] = json!("second");
         if name == "lost-retry" {
             host.turn_status = Some(Err("lost response".into()));
-        } else if name == "projected" {
+        } else if reply == busy {
             host.turn = busy.into();
             host.projection = Some(json!({"key":"agent","session_id":"second","exit":0,
                 "timed_out":false,"last_message":"VERDICT: ready","denied":[]}));
@@ -63,6 +68,38 @@ fn resume_replaces_only_a_definitively_failed_or_invalid_review()
             assert_eq!(posts, 1);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn finished_review_with_text_after_its_verdict_is_posted_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut checkout = Checkout::new()?;
+    let host = &mut checkout.host;
+    let dir = host.root.join("trailing");
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("prompt.md"), "Synthetic")?;
+    let mut spec = json!({"unit":"lane","unit_id":"u-review","launch_id":"first",
+        "base":"HEAD","ref":"7","cwd":checkout.source,"prompt_file":dir.join("prompt.md")});
+    let message = "[MAJOR] Missing check\nVERDICT: changes-needed\n\nOne finding to fix.";
+    host.turn = r#"{"ok":true}"#.into();
+    host.projection = Some(json!({"key":"agent","session_id":"first","exit":0,
+        "timed_out":false,"last_message":message,"denied":[]}));
+    for launch in ["first", "second"] {
+        spec["launch_id"] = json!(launch);
+        let result = runner("default.review", spec.clone(), &dir, host)?;
+        assert_eq!(result["status"], "done", "{launch}: {result}");
+        assert_eq!(result["data"]["verdict"], "changes-needed");
+        spec["resume"] = json!(true);
+    }
+    assert_eq!(host.turns.len(), 1);
+    let posts = host
+        .calls
+        .iter()
+        .filter(|call| call[0] == "gh" && call[2] == "comment")
+        .collect::<Vec<_>>();
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].iter().any(|arg| arg.starts_with(message)));
     Ok(())
 }
 
