@@ -135,21 +135,7 @@
           }
         },
         "flags": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "type": {
-                "type": "string"
-              },
-              "help": {
-                "type": "string"
-              }
-            }
-          }
+          "$ref": "framework#/$defs/role_flags"
         },
         "default_tier": {
           "type": [
