@@ -187,11 +187,15 @@ impl Database {
                             records.clone(),
                         )));
                     }
+                    let units = self.revision().units;
                     let reply = crate::moves::store::apply(
                         &mut self.connection,
                         request,
                         self.clock.now(),
                     )?;
+                    if changed && self.revision().units != units {
+                        self.unit_changes.completions += 1;
+                    }
                     if let (Some(slot), crate::moves::Reply::Records(records)) = (listing, &reply) {
                         self.read_memo.moves[slot] =
                             Some((self.connection.total_changes(), records.clone()));

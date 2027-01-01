@@ -47,8 +47,9 @@ enum ChatScrollHarness {
         phase(.interacting, .bottom)
         move(.unavailable)
         precondition(!history.browsing)
+        scroll.extent = ChatExtent(region: .middle, height: 10000, short: true, visibleRows: ["row-120", "row-121"], first: "row-120")
         move(.middle)
-        precondition(history.browsing)
+        precondition(history.browsing && history.scrollAnchor == "row-120")
         history.apply([TranscriptEvent(id: "new", kind: "assistant", text: "New message")])
         precondition(history.pending == 1)
         phase(.decelerating, .middle)
@@ -81,13 +82,19 @@ enum ChatScrollHarness {
         precondition(history.browsing && pages == 2)
 
         for geometryFirst in [false, true] {
+            history.resume()
+            history.scrollAnchor = nil
             phase(.tracking, .middle)
             move(.middle)
             let before = pages
+            scroll.extent = ChatExtent(region: .top, height: 10000, short: true, visibleRows: ["row-0", "row-1"], first: "row-0")
             if geometryFirst { move(.top) }
             move(.unavailable)
             precondition(pages == before)
-            phase(.interacting, .top)
+            scroll.phase(.interacting, at: .top, history: history, context: false) {
+                precondition(history.browsing && history.scrollAnchor == "row-0")
+                pages += 1
+            }
             precondition(pages == before + 1)
             move(.top)
             move(.middle)

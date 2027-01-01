@@ -161,11 +161,15 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
         let replaced = identity(&next) != identity(&data) || next["reset"] == true;
         let line = |kind: &str, event: Value| {
             let host = next["host"].as_str().unwrap_or_default();
+            let mut event = json!({"type":kind,"unit":next["unit"],"host":host,"data":event});
+            if let Some(tokens) = next.get("turn_output_tokens") {
+                event["turn_output_tokens"] = tokens.clone();
+            }
             serde_json::to_value(EventLine {
                 schema: airship_protocol::SCHEMA.into(),
                 command: "transcript".into(),
                 host: host.into(),
-                event: json!({"type":kind,"unit":next["unit"],"host":host,"data":event}),
+                event,
             })
         };
         if replaced {
@@ -277,7 +281,7 @@ mod tests {
             &path,
             &[
                 text("first", "first"),
-                json!({"type":"assistant","sessionId":SESSION,"uuid":"call","timestamp":"2026-01-01T00:00:00Z","message":{"content":[{"type":"tool_use","id":"tool-a","name":"Bash","input":{"command":"printf fixture"}}]}}),
+                json!({"type":"assistant","sessionId":SESSION,"uuid":"call","timestamp":"2026-01-01T00:00:00Z","message":{"id":"reply","usage":{"output_tokens":12},"content":[{"type":"tool_use","id":"tool-a","name":"Bash","input":{"command":"printf fixture"}}]}}),
             ],
         )?;
         let (closed_tx, closed) = tokio::sync::oneshot::channel();
@@ -348,7 +352,9 @@ mod tests {
             lines[0]["data"]["events"][1]["id"]
         );
         assert_eq!(lines[2]["event"]["data"]["tool"]["status"], "ok");
+        assert_eq!(lines[0]["data"]["turn_output_tokens"], 12);
         for line in &lines[1..3] {
+            assert_eq!(line["event"]["turn_output_tokens"], 0);
             assert!(line["event"].get("ts").is_none());
             assert!(line["event"]["data"].get("unit_id").is_none());
             assert!(line["event"]["data"].get("session_id").is_none());

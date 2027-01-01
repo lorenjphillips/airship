@@ -1,5 +1,5 @@
 pub(crate) mod cursor;
-mod projection;
+pub(crate) mod projection;
 mod replay;
 
 use crate::{
@@ -21,10 +21,10 @@ use std::{
 const PREFIX: &str = "t1";
 pub(crate) const LINE: u64 = 16 * 1024 * 1024;
 const FIRST: u64 = 1024 * 1024;
-const LARGEST: u64 = 64 * 1024 * 1024;
+pub(crate) const LARGEST: u64 = 64 * 1024 * 1024;
 const SLACK: u64 = 4 * 1024 * 1024;
-const PENDING: u64 = 8 * 1024 * 1024;
-const BUDGET: Duration = Duration::from_millis(1500);
+pub(crate) const PENDING: u64 = 8 * 1024 * 1024;
+pub(crate) const BUDGET: Duration = Duration::from_millis(1500);
 
 type Feed = (Parser, Option<super::store::SubmittedInput<'static>>);
 
@@ -45,6 +45,7 @@ pub struct Snapshot {
     pub before: Option<String>,
     pub cursor: Option<String>,
     pub reset: bool,
+    pub turn_output_tokens: Option<u64>,
     pending: Vec<(u64, String)>,
     full: bool,
 }
@@ -58,6 +59,9 @@ impl Snapshot {
         let mut page = json!({"events":events,"before":self.before,"cursor":self.cursor});
         if self.reset {
             page["reset"] = json!(true);
+        }
+        if let Some(tokens) = self.turn_output_tokens {
+            page["turn_output_tokens"] = json!(tokens);
         }
         page
     }
@@ -336,6 +340,7 @@ fn read_once(
             before: None,
             cursor: None,
             reset: false,
+            turn_output_tokens: None,
             pending: Vec::new(),
             full: false,
         });
@@ -502,11 +507,12 @@ fn read_once(
         offsets: result.offsets,
         scope,
         reset,
+        turn_output_tokens: None,
         full,
     })
 }
 
-fn cap(value: &mut Value, limit: usize) -> bool {
+pub(crate) fn cap(value: &mut Value, limit: usize) -> bool {
     let Some(text) = value.as_str() else {
         return false;
     };

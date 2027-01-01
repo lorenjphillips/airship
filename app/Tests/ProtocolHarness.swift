@@ -261,13 +261,20 @@ import Foundation
         """#
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let resync = FixtureEvent(), disconnected = FixtureEvent()
         var events: [String] = []
         let feed = Feed(path: script.path, fixtures: nil, onLine: {
-            if case .resync = $0 { events.append("resync") } else { events.append("obsolete") }
-        }, onState: { events.append($0 ? "up" : "down") })
+            if case .resync = $0 { events.append("resync"); resync.signal() } else { events.append("obsolete") }
+        }, onState: { up in
+            events.append(up ? "up" : "down")
+            if !up { disconnected.signal() }
+        })
         defer { feed.stop() }
+        let start = ContinuousClock.now
         feed.start(interval: 5)
-        for _ in 0..<100 where !events.contains("down") { try await Task.sleep(for: .milliseconds(5)) }
+        let first = await resync.wait("resync")
+        await disconnected.wait("disconnect after resync")
+        print("Feed resync in \(start.duration(to: first))")
         precondition(events == ["resync", "down"])
     }
 
@@ -279,17 +286,20 @@ import Foundation
         let body = "#!/bin/sh\nprintf 'start\\n' >> " + Shell.q(starts.path) + "\nprintf '%s\\n' " + Shell.q(frame) + "\nwhile IFS= read -r line; do printf '%s\\n' " + Shell.q(frame) + "; done\n"
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let frameReceived = FixtureEvent(), refreshed = FixtureEvent()
         var frames = 0, beats = 0, intervals: [Int] = []
         let feed = Feed(path: script.path, fixtures: nil, onLine: { line in
-            if case .host = line { frames += 1 }
-            if case .beat = line { beats += 1 }
+            if case .host = line { frames += 1; frameReceived.signal() }
+            if case .beat = line { beats += 1; refreshed.signal() }
         }, onState: { _ in }, onInterval: { intervals.append($0) })
         defer { feed.stop() }
+        let start = ContinuousClock.now
         feed.start(interval: 5); feed.start(interval: 5)
-        for _ in 0..<100 where frames == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        let first = await frameReceived.wait("first host frame")
+        print("Feed host in \(start.duration(to: first))")
         precondition(frames == 1 && intervals == [5])
         feed.refresh()
-        for _ in 0..<100 where beats == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        await refreshed.wait("refresh beat")
         precondition(frames == 1 && beats == 1)
         let invocations = try String(contentsOf: starts, encoding: .utf8).split(separator: "\n")
         precondition(invocations.count == 1)
@@ -305,12 +315,13 @@ import Foundation
         try ("#!/bin/sh\nprintf '%s\\n' " + Shell.q(final) + "\n").write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         for _ in 0..<20 {
+            let exited = FixtureEvent()
             var failures = 0
             let feed = Feed(path: script.path, fixtures: nil, onLine: {
                 if case .final(let envelope) = $0, envelope.code == "service_unavailable" { failures += 1 }
-            }, onState: { _ in })
+            }, onState: { if !$0 { exited.signal() } })
             feed.start(interval: 5)
-            for _ in 0..<50 where failures == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+            await exited.wait("feed exit")
             feed.stop()
             precondition(failures == 1, "An exiting feed must deliver its exact final diagnostic once")
             try await Task.sleep(nanoseconds: 20_000_000)
@@ -335,29 +346,25 @@ import Foundation
             exit 1
         fi
         printf '%s\n' '{"event":{"type":"host","host":"recovering","data":{"reachable":true}}}'
-        : > ready
+        printf x > ready
         read -r line
         """#
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let recovered = FixtureEvent()
         var events: [String] = []
         let feed = Feed(path: script.path, fixtures: nil, onLine: {
             switch $0 {
-            case .host("recovering", let status, _): events.append(status.reachable == false ? "offline" : "recovered")
+            case .host("recovering", let status, _):
+                events.append(status.reachable == false ? "offline" : "recovered")
+                if status.reachable != false { recovered.signal() }
             case .final(let envelope) where envelope.code == "transport" && envelope.data == nil: events.append("lost")
             default: events.append("unexpected")
             }
         }, onState: { events.append($0 ? "up" : "down") }, onInterval: { _ in events.append("launch") })
         defer { feed.stop() }
-        func stallUntilReconnect() {
-            for _ in 0..<500 where !FileManager.default.fileExists(atPath: ready.path) {
-                Thread.sleep(forTimeInterval: 0.01)
-            }
-            precondition(FileManager.default.fileExists(atPath: ready.path))
-        }
-        feed.start(interval: 5)
-        stallUntilReconnect()
-        for _ in 0..<100 where !events.contains("recovered") { try await Task.sleep(for: .milliseconds(5)) }
+        try FixtureMarker(path: ready).waitWhileStallingMainActor { feed.start(interval: 5) }
+        await recovered.wait("reconnected host")
         precondition(events == ["up", "offline", "lost", "down", "launch", "up", "recovered"], "Unexpected reconnect order: \(events)")
     }
 
@@ -365,11 +372,14 @@ import Foundation
         let dir = try makeFeedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
-        try "#!/bin/sh\nprintf '%s\\n' '{\"event\":{\"type\":\"host\",\"host\":\"box-a\",\"data\":{\"id\":\"box-a\"}}}'\nwhile IFS= read -r line; do :; done\n".write(to: script, atomically: true, encoding: .utf8)
+        let ready = dir.appendingPathComponent("ready")
+        let frame = #"{"event":{"type":"host","host":"box-a","data":{"id":"box-a"}}}"#
+        let body = "#!/bin/sh\nprintf '%s\\n' " + Shell.q(frame) + "\nprintf x > " + Shell.q(ready.path) + "\nwhile IFS= read -r line; do :; done\n"
+        try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         var delivered = 0
         let feed = Feed(path: script.path, fixtures: nil, onLine: { _ in delivered += 1 }, onState: { _ in })
-        feed.start(interval: 5)
+        try FixtureMarker(path: ready).waitWhileStallingMainActor { feed.start(interval: 5) }
         func holdMainActor() { Thread.sleep(forTimeInterval: 0.3) }
         holdMainActor()
         feed.stop()
@@ -377,16 +387,18 @@ import Foundation
         precondition(delivered == 0, "Callbacks queued before stop must not reach the closed app generation")
 
         var closing: Feed?
+        let closed = FixtureEvent()
         var stopped = false
         closing = Feed(path: script.path, fixtures: nil, onLine: { _ in delivered += 1 }, onState: { up in
             if up {
                 closing?.stop()
                 stopped = true
+                closed.signal()
             }
         })
         defer { closing?.stop(); closing = nil }
         closing?.start(interval: 5)
-        for _ in 0..<100 where !stopped { try await Task.sleep(for: .milliseconds(5)) }
+        await closed.wait("stop inside feed callback")
         precondition(stopped && delivered == 0, "Stopping in a state callback must invalidate the rest of the drain")
     }
 
@@ -395,15 +407,23 @@ import Foundation
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
         let frame = #"{"event":{"type":"host","host":"box-a","data":{"id":"box-a"}}}"#
-        let body = "#!/bin/sh\nexec 0<&-\nprintf '%s\\n' " + Shell.q(frame) + "\n/bin/sleep 0.3\n"
+        let body = "#!/bin/sh\nexec 0<&-\nprintf '%s\\n' " + Shell.q(frame) + "\nexec /bin/sleep 30\n"
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         var reports = 0
-        let feed = Feed(path: script.path, fixtures: nil, onLine: { switch $0 { case .host, .beat: reports += 1; default: break } }, onState: { _ in })
+        let first = FixtureEvent(), next = FixtureEvent()
+        let feed = Feed(path: script.path, fixtures: nil, onLine: {
+            switch $0 {
+            case .host, .beat:
+                reports += 1
+                (reports == 1 ? first : next).signal()
+            default: break
+            }
+        }, onState: { _ in })
         feed.start(interval: 5)
-        for _ in 0..<100 where reports == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        await first.wait("report after stdin closed")
         feed.refresh()
-        for _ in 0..<100 where reports < 2 { try await Task.sleep(nanoseconds: 5_000_000) }
+        await next.wait("report after broken pipe refresh")
         let refreshed = reports
         feed.stop()
         try await Task.sleep(nanoseconds: 350_000_000)
@@ -414,20 +434,27 @@ import Foundation
         let dir = try makeFeedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
-        try "#!/bin/sh\nexec /bin/sleep 2\n".write(to: script, atomically: true, encoding: .utf8)
+        let frame = #"{"event":{"type":"host","host":"box-a","data":{}}}"#
+        try ("#!/bin/sh\nprintf '%s\\n' " + Shell.q(frame) + "\nexec /bin/sleep 2\n").write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         var launches = 0
-        let feed = Feed(path: script.path, fixtures: nil, onLine: { _ in }, onState: { _ in }, onInterval: { _ in launches += 1 })
+        let ready = FixtureEvent(), restarted = FixtureEvent()
+        let feed = Feed(path: script.path, fixtures: nil, onLine: {
+            if case .host = $0 { ready.signal() }
+        }, onState: { _ in }, onInterval: { _ in
+            launches += 1
+            if launches == 2 { restarted.signal() }
+        })
         feed.start(interval: 5)
-        for _ in 0..<100 where launches == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
-        let start = ProcessInfo.processInfo.systemUptime
+        await ready.wait("saturated pipe fixture ready")
+        let start = ContinuousClock.now
         for _ in 0..<20000 { feed.refresh() }
         feed.restart()
-        for _ in 0..<600 where launches < 2 { try await Task.sleep(nanoseconds: 5_000_000) }
-        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        let launch = await restarted.wait("restart under backpressure")
+        let elapsed = start.duration(to: launch)
         feed.stop()
         try await Task.sleep(nanoseconds: 50_000_000)
-        FileHandle.standardError.write(Data("Saturated feed restart: \(elapsed) seconds\n".utf8))
-        precondition(launches >= 2 && elapsed < 1, "Refresh backpressure must not block reconnect/stop")
+        print("Saturated feed restart in \(elapsed)")
+        precondition(launches >= 2 && elapsed < .seconds(1), "Refresh backpressure must not block reconnect/stop")
     }
 }

@@ -57,6 +57,11 @@
           "type": "boolean",
           "description": "Present and true when an --after cursor no longer matches the source and the events are a fresh latest page."
         },
+        "turn_output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Output tokens the main conversation has received since the last user prompt. Absent when the runtime does not record them or the prompt is outside the reader's window."
+        },
         "reason": {
           "type": "string",
           "enum": [
@@ -151,6 +156,9 @@
                 "ok",
                 "error"
               ]
+            },
+            "progress": {
+              "$ref": "#/$defs/transcript_progress"
             },
             "result": {
               "type": "object",
@@ -257,6 +265,9 @@
             "error"
           ]
         },
+        "progress": {
+          "$ref": "#/$defs/transcript_progress"
+        },
         "result": {
           "type": "object",
           "properties": {
@@ -294,6 +305,33 @@
         "input",
         "status",
         "result"
+      ]
+    },
+    "transcript_progress": {
+      "type": "object",
+      "description": "What the agent behind a task call has done. Absent when its transcript is unavailable or outside the reader's bounds.",
+      "properties": {
+        "steps": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tool calls the agent has made."
+        },
+        "latest": {
+          "type": "string",
+          "description": "Title of the agent's latest tool call."
+        },
+        "status": {
+          "enum": [
+            "running",
+            "ok",
+            "error",
+            "interrupted"
+          ]
+        }
+      },
+      "required": [
+        "steps",
+        "status"
       ]
     },
     "attachment": {

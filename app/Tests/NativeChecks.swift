@@ -78,7 +78,7 @@ final class NativeChecks {
     }
 
     static let regressions = ["ViewerIntegrationHarness", "RenderStateHarness", "AppDataHarness", "TranscriptRecoveryHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ReconnectHarness", "ConversationLifecycleHarness", "ComposerStateHarness", "ShellLayoutHarness"]
-    static let shared = ["AttachmentPreparationHarness", "ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness", "ChatLayoutHarness"]
+    static let shared = ["AttachmentPreparationHarness", "ProtocolHarness", "RuntimeSignInHarness", "TitleCompatibilityHarness", "CLIInstallHarness", "HostNamesHarness", "TranscriptHarness", "DraftHarness", "QueueHarness", "ProgrammaticHarness", "ComposerCommandsHarness", "LaunchHarness", "UsageHarness", "TerminalWheelHarness", "TerminalGateHarness", "ZoomHarness", "IconHarness", "ViewerHarness", "ViewerPDFHarness", "ExplorerListingHarness", "MoveHarness", "ShortcutHarness", "ChatRunHarness", "ChatLayoutHarness"]
 
     func concurrently(_ jobs: [() throws -> Void]) throws {
         let queue = OperationQueue()
@@ -257,7 +257,7 @@ final class NativeChecks {
                 }
                 try source.write(to: url, atomically: true, encoding: .utf8)
             }
-            let chatView = sources.appendingPathComponent("ChatView.swift"), row = "}.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18)))"
+            let chatView = sources.appendingPathComponent("ChatView.swift"), row = "}.padding(.bottom, Space.scaled(CGFloat(row.gap)))"
             let transcript = try String(contentsOf: chatView, encoding: .utf8)
             guard transcript.contains(row) else { throw CheckFailure(description: "Missing chat row probe") }
             try transcript.replacingOccurrences(of: row, with: row + ".background(ChatLayoutHarness.RowMark()).modifier(ChatLayoutHarness.MeasureRow())").write(to: chatView, atomically: true, encoding: .utf8)
@@ -269,7 +269,7 @@ final class NativeChecks {
                 try source.write(to: url, atomically: true, encoding: .utf8)
             }
             let names = Self.regressions + Self.shared
-            for name in names + ["ChatScrollHarness", "TierHarness"] {
+            for name in names + ["ChatScrollHarness", "TierHarness", "FixtureEvent"] {
                 let source = try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").replacingOccurrences(of: "@main\nstruct", with: "struct")
                 try source.write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
             }
@@ -361,6 +361,7 @@ struct NativeChecksMain {
         case "transcript": try checks.shared(["TranscriptHarness"])
         case "overlay": try checks.compilerOverlay()
         case "shell-layout": try checks.shared(["ShellLayoutHarness"])
+        case "chat-runs": try checks.shared(["ChatRunHarness"])
         case "chat-layout": try checks.shared(["ChatLayoutHarness"])
         case "moves": try checks.shared(["MoveHarness"])
         case "app-data": try checks.shared(["AppDataHarness"])

@@ -2,7 +2,7 @@ use inbound::revalidate;
 mod deadline;
 pub(super) mod health;
 mod inbound;
-use deadline::{REPORT_DEADLINE, fanout_deadline, within_deadline};
+use deadline::{fanout_deadline, within_deadline};
 pub(super) use inbound::inbound;
 
 use super::*;
@@ -446,9 +446,7 @@ fn retain_inspection(
 }
 
 fn selection(service: &Service, invocation: &Invocation) -> String {
-    let spec = catalog::COMMANDS
-        .iter()
-        .find(|spec| spec.id == invocation.command);
+    let spec = catalog::find(invocation.command.wire());
     if spec.is_some_and(|spec| {
         spec.host_flag == HostFlag::Param && invocation.command != CommandId::Search
             || spec.scope == Scope::Controller
@@ -598,9 +596,7 @@ async fn fanout(
     key: airship_protocol::ipc::RequestKey,
     accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
 ) -> Result<Envelope, ErrorRecord> {
-    let spec = catalog::COMMANDS
-        .iter()
-        .find(|spec| spec.id == invocation.command)
+    let spec = catalog::find(invocation.command.wire())
         .ok_or_else(|| error("bad_args", "unknown command"))?;
     if spec.scope != Scope::Fanout {
         return Err(error("invalid_value", "command cannot fan out"));
@@ -627,7 +623,10 @@ async fn fanout(
         let principal = principal.clone();
         let accepted = accepted.clone();
         invocation.options.insert("host".into(), json!(host));
-        let search = invocation.command == CommandId::Search;
+        let command = invocation.command;
+        if crate::cli::account_fanout(command) {
+            invocation.options.insert("fan_out".into(), json!(true));
+        }
         let deadline = fanout_deadline(spec, &invocation);
         tasks.spawn(async move {
             let result = async {
@@ -680,13 +679,8 @@ async fn fanout(
                     Err(failure) => Err(failure),
                 }
             };
-            let result = if search {
-                tokio::time::timeout(REPORT_DEADLINE, result)
-                    .await
-                    .unwrap_or_else(|_| Err(error("timeout", "search host deadline exceeded")))
-            } else {
-                within_deadline(&service.home, &service.host, &host, deadline, result).await
-            };
+            let (home, local) = (&service.home, &service.host);
+            let result = within_deadline(home, local, &host, command, deadline, result).await;
             (host, result)
         });
     }
@@ -707,10 +701,7 @@ fn aggregate(
     order: Vec<String>,
     mut results: BTreeMap<String, Result<Envelope, ErrorRecord>>,
 ) -> Result<Envelope, ErrorRecord> {
-    let spec = catalog::COMMANDS
-        .iter()
-        .find(|spec| spec.id == command)
-        .ok_or_else(|| error("bad_args", "unknown command"))?;
+    let spec = catalog::find(command.wire()).ok_or_else(|| error("bad_args", "unknown command"))?;
     let mut data = match command {
         CommandId::Status => json!({"hosts":[]}),
         CommandId::Ls => json!({"units":[],"other":[]}),
@@ -738,6 +729,17 @@ fn aggregate(
             Ok(envelope) => (envelope, true),
             Err(failure) => (Envelope::failure(command.wire(), &host, failure), false),
         };
+        if crate::cli::account_fanout(command) && envelope.error.is_none() {
+            if let Some(row) = envelope.data.as_object_mut() {
+                row.insert("host".into(), json!(host));
+                envelope.data = json!({"hosts":[envelope.data]});
+            } else {
+                envelope.error = Some(error(
+                    "delegation_invalid",
+                    "host omitted its account result",
+                ));
+            }
+        }
         let has_report = reports && reachable && envelope.data["checks"].is_array();
         if reports && !has_report && envelope.error.is_none() {
             envelope.ok = false;

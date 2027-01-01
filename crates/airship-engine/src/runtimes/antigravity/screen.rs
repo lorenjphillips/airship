@@ -7,8 +7,7 @@ pub fn observe(input: &ReadInput<'_>) -> ReadTurn {
         .and_then(|id| super::session::path(input.config, id))
         .map(|path| path.display().to_string());
     let present = transcript.is_some();
-    let diagnostic =
-        "Antigravity native transcript and input readiness are unavailable; use Attach";
+    let diagnostic = "Antigravity activity and input readiness are unavailable; use Attach";
     ReadTurn {
         title: None,
         observation: Observation {

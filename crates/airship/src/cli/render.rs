@@ -49,6 +49,15 @@ pub fn render(envelope: &Envelope, json_mode: bool, raw_schema: bool) -> String 
     if envelope.ok && envelope.command == "host setup-prompt" {
         return envelope.data["prompt"].as_str().unwrap_or_default().into();
     }
+    if let Some(hosts) = envelope.data["hosts"].as_array()
+        && catalog::find(&envelope.command).is_some_and(|spec| account_fanout(spec.id))
+    {
+        return hosts
+            .iter()
+            .map(account_host)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     if envelope.command == "runtimes update"
         && let Some(rows) = envelope.data["updates"]
             .as_array()
@@ -430,6 +439,58 @@ fn compact(value: u64) -> String {
         _ => (1_000_000_000, "B"),
     };
     format!("{}.{}{suffix}", value / unit, value % unit * 10 / unit)
+}
+
+fn account_host(row: &Value) -> String {
+    let host = one_line(&row["host"]);
+    if let Some(error) = row.get("error") {
+        return format!(
+            "{host}  {}  {}",
+            one_line(&error["code"]),
+            one_line(&error["message"])
+        );
+    }
+    if let Some(accounts) = row["accounts"].as_array() {
+        let mut lines = vec![if row["complete"] == false {
+            format!("{host}  incomplete")
+        } else {
+            host
+        }];
+        for account in accounts {
+            let state = match account["signed_in"].as_bool() {
+                Some(true) => "signed_in",
+                Some(false) => "signed_out",
+                None => "unknown",
+            };
+            let mut line = format!("{}  {state}", usage_account(account));
+            if account["default"] == true {
+                line.push_str("  default");
+            }
+            if account["email"].is_string() {
+                line.push_str(&format!("  {}", one_line(&account["email"])));
+            }
+            lines.push(line);
+        }
+        return lines.join("\n");
+    }
+    let mut fields = vec![host, one_line(&row["account"])];
+    if row["dry_run"] == true {
+        fields.push("dry run".into());
+    }
+    for key in ["state", "email", "attempt"] {
+        if row[key].is_string() {
+            fields.push(one_line(&row[key]));
+        }
+    }
+    if row["attempt_state"].is_string() && row["attempt_state"] != row["state"] {
+        fields.push(format!("attempt {}", one_line(&row["attempt_state"])));
+    }
+    for key in ["url", "device_code"] {
+        if let Some(value) = row[key].as_str() {
+            fields.push(value.into());
+        }
+    }
+    fields.join("  ")
 }
 
 fn runtime_update(row: &Value) -> String {

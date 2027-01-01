@@ -20,6 +20,24 @@ pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply
     }
 }
 
+pub(crate) fn pending_completions(connection: &Connection) -> Result<bool> {
+    connection
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM units u LEFT JOIN unit_session_state st ON st.unit=u.id
+                WHERE json_extract(u.spec,'$.role')='lane'
+                  AND json_extract(u.spec,'$.parent') IS NOT NULL
+                  AND json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
+                  AND (u.phase='stopped' OR json_extract(u.spec,'$.runner.failure') IS NOT NULL
+                    OR json_extract(u.spec,'$.runner.specification.kind')='command'
+                    OR EXISTS(SELECT 1 FROM runner_steps s WHERE s.unit=u.id AND s.key='_finish'
+                              AND s.launch=u.launch_id AND s.unfinished=0)))",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(Error::from)
+}
+
 pub(crate) fn state(connection: &Connection, unit: &str) -> Result<State> {
     connection
         .query_row(

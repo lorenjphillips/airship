@@ -101,6 +101,49 @@ Load full message accepts either a single event or a page. Only the requested ID
 
 A disclosure pauses follow for 350 ms in its own history. Toggling again restarts that interval. Restoring another history, leaving the pane or jumping to latest cancels the pause. Only the current history can enter browse mode when the interval ends.
 
+## Mac harness timing (issue 538)
+
+### Fixture startup under compiler load
+
+Three headless runs of `make check-app` on an M1 overlapped successive `cargo build --profile fast -p airship` builds in fresh target directories with four Rust jobs. Stdin was closed and `AIRSHIP_TEST_NO_SERVICES=1` was set. Temporary timestamps measured from the call to start the fixture to its first matching callback on the main actor.
+
+| Baseline run | Feed resync | Host frame | Transcript event | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 8.75 ms | 9.71 ms | 155.66 ms | Blank limit on load and earlier paging, tall reply position and first hit |
+| 2 | 28.25 ms | 20.10 ms | 127.83 ms | Tall reply position |
+| 3 | 12.43 ms | 11.42 ms | 141.75 ms | Passed |
+
+All three baseline runs met the old startup deadlines of 500, 1,000 and 1,500 ms. The failures in this sample were in chat layout. These measurements do not establish how often fixture startup exceeds a short deadline under load.
+
+`ProtocolHarness` and `TranscriptHarness` now wait for callbacks or fixture writes with a 15 s deadline for missing events. A standalone check received a delayed signal after 2.08 s and another retained a signal sent before the wait. The feed restart check still requires less than one second from the start of the refresh burst on a ready fixture to the restart callback. The follower shutdown check still requires less than 0.2 s of CPU in a half-second idle sample.
+
+Five subsequent runs under compiler load recorded these startup times with event waits. Those runs also used experimental scroll logic, a different tall reply fixture and a different blank-time measurement. Only the fixture timings are comparable here.
+
+| Run | Feed resync | Host frame | Transcript event |
+| --- | ---: | ---: | ---: |
+| 1 | 9.62 ms | 11.47 ms | 136.86 ms |
+| 2 | 7.38 ms | 7.10 ms | 156.27 ms |
+| 3 | 5.79 ms | 8.90 ms | 149.98 ms |
+| 4 | 9.24 ms | 9.47 ms | 150.00 ms |
+| 5 | 5.41 ms | 9.83 ms | 142.09 ms |
+
+### Open chat layout failures (issue 552)
+
+`ChatLayoutHarness` uses in-memory rows. It measures the 500 ms limit from the action to the last blank sample. A visible frame between blank samples does not reset the clock. In baseline run 3, a resize in shape 3 took 480 ms to the last blank sample, even though the longest continuous blank was 112 ms. The harness reports each failure immediately with scroll geometry and the mounted row count so earlier failures survive a later stall.
+
+Three consecutive headless runs of `make check-app` on an M1 with the original scroll logic and assertions all failed in chat layout. The first run included a cold build. No fixture wait timed out.
+
+| Run | Full check | Feed resync | Host frame | Transcript event | Failed checks |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 344.01 s | 4.52 ms | 4.52 ms | 142.59 ms | Shape 8 earlier paging, tall reply position and first hit |
+| 2 | 90.98 s | 5.11 ms | 5.44 ms | 141.81 ms | Shape 4 Jump to Latest, tall reply position and all three hit checks |
+| 3 | 83.65 s | 4.18 ms | 3.93 ms | 142.12 ms | Shape 4 load and earlier paging, tall reply position and first hit |
+
+Two open product bugs explain specific failures in these runs. The load and paging samples alone do not establish why those jumps went blank.
+
+- **Jump to Latest (issue 581).** In run 2, shape 4 exceeded the 500 ms limit with zero rows mounted. The offset was 142,263 points, exactly the content height of 142,711 minus the 448-point viewport. A zero bottom gap alone cannot establish that the chat is visible.
+- **Find after in-place replacement (issue 582).** The harness replaces the transcript in place with three lines above a 4,000-line reply. In run 1, after the three-second position wait, the reply's top was 64,917 points above the viewport with the scroll offset already at zero. The first hit was also offscreen. The check requires the reply to reach the top within 1.5 points.
+
 ## Late tool results (issues 158 and 159)
 
 A completion updates the displayed or deferred call in place. When the call predates the loaded tail, keep its update within the existing deferred count and byte limits. Exclude these updates from the new message count and reconnect overlap checks. Paging supplies the call position, even when an older follower already appended the same ID. A page captured while the tool was running must preserve a completion received in the meantime.
@@ -108,6 +151,20 @@ A completion updates the displayed or deferred call in place. When the call pred
 For Codex scripts, the completed item and script output share one row. When both arrive in one update, the completed item keeps the original call’s position in either order. If the item arrives first, the cursor retains the script call within the same 8 MiB replay budget so a later poll can consume the redundant output without resetting history.
 
 If the call falls outside the reader’s 8 MiB pending window, both adapters request a fresh tail on an unmatched result. This uses the existing reset path and keeps recovery within the normal tail read budget.
+
+## Claude agent progress and turn output (issue 556)
+
+Claude Code 2.1.358 writes each agent to `<session>/subagents/agent-<id>.jsonl`. The `toolUseId` in the matching `.meta.json` names the parent call, so progress attaches by call identity and never by description or order. Missing or unreadable files leave `progress` out.
+
+A process-wide cache holds the read position in the main transcript and in the agent files for up to 64 sessions. Beyond 8, a session not read for 60 seconds is dropped at the next read, so sessions being polled keep their positions. Each read follows at most 32 agents. When more exist, finished agents give way first. A read parses at most 8 MiB of agent records and shares the existing 1.5 s budget. An agent whose file is not read to its end reports no progress until a later read catches up. A cold cache starts 8 MiB before the end of the main transcript and extends to 64 MiB only to find the last user prompt. An agent launched before that range gets no live updates after a service restart, but a page containing its call still shows its progress.
+
+A first read, a cursor reset or a dropped cache entry parses that range again, also for a session without agents, because the turn count needs it. Measured per session on an M4 Pro with an optimized build: about 11 ms when the last prompt is within 8 MiB, and about 103 ms when the search covers 64 MiB. An idle poll with a warm cache takes under 0.2 ms. Nine sessions polled in turn stay warm at about 0.3 ms per round, against about 100 ms when every read is cold.
+
+The cursor ends with an 8-digit fingerprint of each agent's last reported progress. Follow compares it with the current progress and re-emits only changed calls, rebuilt from the call and its latest result. The cache therefore holds no delivery state: followers advance independently and a service restart repeats nothing. Agent files do not wake a follower, so progress arrives with the existing one second poll. This also limits updates from a busy agent.
+
+The agent's own transcript decides its status. If its last record leaves it running, a later task notification, or a failed or interrupted parent call, settles it. New agent records after that notification mean it was resumed. An agent that dies with its session and never gets a notification stays `running`.
+
+`turn_output_tokens` counts each native message once, although Claude repeats the usage on every record of a message. Only user prompts restart the count. Tool results, task notifications, interruptions and compaction summaries do not.
 
 ## Codex message identity (issues 152 and 153)
 
@@ -118,6 +175,18 @@ A nonempty `task_complete.last_agent_message` or an `agent_message` marked `fina
 Incremental reads reuse the cursor's existing 8 MiB replay budget to reconstruct pending pairs, with at most 128 prompt entries and one answer held by the parser. The cursor starts replay at the earliest eligible offset across both kinds of pending messages. Older entries outside the budget do not displace recent ones. Replay emits only new rows. At end of file, an idle poll validates the cursor before reusing its replay offset without parsing history again. A changed history resets the page even if the header and file length match.
 
 Retained search saves bounded message digests, source flags and offsets alongside the index position in one transaction. Each resumed pass restores that state. Completion, source replacement and removal discard the checkpoint.
+
+## Antigravity steps (issue 557)
+
+Each line is one step. Its records carry no session ID, so the directory named after the session establishes ownership, and a record without a type and a numeric `step_index` owns nothing. Row IDs come from the session and step index. They stay the same when Chat moves from the compact file to the complete one.
+
+Tool calls have no IDs. A result belongs to the call of the preceding model step at its step offset, not counting messages inserted in between. agy can log an invalid call before its siblings, so file order alone would swap parallel results. Only when recorded steps leave no offset to compute does the result go to the oldest unanswered call. An offset outside the call list, or one naming an answered call, gives the result its own row. A call that never gets a result stays running.
+
+A command sent to the background names its task ID in its output. The row ends at the system message sent by that task: an exit code sets success or error, a cancellation marks it interrupted, and a message with neither counts as success. Killing the task, or the notice that all background tasks were stopped, also marks it interrupted. Result statuses other than `DONE` and `RUNNING` are errors. These forms come from the spike on issue 557 and the transcript reader shipped inside agy 1.5.29. Live sessions confirmed single calls, two parallel calls and background completion.
+
+A cursor resumes from the latest model step within the 8 MiB replay budget. If a read starts after the call, its result asks for a fresh tail as the other adapters do. So does the end of a background task whose call is neither open nor known to have ended. The cursor replays recorded task endings, so further messages about the same task do not reset Chat again. Nothing before the start of the file or a notice that all tasks stopped can still be running. Retained search saves the model step beside its index position for the same reason.
+
+The observer identifies the session by its open conversation database and watches the transcript once it exists. Edits show their input without a diff, because no write arguments were recorded. Unknown step types are skipped. The `chunks` folder beside the transcript is not read.
 
 ## Cursor rollover and older event expansion (P19 and P20)
 
@@ -210,7 +279,7 @@ History keeps only image descriptors. Inline base64 sizes count decoded bytes, e
 
 Current and indexed Chat replace a native user row with the original prompt and attachment descriptors only when the receipt matches the path, device, inode, byte offset, event ID, timestamp and observed display text. Older receipts without display text use the submitted text. Whitespace tolerance belongs to delivery confirmation. The history reader compares the recorded evidence exactly. The latest receipt attempt for a session participates in the index stamp so a new read can refresh an already indexed transcript even when its file is unchanged.
 
-A live cursor remembers the IDs and offsets of up to 32 recent unconfirmed user rows containing the host reference instructions. Header detection ignores whitespace under the same rule as `NativeWhitespaceV1`. The cursor keeps the newest complete entries that fit within the mobile `after` limit of 1,024 bytes. These entries are lookup hints. On confirmation the reader parses the corresponding native record again and applies the same checks before emitting a replacement under the existing ID. It retires that entry from the next cursor. This also works when no bytes were appended. A cursor reset discards the pending entries. Neither lookup nor refresh submits input.
+A live cursor remembers the IDs and offsets of up to 32 recent unconfirmed user rows containing the host reference instructions. Header detection ignores whitespace under the same rule as `NativeWhitespaceV1`. The cursor keeps the newest complete entries that fit within the mobile `after` limit of 1,024 bytes, counting the whole cursor including agent fingerprints. These entries are lookup hints. On confirmation the reader parses the corresponding native record again and applies the same checks before emitting a replacement under the existing ID. It retires that entry from the next cursor. This also works when no bytes were appended. A cursor reset discards the pending entries. Neither lookup nor refresh submits input.
 
 ## Large active transcripts (issue 323)
 
@@ -287,3 +356,41 @@ Decisions beyond the issue text:
 ## Compact queue rows
 
 Unit rows omit recent delivered messages. Chat reads the full queue when a local input disappears from a row and its outcome or native receipt is still unknown, including sends confirmed immediately. A failed read retains the local input and retries; a known native receipt, settled conversation control or terminal draft placement does not trigger another read. The native receipt lets Chat settle the local input against the transcript without submitting it again.
+
+## Progress notes and tool runs in Mac Chat (issue 555)
+
+Mac Chat presents a turn the way the agent's terminal does: notes read inline and adjacent tool calls fold into one line. This is a display grouping in the client. Retention, payload budgets, paging, find results and row jumps still operate on events.
+
+**Notes.** A `thinking` event renders its text in the secondary tone. Up to 600 characters show in full. A longer note shows its first 4 laid-out lines with "Show more", then "Show less" once open. A selected find match shows the whole note.
+
+**Runs.** Two or more adjacent `tool` events form a run. Any other event between them splits it. A single call keeps its plain row.
+
+- The summary counts calls by category in first-seen order, joined with commas, with the first word capitalised.
+
+| Category | One | Several |
+| --- | --- | --- |
+| `shell` | ran 1 shell command | ran N shell commands |
+| `read` | read 1 file | read N files |
+| `edit` | edited 1 file | edited N files |
+| `search` | searched 1 time | searched N times |
+| `web` | fetched 1 page | fetched N pages |
+| `task` | started 1 agent | started N agents |
+| `plan` | updated the plan | updated the plan |
+| anything else | used 1 tool | used N tools |
+
+- While a call is running, the row has a spinner and a second line with the title of the latest running call.
+- Failed and interrupted calls count in their category and again as "N failed" or "N interrupted". Their own rows stay under the summary while the run is folded.
+- A selected find match opens its run until the selection leaves it, without changing the saved state. When find closes and the run folds, Chat returns to the first visible row, or to that run's summary if the row is now hidden.
+
+**Turn line.** An active turn with two or more tool calls after the last loaded user message adds "· N tool calls". Without a loaded user message, all loaded calls count.
+
+Decisions beyond the issue text:
+
+- The saved open state holds a key for every call in the run when it was opened, in the history's expanded set. Any one of them keeps the run open, so it survives growth at the tail, earlier calls paged in at its head and eviction of its first calls. Keys are pruned with their events.
+- Opening a single call also marks its run as open, so a second call arriving does not hide the details being read.
+- A summary row's ID comes from the run's first event. Scrolling to a hidden call goes to its summary. If earlier calls join an open run, a saved summary anchor resolves to the call it was named for, so paging keeps the reader's place. In a folded run it follows the summary.
+- Folding a run removes rows that may fill the screen, and the last visibility report can still name them. The scroll aim ignores rows hidden by a fold when it decides whether the transcript is blank. Folding a run whose summary is off screen scrolls to that summary. Collapsing a note or other row whose top is above the viewport scrolls back to that row, unless a selected find match keeps it open.
+- Expand / Collapse Tool acts on the run when the selected call is hidden inside one.
+- The turn tally is hidden while the live tail is not loaded, because the last loaded user message may belong to an earlier turn.
+
+`ChatRunHarness` covers these rules, and `ChatLayoutHarness` opens, folds, searches and leaves long runs at the start, middle and end of a transcript, and collapses a tall note from its last lines. Run them with `app/Tests/check.sh chat-runs` and `app/Tests/check.sh chat-layout`.
