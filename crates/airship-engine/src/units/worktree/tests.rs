@@ -182,21 +182,17 @@ fn review_is_pinned_detached_compared_to_pr_base_and_restartable() -> Result {
 #[test]
 fn closed_review_is_removed_so_the_same_lane_can_run_again() -> Result {
     let fixture = Fixture::new()?;
+    fs::write(fixture.source.join(".git/info/exclude"), "/ignored/\n")?;
     for _ in 0..2 {
         let spec = fixture.spec(fixture.plan("review-27", &fixture.request(true))?)?;
         prepare(&fixture.paths, &spec)?;
+        fixture.run(Path::new(&spec.cwd), &["init", "ignored/dependency"])?;
+        assert_eq!(unsaved(fixture.paths.home(), &fixture.unit(&spec)?)?, None);
         assert_eq!(fixture.cleanup(&spec)?, None);
         assert!(!Path::new(&spec.cwd).exists());
     }
     let spec = fixture.spec(fixture.plan("review-27", &fixture.request(true))?)?;
     prepare(&fixture.paths, &spec)?;
-    fs::write(fixture.source.join(".git/info/exclude"), "/ignored/\n")?;
-    let ignored = Path::new(&spec.cwd).join("ignored");
-    let deep = ignored.join("d/".repeat(65));
-    fs::create_dir_all(&deep)?;
-    assert!(fixture.cleanup(&spec)?.is_some());
-    assert!(deep.is_dir());
-    fs::rename(&ignored, fixture.root.join("deep"))?;
     fs::write(Path::new(&spec.cwd).join("notes.txt"), b"draft")?;
     assert!(fixture.cleanup(&spec)?.is_some());
     assert!(Path::new(&spec.cwd).join("notes.txt").exists());
@@ -561,14 +557,20 @@ fn finished_plain_lane_removes_worktree_with_only_ignored_output() -> Result {
     fs::create_dir(path.join("output"))?;
     fs::write(path.join("output/artifact"), "ignored")?;
     assert_eq!(unsaved(fixture.paths.home(), &fixture.unit(&spec)?)?, None);
+    let deep = path.join("output").join("d/".repeat(65));
+    fs::create_dir_all(&deep)?;
+    assert!(fixture.cleanup(&spec)?.is_some());
+    assert!(deep.is_dir());
+    fs::rename(path.join("output/d"), fixture.root.join("deep"))?;
     let nested = path.join("output/local");
-    fs::create_dir(&nested)?;
-    fixture.run(&nested, &["init", "-b", "main"])?;
+    fixture.run(path, &["init", "-b", "main", "output/local"])?;
     let commit = fixture.commit_in(&nested, "unpublished")?;
     let tag = path.join("output/CACHEDIR.TAG");
     fs::write(&tag, SIGNATURE)?;
-    assert!(unsaved(fixture.paths.home(), &fixture.unit(&spec)?)?.is_some());
-    assert!(fixture.cleanup(&spec)?.is_some());
+    let reason = unsaved(fixture.paths.home(), &fixture.unit(&spec)?)?.ok_or("missing reason")?;
+    assert!(reason.contains("nested repository"));
+    let note = fixture.cleanup(&spec)?.ok_or("missing close reason")?;
+    assert!(note.starts_with(&reason));
     assert_eq!(fixture.run(&nested, &["rev-parse", "HEAD"])?, commit);
     fs::rename(&nested, fixture.root.join("saved"))?;
     fs::remove_file(tag)?;

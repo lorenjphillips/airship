@@ -49,6 +49,7 @@ pub fn unsaved(home: &Path, unit: &Unit) -> storage::Result<Option<String>> {
         tree.path,
         tree.base,
         confirmed_push(home, unit).as_deref(),
+        unit.spec.worktree.is_none(),
     )
 }
 
@@ -80,7 +81,7 @@ pub fn cleanup(paths: &Paths, unit: &Unit, units: &[Unit]) -> storage::Result<Op
         let kept = if tree.resumable {
             Some(format!("Workspace {} was kept for resume.", path.display()))
         } else {
-            unsaved_work(executable, path, tree.base, pushed)?
+            unsaved_work(executable, path, tree.base, pushed, spec.worktree.is_none())?
         };
         if let Some(reason) = kept {
             let caches = cache::clean(path, executable, expected)

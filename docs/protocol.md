@@ -417,7 +417,7 @@ that controller remains in the inventory. A configured alias that fails is still
   including allocated file bytes removed. Shared storage and snapshots can affect actual free space.
 - A plain `lane run --worktree` uses the same unsaved-work check on every close path, even after its
   terminal disappears. Ignored output alone does not keep a disposable worktree or its temporary branch.
-  Uncommitted work and unpublished commits keep the worktree. Plain and framework lanes keep a disposable
+  Uncommitted work and unpublished commits keep the worktree. Only plain lanes keep a disposable
   worktree if the scan of ignored directories finds a `.git` entry or cannot finish within two seconds,
   one million entries and 64 directory levels. Cache removal also skips directories containing a `.git` entry
   or whose scan is incomplete.
