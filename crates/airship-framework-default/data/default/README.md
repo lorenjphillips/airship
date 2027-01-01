@@ -39,6 +39,14 @@ is kept as typed; a bare `null` clears it. An unknown setting, a value of the wr
 `gate.command` refuses the launch. A gate whose command was set this way does not count as a main
 gate, so `gate-due` still nudges.
 
+A ref that names the default branch (`main`, `origin/main` or `refs/heads/main` where that branch is
+`main`) is the same launch as no ref: Airship fetches the branch from origin, checks out that tip
+detached, and a pass counts for `gate-due`. The name comes from the repository's `origin/HEAD`, or
+from origin when that is not set. Commits that are only on a local default branch are never gated
+this way; pass `HEAD` or the commit to test them. A gate on any other ref or with `--prs` does not
+count. `gate.every_hours` applies only while merged work is ungated, so an orchestrator with nothing
+merged since its last passing gate has no gate to run.
+
 A gate on a ref runs `.airship/gate` from that ref, while `--prs` runs the default branch's copy.
 When the ref adds, edits or removes the script relative to where it left the default branch,
 `data.gate_script_changed` is true, the summary says so and the lane shows a `gate script changed`
