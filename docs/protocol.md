@@ -420,18 +420,28 @@ that controller remains in the inventory. A configured alias that fails is still
   original delivery operation. An owner host that is still inside the gap answers with `retry_after_s`, and
   the lane host waits for that owner's deadline even when another owner is due sooner. An unreachable host
   is retried after one minute. A backlog alone schedules another attempt only after the owner acknowledges
-  progress. A reply that leaves rows unacknowledged without `retry_after_s` holds that destination: its owner
-  is closed or missing there or is paused, the check is disabled or does not apply to that owner, or its host
-  runs an earlier version. Held rows stay unreported. A change-driven pass skips the destination while
-  the set of lane and launch IDs it reads is unchanged. The pass reads in groups of eight and stops
-  selecting lanes for a parent once it has more than 12 results, so it can see up to 20 per parent.
+  progress. A reply that leaves rows unacknowledged without `retry_after_s` or `moved_to` holds that
+  destination. This can happen if the owner is closed, missing or paused, the check is disabled or does
+  not apply to that owner, or the host runs an earlier version. Held rows stay unreported. A change-driven
+  pass skips the destination while the set of lane and launch IDs it reads is unchanged. The pass
+  reads in groups of eight and stops selecting lanes for a parent once it has more than 12 results,
+  so it can see up to 20 per parent.
   A stopped lane still settling schedules another pass in one minute even for a held destination.
   An interrupted result can then change the set and trigger a new offer. The lane host keeps deadlines
   and holds in memory for current routes. The full tick clears them when it runs the check. After a
   service restart the lane host rechecks unacknowledged results.
-  Move-source records are not forwarded, and lanes with local owners keep the local path. If an owner
-  moves twice to different hosts, lanes left on the first host still send to the second. The second
-  host treats the owner as closed and does not redirect the report.
+  Move-source records are not forwarded, and lanes with local owners keep the local path. When an
+  owner moves again, the former host answers `_lane-done` with `moved_to` naming the next host.
+  Its `completions` list acknowledges only the offered lane and launch IDs it already admitted.
+  Queue admission and the move lease exclude each other, so a result in flight at the move either
+  has a receipt on the former host or remains eligible for delivery on the next host. The lane host
+  sends only the remaining rows directly to the next host, keeping their original IDs.
+  Each batch follows at most four redirects within the same share of the five-second deadline.
+  It never visits a host twice in a pass. A cycle, a longer chain or an unreachable host leaves
+  unacknowledged rows eligible for retry after one minute.
+  The lane host remembers at most one route per owner in memory. It can reuse that route only for
+  launches already checked for receipts along the way. A new batch or a service restart can learn
+  the route again from the original host. The lane host drops the route when no such launch remains.
   Forwarding starts one hour before a host first runs a version that keeps this start time. A lane that closed
   before the start is never sent to an owner on another host, because no mark shows whether that owner already
   knows. This is a one-time exception at that upgrade, and it also drops a result that was still waiting then if
