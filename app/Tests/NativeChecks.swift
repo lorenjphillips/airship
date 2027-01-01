@@ -246,7 +246,7 @@ final class NativeChecks {
                 try source.write(to: url, atomically: true, encoding: .utf8)
             }
             let names = Self.regressions + Self.shared
-            for name in names + ["ChatScrollHarness", "TierHarness"] {
+            for name in names + ["ChatScrollHarness", "TierHarness", "FixtureEvent"] {
                 let source = try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").replacingOccurrences(of: "@main\nstruct", with: "struct")
                 try source.write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
             }
