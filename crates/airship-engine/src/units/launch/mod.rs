@@ -89,7 +89,8 @@ fn closed_pane_owner<'a>(
     snapshot: &'a Snapshot,
     unit: &Unit,
     panes: &[tmux::Pane],
-) -> storage::Result<Option<(&'a Unit, &'a LaunchRoot)>> {
+    lookup: impl FnOnce(&Unit) -> storage::Result<Box<LaunchRecord>>,
+) -> storage::Result<Option<(&'a Unit, LaunchRoot)>> {
     let mut named = panes.iter().filter(|pane| pane.session == unit.name);
     let Some(pane) = named.next() else {
         return Ok(None);
@@ -97,23 +98,30 @@ fn closed_pane_owner<'a>(
     if named.next().is_some() || !pane.dead || pane.unit != unit.name {
         return Err(storage::Error::RevisionChanged);
     }
+    let owns_pane = |saved: &Unit| {
+        saved.id != unit.id
+            && saved.name == unit.name
+            && saved.closed.is_some()
+            && saved.phase == "closed"
+            && saved.pane.as_ref() == Some(&pane.id)
+            && saved.launch_id == pane.launch
+    };
     let saved = snapshot
         .units
         .iter()
-        .find(|saved| {
-            saved.id != unit.id
-                && saved.name == unit.name
-                && saved.closed.is_some()
-                && saved.phase == "closed"
-                && saved.pane.as_ref() == Some(&pane.id)
-                && saved.launch_id == pane.launch
-        })
+        .find(|saved| owns_pane(saved))
         .ok_or(storage::Error::RevisionChanged)?;
-    let root = snapshot
-        .launches
-        .iter()
-        .find(|launch| launch.unit_id == saved.id && launch.id == pane.launch)
-        .and_then(|launch| launch.root.as_ref())
+    let record = lookup(saved)?;
+    if record
+        .unit
+        .is_none_or(|current| current.id != saved.id || !owns_pane(&current))
+    {
+        return Err(storage::Error::RevisionChanged);
+    }
+    let root = record
+        .launch
+        .filter(|launch| launch.unit_id == saved.id && launch.id == pane.launch)
+        .and_then(|launch| launch.root)
         .filter(|root| root.unit_id == saved.id && root.launch_id == pane.launch)
         .ok_or(storage::Error::RevisionChanged)?;
     Ok(Some((saved, root)))
@@ -345,7 +353,14 @@ impl Launcher {
             return Ok(());
         }
         let panes = self.server.read().panes().map_err(failure)?;
-        let Some((saved, root)) = closed_pane_owner(&snapshot, unit, &panes)? else {
+        let lookup = |saved: &Unit| match self.request(Request::Launch {
+            unit: saved.id.clone(),
+            launch: saved.launch_id.clone(),
+        })? {
+            Reply::Launch(record) => Ok(record),
+            _ => Err(storage::Error::Closed),
+        };
+        let Some((saved, root)) = closed_pane_owner(&snapshot, unit, &panes, lookup)? else {
             for saved in snapshot.units.iter().filter(|saved| {
                 saved.id != unit.id
                     && saved.name == unit.name

@@ -102,12 +102,9 @@ async fn unit_pane(service: &Service, unit: &Unit) -> Result<Option<Pane>, Error
     let Some(pane) = unit.pane.clone() else {
         return Ok(None);
     };
-    let root = units::snapshot(service)
+    let root = units::launch_record(service, &unit.id, &unit.launch_id)
         .await?
-        .launches
-        .iter()
-        .find(|launch| launch.id == unit.launch_id)
-        .cloned()
+        .launch
         .and_then(|launch| launch.root)
         .map(|root| root.managed().map(|root| root.process))
         .transpose()

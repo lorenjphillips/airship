@@ -148,6 +148,13 @@ pub struct Launch {
 }
 
 #[derive(Clone, Debug)]
+pub struct LaunchRecord {
+    pub unit: Option<Unit>,
+    pub launch: Option<Launch>,
+    pub other_owner: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct Begin {
     pub authorization: Authorization,
     pub generation: String,
@@ -242,6 +249,10 @@ pub enum Request {
         operation: String,
     },
     PendingJobs,
+    Launch {
+        unit: String,
+        launch: String,
+    },
     Requested {
         request: String,
     },
@@ -329,6 +340,7 @@ pub enum Reply {
     Missing,
     JobCancelled,
     PendingJobs(u64),
+    Launch(Box<LaunchRecord>),
     StopEvidence(Value),
     Cascade {
         pending: Vec<String>,
@@ -484,6 +496,7 @@ impl Request {
             | Self::Requested { .. }
             | Self::Recents
             | Self::PendingJobs
+            | Self::Launch { .. }
             | Self::JobResult { .. } => false,
             Self::NotAttempted { .. }
             | Self::ExpireAccepted
@@ -519,6 +532,7 @@ impl Request {
             | Self::Requested { .. }
             | Self::Recents
             | Self::PendingJobs
+            | Self::Launch { .. }
             | Self::JobResult { .. } => false,
             Self::Begin(begin) => !begin.dry_run,
             _ => true,
@@ -526,7 +540,9 @@ impl Request {
     }
     pub(crate) fn bytes(&self) -> storage::Result<usize> {
         Ok(match self {
-            Self::Conversation { unit, launch } => unit.len() + launch.len(),
+            Self::Conversation { unit, launch } | Self::Launch { unit, launch } => {
+                unit.len() + launch.len()
+            }
             Self::Session(request) => request.bytes()?,
             Self::Runner(request) => request.bytes()?,
             Self::Begin(request) => {

@@ -493,6 +493,12 @@ mod tests {
                     .submit_blocking(DbRequest::Units(crate::units::Request::PendingJobs))?,
                 DbReply::Units(crate::units::Reply::PendingJobs(0))
             ));
+            assert!(matches!(
+                controller_writer.submit_blocking(DbRequest::Units(crate::units::Request::Launch {
+                    unit: "absent".into(), launch: "missing".into()
+                }))?,
+                DbReply::Units(crate::units::Reply::Launch(record)) if record.launch.is_none()
+            ));
             assert!(request(&controller_writer, Request::ActivateRename("box-a".into())).is_err());
             assert!(
                 controller_writer

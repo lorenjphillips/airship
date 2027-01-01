@@ -90,18 +90,12 @@ fn accepted(
             |row| row.get(0),
         )
         .optional()?;
-    let snapshot = snapshot(connection)?;
-    let mut unit = snapshot
-        .units
+    let mut unit = units(connection)?
         .into_iter()
         .find(|unit| unit.operation_id == id || job_unit.as_ref() == Some(&unit.id))
         .ok_or(Error::NotFound)?;
     unit.operation_id = id.clone();
-    let launch = snapshot
-        .launches
-        .into_iter()
-        .find(|launch| launch.id == unit.launch_id)
-        .ok_or(Error::NotFound)?;
+    let launch = read::launch(connection, &unit.id, &unit.launch_id)?.ok_or(Error::NotFound)?;
     Ok(Reply::Accepted {
         unit: Box::new(unit),
         launch: Box::new(launch),
@@ -151,9 +145,9 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
     if request.authorization.policy_revision != policy {
         return Err(Error::RevisionChanged);
     }
-    let launches: u32 =
-        transaction.query_row("SELECT count(*) FROM unit_launches", [], |row| row.get(0))?;
-    if launches >= 10000 && matches!(request.command.as_str(), "start" | "adopt" | "restart") {
+    if matches!(request.command.as_str(), "start" | "adopt" | "restart")
+        && read::launch_limit(&transaction)?
+    {
         return Err(Error::StoreBusy);
     }
     let count: u64 = transaction.query_row("SELECT count(*) FROM operations", [], |row| {
@@ -1151,6 +1145,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::Recents
         | Request::JobResult { .. }
         | Request::PendingJobs
+        | Request::Launch { .. }
         | Request::Read
         | Request::History(_)
         | Request::View => return Err(Error::InvalidRequest("request")),

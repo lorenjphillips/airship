@@ -221,33 +221,44 @@ pub(super) fn identity_reader(
     Ok((connection, idle))
 }
 
+pub(crate) fn launch_root(
+    row: &rusqlite::Row<'_>,
+    start: usize,
+    bytes: &mut usize,
+) -> Result<LaunchRoot> {
+    let restrictions: String = row.get(start + 7)?;
+    let (capabilities, oneshot, read_only) = serde_json::from_str(&restrictions)?;
+    let root = LaunchRoot {
+        launch_id: row.get(start)?,
+        unit_id: row.get(start + 1)?,
+        pid: row.get(start + 2)?,
+        native_start: row.get(start + 3)?,
+        boot_id: row.get(start + 4)?,
+        uid: row.get(start + 5)?,
+        gid: row.get(start + 6)?,
+        capabilities,
+        oneshot,
+        read_only,
+        created_at: unsigned(row, start + 8)?,
+    };
+    *bytes += serde_json::to_vec(&root)?.len();
+    if *bytes > LAUNCH_ROOT_BYTES {
+        return Err(Error::StoreBusy);
+    }
+    root.managed()?;
+    Ok(root)
+}
+
 pub(crate) fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoot>> {
     let mut statement = connection.prepare("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots ORDER BY launch_id LIMIT 10001")?;
     let mut rows = statement.query([])?;
     let mut roots = Vec::new();
     let mut bytes = 0;
     while let Some(row) = rows.next()? {
-        let restrictions: String = row.get(7)?;
-        let (capabilities, oneshot, read_only) = serde_json::from_str(&restrictions)?;
-        let root = LaunchRoot {
-            launch_id: row.get(0)?,
-            unit_id: row.get(1)?,
-            pid: row.get(2)?,
-            native_start: row.get(3)?,
-            boot_id: row.get(4)?,
-            uid: row.get(5)?,
-            gid: row.get(6)?,
-            capabilities,
-            oneshot,
-            read_only,
-            created_at: unsigned(row, 8)?,
-        };
-        bytes += serde_json::to_vec(&root)?.len();
-        if roots.len() >= 10000 || bytes > LAUNCH_ROOT_BYTES {
+        if roots.len() >= 10000 {
             return Err(Error::StoreBusy);
         }
-        root.managed()?;
-        roots.push(root);
+        roots.push(launch_root(row, 0, &mut bytes)?);
     }
     Ok(roots)
 }

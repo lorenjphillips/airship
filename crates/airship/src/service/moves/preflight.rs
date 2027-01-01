@@ -451,19 +451,14 @@ pub(in crate::service) async fn inspect_preflight(
             .await
             .map_err(|failure| error("internal", failure.to_string()))?;
     let framework = move_framework(service, &saved)?;
-    let root = units::snapshot(service)
-        .await?
-        .launches
-        .iter()
-        .find(|launch| launch.id == saved.launch_id)
-        .cloned()
-        .and_then(|launch| launch.root);
-    let tree = if let Some(root) =
-        root.filter(|_| native_failure.is_none() && saved.phase == "live")
-    {
+    let tree = if native_failure.is_none() {
+        let root = move_root(service, &saved).await?;
         tokio::task::spawn_blocking(move || {
             let managed = root.managed().map_err(storage_error)?;
             let members = airship_engine::observations::process::descendants(&managed.process).map_err(|failure|error("preflight_failed",failure.to_string()))?;
+            if !members.contains(&managed.process) {
+                return Err(error("preflight_failed", "Source process disappeared during preflight"));
+            }
             members.into_iter().map(|identity| {
                 let process = NativeProcessInspector.inspect(identity.pid).map_err(|failure|error("preflight_failed",failure.to_string()))?;
                 if process.identity != identity { return Err(error("preflight_failed","Source process identity changed during preflight")); }
@@ -573,6 +568,9 @@ pub(in crate::service) async fn inspect_preflight(
     let moving = airship_engine::units::move_hooks::moving(&service.writer, &saved.id)
         .await
         .map_err(storage_error)?;
+    if saved.phase == "live" {
+        move_root(service, &saved).await?;
+    }
     Ok(PreflightInspection {
         moving,
         on_move,

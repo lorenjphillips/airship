@@ -26,17 +26,25 @@ fn fresh_unit_can_retire_only_the_exact_closed_terminal_owner()
     }))?;
     let mut snapshot = Snapshot {
         units: vec![saved],
-        launches: vec![Launch {
-            id: "old-launch".into(),
-            unit_id: "old-unit".into(),
-            operation_id: "old-operation".into(),
-            previous: None,
-            applied_spec: None,
-            phase: "released".into(),
-            client: None,
-            root: Some(root),
-        }],
+        launches: vec![],
         jobs: vec![],
+    };
+    let launch = Launch {
+        id: "old-launch".into(),
+        unit_id: "old-unit".into(),
+        operation_id: "old-operation".into(),
+        previous: None,
+        applied_spec: None,
+        phase: "released".into(),
+        client: None,
+        root: Some(root),
+    };
+    let lookup = |saved: &Unit| -> storage::Result<_> {
+        Ok(Box::new(LaunchRecord {
+            unit: Some(saved.clone()),
+            launch: Some(launch.clone()),
+            other_owner: false,
+        }))
     };
     let pane = tmux::Pane {
         id: "%1".into(),
@@ -53,23 +61,33 @@ fn fresh_unit_can_retire_only_the_exact_closed_terminal_owner()
         height: 24,
     };
     assert_eq!(
-        closed_pane_owner(&snapshot, &current, std::slice::from_ref(&pane))?
+        closed_pane_owner(&snapshot, &current, std::slice::from_ref(&pane), lookup)?
             .map(|(unit, _)| unit.id.as_str()),
         Some("old-unit")
     );
-    assert!(closed_pane_owner(&snapshot, &current, &[])?.is_none());
+    assert!(closed_pane_owner(&snapshot, &current, &[], lookup)?.is_none());
     let mut live = pane.clone();
     live.dead = false;
-    assert!(closed_pane_owner(&snapshot, &current, &[live]).is_err());
+    assert!(closed_pane_owner(&snapshot, &current, &[live], lookup).is_err());
     let mut foreign = pane.clone();
     foreign.launch = "foreign-launch".into();
-    assert!(closed_pane_owner(&snapshot, &current, &[foreign]).is_err());
-    assert!(closed_pane_owner(&snapshot, &current, &[pane.clone(), pane.clone()]).is_err());
+    assert!(closed_pane_owner(&snapshot, &current, &[foreign], lookup).is_err());
+    assert!(closed_pane_owner(&snapshot, &current, &[pane.clone(), pane.clone()], lookup).is_err());
     snapshot.units[0].closed = None;
-    assert!(closed_pane_owner(&snapshot, &current, std::slice::from_ref(&pane)).is_err());
+    assert!(closed_pane_owner(&snapshot, &current, std::slice::from_ref(&pane), lookup).is_err());
     snapshot.units[0].closed = Some(1);
-    snapshot.launches[0].root = None;
-    assert!(closed_pane_owner(&snapshot, &current, &[pane]).is_err());
+    let changed = |saved: &Unit| {
+        let mut record = lookup(saved)?;
+        record.unit.as_mut().ok_or(storage::Error::NotFound)?.pane = None;
+        Ok(record)
+    };
+    assert!(closed_pane_owner(&snapshot, &current, std::slice::from_ref(&pane), changed).is_err());
+    let unrooted = |saved: &Unit| {
+        let mut record = lookup(saved)?;
+        record.launch.as_mut().ok_or(storage::Error::NotFound)?.root = None;
+        Ok(record)
+    };
+    assert!(closed_pane_owner(&snapshot, &current, &[pane], unrooted).is_err());
     Ok(())
 }
 

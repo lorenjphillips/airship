@@ -60,14 +60,7 @@ pub(super) async fn empty_session(
         .runtimes
         .get(&saved.spec.runtime)
         .or_else(|| context.runtimes.values().next());
-    let root = units::snapshot(service)
-        .await?
-        .launches
-        .iter()
-        .find(|launch| launch.id == saved.launch_id)
-        .cloned()
-        .and_then(|launch| launch.root)
-        .ok_or_else(|| error("preflight_failed", "move process root missing"))?;
+    let root = move_root(service, saved).await?;
     let process = NativeProcessInspector
         .inspect(root.pid)
         .map_err(|e| error("preflight_failed", e.to_string()))?;
@@ -203,13 +196,15 @@ pub(super) async fn abort_local(
         return Ok(());
     }
     if let Some(launch) = &destination.destination_launch {
-        let snapshot = units::snapshot(service).await?;
-        let intended = snapshot.launches.iter().any(|record| record.id == *launch);
-        let saved = snapshot
-            .units
-            .iter()
-            .find(|unit| unit.id == destination.binding.unit && unit.launch_id == *launch)
-            .cloned();
+        let record = units::launch_record(service, &destination.binding.unit, launch).await?;
+        if record.other_owner {
+            return Err(error(
+                "move_frozen",
+                "destination launch belongs to another unit",
+            ));
+        }
+        let intended = record.launch.is_some();
+        let saved = record.unit.filter(|unit| unit.launch_id == *launch);
         match saved {
             Some(saved)
                 if saved.closed.is_some()

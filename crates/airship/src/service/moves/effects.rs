@@ -21,6 +21,9 @@ pub(super) async fn native(
         .await
         .map_err(storage_error)?;
         if let Some(step) = step.filter(|step| !step.session_id.is_empty()) {
+            if step.launch_id != unit.launch_id {
+                return Err(error("preflight_failed", "runner launch changed"));
+            }
             carried.spec.runtime = step.runtime;
             carried.session_id = Some(step.session_id);
             if let Some(execution) = step.execution {
@@ -31,6 +34,7 @@ pub(super) async fn native(
             return empty_session(service, unit).await;
         }
     }
+    let launch_root = move_root(service, unit).await?;
     let unit = &carried;
     let runtime = context
         .runtimes
@@ -43,17 +47,7 @@ pub(super) async fn native(
         })
         .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
         .clone();
-    let root = match step_root {
-        Some(root) => root,
-        None => units::snapshot(service)
-            .await?
-            .launches
-            .iter()
-            .find(|launch| launch.id == unit.launch_id)
-            .cloned()
-            .and_then(|launch| launch.root)
-            .ok_or_else(|| error("preflight_failed", "move requires a verified launch root"))?,
-    };
+    let root = step_root.unwrap_or(launch_root);
     let server = super::super::session_cmds::server(service, unit).await?;
     let mut state = super::super::observations::projection(service, unit)
         .await?

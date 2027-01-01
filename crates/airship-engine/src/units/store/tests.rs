@@ -1093,8 +1093,7 @@ fn not_attempted_requires_recorded_client_and_fences_stale_proofs() -> Result<()
 fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
     let mut connection = database()?;
     let request = begin_request("sample")?;
-    let spec = *request.spec.ok_or(Error::MigrationRequired)?;
-    let mut spec = spec;
+    let mut spec = *request.spec.ok_or(Error::MigrationRequired)?;
     spec.launch.resume_id = spec.launch.session_id.clone();
     let mut history = serde_json::json!({"id":"h-fixture","name":"sample","last_line":"retained text","exit":7,"resumable":true,"owner":"operator","owner_title":null});
     let launch_id = request.launch_id.clone();
@@ -1133,8 +1132,9 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
     history["launch_id"] = launch_id.into();
     history["delivery_unsettled"] = false.into();
     assert_eq!(recorded(&connection)?[0].record, history);
-    assert!(saved.launches[0].root.is_none());
-    assert!(saved.launches[0].client.is_none());
+    let imported = read::launch(&connection, &saved.units[0].id, &saved.units[0].launch_id)?
+        .ok_or(Error::NotFound)?;
+    assert!(imported.root.is_none() && imported.client.is_none());
     Ok(())
 }
 
