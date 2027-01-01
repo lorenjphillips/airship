@@ -94,8 +94,17 @@ pub(super) async fn attempt(
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
-    let saved = snapshot(service).await?;
-    let Some(mut job) = saved
+    if context.pace()?.deferred(operation) {
+        return Err(error("busy", "waiting for the scheduled unit job retry"));
+    }
+    let saved = match snapshot(service).await {
+        Ok(saved) => saved,
+        Err(failure) => {
+            context.pace()?.record(operation, Some(&failure));
+            return Err(failure);
+        }
+    };
+    let Some(job) = saved
         .jobs
         .iter()
         .find(|job| {
@@ -126,12 +135,25 @@ pub(super) async fn attempt(
             .map_err(unit_error)?;
         return Err(error("busy", "unit job generation changed"));
     }
-    let mut unit = saved
+    let unit = saved
         .units
         .iter()
         .find(|unit| unit.id == job.unit && unit.operation_id == operation)
         .cloned()
         .ok_or_else(|| error("busy", "unit job generation changed"))?;
+    let result = execute(service, context, job, unit, attempted).await;
+    context.pace()?.record(operation, result.as_ref().err());
+    result
+}
+
+async fn execute(
+    service: &Service,
+    context: &Context,
+    mut job: units::Job,
+    mut unit: units::Unit,
+    attempted: &mut BTreeSet<String>,
+) -> Result<Value, ErrorRecord> {
+    let operation = job.operation.as_str();
     let stops = matches!(job.command.as_str(), "stop" | "close");
     let mut lanes = Value::Null;
     if stops {
@@ -321,15 +343,19 @@ pub(super) async fn attempt(
                     "stopped"
                 } =>
         {
-            let history = history(service, Some(&unit.launch_id)).await?;
-            let history = history
-                .iter()
-                .find(|row| row.unit_id == unit.id && row.launch_id == unit.launch_id)
-                .ok_or_else(|| error("internal", "unit history missing"))?;
+            let request = Request::JobHistory {
+                operation: operation.into(),
+            };
+            let Reply::JobHistory(history) = units::request(&service.writer, request)
+                .await
+                .map_err(unit_error)?
+            else {
+                return Err(error("internal", "unexpected unit history reply"));
+            };
             if job.command == "close" {
-                json!({"history":history.record})
+                json!({"history":history})
             } else {
-                json!({"unit":format!("{}:{}",unit.host,unit.name),"history_id":history.record["id"]})
+                json!({"unit":format!("{}:{}",unit.host,unit.name),"history_id":history["id"]})
             }
         }
         _ => return Err(error("busy", "unit effect remains unconfirmed")),

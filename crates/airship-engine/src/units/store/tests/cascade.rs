@@ -163,10 +163,7 @@ fn stop_accepted_without_the_flag_never_stops_a_lane_that_came_back() -> Result<
             "UPDATE units SET phase=?1 WHERE id=?2",
             params![phase, lane.id],
         )?;
-        let notes = LaneNotes {
-            kept: None,
-            asking: None,
-        };
+        let notes = LaneNotes { asking: None };
         for reap in [None, Some(BTreeMap::from([(lane.id.clone(), notes)]))] {
             let asked = reap.is_none();
             let cascade = Request::Cascade {

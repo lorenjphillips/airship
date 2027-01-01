@@ -478,6 +478,9 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match request {
+        Request::JobHistory { operation } => {
+            return read::job_history(transaction, &operation, now);
+        }
         Request::NotAttempted {
             unit,
             launch,
@@ -511,7 +514,11 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             )?;
             transaction.execute("UPDATE units SET phase='stopped',session_id=?2,revision=revision+1,diagnostic='Launch was not attempted' WHERE id=?1",params![unit,saved.spec.launch.resume_id])?;
             transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [&unit])?;
-            if saved.phase != "stop_intent" {
+            if saved.phase == "stop_intent" {
+                let mut saved = saved;
+                saved.session_id = saved.spec.launch.resume_id.clone();
+                archive(&transaction, &saved, now)?;
+            } else {
                 transaction.execute(
                     "UPDATE unit_jobs SET phase='finished' WHERE operation=?1",
                     [&saved.operation_id],

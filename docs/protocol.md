@@ -530,12 +530,15 @@ that controller remains in the inventory. A configured alias that fails is still
   workspace stays on disk, and its history row says why in `reason`. `asking_lanes` lists each closed lane that
   still had a question, with the question as `reason`; `history ls` keeps it in `result.blocked`. Interrupted lanes
   stay open and are listed in `interrupted_lanes`, unless `--with-lanes` is given.
-- The parent operation stays pending until every local stop and close it requested has finished. Each child
-  operation gets at most one attempt per reconciliation pass. A failed attempt waits for the next scheduled
-  pass, with the usual backoff when the store is busy. Once a stop is recorded, recovery resumes at completion.
-  The service saves workspace and question reasons when it queues each close, so a retry includes lanes that
-  have already left the live list. For older operations without saved reasons it uses the closed lane's
-  diagnostic and any outstanding question.
+- The parent waits for its local stop and close jobs. If a lane has an unfinished intent but its job
+  is missing or cancelled, the service leaves the lane open and reports the failure in `kept_lanes`.
+  Each child gets at most one attempt per pass. Health checks and urgent passes honor the same retry
+  deadline, including the increasing delay after a store refusal.
+- A stop or close records history with its terminal state. Until the job finishes, `history forget`
+  returns `busy` for that record. Recovery can rebuild missing legacy completion data without repeating
+  the stop or close or restoring a forgotten closed record to the history list.
+- The service saves the question when it queues a lane close and takes the workspace reason from the
+  committed close diagnostic. Older operations without saved questions report any still outstanding.
 - An unsaved lane whose owner is already gone is held for one hour, then closed the same way. An owner on another
   host counts as gone only when that host answers that it closed there and did not move. An unreachable host, or an
   owner with no record, does not.

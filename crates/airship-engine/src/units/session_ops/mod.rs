@@ -448,13 +448,15 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     }
                 }
                 Action::Forget(id) => {
-                    let exists: bool = transaction.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM unit_history WHERE id=?1)",
+                    let pending: bool = transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM units u JOIN unit_jobs j ON j.operation=u.operation_id
+                           WHERE u.id=h.unit_id AND u.launch_id=h.launch_id AND j.command IN ('stop','close')
+                           AND j.phase NOT IN ('finished','cancelled')) FROM unit_history h WHERE h.id=?1",
                         [id],
                         |row| row.get(0),
-                    )?;
-                    if !exists {
-                        return Err(Error::NotFound);
+                    ).optional()?.ok_or(Error::NotFound)?;
+                    if pending {
+                        return Err(Error::InvalidRequest("history_pending"));
                     }
                 }
                 Action::Refresh(cycle) => {

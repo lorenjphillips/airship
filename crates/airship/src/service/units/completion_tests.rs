@@ -886,43 +886,20 @@ fn only_other_messages_and_owned_lanes_count_as_a_change_between_nudges() -> Tes
 fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;
-        let mut service = service(&fixture.0).await?;
-        let context = service.units.as_mut().ok_or("missing context")?;
-        context.launcher.server = Client::new(
-            "/usr/bin/true".into(),
-            Socket::Path(fixture.0.join("empty.sock")),
-            Default::default(),
-        )?
-        .managed(Hosting::Unregistered);
+        let service = quiet(&fixture.0).await?;
+        let context = service.units.as_ref().ok_or("missing context")?;
         let launcher = context.launcher.clone();
         let owner = launch(&service, "planner", None, 71).await?;
-        let mut caller = identity::verify_local(
-            PeerCredentials {
-                uid: service.uid,
-                gid: NativeProcessInspector.inspect(std::process::id())?.gid,
-                pid: Some(std::process::id()),
-            },
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &[]),
-        )?;
+        let mut caller = session_cmds::service_caller(&service).map_err(failure)?;
         let selected = owner.id.as_str();
         for (name, pid) in [(selected, 72), ("worker-two", 73)] {
             let lane = launch(&service, name, Some(&owner.id), pid).await?;
             finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
             let released = Request::Released {
-                launch: lane.launch_id,
+                launch: lane.launch_id.clone(),
             };
             units::request(&service.writer, released).await?;
-            units::request(
-                &service.writer,
-                Request::Complete {
-                    unit: lane.id,
-                    operation: lane.operation_id,
-                    command: "start".into(),
-                    result: json!({}),
-                },
-            )
-            .await?;
+            super::lanes_tests::complete_start(&service, &lane).await?;
         }
         tokio::task::spawn_blocking(move || launcher.reconcile()).await??;
         let spec = airship_protocol::catalog::find("lane reap").ok_or("missing command")?;
@@ -949,18 +926,10 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
             assert_eq!(result["reaped"], expected);
         }
         let saved = snapshot(&service).await.map_err(failure)?;
-        assert!(
-            saved
-                .units
-                .iter()
-                .any(|u| u.id == owner.id && u.closed.is_none())
-        );
-        assert!(
-            saved
-                .units
-                .iter()
-                .any(|u| u.name == selected && u.closed.is_some())
-        );
+        let selected_lane = saved.units.iter().find(|u| u.name == selected);
+        let planner = saved.units.iter().find(|u| u.id == owner.id);
+        assert!(selected_lane.is_some_and(|lane| lane.closed.is_some()));
+        assert!(planner.is_some_and(|unit| unit.closed.is_none()));
         Ok(())
     })
 }
@@ -1008,13 +977,7 @@ fn orchestrator_close_reports_its_lanes_then_stops_and_reaps_them() -> TestResul
             lanes.push(launch(&service, name, Some(&owner.id), pid).await?);
         }
         for lane in lanes {
-            let started = Request::Complete {
-                unit: lane.id,
-                operation: lane.operation_id,
-                command: "start".into(),
-                result: json!({}),
-            };
-            units::request(&service.writer, started).await?;
+            super::lanes_tests::complete_start(&service, &lane).await?;
         }
         let mut caller = session_cmds::service_caller(&service).map_err(failure)?;
         let saved = snapshot(&service).await.map_err(failure)?;
@@ -1033,17 +996,8 @@ fn orchestrator_close_reports_its_lanes_then_stops_and_reaps_them() -> TestResul
         close.options.insert("dry_run".into(), json!(true));
         let plan = dispatch(&service, &mut caller, &close, key()?).await;
         assert_eq!(plan.map_err(failure)?.0["running_lanes"], 3);
-        close.options.clear();
-        close.arguments.insert("with_lanes".into(), json!(true));
-        let accepted = dispatch(&service, &mut caller, &close, key()?).await;
-        let receipt = accepted.map_err(failure)?.1.ok_or("missing receipt")?;
-        let job = receipt.job.ok_or("missing job")?;
-        let ready = Request::JobPhase {
-            operation: job.clone(),
-            from: "accepted".into(),
-            phase: "ready".into(),
-        };
-        units::request(&service.writer, ready).await?;
+        let job =
+            super::lanes_tests::accept_command(&service, CommandId::Close, "planner", true).await?;
         let result = run_job(&service, &job).await.map_err(failure)?;
         assert_eq!(result["stopped_lanes"].as_array().map(Vec::len), Some(3));
         assert_eq!(result["reaped_lanes"].as_array().map(Vec::len), Some(4));

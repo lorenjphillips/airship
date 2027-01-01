@@ -108,6 +108,10 @@ fn failure(failure: storage::Error) -> ErrorRecord {
             "not_adoptable",
             "only in-place adopted units can be released",
         ),
+        storage::Error::InvalidRequest("history_pending") => error(
+            "busy",
+            "This history record is needed by a pending stop or close. Retry when it finishes.",
+        ),
         storage::Error::InvalidRequest("session_outcome_unknown") => error(
             "operation_outcome_unknown",
             "session effect outcome is unknown; inspect operation ls before retrying",

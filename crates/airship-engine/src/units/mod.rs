@@ -182,7 +182,6 @@ pub struct Job {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LaneNotes {
-    pub kept: Option<String>,
     pub asking: Option<String>,
 }
 
@@ -252,6 +251,9 @@ pub enum Request {
         phase: String,
     },
     JobResult {
+        operation: String,
+    },
+    JobHistory {
         operation: String,
     },
     PendingJobs,
@@ -345,6 +347,7 @@ pub enum Reply {
     Runner(Option<Box<steps::Step>>),
     Missing,
     JobCancelled,
+    JobHistory(Value),
     PendingJobs(u64),
     Launch(Box<LaunchRecord>),
     StopEvidence(Value),
@@ -353,6 +356,7 @@ pub enum Reply {
         lanes: Vec<String>,
         left: Vec<String>,
         reaped: BTreeMap<String, Option<LaneNotes>>,
+        kept: Vec<(String, String)>,
     },
     VerificationRoots(Vec<crate::identity::ManagedRoot>),
     Snapshot(std::sync::Arc<Snapshot>),
@@ -506,6 +510,7 @@ impl Request {
             | Self::Launch { .. }
             | Self::JobResult { .. } => false,
             Self::NotAttempted { .. }
+            | Self::JobHistory { .. }
             | Self::ExpireAccepted
             | Self::Cascade { .. }
             | Self::BindSession { .. }
@@ -573,7 +578,7 @@ impl Request {
                 launch.len() + serde_json::to_vec(evidence)?.len()
             }
             Self::Replay { payload, .. } => serde_json::to_vec(payload)?.len() + 4096,
-            Self::JobResult { operation } => operation.len(),
+            Self::JobResult { operation } | Self::JobHistory { operation } => operation.len(),
             Self::NotAttempted {
                 unit,
                 launch,

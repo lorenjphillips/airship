@@ -63,6 +63,40 @@ pub(super) fn job_result(connection: &Connection, operation: String) -> Result<R
     }
 }
 
+pub(super) fn job_history(
+    transaction: Transaction<'_>,
+    operation: &str,
+    now: u64,
+) -> Result<Reply> {
+    let query = "SELECT u.id,u.launch_id FROM units u JOIN unit_jobs j ON u.operation_id=j.operation AND u.id=j.unit
+                 WHERE j.operation=?1 AND j.phase='stopping' AND ((j.command='stop' AND u.phase='stopped') OR (j.command='close' AND u.phase='closed'))";
+    let (unit, launch): (String, String) = transaction
+        .query_row(query, [operation], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?
+        .ok_or(Error::RevisionChanged)?;
+    let lookup = || -> Result<Option<History>> {
+        Ok(history(&transaction, 1000, true, Some(&launch))?
+            .into_iter()
+            .find(|row| row.unit_id == unit && row.launch_id == launch))
+    };
+    if let Some(row) = lookup()? {
+        return Ok(Reply::JobHistory(row.record));
+    }
+    let saved = units(&transaction)?
+        .into_iter()
+        .find(|row| row.id == unit)
+        .ok_or(Error::RevisionChanged)?;
+    archive(&transaction, &saved, saved.closed.unwrap_or(now))?;
+    let row = lookup()?.ok_or(Error::NotFound)?;
+    if saved.closed.is_some() {
+        transaction.rollback()?;
+    } else {
+        event(&transaction, &unit, &saved.phase, now)?;
+        transaction.commit()?;
+    }
+    Ok(Reply::JobHistory(row.record))
+}
+
 pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
     select_units(connection, "1", [])
 }

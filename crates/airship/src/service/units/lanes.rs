@@ -168,6 +168,7 @@ struct Local {
     lanes: Vec<String>,
     left: Vec<String>,
     reaped: BTreeMap<String, Option<LaneNotes>>,
+    kept: Vec<Value>,
 }
 
 type Cascade<'a> = std::pin::Pin<Box<dyn Future<Output = Result<Local, ErrorRecord>> + Send + 'a>>;
@@ -189,6 +190,7 @@ fn cascade<'a>(
                 lanes,
                 left,
                 reaped,
+                kept,
             } = units::request(&service.writer, request)
                 .await
                 .map_err(unit_error)?
@@ -200,6 +202,7 @@ fn cascade<'a>(
                     lanes,
                     left,
                     reaped,
+                    kept: kept.into_iter().map(|(name,reason)| json!({"unit":format!("{}:{name}",service.host),"reason":reason})).collect(),
                 });
             }
             let mut failed = None;
@@ -352,7 +355,8 @@ pub(super) async fn stop(
         .left
         .into_iter()
         .map(|name| json!({"unit":qualified(name),"reason":RUNNING}));
-    let local: [(&str, Vec<Value>); 2] = [
+    let local: [(&str, Vec<Value>); 3] = [
+        ("kept_lanes", local.kept),
         ("stopped_lanes", stopped.collect()),
         ("left_lanes", left.collect()),
     ];
@@ -387,33 +391,24 @@ pub(super) async fn reap(
         let asking = super::settle::question(service, lane, &askers)
             .await?
             .map(|held| held.message);
-        let kept = unsaved(service, lane, true).await?;
-        finished.insert(lane.id.clone(), LaneNotes { kept, asking });
+        finished.insert(lane.id.clone(), LaneNotes { asking });
     }
     let mut local = cascade(service, &job.operation, Some(finished), attempted).await?;
-    let (mut kept, mut asking) = (Vec::new(), Vec::new());
+    let mut asking = Vec::new();
     for lane in &saved.units {
-        let Some(notes) = local.reaped.remove(&lane.id) else {
-            continue;
+        let question = match local.reaped.remove(&lane.id) {
+            None => continue,
+            Some(Some(notes)) => notes.asking,
+            Some(None) => super::settle::question(service, lane, &askers)
+                .await?
+                .map(|held| held.message),
         };
-        let notes = match notes {
-            Some(notes) => notes,
-            None => LaneNotes {
-                kept: lane.diagnostic.clone(),
-                asking: super::settle::question(service, lane, &askers)
-                    .await?
-                    .map(|held| held.message),
-            },
-        };
-        if let Some(reason) = notes.kept {
-            kept.push(row(lane, &reason));
-        }
-        if let Some(question) = notes.asking {
+        if let Some(question) = question {
             asking.push(row(lane, &question));
         }
     }
     result["reaped_lanes"] = json!(local.lanes);
-    result["kept_lanes"] = json!(kept);
+    result["kept_lanes"] = json!(local.kept);
     result["interrupted_lanes"] = json!(interrupted);
     result["asking_lanes"] = json!(asking);
     Ok(())

@@ -164,6 +164,11 @@ async fn restart_waits_for_outstanding_writes_before_reopening_the_home() -> Tes
 
 async fn started(service: &Service, name: &str, parent: &str, pid: u32) -> TestResult<Unit> {
     let lane = launch(service, name, Some(parent), pid).await?;
+    complete_start(service, &lane).await?;
+    Ok(lane)
+}
+
+pub(super) async fn complete_start(service: &Service, lane: &Unit) -> TestResult {
     let done = Request::Complete {
         unit: lane.id.clone(),
         operation: lane.operation_id.clone(),
@@ -171,7 +176,7 @@ async fn started(service: &Service, name: &str, parent: &str, pid: u32) -> TestR
         result: json!({}),
     };
     units::request(&service.writer, done).await?;
-    Ok(lane)
+    Ok(())
 }
 
 pub(super) async fn accept(
@@ -563,4 +568,47 @@ fn send_is_refused_only_for_lanes_that_never_read_their_queue() -> TestResult {
         }
         Ok(())
     })
+}
+
+#[tokio::test(start_paused = true)]
+async fn orphaned_stops_leave_named_lanes_and_do_not_hold_the_parent() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = quiet(&fixture.0).await?;
+    let owner = launch(&service, "planner", None, 71).await?;
+    started(&service, "cancelled", &owner.id, 72).await?;
+    let intermediate = started(&service, "intermediate", &owner.id, 73).await?;
+    started(&service, "missing", &intermediate.id, 74).await?;
+    started(&service, "other", &owner.id, 75).await?;
+    let job = accept(&service, "planner", true).await?;
+    let cascade = Request::Cascade {
+        operation: job.clone(),
+        reap: None,
+    };
+    units::request(&service.writer, cascade.clone()).await?;
+    let path = Paths::resolve(&service.home, service.uid)?.database();
+    drop(service);
+    rusqlite::Connection::open(path)?.execute_batch(
+        "UPDATE units SET phase='closed',closed=unixepoch() WHERE name='intermediate';
+         UPDATE unit_jobs SET phase='cancelled' WHERE operation IN (SELECT operation_id FROM units WHERE name IN ('cancelled','intermediate'));
+         DELETE FROM unit_jobs WHERE operation=(SELECT operation_id FROM units WHERE name='missing');"
+    )?;
+    let service = quiet(&fixture.0).await?;
+    let Reply::Cascade { pending, .. } = units::request(&service.writer, cascade).await? else {
+        return Err("missing cascade".into());
+    };
+    assert_eq!(pending.len(), 1);
+    drop(service);
+    let service = quiet(&fixture.0).await?;
+    let result = run_job(&service, &job).await.map_err(failure)?;
+    assert_eq!(result["reaped_lanes"], json!(["other"]));
+    assert_eq!(result["stopped_lanes"], json!(["destination:other"]));
+    let kept = result["kept_lanes"].as_array().ok_or("missing failures")?;
+    assert_eq!(kept.len(), 2);
+    for (row, name) in kept.iter().zip(["cancelled", "missing"]) {
+        assert_eq!(row["unit"], format!("destination:{name}"));
+        assert!(row["reason"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(phase(&service, name).await?, "stop_intent");
+    }
+    assert_eq!(run_job(&service, &job).await.map_err(failure)?, result);
+    Ok(())
 }
