@@ -159,52 +159,43 @@ fn row<'a>(envelope: &'a Envelope, host: &str) -> TestResult<&'a Value> {
         .ok_or_else(|| format!("missing {host} row").into())
 }
 
-#[test]
-fn status_fanout_answers_within_the_deadline_while_a_peer_hangs() -> TestResult {
-    let fixture = Fixture::new("exec cat >/dev/null")?;
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let service = fixture.service().await?;
-            let first = with_frozen_time(async {
-                let stalled = async {
-                    while fixture.calls() == 0 {
-                        tokio::task::yield_now().await;
-                    }
-                    tokio::time::advance(deadline::FANOUT_DEADLINE + Duration::from_millis(1))
-                        .await;
-                };
-                tokio::join!(all_hosts(&service, CommandId::Status), stalled).0
-            })
-            .await??;
-            assert_eq!(first.exit_code(), 8);
-            let local = row(&first, "box-a")?;
-            assert_ne!(local["reachable"], false);
-            assert!(local["units"].is_array());
-            assert!(local["framework"]["stale_s"].is_null());
-            let hung = row(&first, "box-b")?;
-            assert_eq!(hung["reachable"], false);
-            assert_eq!(hung["error"]["code"], "unreachable");
-            let unrouted = row(&first, "box-c")?;
-            assert_eq!(unrouted["reachable"], false);
-            assert!(unrouted["error"]["code"].is_string());
-            let second = with_frozen_time(async {
-                tokio::time::advance(transport::ssh::HANDSHAKE).await;
-                all_hosts(&service, CommandId::Status).await
-            })
-            .await??;
-            assert_eq!(row(&second, "box-b")?["error"]["code"], "unreachable");
-            assert_eq!(fixture.calls(), 1);
-            let peers = health::peers(&service.home);
-            let peer = peers
-                .as_array()
-                .and_then(|peers| peers.iter().find(|peer| peer["host"] == "box-b"))
-                .ok_or("peer health missing")?;
-            assert_eq!(peer["reachable"], false);
-            assert_eq!(peer["error"]["code"], "unreachable");
-            Ok(())
-        })
+#[tokio::test]
+async fn status_fanout_answers_within_the_deadline_while_a_peer_hangs() -> TestResult {
+    let fixture = Fixture::new("while IFS= read -r line; do :; done")?;
+    let service = fixture.service().await?;
+    with_frozen_time(async {
+        let stalled = async {
+            while fixture.calls() == 0 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(deadline::FANOUT_DEADLINE + Duration::from_millis(1)).await;
+        };
+        let first = tokio::join!(all_hosts(&service, CommandId::Status), stalled).0?;
+        assert_eq!(first.exit_code(), 8);
+        let local = row(&first, "box-a")?;
+        assert_ne!(local["reachable"], false);
+        assert!(local["units"].is_array());
+        assert!(local["framework"]["stale_s"].is_null());
+        let hung = row(&first, "box-b")?;
+        assert_eq!(hung["reachable"], false);
+        assert_eq!(hung["error"]["code"], "unreachable");
+        let unrouted = row(&first, "box-c")?;
+        assert_eq!(unrouted["reachable"], false);
+        assert!(unrouted["error"]["code"].is_string());
+        tokio::time::advance(transport::ssh::HANDSHAKE).await;
+        let second = all_hosts(&service, CommandId::Status).await?;
+        assert_eq!(row(&second, "box-b")?["error"]["code"], "unreachable");
+        assert_eq!(fixture.calls(), 1);
+        let peers = health::peers(&service.home);
+        let peer = peers
+            .as_array()
+            .and_then(|peers| peers.iter().find(|peer| peer["host"] == "box-b"))
+            .ok_or("peer health missing")?;
+        assert_eq!(peer["reachable"], false);
+        assert_eq!(peer["error"]["code"], "unreachable");
+        Ok(())
+    })
+    .await?
 }
 
 #[test]
@@ -250,42 +241,38 @@ async fn remote_status_waits_for_change_and_keeps_changes_between_requests() -> 
     let service = fixture.service().await?;
     let mut caller = caller(&service)?;
     let invocation = watch_invocation("box-a");
-    let first = read_status(&service, &mut caller, &invocation, &Value::Null, true).await?;
-    let pushed = {
-        let mut waiting = std::pin::pin!(read_status(
-            &service,
-            &mut caller,
-            &invocation,
-            &first,
-            true
-        ));
-        assert!(matches!(
-            race(waiting.as_mut(), std::future::ready(())).await,
-            Right(())
-        ));
-        airship_engine::notifications::request(
-            &service.writer,
-            airship_engine::notifications::Request::AppSeen,
-        )
-        .await?;
-        with_frozen_time(waiting).await??
-    };
-    assert_eq!(pushed["hosts"][0]["id"], "box-a");
-    assert_ne!(
-        pushed["watch_cursor"]["revision"],
-        first["watch_cursor"]["revision"]
-    );
-    let replayed = with_frozen_time(read_status(
-        &service,
-        &mut caller,
-        &invocation,
-        &first,
-        true,
-    ))
-    .await??;
-    assert_eq!(replayed["hosts"], pushed["hosts"]);
-    assert_eq!(replayed["watch_cursor"], pushed["watch_cursor"]);
-    Ok(())
+    with_frozen_time(async {
+        let first = read_status(&service, &mut caller, &invocation, &Value::Null, true).await?;
+        let pushed = {
+            let mut waiting = std::pin::pin!(read_status(
+                &service,
+                &mut caller,
+                &invocation,
+                &first,
+                true
+            ));
+            assert!(matches!(
+                race(waiting.as_mut(), std::future::ready(())).await,
+                Right(())
+            ));
+            airship_engine::notifications::request(
+                &service.writer,
+                airship_engine::notifications::Request::AppSeen,
+            )
+            .await?;
+            waiting.await?
+        };
+        assert_eq!(pushed["hosts"][0]["id"], "box-a");
+        assert_ne!(
+            pushed["watch_cursor"]["revision"],
+            first["watch_cursor"]["revision"]
+        );
+        let replayed = read_status(&service, &mut caller, &invocation, &first, true).await?;
+        assert_eq!(replayed["hosts"], pushed["hosts"]);
+        assert_eq!(replayed["watch_cursor"], pushed["watch_cursor"]);
+        Ok(())
+    })
+    .await?
 }
 
 #[test]
@@ -542,15 +529,16 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
         .await?;
         assert!(event(&mut client, "host_beat").await?.is_null());
 
-        tokio::time::pause();
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), requests.receive())
-                .await
-                .is_err()
-        );
-        tokio::time::resume();
+        assert!(matches!(
+            race(
+                requests.receive(),
+                tokio::time::advance(Duration::from_secs(1))
+            )
+            .await,
+            Right(())
+        ));
         wire::send(&mut client, refresh).await?;
-        let poll = with_frozen_time(requests.receive()).await??;
+        let poll = requests.receive().await?;
         assert_eq!(poll.request().body.as_deref(), Some("null"));
         let (new, mut incoming, reply) = bridge_pair(&local, &peer, false).await?;
         replace.send_replace(new);
@@ -570,7 +558,7 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
         event(&mut client, "host_error").await?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     };
-    match tokio::time::timeout(HANG_GUARD, race(watching, exercise)).await? {
+    match with_frozen_time(race(watching, exercise)).await? {
         Left(result) => Err(format!("watch ended early: {result:?}").into()),
         Right(result) => result,
     }
