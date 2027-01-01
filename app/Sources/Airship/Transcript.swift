@@ -14,6 +14,7 @@ struct TranscriptEvent: Codable, Equatable, Identifiable, Sendable {
     var launch_id: String?
     var conversation_revision: UInt64?
     var session_id: String?
+    var turn_output_tokens: Int?
     var prepared: PreparedMarkdown?
     private enum CodingKeys: String, CodingKey {
         case id, ts, kind, text, truncated, model, tool, update_only, attachments, unit_id, launch_id, conversation_revision, session_id
@@ -32,12 +33,14 @@ struct TranscriptTool: Codable, Equatable, Sendable {
     var category: String?
     var title: String?
     var status: String?
+    var progress: TranscriptProgress?
     var input: Input?
     var result: Result?
-    var statusLabel: String {
-        switch status {
+    func statusLabel(live: Bool) -> String {
+        switch state(live: live) {
         case "running": return "Running"
         case "interrupted": return "Interrupted"
+        case "stopped": return "Stopped"
         case "error": return "Failed"
         case "ok": return "Done"
         default: return "Tool"
@@ -123,6 +126,11 @@ struct TranscriptTool: Codable, Equatable, Sendable {
         var exit: Int?
     }
 }
+struct TranscriptProgress: Codable, Equatable, Sendable {
+    var steps: Int?
+    var latest: String?
+    var status: String?
+}
 struct TranscriptPage: Decodable, Sendable {
     var session_id: String?
     var events: [TranscriptEvent]?
@@ -132,6 +140,7 @@ struct TranscriptPage: Decodable, Sendable {
     var unit_id: String?
     var launch_id: String?
     var conversation_revision: UInt64?
+    var turn_output_tokens: Int?
 
     var unavailableMessage: String? {
         switch reason {
@@ -172,7 +181,7 @@ extension TranscriptEvent {
 }
 
 extension TranscriptPage {
-    private enum CodingKeys: String, CodingKey { case session_id, events, before, cursor, reason, unit_id, launch_id, conversation_revision }
+    private enum CodingKeys: String, CodingKey { case session_id, events, before, cursor, reason, unit_id, launch_id, conversation_revision, turn_output_tokens }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         session_id = try values.transcriptValue(String.self, forKey: .session_id)
@@ -183,6 +192,7 @@ extension TranscriptPage {
         unit_id = try values.transcriptValue(String.self, forKey: .unit_id)
         launch_id = try values.transcriptValue(String.self, forKey: .launch_id)
         conversation_revision = try values.transcriptValue(UInt64.self, forKey: .conversation_revision)
+        turn_output_tokens = try? values.decode(Int.self, forKey: .turn_output_tokens)
     }
 }
 
@@ -194,8 +204,18 @@ extension TranscriptTool {
         category = try values.transcriptValue(String.self, forKey: .category)
         title = try values.transcriptValue(String.self, forKey: .title)
         status = try values.transcriptValue(String.self, forKey: .status)
+        progress = try? values.decode(TranscriptProgress.self, forKey: .progress)
         input = try? values.decode(Input.self, forKey: .input)
         result = try values.transcriptValue(Result.self, forKey: .result)
+    }
+}
+
+extension TranscriptProgress {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        steps = try? values.decode(Int.self, forKey: .steps)
+        latest = try? values.decode(String.self, forKey: .latest)
+        status = try? values.decode(String.self, forKey: .status)
     }
 }
 
@@ -219,7 +239,7 @@ enum TranscriptParser {
         var event: TranscriptEvent?
         var reset: TranscriptPage?
         private enum Keys: String, CodingKey { case schema, ok, data, event }
-        private enum EventKeys: String, CodingKey { case type, data }
+        private enum EventKeys: String, CodingKey { case type, data, turn_output_tokens }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: Keys.self)
             if values.contains(.schema), try !values.decodeNil(forKey: .schema) {
@@ -236,7 +256,9 @@ enum TranscriptParser {
             let body = try values.nestedContainer(keyedBy: EventKeys.self, forKey: .event)
             kind = try body.decodeIfPresent(String.self, forKey: .type)
             switch kind {
-            case "transcript": event = try? body.decode(TranscriptEvent.self, forKey: .data)
+            case "transcript":
+                event = try? body.decode(TranscriptEvent.self, forKey: .data)
+                event?.turn_output_tokens = try? body.decode(Int.self, forKey: .turn_output_tokens)
             case "transcript_reset": reset = try? body.decode(TranscriptPage.self, forKey: .data)
             default: break
             }

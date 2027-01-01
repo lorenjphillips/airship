@@ -5,6 +5,7 @@ import UIKit
 struct ChatTimeline: View {
     let detail: SessionDetailState
     let timeline: ConversationTimeline
+    let toggle: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -16,10 +17,16 @@ struct ChatTimeline: View {
                 .disabled(!detail.available || detail.loading)
             }
             LazyVStack(alignment: .leading, spacing: 18) {
-                ForEach(timeline.events) { event in
-                    TurnRow(event: event, detail: detail, expanded: timeline.expanded.contains(event.id),
-                            whole: timeline.whole.contains(event.id),
-                            failed: timeline.failedFull.contains(event.id)).id(event.id)
+                ForEach(detail.rows) { row in
+                    switch row {
+                    case .run(let run, let open):
+                        ToolRunRow(summary: run.summary, open: open) { toggle(run.id) }.id(row.id)
+                    case .event(let event):
+                        TurnRow(event: event, detail: detail, expanded: timeline.expanded.contains(event.id),
+                                matched: detail.revealed == event.id,
+                                whole: timeline.whole.contains(event.id),
+                                failed: timeline.failedFull.contains(event.id)) { toggle(event.id) }.id(row.id)
+                    }
                 }
             }
             .scrollTargetLayout()
@@ -40,30 +47,62 @@ struct ChatTimeline: View {
     }
 }
 
+private struct ToolRunRow: View {
+    let summary: ToolRun.Summary
+    let open: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(summary.text, systemImage: open ? "chevron.down" : "chevron.forward").font(.subheadline.bold())
+                if !summary.outcomes.isEmpty {
+                    Text(summary.outcomes.joined(separator: " · ")).font(.caption)
+                        .foregroundStyle(summary.failed > 0 ? MobilePalette.bad : MobilePalette.secondary)
+                }
+                if let running = summary.running {
+                    BusyLabel(text: running).font(.caption.monospaced()).foregroundStyle(MobilePalette.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(summary.label)
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+    }
+}
+
 struct TurnRow: View {
     let event: TranscriptEvent
     let detail: SessionDetailState?
     let expanded: Bool
+    var matched = false
     var whole = false
     let failed: Bool
+    var toggle: () -> Void = {}
     @State private var showsAll = false
 
     var body: some View {
         let turn = detail?.turn(for: event, whole: whole) ?? ChatTurn(event, whole: showsAll)
+        let open = expanded || matched
+        let folded = !open && (turn.collapsible || turn.preview != nil)
         VStack(alignment: .leading, spacing: 8) {
-            if turn.collapsible, let detail {
-                Button {
-                    detail.toggle(turn.id)
-                } label: {
-                    Label(turn.heading, systemImage: expanded ? "chevron.down" : "chevron.forward")
+            if let heading = turn.heading, turn.collapsible, detail != nil {
+                Button(action: toggle) {
+                    Label(heading, systemImage: open ? "chevron.down" : "chevron.forward")
                         .font(.subheadline.bold())
                         .frame(minHeight: 44)
                 }
-                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            } else {
-                Text(turn.heading).font(.headline).accessibilityAddTraits(.isHeader)
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+            } else if let heading = turn.heading {
+                Text(heading).font(.headline).accessibilityAddTraits(.isHeader)
             }
-            if !turn.collapsible || expanded {
+            if folded, let preview = turn.preview {
+                Text(preview).lineLimit(ProgressNote.previewLines)
+            }
+            if !folded {
                 ForEach(turn.blocks) { block in
                     BlockView(content: block.content)
                 }
@@ -82,7 +121,11 @@ struct TurnRow: View {
                     .disabled(!detail.available || detail.loading)
                 }
             }
+            if turn.preview != nil, detail != nil, !matched {
+                Button(expanded ? "Show less" : "Show more", action: toggle).frame(minHeight: 44)
+            }
         }
+        .foregroundStyle(turn.kind == .thinking ? AnyShapeStyle(MobilePalette.secondary) : AnyShapeStyle(.foreground))
         .textSelection(.enabled)
         .padding(turn.kind == .human ? 14 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)

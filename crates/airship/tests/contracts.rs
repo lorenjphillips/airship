@@ -359,6 +359,7 @@ fn durations_and_duplicate_globals() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn operator_commands_are_never_offered_to_agents() -> Result<(), Box<dyn std::error::Error>> {
     for path in [
+        "accounts sign-out",
         "service run",
         "service stop",
         "service ensure",

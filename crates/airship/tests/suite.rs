@@ -36,3 +36,6 @@ mod titles;
 
 #[path = "sign_in.rs"]
 mod sign_in;
+
+#[path = "sign_out.rs"]
+mod sign_out;

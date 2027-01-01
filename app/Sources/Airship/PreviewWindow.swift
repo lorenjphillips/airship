@@ -624,7 +624,7 @@ import AppKit
              Screen(name: "theme-\(theme.id)-terminal", kind: .window, note: "\(theme.name) · Ghostty palette", settle: 3.5, prepare: { s in ThemeState.shared.choose(theme.id); openUnit(s, "planner") }) { s in AnyView(RootView().environment(s)) }]
         }
         let featureScreens: [Screen] = commandScreens + chatWorkScreens + attachmentScreens + findScreens + searchScreens
-        return folderScreens + programmaticScreens + signInScreens + blockedScreens + featureScreens + staticScreens + themeScreens
+        return folderScreens + programmaticScreens + (signInScreens + machineScreens) + blockedScreens + featureScreens + staticScreens + themeScreens
     }()
 
     static func screen(named name: String) -> Screen? { screens.first { $0.name == name } }

@@ -3,6 +3,23 @@ use crate::host::probe::{Output, Spec};
 use crate::runtimes::accounts::Account;
 
 impl ReadAdapter {
+    pub fn sign_out_probe(self, spec: Spec, account: &Account) -> Spec {
+        let mut spec = self.account_probe(spec, account, false);
+        let named = account.home.is_some();
+        spec.argv.truncate(
+            spec.argv
+                .len()
+                .saturating_sub(self.status_arguments(named).len()),
+        );
+        let args: &[&str] = match self {
+            Self::Claude => &["auth", "logout"],
+            Self::Codex if named => &["-c", "cli_auth_credentials_store=\"file\"", "logout"],
+            Self::Codex | Self::Antigravity => &["logout"],
+        };
+        spec.argv.extend(args.iter().map(|arg| (*arg).into()));
+        spec
+    }
+
     pub fn status_flag(self) -> Option<&'static str> {
         matches!(self, Self::Antigravity).then_some("--status")
     }

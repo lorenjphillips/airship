@@ -7,6 +7,9 @@ pub(super) fn fanout_deadline(
     spec: &catalog::CommandSpec,
     invocation: &Invocation,
 ) -> Option<Duration> {
+    if spec.id == CommandId::AccountsSignOut {
+        return Some(Duration::from_secs(30));
+    }
     if spec.effect_for(&invocation.arguments) != catalog::Effect::Read {
         return None;
     }
@@ -39,7 +42,7 @@ pub(super) async fn within_deadline(
     if command == CommandId::Search || (host == local && crate::cli::account_fanout(command)) {
         return tokio::time::timeout(deadline, request)
             .await
-            .unwrap_or_else(|_| Err(error("timeout", "host read deadline exceeded")));
+            .unwrap_or_else(|_| Err(error("timeout", "host deadline exceeded")));
     }
     if host == local {
         return request.await;

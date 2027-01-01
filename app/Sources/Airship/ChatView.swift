@@ -98,13 +98,14 @@ struct ChatPane: View {
                         let previewExpanded = store.chatPreviewExpanded
                         let findQuery = chat.find.open ? chat.find.query : ""
                         let currentMatch = chat.find.open ? chat.find.current : nil
+                        let agentsLive = chat.agentsLive(unit)
                         ForEach(chat.history.rows(revealing: chat.revealed, openAll: previewExpanded)) { row in
                             Group {
                                 switch row.content {
                                 case .run(let run, let open):
-                                    ToolRunRow(run: run, open: open) { toggle(run.id, proxy) }.equatable()
+                                    ToolRunRow(run: run, open: open, live: agentsLive) { toggle(run.id, proxy) }.equatable()
                                 case .event(let item):
-                                    ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch : nil, onToggle: { toggle(item.id, proxy) }) {
+                                    ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch : nil, agentsLive: agentsLive, onToggle: { toggle(item.id, proxy) }) {
                                         Task { await chat.full(item, target: term, store: store) }
                                     }.equatable()
                                 }
@@ -361,7 +362,8 @@ struct ChatPane: View {
                 }
             }
             if blocked != nil || (!launchGrace && ActivityPresentation.active(activity)) {
-                TurnActivityLine(activity: activity, blocked: blocked, started: store.activityForDisplay(term.host, term.target)?.turnStart, toolCalls: chat.history.turnToolCalls)
+                TurnActivityLine(activity: activity, blocked: blocked, started: store.activityForDisplay(term.host, term.target)?.turnStart, toolCalls: chat.history.turnToolCalls,
+                                 outputTokens: chat.history.turnOutputTokens, context: TurnFigures.context(unit?.ctx_tokens, of: unit?.ctx_window))
             }
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {
@@ -441,14 +443,15 @@ struct ChatEventRow: View, Equatable {
     var expanded = false
     var findQuery = ""
     var currentMatch: FeedMatch?
+    var agentsLive = true
     var onToggle: () -> Void = {}
     var onFull: () -> Void = {}
-    init(item: ChatItem, expanded: Bool = false, findQuery: String = "", currentMatch: FeedMatch? = nil, onToggle: @escaping () -> Void = {}, onFull: @escaping () -> Void = {}) {
-        self.item = item; self.expanded = expanded
+    init(item: ChatItem, expanded: Bool = false, findQuery: String = "", currentMatch: FeedMatch? = nil, agentsLive: Bool = true, onToggle: @escaping () -> Void = {}, onFull: @escaping () -> Void = {}) {
+        self.item = item; self.expanded = expanded; self.agentsLive = agentsLive
         self.findQuery = findQuery; self.currentMatch = currentMatch
         self.onToggle = onToggle; self.onFull = onFull
     }
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.expanded == rhs.expanded && lhs.findQuery == rhs.findQuery && lhs.currentMatch == rhs.currentMatch }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.expanded == rhs.expanded && lhs.agentsLive == rhs.agentsLive && lhs.findQuery == rhs.findQuery && lhs.currentMatch == rhs.currentMatch }
     private var open: Bool { expanded || currentMatch != nil }
     private var text: String { item.event.text ?? "" }
     private func markdown(_ tone: String = "text") -> some View {
@@ -502,19 +505,26 @@ struct ChatEventRow: View, Equatable {
     }
     private var toolTitle: String { item.event.toolTitle }
     private var tool: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let state = item.event.tool?.state(live: agentsLive), progress = item.event.tool?.progressLine
+        return VStack(alignment: .leading, spacing: 0) {
             Button { store.chat.selectedToolID = item.id; onToggle() } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: toolGlyph).font(.appSystem(size: 12)).foregroundStyle(P.text3).frame(width: 16)
-                    Text(FindText.highlighted(toolTitle, query: findQuery, current: currentMatch?.inField(.title)?.range)).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    if item.event.tool?.status == "running" { ASpinner(size: 10, color: P.text3) }
-                    if item.event.tool?.status != "ok" {
-                        Text(toolStatus).textStyle(.caption).foregroundStyle(item.event.tool?.status == "error" ? P.badFg : P.text3)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 10) {
+                        Image(systemName: toolGlyph).font(.appSystem(size: 12)).foregroundStyle(P.text3).frame(width: 16)
+                        Text(FindText.highlighted(toolTitle, query: findQuery, current: currentMatch?.inField(.title)?.range)).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        if state == "running" { ASpinner(size: 10, color: P.text3) }
+                        if state != "ok" {
+                            Text(toolStatus).textStyle(.caption).foregroundStyle(state == "error" ? P.badFg : P.text3)
+                        }
+                        GlyphView(glyph: open ? .chevronDown : .chevronRight, size: .sm, color: P.text3)
+                    }.padding(.horizontal, 12).frame(height: Space.scaled(32))
+                    if let progress {
+                        Text(progress).font(.appSystem(size: 11, design: .monospaced)).monospacedDigit().foregroundStyle(P.text3)
+                            .lineLimit(1).truncationMode(.middle).padding(.leading, 38).padding(.trailing, 12).padding(.bottom, 8)
                     }
-                    GlyphView(glyph: open ? .chevronDown : .chevronRight, size: .sm, color: P.text3)
-                }.padding(.horizontal, 12).frame(height: Space.scaled(32)).contentShape(Rectangle())
-            }.buttonStyle(AChatToolStyle()).accessibilityLabel("\(item.event.tool?.title ?? "Tool") · \(toolStatus)").accessibilityValue(open ? "Expanded" : "Collapsed")
+                }.contentShape(Rectangle())
+            }.buttonStyle(AChatToolStyle()).accessibilityLabel(["\(item.event.tool?.title ?? "Tool") · \(toolStatus)", progress].compactMap { $0 }.joined(separator: " · ")).accessibilityValue(open ? "Expanded" : "Collapsed")
             .focused($toolFocused).focusEffectDisabled().focusRing(toolFocused)
             .help(Shortcuts.help(toolTitle + "; Space when focused", .toolToggle))
             .onChange(of: toolFocused) { _, focused in
@@ -550,7 +560,7 @@ struct ChatEventRow: View, Equatable {
         let body = MessageText(content: .attributed(content), query: findQuery, active: currentMatch?.inField(field)).padding(12)
         if scroll { ScrollView(.vertical) { body }.frame(height: Space.scaled(360)) } else { body }
     }
-    private var toolStatus: String { item.event.tool?.statusLabel ?? "Tool" }
+    private var toolStatus: String { item.event.tool?.statusLabel(live: agentsLive) ?? "Tool" }
     private var toolGlyph: String { item.event.tool?.glyph ?? "wrench" }
 }
 

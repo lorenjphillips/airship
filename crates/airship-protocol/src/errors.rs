@@ -31,6 +31,14 @@ pub struct ErrorSpec {
 }
 pub const ERRORS: &[ErrorSpec] = &[
     ErrorSpec {
+        code: "sign_out_failed",
+        kind: ExitKind::Refused,
+    },
+    ErrorSpec {
+        code: "sign_out_unconfirmed",
+        kind: ExitKind::NotReady,
+    },
+    ErrorSpec {
         code: "operation_not_found",
         kind: ExitKind::NotFound,
     },

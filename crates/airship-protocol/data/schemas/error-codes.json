@@ -25,6 +25,8 @@
     "code": {
       "enum": [
         "bad_args",
+        "sign_out_failed",
+        "sign_out_unconfirmed",
         "confirmation_required",
         "operator_flag_required",
         "as_required",

@@ -28,6 +28,7 @@ mod screen;
 pub mod sessions;
 mod sign_in_screen;
 pub mod signin;
+pub mod signout;
 pub mod stub;
 pub mod titles;
 mod turn;
