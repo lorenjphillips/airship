@@ -713,6 +713,9 @@ mod launch_tests;
 pub(super) mod completion_tests;
 
 #[cfg(test)]
+mod gate_due_tests;
+
+#[cfg(test)]
 mod lanes_tests;
 
 #[cfg(test)]
