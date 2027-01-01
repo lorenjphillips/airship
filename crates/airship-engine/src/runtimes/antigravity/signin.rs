@@ -18,36 +18,31 @@ pub(in crate::runtimes) fn identity(
             ..Default::default()
         });
     }
-    let described = output
+    let (email, method) = output
         .lines()
         .next()?
         .strip_prefix("Signed in as ")?
-        .strip_suffix('.')?;
+        .strip_suffix(").")?
+        .split_once(" (")?;
+    let (local, domain) = email.split_once('@')?;
     if exit != Some(0)
-        || described.trim().is_empty()
-        || described.len() > 512
-        || described.chars().any(char::is_control)
+        || email.len() > 256
+        || local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || email.contains(['(', ')', '<', '>'])
+        || email.chars().any(|c| c.is_whitespace() || c.is_control())
+        || method.trim().is_empty()
+        || method.contains(['(', ')'])
+        || method.chars().any(char::is_control)
     {
         return None;
     }
-    let email = described
-        .strip_suffix(')')
-        .and_then(|named| named.split_once(" ("))
-        .map_or(described, |(email, _)| email);
     Some(Identity {
         signed_in: Some(true),
-        email: address(email).then(|| email.to_owned()),
+        email: Some(email.into()),
         plan: None,
     })
-}
-
-fn address(email: &str) -> bool {
-    email.len() <= 256
-        && email.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
-        })
-        && !email.contains(['(', ')', '<', '>'])
-        && !email.chars().any(char::is_whitespace)
 }
 
 pub(in crate::runtimes) fn authorization_url(url: &str) -> bool {
