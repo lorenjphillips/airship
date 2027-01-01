@@ -434,7 +434,7 @@ private struct SplitMix: RandomNumberGenerator {
         await held("browsing after the notice") { chat.ended = false }
         await held("browsing during live events") { chat.history.apply([reply("row-123", lines: 9)]) }
         let earlier: [JSONValue] = (0..<40).map { .object(["id": .string("early-\($0)"), "kind": .string("assistant"), "text": .string(String(repeating: "words ", count: 1 + $0 * 31 % 60))]) }
-        (store.cli as? MockCLI)?.useChatResponse("transcript", .success(.object(["session_id": .string("synthetic-0"), "events": .array(earlier)])))
+        (store.cli as? MockCLI)?.useChatResponse("transcript", .success(.object(["session_id": .string("synthetic-0"), "events": .array(earlier), "before": .string("older")])))
         act(.chatEarlier)
         await expect("paging", { chat.history.items.first?.id == "early-0" }) { "earlier messages did not load" }
         await shown("paging keeps place", "row-60")
@@ -467,6 +467,22 @@ private struct SplitMix: RandomNumberGenerator {
         await jump("reopen chat after reconciliation") { store.terminalModes[target.id] = false }
         await change("switch away from tables") { store.openTerminal("box-a", "thread-0") }
         await shown("restored after session switch", "row-60")
+        let original = store.cli, suspended = SuspendedTranscript()
+        store.cli = suspended
+        var reads = suspended.reads.stream.makeAsyncIterator()
+        act(.chatEarlier)
+        let pageReply = await reads.next()!
+        chat.find.show(chat.history.items); chat.find.query = "row-30:"; chat.find.update(chat.history.items, scroll: true)
+        await shown("find while paging", "row-30")
+        chat.find.close()
+        await settle(0.1, "close find while paging")
+        trace.withLock { $0 = Trace(active: true) }
+        let older = JSONValue.object(["id": .string("older"), "kind": .string("assistant"), "text": .string("Older message")])
+        pageReply.resume(returning: .success(.object(["session_id": .string("synthetic-0"), "events": .array([older])])))
+        await expect("late page", { chat.history.items.first?.id == "older" }) { "earlier messages did not load after Find" }
+        let late = trace.withLock { value in defer { value = Trace() }; return value.total }
+        if late.scrolls != 0 { fail("late page scrolled after Find moved the reader to row-30") }
+        store.cli = original
         act(.chatLatest)
         await pinned("jump to latest")
         if chat.history.browsing { fail("jump to latest left the transcript browsing") }

@@ -82,10 +82,12 @@ extension ChatExtent {
 }
 
 final class ChatScroll {
+    private enum Top { case none, reached, awaitingRows }
     private(set) var region = ChatScrollRegion.unavailable
     private var interacting = false
     private var paged = false
-    private var pendingTop = false
+    private var top = Top.none
+    private(set) var pageGeneration = 0
     private var aiming: Task<Void, Never>?
     private static let corrections = 30, detours = [8, 2, 1, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
     var extent: ChatExtent?
@@ -144,6 +146,7 @@ final class ChatScroll {
     }
 
     @MainActor func show(_ id: String, in chat: ChatSession, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
+        cancelPageRestore()
         let match = find?.current, query = find?.query
         let searching = find?.open == true && match?.event == id
         aim(in: chat, row: id, detour: { Self.detour($0, from: id, in: chat, proxy) }, current: {
@@ -201,12 +204,18 @@ final class ChatScroll {
         proxy.scrollTo(shown[target >= rows ? target - rows : target + rows < shown.count ? target + rows : 0].id, anchor: .top)
     }
 
+    func cancelPageRestore() {
+        pageGeneration &+= 1
+        if top == .awaitingRows { top = .none }
+    }
+
     func reset() {
+        cancelPageRestore()
         aiming?.cancel()
         pinned = nil
         region = .unavailable
         extent = nil
-        pendingTop = false
+        top = .none
         interacting = false
         paged = false
     }
@@ -214,6 +223,7 @@ final class ChatScroll {
     func phase(_ phase: ScrollPhase, at current: ChatScrollRegion, history: ChatHistory, context: Bool, page: () -> Void) {
         switch phase {
         case .interacting:
+            cancelPageRestore()
             aiming?.cancel()
             pinned = nil
             if !interacting {
@@ -227,25 +237,29 @@ final class ChatScroll {
             moved(to: current, history: history, page: page)
             let shouldFollow = interacting && !paged && current == .bottom && !context && history.browsing
             interacting = false
-            pendingTop = false
+            if top != .awaitingRows || current != .top { top = .none }
             if shouldFollow { history.follow() }
         default:
+            if phase == .tracking { cancelPageRestore() }
             interacting = false
-            pendingTop = false
+            top = .none
         }
     }
 
     func moved(to current: ChatScrollRegion, history: ChatHistory, page: () -> Void) {
         guard current != .unavailable else { return }
         if current != region {
-            pendingTop = current == .top && region != .unavailable
+            if interacting && paged { cancelPageRestore() }
+            top = current == .top && region != .unavailable ? .reached : .none
             region = current
         }
         let reading = interacting && !paged && current.awayFromBottom
         if reading && !history.browsing { history.browse() }
-        if history.browsing, let first = extent?.first { history.scrollAnchor = first }
-        guard reading, pendingTop else { return }
-        pendingTop = false
+        if reading && top == .reached { top = .awaitingRows }
+        guard history.browsing, let extent, extent.region == current, let first = extent.first else { return }
+        history.scrollAnchor = first
+        guard top == .awaitingRows else { return }
+        top = .none
         if history.canPage {
             paged = true
             page()

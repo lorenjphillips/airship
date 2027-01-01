@@ -1,6 +1,6 @@
 # Chat transcript retention and layout (issue 41)
 
-The transcript uses the remaining height in the chat's vertical stack. Its composer is a sibling outside the scroll content. Background geometry readers measure the space already assigned by layout. Earlier paging restores the visible row after prepending and evicting distant rows.
+The transcript uses the remaining height in the chat's vertical stack. Its composer is a sibling outside the scroll content. Background geometry readers measure the space already assigned by layout. Earlier paging restores the visible row after prepending and evicting distant rows unless the reader has moved on.
 
 Retain at most 500 displayed events (400 plus 100 rows of slack) and up to 400 deferred live events totaling at most 4 MiB per conversation. Live overflow trims from the front; earlier paging trims from the back. A usable server page token is preferred. When none aligns with the bounded window, recover an older page with `transcript --around <first-retained-event>`; never manufacture an opaque cursor or keep growing while waiting for one. Expanded IDs, spacing and paging anchors are pruned with the retained rows. A page larger than the window also needs event-anchor recovery.
 
@@ -85,7 +85,7 @@ On macOS 26.7.4 the first sweep used a working mock unit and real AppKit message
 
 Clearing animation on the scroll view alone still produced the incident's pair of visibility faults and one geometry fault at a 460-point window height and again with the first send pending. The animated width case still logged a revision observer fault. With two sends outstanding together, the first inline input moved into a two-entry queue. Neither short nor multiline messages logged a fault in that trial, including the combined resize and disclosure case.
 
-The stack supplies bounds anchors for placed events, folded tool runs, notices and pending inputs. One background measurement intersects them with the scroll viewport. A visible fraction of 0.01 selects the first reading anchor. The same pass collects all row IDs visible by at least 0.000001 so a small slice of a tall message still counts for blank recovery. The scroller checks those IDs against the session's current folds. Entering browse mode saves the first readable row before paging, whether the phase or the measurement arrived first. This replaces both target observers and the scroll geometry observer.
+The stack supplies bounds anchors for placed events, folded tool runs, notices and pending inputs. One background measurement intersects them with the scroll viewport. A visible fraction of 0.01 selects the first reading anchor. The same pass collects all row IDs visible by at least 0.000001 so a small slice of a tall message still counts for blank recovery. The scroller checks those IDs against the session's current folds. When a gesture reaches the top, paging waits for a top measurement with a readable row, even if the gesture has already ended. Chat saves that row as the anchor before requesting earlier messages. This replaces both target observers and the scroll geometry observer.
 
 Using `.task(id:)` for each extent still logged four `onChange` faults on each of macOS 26.7.4 and 27.2.1. Each background reader now passes values to a zero-size AppKit view. Its coordinator keeps one pending value and schedules at most one main-actor task to consume the latest layout. Dismantling the view discards pending work. The separate viewport and revision measurement uses the same mechanism so intermediate layouts cannot synchronously change the queue, Find results or browsing state.
 
@@ -107,7 +107,9 @@ On macOS 26.7.4 and 27.2.1 all 16 quiet appends stayed within 12 points of the b
 
 ## Paging, full messages and disclosures (UI38–UI40)
 
-Jump to latest and scrolling back to the live tail retire the outstanding earlier-page request. Its response can no longer change the visible rows, cursor, failure or loading state, even if the user starts another page read. Only a successful prepend restores the prior visible anchor. The existing bounded scroll recovery handles that jump.
+Jump to latest and scrolling back to the live tail retire the outstanding earlier-page request. Its response can no longer change the visible rows, cursor, failure or loading state, even if the user starts another page read. A successful prepend restores the prior visible anchor using the existing bounded scroll recovery. A new gesture, scrolling away from the top during the same gesture, a newer jump such as Find, or leaving the view cancels that restoration. A page that is still valid can load without scrolling back.
+
+On `dada3219`, `ChatScrollHarness` paged with row 120 still measured when the gesture ended at the top. It now requires the page to wait for row 0. `ChatLayoutHarness` suspends a page at row 60, jumps to row 30 with Find and releases the response. The earlier rows must load without another scroll request.
 
 Load full message accepts either a single event or a page. Only the requested ID can update the original row. A stream edit, eviction or history replacement while the read is pending invalidates it. Other rows and the pending count stay intact.
 

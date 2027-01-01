@@ -239,6 +239,7 @@ struct ChatPane: View {
         }
     }
     private func latest(_ proxy: ScrollViewProxy) {
+        scroll.cancelPageRestore()
         disclosure.cancel()
         Task {
             await chat.latest(term, store: store)
@@ -247,11 +248,12 @@ struct ChatPane: View {
     }
     private func page(_ proxy: ScrollViewProxy) {
         guard !chat.paging, chat.history.canPage else { return }
-        let history = chat.history
+        let history = chat.history, generation = scroll.pageGeneration
         let anchor = history.scrollAnchor ?? history.items.first?.id
         Task {
-            guard chat.history === history, await chat.earlier(term, store: store),
-                  chat.history === history, history.browsing else { return }
+            guard chat.history === history, scroll.pageGeneration == generation,
+                  await chat.earlier(term, store: store), chat.history === history,
+                  history.browsing, scroll.pageGeneration == generation else { return }
             let retained = history.items.contains { $0.id == anchor.map(ToolRun.event) }
             if let target = retained ? anchor : history.items.first?.id { show(target, proxy) }
         }
