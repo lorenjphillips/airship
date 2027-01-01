@@ -55,7 +55,7 @@ fn orphaned(fixture: &Fixture, arguments: &[&str], out: &Path, delay: usize) -> 
     shell.status().ok()?;
     let started = Instant::now();
     while !out.exists() {
-        if started.elapsed() > Duration::from_secs(60) {
+        if started.elapsed() > crate::support::HANG_GUARD {
             return None;
         }
         std::thread::sleep(Duration::from_millis(5));

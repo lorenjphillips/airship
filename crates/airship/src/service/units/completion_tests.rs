@@ -675,13 +675,13 @@ async fn report(background: &mut Background, service: &Arc<Service>, seconds: u6
         tokio::time::advance(Duration::from_secs(seconds)).await;
         tokio::time::resume();
     }
-    tokio::time::timeout(Duration::from_secs(10), async {
+    super::start_tests::guarded(async {
         while background.completions(service).await.map_err(failure)? {
             tokio::task::yield_now().await;
         }
         Ok(())
     })
-    .await?
+    .await
 }
 
 async fn reporting(root: &Path) -> TestResult<Arc<Service>> {
@@ -788,6 +788,31 @@ async fn a_launch_that_never_ran_and_an_expired_stop_each_wake_the_completion_pa
     Ok(())
 }
 
+pub(super) fn copy_finished_lane(
+    tx: &rusqlite::Transaction<'_>,
+    template: &Unit,
+    name: &str,
+    parent: &str,
+) -> TestResult<(String, String)> {
+    let unit = format!("u-{}", units::new_launch_id()?);
+    let launch = units::new_launch_id()?;
+    tx.execute("INSERT INTO units SELECT ?1,?2,host,json_set(spec,'$.parent',?3,'$.launch.unit',?2),?4,NULL,NULL,'closed',NULL,1,started,started,operation_id
+        FROM units WHERE id=?5", (&unit,name,parent,&launch,&template.id))?;
+    tx.execute(
+        "INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at)
+         SELECT ?1,operation_id,?2,'released',started FROM units WHERE id=?2",
+        (&launch, &unit),
+    )?;
+    tx.execute(
+        "INSERT INTO runner_steps SELECT ?1,key,revision,?2,unfinished,payload,created_at
+        FROM runner_steps WHERE unit=?3 AND key='_finish'",
+        (&unit, &launch, &template.id),
+    )?;
+    tx.execute("INSERT INTO unit_history SELECT ?1,?2,?3,?4,host,role,runtime,cwd,session_id,started,closed,model,tags
+        FROM unit_history WHERE unit_id=?5", (format!("h-{launch}"),&unit,&launch,name,&template.id))?;
+    Ok((unit, launch))
+}
+
 #[tokio::test(start_paused = true)]
 async fn completion_backlog_larger_than_one_hook_reaches_every_owner_after_restart() -> TestResult {
     let fixture = Fixture::new()?;
@@ -808,17 +833,7 @@ async fn completion_backlog_larger_than_one_hook_reaches_every_owner_after_resta
             tx.execute("INSERT INTO units SELECT ?1,?2,host,spec,?3,NULL,NULL,'live',NULL,1,started,NULL,operation_id
                 FROM units WHERE id=?4", (&id,format!("owner-{index}"),units::new_launch_id()?,&owner.id))?;
             for row in 0..12 {
-                let unit = format!("u-{}", units::new_launch_id()?);
-                let launch = units::new_launch_id()?;
-                tx.execute("INSERT INTO units SELECT ?1,?2,host,json_set(spec,'$.parent',?3),?4,NULL,NULL,'closed',NULL,1,started,started,operation_id
-                    FROM units WHERE id=?5", (&unit,format!("lane-{index}-{row}"),&id,&launch,&template.id))?;
-                tx.execute(
-                    "INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at)
-                    SELECT ?1,operation_id,?2,'released',started FROM units WHERE id=?2",
-                    (&launch, &unit),
-                )?;
-                tx.execute("INSERT INTO runner_steps SELECT ?1,key,revision,?2,unfinished,payload,created_at
-                    FROM runner_steps WHERE unit=?3 AND key='_finish'", (&unit,&launch,&template.id))?;
+                copy_finished_lane(&tx, &template, &format!("lane-{index}-{row}"), &id)?;
             }
         }
         tx.commit()?;

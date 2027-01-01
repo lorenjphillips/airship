@@ -296,7 +296,7 @@ fn until(fixture: &Fixture, command: &[&str], done: impl Fn(&Value) -> bool) -> 
         if done(&data) {
             return Ok(data);
         }
-        if started.elapsed() > Duration::from_secs(20) {
+        if started.elapsed() > crate::support::HANG_GUARD {
             return Err(format!("{command:?} never settled: {data}").into());
         }
         std::thread::sleep(Duration::from_millis(50));

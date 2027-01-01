@@ -1,6 +1,6 @@
 use super::*;
+use crate::service::tests::HANG_GUARD;
 use crate::service::units::start_tests::{Fixture, TestResult, run, service};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 const FAST: [Duration; 3] = [
     Duration::from_millis(100),
@@ -8,38 +8,29 @@ const FAST: [Duration; 3] = [
     Duration::from_millis(1),
 ];
 
-struct Watched {
-    alive: mpsc::SyncSender<()>,
-    exited: Arc<AtomicBool>,
-    thread: std::thread::JoinHandle<()>,
-}
-
-impl Watched {
-    fn new(
-        service: &Arc<Service>,
-        managed: bool,
-        answers: impl Fn(&Path) -> bool + Send + 'static,
-    ) -> Self {
-        let (alive, ended) = mpsc::sync_channel(1);
-        let exited = Arc::new(AtomicBool::new(false));
-        let (watched, exit) = (Arc::downgrade(service), exited.clone());
-        let thread = std::thread::spawn(move || {
-            watch(&watched, managed, &ended, FAST, answers, || {
-                exit.store(true, Ordering::Release);
-            });
-        });
-        Self {
-            alive,
-            exited,
-            thread,
-        }
-    }
-
-    fn finish(self) -> TestResult<bool> {
-        drop(self.alive);
-        self.thread.join().map_err(|_| "watch panicked")?;
-        Ok(self.exited.load(Ordering::Acquire))
-    }
+fn expect_restart(
+    service: &Arc<Service>,
+    answers: impl Fn(&Path) -> bool + Send + 'static,
+) -> TestResult {
+    let (alive, ended) = mpsc::sync_channel(1);
+    let (exit, exited) = mpsc::sync_channel(1);
+    let watched = Arc::downgrade(service);
+    let thread = std::thread::spawn(move || {
+        watch(
+            &watched,
+            true,
+            poll_until_stopped(ended),
+            FAST,
+            answers,
+            || {
+                let _ = exit.send(());
+            },
+        );
+    });
+    exited.recv_timeout(HANG_GUARD)?;
+    drop(alive);
+    thread.join().map_err(|_| "watch panicked")?;
+    Ok(())
 }
 
 #[test]
@@ -54,17 +45,42 @@ fn only_a_stalled_service_that_fails_its_clients_restarts() -> TestResult {
         ] {
             let fixture = Fixture::new()?;
             let service = Arc::new(service(&fixture.0).await?);
-            let watched = Watched::new(&service, managed, move |_| answers);
+            let stall = &service.connections.stall;
             if harmed {
-                service.connections.stall.harm();
+                stall.harm();
             }
-            for _ in 0..80 {
-                if busy {
-                    service.connections.stall.progress();
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
+            let mut at = Instant::now();
+            let mut polls = 0;
+            let mut exited = false;
+            let probed = std::cell::Cell::new(false);
+            watch(
+                &Arc::downgrade(&service),
+                managed,
+                |poll| {
+                    if polls == 30 {
+                        return None;
+                    }
+                    polls += 1;
+                    if busy && polls % 5 == 1 {
+                        stall.progress_at(at);
+                    }
+                    at += poll;
+                    Some(at)
+                },
+                [STALL, POLL, Duration::ZERO],
+                |_| {
+                    probed.set(true);
+                    answers
+                },
+                || exited = true,
+            );
+            if !harmed {
+                assert!(probed.get());
             }
-            assert_eq!(watched.finish()?, restarts);
+            assert_eq!(exited, restarts);
+            if !restarts {
+                assert_eq!(polls, 30);
+            }
             assert_eq!(service.connections.stall.restarting(), restarts);
             assert_eq!(*service.stop.borrow(), restarts);
             let rows = saved(&service.home);
@@ -105,23 +121,24 @@ fn a_service_with_every_worker_blocked_is_restarted() -> TestResult {
     assert!(answers(&near.0));
     let (release, blocked) = mpsc::sync_channel::<()>(1);
     let blocked = Arc::new(Mutex::new(blocked));
+    let (entered, workers) = mpsc::channel();
     for _ in 0..2 {
+        let entered = entered.clone();
         let blocked = blocked.clone();
         runtime.spawn(async move {
+            let _ = entered.send(());
             let _ = blocked.lock().map(|blocked| blocked.recv());
         });
     }
-    std::thread::sleep(Duration::from_millis(50));
-    let watched = Watched::new(&service, true, {
+    drop(entered);
+    for _ in 0..2 {
+        workers.recv_timeout(HANG_GUARD)?;
+    }
+    expect_restart(&service, {
         let near = near.0.clone();
         move |_| answers(&near)
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !watched.exited.load(Ordering::Acquire) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    })?;
     drop(release);
-    assert!(watched.finish()?);
     assert_eq!(saved(&service.home).len(), 1);
     drop(service);
     runtime.shutdown_timeout(Duration::from_secs(5));
@@ -133,17 +150,19 @@ fn a_lasting_stall_restarts_once_the_hourly_limit_allows_it() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;
         let service = Arc::new(service(&fixture.0).await?);
-        let open_again = now() + 2;
         let spent: Vec<_> = (0..3)
-            .map(|_| json!({"at":open_again - HOUR,"restarted":true,"open_requests":[]}))
+            .map(|_| json!({"at":now(),"restarted":true,"open_requests":[]}))
             .collect();
         save(&service.home, &spent)?;
-        let watched = Watched::new(&service, true, |_| false);
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        assert!(!watched.exited.load(Ordering::Acquire));
-        assert_eq!(saved(&service.home).len(), 4);
-        tokio::time::sleep(Duration::from_millis(2800)).await;
-        assert!(watched.finish()?);
+        expect_restart(&service, |home| {
+            let mut rows = saved(home);
+            if rows.len() == 4 {
+                assert_eq!(rows[3]["restarted"], false);
+                rows[0]["at"] = json!(now() - HOUR);
+                assert!(save(home, &rows).is_ok());
+            }
+            false
+        })?;
         let rows = saved(&service.home);
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[3]["restarted"], true);
@@ -165,11 +184,8 @@ fn restarts_are_limited_and_the_record_stays_bounded() -> TestResult {
         record(&fixture.0, false, &open, 50_000 + index, false)?;
     }
     assert_eq!(saved(&fixture.0).len(), KEPT);
-    assert!(
-        within(Duration::from_millis(20), || {
-            std::thread::sleep(Duration::from_millis(200));
-        })
-        .is_none()
-    );
+    let (release, wait) = mpsc::channel::<()>();
+    assert!(within(Duration::from_millis(20), move || wait.recv()).is_none());
+    drop(release);
     Ok(())
 }

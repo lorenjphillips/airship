@@ -571,7 +571,7 @@ mod evacuation_tests {
         )?);
         let runtime = crate::client::runtime().map_err(|failure| failure.message)?;
         runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::timeout(crate::service::tests::HANG_GUARD, async {
                 let (stop, _) = watch::channel(false);
                 let service = Service {
                     writer,

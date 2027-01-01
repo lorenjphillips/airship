@@ -21,7 +21,7 @@ fn wait_for(
         if accepted(&current) {
             return Ok(current);
         }
-        if started.elapsed() > Duration::from_secs(20) {
+        if started.elapsed() > crate::support::HANG_GUARD {
             return Err(format!("unit stayed {current:?}").into());
         }
         std::thread::sleep(Duration::from_millis(100));

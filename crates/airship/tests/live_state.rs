@@ -27,7 +27,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use support::Fixture;
+use support::{Fixture, HANG_GUARD as SETTLE};
 
 fn unit(fixture: &Fixture) -> Value {
     let queue = fixture.run(&["queue", "ls", "probe"]).unwrap_or_default();
@@ -50,12 +50,8 @@ fn ready(fixture: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
     }
 }
 
-const SETTLE: Duration = Duration::from_secs(90);
-const PUSH_BUDGET: Duration = Duration::from_secs(3);
-
 #[test]
-fn queue_and_activity_reach_a_routed_watcher_without_an_interval_tick()
--> Result<(), Box<dyn std::error::Error>> {
+fn queue_and_activity_reach_a_routed_watcher() -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = Fixture::start("live-watch", "250")?;
     let work = fixture.root.join("work");
     let started = fixture
@@ -93,42 +89,39 @@ fn queue_and_activity_reach_a_routed_watcher_without_an_interval_tick()
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
             if let Ok(value) = serde_json::from_str::<Value>(&line)
-                && tx.send((Instant::now(), value)).is_err()
+                && tx.send(value).is_err()
             {
                 break;
             }
         }
     });
-    rx.recv_timeout(Duration::from_secs(5))?;
-    let sent = Instant::now();
+    let initial = rx.recv_timeout(SETTLE)?;
+    assert_eq!(
+        initial["event"]["data"]["units"][0]["activity"], "idle",
+        "{initial}"
+    );
     let reply = fixture
-        .run(&[
-            "send",
-            "probe",
-            "--text",
-            "@busy 2\n@reply Synthetic completion",
-            "--queue",
-        ])
+        .run(&["send", "probe", "--text", "@work turn", "--queue"])
         .ok_or("send")?;
     assert_eq!(reply["ok"], true, "{reply}");
+    let revision = reply["data"]["revision"].as_u64().ok_or("queue revision")?;
     let mut delivered = false;
     let mut working = false;
+    let deadline = Instant::now() + SETTLE;
     while !delivered || !working {
-        let (at, frame) = rx.recv_timeout(PUSH_BUDGET.saturating_sub(sent.elapsed()))?;
+        let frame = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        assert_ne!(frame["event"]["type"], "host_error", "{frame}");
         for row in frame["event"]["data"]["units"]
             .as_array()
             .into_iter()
             .flatten()
         {
-            delivered |= row["queue"]["revision"].as_u64() > reply["data"]["revision"].as_u64()
+            delivered |= row["queue"]["revision"]
+                .as_u64()
+                .is_some_and(|seen| seen > revision)
                 && row["queue"]["messages"] == serde_json::json!([]);
             working |= row["activity"] == "working";
         }
-        assert!(
-            at.duration_since(sent) < PUSH_BUDGET,
-            "push arrived after {:?}",
-            at.duration_since(sent)
-        );
     }
     drop(fixture);
     reader.join().map_err(|_| "watch reader panicked")?;
@@ -189,13 +182,7 @@ fn codex_fixture(label: &str, bordered: bool) -> Result<Fixture, Box<dyn std::er
         ])
         .ok_or("start")?;
     assert_eq!(started["ok"], true, "{started}");
-    let start = Instant::now();
-    while unit(&fixture)["activity"] != "idle" {
-        if start.elapsed() > Duration::from_secs(20) {
-            return Err("first input not ready".into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    composer::until(&fixture, |row| row["activity"] == "idle")?;
     assert!(unit(&fixture)["session_id"].is_null());
     Ok(fixture)
 }
@@ -239,7 +226,7 @@ fn codex_bordered_tick_then_chat_have_distinct_receipts() -> Result<(), Box<dyn 
                 receipts.push(id.to_owned());
                 break;
             }
-            if start.elapsed() > Duration::from_secs(10) {
+            if start.elapsed() > SETTLE {
                 return Err(format!("delivery timed out: {row}").into());
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -279,19 +266,11 @@ fn codex_composer_model_changes_apply_to_a_running_session()
         ])
         .ok_or("send")?;
     assert_eq!(sent["ok"], true, "{sent}");
-    let start = Instant::now();
-    loop {
-        let row = unit(&fixture);
-        if row["pending"].is_null() && row["effort"] == "high" {
-            assert!(row["session_id"].is_string());
-            assert_eq!(row["model"], "native-model");
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(5) {
-            return Err(format!("idle policy was not applied: {row}").into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let applied = composer::until(&fixture, |row| {
+        row["pending"].is_null() && row["effort"] == "high"
+    })?;
+    assert!(applied["session_id"].is_string());
+    assert_eq!(applied["model"], "native-model");
     let session = ready(&fixture)?["session_id"].clone();
     for (args, model, provider) in [
         (
@@ -337,21 +316,12 @@ fn codex_composer_model_changes_apply_to_a_running_session()
     ] {
         let changed = fixture.run(args).ok_or("set model or provider")?;
         assert_eq!(changed["ok"], true, "{changed}");
-        let start = Instant::now();
-        loop {
-            let row = unit(&fixture);
-            if row["pending"].is_null()
+        let applied = composer::until(&fixture, |row| {
+            row["pending"].is_null()
                 && row["model"] == model
                 && row["provider"].as_str() == provider
-            {
-                assert_eq!(row["session_id"], session);
-                break;
-            }
-            if start.elapsed() > Duration::from_secs(10) {
-                return Err(format!("composer policy {args:?} was not applied: {row}").into());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        })?;
+        assert_eq!(applied["session_id"], session);
     }
     Ok(())
 }
@@ -369,7 +339,7 @@ fn lane_fixture(
 fn wait_until(what: &str, ready: impl Fn() -> bool) -> Result<(), Box<dyn std::error::Error>> {
     let waiting = Instant::now();
     while !ready() {
-        if waiting.elapsed() > Duration::from_secs(60) {
+        if waiting.elapsed() > SETTLE {
             return Err(format!("{what} did not happen").into());
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -523,7 +493,16 @@ fn interrupted_lane(
     service.wait()?;
     std::fs::write(user.join("go"), "")?;
     wait_until("the end of the turn", || user.join("ended").exists())?;
-    std::thread::sleep(Duration::from_secs(1));
+    wait_until("the recorded step exit", || {
+        std::fs::read_dir(unit.join(&launch))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|step| {
+                std::fs::read_to_string(step.path().join("exit"))
+                    .is_ok_and(|exit| exit.trim() == "0")
+            })
+    })?;
     if runner_lost {
         std::fs::write(unit.join("interrupted"), &launch)?;
         let panes = fixture

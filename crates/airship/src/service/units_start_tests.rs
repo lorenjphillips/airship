@@ -256,7 +256,26 @@ pub(in crate::service) fn run(future: impl std::future::Future<Output = TestResu
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(async { tokio::time::timeout(Duration::from_secs(30), future).await? })
+        .block_on(guarded(future))
+}
+
+pub(super) async fn guarded(work: impl std::future::Future<Output = TestResult>) -> TestResult {
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let (alarm, expired) = tokio::sync::oneshot::channel();
+    let timer = std::thread::Builder::new().spawn(move || {
+        if stopped.recv_timeout(crate::service::tests::HANG_GUARD)
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            let _ = alarm.send(());
+        }
+    })?;
+    let result = race(work, expired).await;
+    drop(stop);
+    timer.join().map_err(|_| "hang guard panicked")?;
+    match result {
+        Left(result) => result,
+        Right(_) => Err("service test exceeded the wall clock limit".into()),
+    }
 }
 
 #[test]

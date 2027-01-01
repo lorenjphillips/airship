@@ -236,7 +236,7 @@ fn start_idle(
     }
     let started = Instant::now();
     while !idle(fixture, names.len()) {
-        if started.elapsed() > Duration::from_secs(20) {
+        if started.elapsed() > crate::support::HANG_GUARD {
             return Err("units did not become idle".into());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -352,7 +352,7 @@ fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn s
             .run(&["show", "first"])
             .is_none_or(|shown| shown["data"]["unit"]["activity"] != "working")
     {
-        if started.elapsed() > Duration::from_secs(30) {
+        if started.elapsed() > crate::support::HANG_GUARD {
             return Err("work did not start".into());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -400,7 +400,7 @@ fn service_memory_and_job_count_stay_bounded_under_watch_load()
     let mut peak_jobs = 0;
     let mut peak_connections = 0;
     let mut peak_watchers = 0;
-    while started.elapsed() < WARM + SOAK {
+    while samples < 10 || started.elapsed() < WARM + SOAK {
         let mut churn = fixture
             .command()
             .args(watch)
@@ -428,7 +428,6 @@ fn service_memory_and_job_count_stay_bounded_under_watch_load()
     }
     let before = before.ok_or("soak ended before the warm-up")?;
     let after = footprint(pid)?;
-    assert!(samples >= 10, "only {samples} samples");
     assert!(
         fixture.children[0].try_wait()?.is_none(),
         "service exited during the soak"
@@ -462,15 +461,11 @@ fn large_unit(fixture: &Fixture) -> Option<serde_json::Value> {
         .cloned()
 }
 
-fn wait_for_message(
-    fixture: &Fixture,
-    text: &str,
-    limit: Duration,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn wait_for_message(fixture: &Fixture, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     while large_unit(fixture).is_none_or(|unit| unit["last_message"] != text) {
-        if started.elapsed() > limit {
-            return Err(format!("{text:?} was not observed within {limit:?}").into());
+        if started.elapsed() > support::HANG_GUARD {
+            return Err(format!("{text:?} was not observed").into());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -508,7 +503,7 @@ fn a_large_growing_transcript_is_followed_with_flat_memory()
         {
             break (path.to_owned(), session.to_owned());
         }
-        if started.elapsed() > Duration::from_secs(20) {
+        if started.elapsed() > crate::support::HANG_GUARD {
             return Err("transcript was not observed".into());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -524,7 +519,7 @@ fn a_large_growing_transcript_is_followed_with_flat_memory()
     assert_eq!(sent["ok"], true, "{}", sent["error"]);
     let started = Instant::now();
     while large_unit(&fixture).is_none_or(|unit| unit["activity"] != "working") {
-        if started.elapsed() > Duration::from_secs(20) {
+        if started.elapsed() > crate::support::HANG_GUARD {
             return Err("the turn did not start".into());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -541,7 +536,7 @@ fn a_large_growing_transcript_is_followed_with_flat_memory()
         writeln!(file, "{}", row(id, &padding))?;
     }
     writeln!(file, "{}", row(LARGE_ROWS, "caught up"))?;
-    wait_for_message(&fixture, "caught up", Duration::from_secs(60))?;
+    wait_for_message(&fixture, "caught up")?;
 
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let noise = format!(
@@ -561,10 +556,13 @@ fn a_large_growing_transcript_is_followed_with_flat_memory()
     let mut follow = || -> Result<u64, Box<dyn std::error::Error>> {
         let before = footprint(pid)?;
         let growing = Instant::now();
-        while growing.elapsed() < SOAK {
+        while !verified || growing.elapsed() < SOAK {
+            if !verified && growing.elapsed() > support::HANG_GUARD {
+                return Err("the growing transcript was never read completely".into());
+            }
             let text = format!("append {id}");
             file.write_all(format!("{}\n", row(id, &text)).as_bytes())?;
-            wait_for_message(&fixture, &text, Duration::from_secs(5))?;
+            wait_for_message(&fixture, &text)?;
             verified |=
                 large_unit(&fixture).is_some_and(|unit| unit["observation_complete"] == true);
             id += 1;
@@ -589,7 +587,6 @@ fn a_large_growing_transcript_is_followed_with_flat_memory()
         rounds.last().is_some_and(|growth| *growth < GROWTH_LIMIT),
         "footprint kept growing in every {SOAK:?} round: {rounds:?}"
     );
-    assert!(verified, "the growing transcript was never read completely");
     Ok(())
 }
 
@@ -626,7 +623,7 @@ fn closed_output_releases_local_and_routed_watches() -> Result<(), Box<dyn std::
         {
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(5), "{gauges}");
+        assert!(started.elapsed() < crate::support::HANG_GUARD, "{gauges}");
         std::thread::sleep(Duration::from_millis(50));
     }
     for index in &watchers {
@@ -648,7 +645,7 @@ fn closed_output_releases_local_and_routed_watches() -> Result<(), Box<dyn std::
         {
             return Ok(());
         }
-        assert!(closed.elapsed() < Duration::from_secs(6), "{gauges}");
+        assert!(closed.elapsed() < crate::support::HANG_GUARD, "{gauges}");
         std::thread::sleep(Duration::from_millis(100));
     }
 }

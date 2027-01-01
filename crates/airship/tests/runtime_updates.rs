@@ -156,7 +156,7 @@ fn update_never_runs_under_a_live_unit_and_blocks_launches_while_it_runs() -> Ou
     assert_eq!(closed["ok"], true, "{closed}");
     std::fs::write(root.join("hold"), "")?;
     let running = fixture.spawn(&update, std::process::Stdio::null())?;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + crate::support::HANG_GUARD;
     while !root.join("updating").exists() {
         assert!(Instant::now() < deadline, "updater did not start");
         std::thread::sleep(Duration::from_millis(50));

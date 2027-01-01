@@ -12,7 +12,7 @@ use std::{
 fn wait(what: &str, mut ready: impl FnMut() -> bool) -> Result {
     let started = Instant::now();
     while !ready() {
-        if started.elapsed() > Duration::from_secs(60) {
+        if started.elapsed() > super::SETTLE {
             return Err(format!("{what} did not happen").into());
         }
         std::thread::sleep(Duration::from_millis(50));

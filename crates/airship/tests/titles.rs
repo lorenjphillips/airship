@@ -21,7 +21,7 @@ fn wait(fixture: &Fixture, what: &str, done: impl Fn(&Value) -> bool) -> Outcome
         if done(&row) {
             return Ok(row);
         }
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() > crate::support::HANG_GUARD {
             return Err(format!("{what}: {row}").into());
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -193,7 +193,7 @@ fn claude_titles_a_thread_whose_unit_name_was_generated() -> Outcome {
             if row["title"] == expected && row["title_source"] == "runtime" {
                 break;
             }
-            if begun.elapsed() > Duration::from_secs(20) {
+            if begun.elapsed() > crate::support::HANG_GUARD {
                 return Err(format!("{name}: {row}").into());
             }
             std::thread::sleep(Duration::from_millis(50));

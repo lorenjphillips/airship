@@ -1,5 +1,6 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+use crate::service::tests::{HANG_GUARD, with_frozen_time};
+use std::{fs, os::unix::fs::PermissionsExt};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -159,14 +160,23 @@ fn row<'a>(envelope: &'a Envelope, host: &str) -> TestResult<&'a Value> {
 
 #[test]
 fn status_fanout_answers_within_the_deadline_while_a_peer_hangs() -> TestResult {
-    let fixture = Fixture::new("exec sleep 30")?;
-    crate::client::runtime()
-        .map_err(|failure| failure.message)?
+    let fixture = Fixture::new("exec cat >/dev/null")?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
         .block_on(async {
             let service = fixture.service().await?;
-            let started = Instant::now();
-            let first = all_hosts(&service, CommandId::Status).await?;
-            assert!(started.elapsed() < Duration::from_millis(3800));
+            let first = with_frozen_time(async {
+                let stalled = async {
+                    while fixture.calls() == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    tokio::time::advance(deadline::FANOUT_DEADLINE + Duration::from_millis(1))
+                        .await;
+                };
+                tokio::join!(all_hosts(&service, CommandId::Status), stalled).0
+            })
+            .await??;
             assert_eq!(first.exit_code(), 8);
             let local = row(&first, "box-a")?;
             assert_ne!(local["reachable"], false);
@@ -178,9 +188,11 @@ fn status_fanout_answers_within_the_deadline_while_a_peer_hangs() -> TestResult 
             let unrouted = row(&first, "box-c")?;
             assert_eq!(unrouted["reachable"], false);
             assert!(unrouted["error"]["code"].is_string());
-            let started = Instant::now();
-            let second = all_hosts(&service, CommandId::Status).await?;
-            assert!(started.elapsed() < Duration::from_millis(1500));
+            let second = with_frozen_time(async {
+                tokio::time::advance(transport::ssh::HANDSHAKE).await;
+                all_hosts(&service, CommandId::Status).await
+            })
+            .await??;
             assert_eq!(row(&second, "box-b")?["error"]["code"], "unreachable");
             assert_eq!(fixture.calls(), 1);
             let peers = health::peers(&service.home);
@@ -197,8 +209,9 @@ fn status_fanout_answers_within_the_deadline_while_a_peer_hangs() -> TestResult 
 #[test]
 fn unchanged_status_repeats_exactly_and_watch_sends_a_beat() -> TestResult {
     let fixture = Fixture::new("exit 255")?;
-    crate::client::runtime()
-        .map_err(|failure| failure.message)?
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
         .block_on(async {
             let service = fixture.service().await?;
             let mut caller = caller(&service)?;
@@ -208,6 +221,7 @@ fn unchanged_status_repeats_exactly_and_watch_sends_a_beat() -> TestResult {
                 options: Default::default(),
             };
             let mut last = Value::Null;
+            tokio::time::pause();
             let mut seen = Vec::new();
             let mut kinds = Vec::new();
             for _ in 0..2 {
@@ -221,7 +235,7 @@ fn unchanged_status_repeats_exactly_and_watch_sends_a_beat() -> TestResult {
                 seen.push(host.clone());
                 let envelope = Envelope::success("status", "box-a", reply.data);
                 kinds.push(watch_hosts::frame_kind(Ok(envelope), "box-a", &mut last));
-                tokio::time::sleep(Duration::from_millis(1100)).await;
+                tokio::time::advance(Duration::from_millis(1100)).await;
             }
             assert_eq!(seen[0], seen[1]);
             assert_eq!(kinds, ["host", "host_beat"]);
@@ -236,7 +250,6 @@ async fn remote_status_waits_for_change_and_keeps_changes_between_requests() -> 
     let mut caller = caller(&service)?;
     let invocation = watch_invocation("box-a");
     let first = read_status(&service, &mut caller, &invocation, &Value::Null, true).await?;
-    let deadline = Duration::from_secs(2);
     let pushed = {
         let mut waiting = std::pin::pin!(read_status(
             &service,
@@ -254,17 +267,20 @@ async fn remote_status_waits_for_change_and_keeps_changes_between_requests() -> 
             airship_engine::notifications::Request::AppSeen,
         )
         .await?;
-        tokio::time::timeout(deadline, waiting).await??
+        with_frozen_time(waiting).await??
     };
     assert_eq!(pushed["hosts"][0]["id"], "box-a");
     assert_ne!(
         pushed["watch_cursor"]["revision"],
         first["watch_cursor"]["revision"]
     );
-    let replayed = tokio::time::timeout(
-        deadline,
-        read_status(&service, &mut caller, &invocation, &first, true),
-    )
+    let replayed = with_frozen_time(read_status(
+        &service,
+        &mut caller,
+        &invocation,
+        &first,
+        true,
+    ))
     .await??;
     assert_eq!(replayed["hosts"], pushed["hosts"]);
     assert_eq!(replayed["watch_cursor"], pushed["watch_cursor"]);
@@ -533,7 +549,7 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
         );
         tokio::time::resume();
         wire::send(&mut client, refresh).await?;
-        let poll = tokio::time::timeout(Duration::from_secs(1), requests.receive()).await??;
+        let poll = with_frozen_time(requests.receive()).await??;
         assert_eq!(poll.request().body.as_deref(), Some("null"));
         let (new, mut incoming, reply) = bridge_pair(&local, &peer, false).await?;
         replace.send_replace(new);
@@ -553,7 +569,7 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
         event(&mut client, "host_error").await?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     };
-    match tokio::time::timeout(Duration::from_secs(4), race(watching, exercise)).await? {
+    match tokio::time::timeout(HANG_GUARD, race(watching, exercise)).await? {
         Left(result) => Err(format!("watch ended early: {result:?}").into()),
         Right(result) => result,
     }
@@ -811,7 +827,7 @@ async fn interrupted_polls_leave_inbound_room_for_refresh_and_commands() -> Test
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     };
     let serving = inbound(server, service.clone());
-    match tokio::time::timeout(Duration::from_secs(4), race(exercise, serving)).await? {
+    match tokio::time::timeout(HANG_GUARD, race(exercise, serving)).await? {
         Left(result) => result,
         Right(result) => Err(format!("inbound ended early: {result:?}").into()),
     }

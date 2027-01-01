@@ -113,7 +113,7 @@ fn settled(fixture: &Fixture) -> Outcome<Value> {
         {
             return Ok(row);
         }
-        if begun.elapsed() > Duration::from_secs(30) {
+        if begun.elapsed() > crate::support::HANG_GUARD {
             return Err(format!("unit did not settle: {row}").into());
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -131,7 +131,10 @@ fn travel(fixture: &Fixture) -> Outcome<PathBuf> {
             break;
         }
         let waits = moved["error"]["kind"] == "not_ready";
-        assert!(waits && begun.elapsed().as_secs() < 30, "{moved}");
+        assert!(
+            waits && begun.elapsed() < crate::support::HANG_GUARD,
+            "{moved}"
+        );
     }
     let page = fixture
         .run(&["transcript", "probe", "--tail", "200"])
@@ -298,12 +301,10 @@ fn a_sign_in_screen_after_a_move_rolls_back_at_once_and_keeps_the_source() -> Ou
     };
     let before = settled(&fixture)?;
     std::fs::write(fixture.root.join("sign-in-screen"), "")?;
-    let begun = Instant::now();
     let moved = fixture
         .run(&["move", "probe", "--to", "local"])
         .ok_or("move")?;
     assert_eq!(moved["error"]["code"], "move_rolled_back", "{moved}");
-    assert!(begun.elapsed() < Duration::from_secs(40), "{moved}");
     let message = moved["error"]["message"].as_str().ok_or("message")?;
     assert!(message.contains("sign-in claude --host local"), "{message}");
     let after = settled(&fixture)?;

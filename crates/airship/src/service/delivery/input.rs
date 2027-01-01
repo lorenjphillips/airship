@@ -407,18 +407,29 @@ mod tests {
         let inputs = Arc::new(Inputs::default());
         let outcome = runtime.block_on(async {
             let held = gate.clone().lock_owned().await;
+            let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
             let waiting: Vec<_> = (0..32)
                 .map(|_| {
-                    let (gate, inputs) = (gate.clone(), inputs.clone());
-                    tokio::spawn(
-                        async move { inputs.run(move || drop(gate.blocking_lock())).await },
-                    )
+                    let (gate, inputs, started) = (gate.clone(), inputs.clone(), started.clone());
+                    tokio::spawn(async move {
+                        inputs
+                            .run(move || {
+                                let _ = started.send(());
+                                drop(gate.blocking_lock());
+                            })
+                            .await
+                    })
                 })
                 .collect();
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let holder =
-                tokio::time::timeout(Duration::from_secs(5), tokio::task::spawn_blocking(|| ()))
-                    .await;
+            drop(started);
+            for _ in 0..TYPING {
+                running.recv().await.ok_or("input worker stopped")?;
+            }
+            let holder = tokio::time::timeout(
+                crate::service::tests::HANG_GUARD,
+                tokio::task::spawn_blocking(|| ()),
+            )
+            .await;
             drop(held);
             for message in waiting {
                 message.await?.map_err(|failure| failure.message)?;

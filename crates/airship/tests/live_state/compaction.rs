@@ -94,27 +94,53 @@ fn a_restarted_service_delivers_to_a_conversation_already_compacted() -> TestRes
     delivered_once(&fixture)
 }
 
+fn acknowledged(reply: &Value) -> TestResult<bool> {
+    if reply["ok"] == false
+        && reply["error"]["kind"] == "not_ready"
+        && reply["error"]["code"] == "runtime_observation_unavailable"
+    {
+        return Ok(false);
+    }
+    if reply["ok"] != true {
+        return Err(format!("tick failed: {reply}").into());
+    }
+    if reply["data"]["skipped"] == true {
+        return Ok(false);
+    }
+    if !reply["data"]["actions"].as_array().is_some_and(|actions| {
+        actions
+            .iter()
+            .any(|action| action["unit"] == "local:probe" && action["step"] == "health")
+    }) {
+        return Err(format!("tick did not check probe: {reply}").into());
+    }
+    Ok(true)
+}
+
 fn tick(fixture: &Fixture) -> TestResult {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let start = Instant::now();
     loop {
         let reply = fixture.run(&["tick", "--fast"]).ok_or("tick")?;
-        assert_eq!(reply["ok"], true, "{reply}");
-        if reply["data"]["skipped"] != true {
-            assert!(
-                reply["data"]["actions"]
-                    .as_array()
-                    .is_some_and(|actions| actions.iter().any(|action| action["unit"]
-                        == "local:probe"
-                        && action["step"] == "health")),
-                "{reply}"
-            );
+        if acknowledged(&reply)? {
             return Ok(());
         }
-        if Instant::now() >= deadline {
-            return Err("service did not acknowledge a tick".into());
+        if start.elapsed() > SETTLE {
+            return Err(format!("service did not acknowledge a tick: {reply}").into());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn only_skips_and_unavailable_observations_can_delay_a_health_tick() -> TestResult {
+    let mut failure =
+        json!({"ok":false,"error":{"kind":"not_ready","code":"runtime_observation_unavailable"}});
+    assert!(!acknowledged(&failure)?);
+    failure["error"]["code"] = json!("not_running");
+    assert!(acknowledged(&failure).is_err());
+    assert!(!acknowledged(&json!({"ok":true,"data":{"skipped":true}}))?);
+    assert!(acknowledged(&json!({"ok":true,"data":{"actions":[]}})).is_err());
+    Ok(())
 }
 
 fn waits_out_a_compaction(label: &str, with_hook: bool) -> TestResult {
@@ -142,7 +168,9 @@ fn waits_out_a_compaction(label: &str, with_hook: bool) -> TestResult {
     }
     held(&fixture, "After compaction")?;
     signal(&fixture, "step")?;
-    let taken = |row: &Value| reached(row, "After compaction", "delivered");
+    let taken = |row: &Value| {
+        row["observation_complete"] == true && reached(row, "After compaction", "delivered")
+    };
     let delivered = until(&fixture, taken)?;
     assert_eq!(delivered["activity"], "working", "{delivered}");
     assert_eq!(delivered["turn_active"], true, "{delivered}");
