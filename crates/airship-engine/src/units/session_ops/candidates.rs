@@ -15,6 +15,11 @@ const POSSIBLE_RESULT: &str = "u.phase='stopped'
     OR EXISTS(SELECT 1 FROM runner_steps s WHERE s.unit=u.id AND s.key='_finish'
               AND s.launch=u.launch_id AND s.unfinished=0)";
 
+const INSERT_LANES: &str = "INSERT INTO completion_lanes
+    SELECT unit,owner,gone.id IS NULL
+    FROM (SELECT unit,substr(parent,instr(parent,':')+1) AS owner FROM unreported_lanes)
+    LEFT JOIN gone_completion_owners gone ON gone.id=owner";
+
 pub(crate) fn initialize_completions(connection: &Connection) -> Result<bool> {
     connection.execute_batch(&format!(
         "CREATE TEMP VIEW unreported_lanes AS
@@ -27,12 +32,39 @@ pub(crate) fn initialize_completions(connection: &Connection) -> Result<bool> {
            AND NOT ({BEFORE_FORWARDING} AND instr(parent,':')>0
                     AND substr(parent,1,instr(parent,':')-1)<>u.host)
            AND (u.closed IS NULL OR {POSSIBLE_RESULT});
-         CREATE TEMP TABLE completion_candidates(unit TEXT PRIMARY KEY, parent TEXT NOT NULL);
-         INSERT INTO completion_candidates SELECT * FROM unreported_lanes;
+         CREATE TEMP VIEW gone_completion_owners AS
+         SELECT id FROM units
+         WHERE closed IS NOT NULL AND coalesce(diagnostic,'') NOT GLOB 'moved to *';
+         CREATE TEMP TABLE completion_lanes(
+            unit TEXT PRIMARY KEY, owner TEXT NOT NULL, deliverable INTEGER NOT NULL
+         );
+         {INSERT_LANES};
+         CREATE INDEX temp.completion_by_owner ON completion_lanes(owner);
+         CREATE INDEX temp.deliverable_lanes ON completion_lanes(unit,owner) WHERE deliverable;
+         CREATE TEMP VIEW completion_candidates AS
+         SELECT unit,owner FROM completion_lanes INDEXED BY deliverable_lanes WHERE deliverable;
          CREATE TEMP TRIGGER remove_candidate AFTER DELETE ON main.units BEGIN
-           DELETE FROM completion_candidates WHERE unit=OLD.id;
+           DELETE FROM completion_lanes WHERE unit=OLD.id;
+           UPDATE completion_lanes SET deliverable=1 WHERE owner=OLD.id;
          END;"
     ))?;
+    for (name, event) in [
+        ("insert", "INSERT ON main.units"),
+        (
+            "update",
+            "UPDATE OF closed,diagnostic ON main.units
+             WHEN OLD.closed IS NOT NEW.closed
+               OR (NEW.closed IS NOT NULL AND OLD.diagnostic IS NOT NEW.diagnostic)",
+        ),
+    ] {
+        connection.execute_batch(&format!(
+            "CREATE TEMP TRIGGER completion_owner_{name} AFTER {event} BEGIN
+               UPDATE completion_lanes SET deliverable=NOT EXISTS(
+                 SELECT 1 FROM gone_completion_owners WHERE id=NEW.id
+               ) WHERE owner=NEW.id;
+             END;"
+        ))?;
+    }
     for (name, event, id) in [
         ("launch", "INSERT ON main.units", "NEW.id"),
         (
@@ -55,8 +87,8 @@ pub(crate) fn initialize_completions(connection: &Connection) -> Result<bool> {
     ] {
         connection.execute_batch(&format!(
             "CREATE TEMP TRIGGER completion_{name} AFTER {event} BEGIN
-               DELETE FROM completion_candidates WHERE unit={id};
-               INSERT INTO completion_candidates SELECT * FROM unreported_lanes WHERE unit={id};
+               DELETE FROM completion_lanes WHERE unit={id};
+               {INSERT_LANES} WHERE unit={id};
              END;"
         ))?;
     }
@@ -75,7 +107,7 @@ pub(super) fn read(connection: &Connection) -> Result<CompletionUnits> {
         connection,
         "id IN (SELECT id FROM units WHERE closed IS NULL
                 UNION ALL SELECT unit FROM completion_candidates
-                UNION ALL SELECT substr(parent,instr(parent,':')+1) FROM completion_candidates)",
+                UNION ALL SELECT owner FROM completion_candidates)",
         [],
     )?;
     let mut pending = BTreeSet::new();
