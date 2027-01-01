@@ -15,13 +15,12 @@ CREATE TABLE IF NOT EXISTS retained_session_purges(unit TEXT NOT NULL,launch TEX
 CREATE TABLE IF NOT EXISTS retained_sessions(unit TEXT NOT NULL,launch TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,name TEXT NOT NULL,host TEXT NOT NULL,cwd TEXT NOT NULL,env TEXT NOT NULL,path TEXT,offset INTEGER NOT NULL DEFAULT 0,started INTEGER NOT NULL,observed INTEGER NOT NULL,ended INTEGER,PRIMARY KEY(unit,launch,runtime,session));
 CREATE TABLE IF NOT EXISTS retained_session_state(id INTEGER PRIMARY KEY,token BLOB NOT NULL,seeded INTEGER NOT NULL);
 INSERT OR IGNORE INTO retained_session_state VALUES(1,randomblob(16),0);
-CREATE TABLE IF NOT EXISTS retention_pending(runtime TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(runtime,session)) WITHOUT ROWID;
-CREATE TRIGGER IF NOT EXISTS retention_delete AFTER DELETE ON retained_sessions BEGIN
- INSERT OR IGNORE INTO retention_pending VALUES(OLD.runtime,OLD.session);
+CREATE TRIGGER IF NOT EXISTS retained_session_removed AFTER DELETE ON retained_sessions BEGIN
+ UPDATE retained_session_state SET token=randomblob(16) WHERE id=1;
 END;
-CREATE TRIGGER IF NOT EXISTS retention_update AFTER UPDATE OF runtime,session ON retained_sessions
+CREATE TRIGGER IF NOT EXISTS retained_session_reassigned AFTER UPDATE OF runtime,session ON retained_sessions
 WHEN OLD.runtime<>NEW.runtime OR OLD.session<>NEW.session BEGIN
- INSERT OR IGNORE INTO retention_pending VALUES(OLD.runtime,OLD.session);
+ UPDATE retained_session_state SET token=randomblob(16) WHERE id=1;
 END;
 CREATE TABLE IF NOT EXISTS title_backfill(unit TEXT NOT NULL,session TEXT NOT NULL,runtime TEXT NOT NULL,path TEXT NOT NULL,offset INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 1,next_at INTEGER NOT NULL DEFAULT 0,custom_seen INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(unit,session));
 CREATE INDEX IF NOT EXISTS title_backfill_pending ON title_backfill(next_at,unit,session) WHERE pending=1;

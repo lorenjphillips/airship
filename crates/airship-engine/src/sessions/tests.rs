@@ -356,27 +356,21 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
         read(&mut fixture, Some("h-finished"))?[0]["record"]["tokens"],
         25
     );
-    let index = index::open(&fixture.paths, 1000)?;
-    let counts = || -> Result<(i64, i64, i64)> {
-        Ok(index.query_row(
-            "SELECT (SELECT count(*) FROM sources),(SELECT count(*) FROM versions),(SELECT count(*) FROM usage_totals)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?)
-    };
-    let (sources, events, totals) = counts()?;
+    let (sources, events, totals) = retention::index_counts(&fixture)?;
     assert!(sources > 0 && events > 0 && totals > 0);
     fixture.unit("shared", "session")?;
     fixture.database.execute("DELETE FROM unit_history", [])?;
-    fixture.database.progress_handler(30000, Some(|| true))?;
     assert_eq!(read(&mut fixture, None)?, json!([]));
-    assert_eq!(counts()?, (sources, events, totals));
+    assert_eq!(
+        retention::index_counts(&fixture)?,
+        (sources, events, totals)
+    );
     fixture.database.execute(
         "UPDATE retained_sessions SET session='new' WHERE unit='shared'",
         [],
     )?;
     assert_eq!(read(&mut fixture, None)?, json!([]));
-    assert_eq!(counts()?, (0, 0, 0));
+    assert_eq!(retention::index_counts(&fixture)?, (0, 0, 0));
     Ok(())
 }
 
@@ -823,6 +817,7 @@ fn a_reading_stays_with_the_account_that_reported_it() -> Result<()> {
 mod attachments;
 mod growth;
 mod priority;
+mod retention;
 
 #[test]
 fn retained_search_pairs_messages_across_index_passes() -> Result<()> {
