@@ -1281,7 +1281,6 @@ fn restart_retries_failed_turns_and_preserves_completed_reviews()
     let resumed = runner("default.build", spec.clone(), &unit, &mut checkout.host)?;
     assert!(checkout.host.turns[1].contains(&"--again".into()));
     assert_eq!(resumed["status"], "done", "{resumed}");
-
     let review = checkout.host.root.join("review");
     std::fs::create_dir(&review)?;
     spec["unit_id"] = json!("u-review");
@@ -1289,6 +1288,7 @@ fn restart_retries_failed_turns_and_preserves_completed_reviews()
     let cause = "Storage IO failure (synthetic read)";
     let storage = json!({"ok":false,"error":{"code":"internal","message":cause}}).to_string();
     let ready = "VERDICT: ready";
+    let split = "VERDICT: changes-needed\nVERDICT: ready";
     let mut agent = json!({"key":"agent","session_id":"old","exit":0,"timed_out":false,
         "last_message":ready,"denied":[]});
     let success = r#"{"ok":true}"#;
@@ -1305,6 +1305,7 @@ fn restart_retries_failed_turns_and_preserves_completed_reviews()
         ("invalid", Ok(0), success, "VERDICT: ready-ish"),
         ("inline", Ok(0), success, "Example VERDICT: ready"),
         ("unfinished", Ok(1), &storage, "VERDICT: ready\nChecking"),
+        ("disagreeing", Ok(0), success, split),
     ] {
         let dir = checkout.host.root.join(name);
         std::fs::create_dir(&dir)?;
@@ -1336,7 +1337,6 @@ fn restart_retries_failed_turns_and_preserves_completed_reviews()
     let stale = runner("default.review", spec.clone(), &review, &mut checkout.host)?;
     assert_eq!(stale["status"], "failed");
     assert_eq!(stale["summary"], cause);
-
     let message = "[MAJOR] Missing check\nVERDICT: changes-needed\n\n";
     agent["session_id"] = json!("new");
     agent["last_message"] = json!(message);

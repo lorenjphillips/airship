@@ -13,11 +13,25 @@ use std::path::PathBuf;
 use summary::{headline, runtime_error};
 
 fn review_verdict(message: &str) -> Result<&'static str> {
-    match message.trim_end().lines().next_back().map(str::trim) {
-        Some("VERDICT: ready") => Ok("ready"),
-        Some("VERDICT: changes-needed") => Ok("changes-needed"),
-        _ => Err("Review must end with VERDICT: ready or VERDICT: changes-needed".into()),
+    let parse = |line: &str| match line.trim() {
+        "VERDICT: ready" => Some("ready"),
+        "VERDICT: changes-needed" => Some("changes-needed"),
+        _ => None,
+    };
+    let verdict = message
+        .trim_end()
+        .lines()
+        .next_back()
+        .and_then(parse)
+        .ok_or("Review must end with VERDICT: ready or VERDICT: changes-needed")?;
+    if message
+        .lines()
+        .filter_map(parse)
+        .any(|other| other != verdict)
+    {
+        return Err("Review verdicts disagree".into());
     }
+    Ok(verdict)
 }
 
 fn read(path: &Path) -> Value {
