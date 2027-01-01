@@ -67,7 +67,9 @@ struct SessionDetail: View {
                 if unit?.isCommand == true {
                     Text("Inspect session for the command result. Logs stay on Mac.").foregroundStyle(MobilePalette.secondary)
                 } else if let timeline = detail.timeline {
-                    ChatTimeline(detail: detail, timeline: timeline)
+                    ChatTimeline(detail: detail, timeline: timeline) { id in
+                        if let row = detail.toggle(id) { position.scrollTo(id: row, anchor: .top) }
+                    }
                 } else {
                     Text("Recent output").font(.headline).accessibilityAddTraits(.isHeader)
                     if let issue = detail.issue { IssueView(issue: issue) }
@@ -101,15 +103,13 @@ struct SessionDetail: View {
                 MessageFindBar(find: $find, position: $position, detail: detail, lines: store.outputs[target]?.lines) {
                     find = MessageFind()
                     finding = false
+                    detail.revealMatch(nil)
                 }
             }
         }
-        .onChange(of: detail.timeline?.positionRevision, initial: true) { _, _ in
-            switch detail.position {
-            case .message(let id): position.scrollTo(id: id, anchor: .top)
-            case .latest: position.scrollTo(edge: .bottom)
-            case nil: detail.visible(nil)
-            }
+        .onChange(of: detail.timeline?.positionRevision, initial: true) { _, _ in restorePosition() }
+        .onChange(of: detail.revealed) { old, new in
+            if new == nil, let old, detail.folds(old) { restorePosition() }
         }
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
             detail.visible(ids.first)
@@ -168,6 +168,14 @@ struct SessionDetail: View {
         .onAppear { detail.open() }
         .onDisappear { detail.close() }
         .refreshable { await detail.refresh() }
+    }
+
+    private func restorePosition() {
+        switch detail.position {
+        case .message(let id): position.scrollTo(id: id, anchor: .top)
+        case .latest: position.scrollTo(edge: .bottom)
+        case nil: detail.visible(nil)
+        }
     }
 
     private func dialogSheet(_ review: DialogReview) -> some View {

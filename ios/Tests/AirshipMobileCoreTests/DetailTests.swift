@@ -17,12 +17,12 @@ final class DetailTests {
         try expectNil(detail.lastReply)
         let initial = try require(detail.timeline)
         let turns = initial.events.map { ChatTurn($0) }
-        try expectEqual(turns.map(\.heading), ["You", "Thinking", "Edit garden filter · Completed", "Assistant"])
-        try expectEqual(turns.filter(\.collapsible).map(\.id), ["thought", "edit"])
+        try expectEqual(turns.map(\.heading), ["You", nil, "Edit garden filter · Completed", "Assistant"])
+        try expectEqual(turns.filter(\.collapsible).map(\.id), ["edit"])
         detail.toggle("thought")
         detail.toggle("edit")
         detail.toggle("ask")
-        try expectEqual(detail.timeline?.expanded, ["thought", "edit"])
+        try expectEqual(detail.timeline?.expanded, ["thought", "edit", ToolRun.key("edit")])
         let conversation = try require(store.conversation(for: target))
         store.setDraft("keep this draft", for: .send(conversation))
         detail.visible("thought")
@@ -43,7 +43,7 @@ final class DetailTests {
         detail.switchMode()
         try await eventually { !detail.loading }
         try expectEqual(detail.position, .message("plan"))
-        try expectEqual(detail.timeline?.expanded, ["thought", "edit"])
+        try expectEqual(detail.timeline?.expanded, ["thought", "edit", ToolRun.key("edit")])
         detail.close()
         detail.open()
         try await eventually { !detail.loading }
