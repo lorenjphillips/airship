@@ -59,7 +59,7 @@ pub(super) fn apply(
     let (owner, accepted, saved) = accepted.optional()?.ok_or(Error::RevisionChanged)?;
     let accepted: Value = serde_json::from_slice(&accepted.unwrap_or_else(|| b"null".into()))?;
     let payload = serde_json::to_vec(&serde_json::json!({"cascade":operation}))?;
-    let rows = units(&transaction)?;
+    let rows = open_units(&transaction)?;
     let Progress {
         lane_notes: mut notes,
         failed_lanes: mut kept,
@@ -188,15 +188,21 @@ pub(super) fn apply(
             params![serde_json::to_string(&notes)?, serde_json::to_string(&kept)?, operation],
         )?;
     }
-    transaction.commit()?;
     kept.extend(diagnostics);
+    let ids: Vec<_> = kept.keys().collect();
+    let kept_units = select_units(
+        &transaction,
+        "id IN (SELECT value FROM json_each(?1))",
+        [serde_json::to_string(&ids)?],
+    )?;
+    transaction.commit()?;
     Ok(Reply::Cascade {
         blocked,
         pending: pending.into_iter().collect(),
         lanes: lanes.into_iter().collect(),
         left,
         reaped,
-        kept: rows
+        kept: kept_units
             .into_iter()
             .filter_map(|unit| kept.remove(&unit.id).map(|reason| (unit.name, reason)))
             .collect(),

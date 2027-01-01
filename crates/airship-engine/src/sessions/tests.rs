@@ -308,6 +308,11 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
             1000,
         )
     };
+    fixture.database.execute_batch(
+        "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10001)
+         INSERT INTO units SELECT 'past-'||i,'past',host,spec,'l-'||i,'s-'||i,NULL,'closed',NULL,
+         1,1,2,operation_id FROM ids CROSS JOIN units WHERE id='finished';",
+    )?;
     let history = read(&mut fixture, None)?;
     let rows = history.as_array().ok_or(Error::Closed)?;
     assert_eq!(rows.len(), 2);
@@ -334,7 +339,9 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
     let mut later = message("session", "later", 2, "more work");
     later["message"]["usage"] = json!({"input_tokens":1,"output_tokens":1});
     fixture.append(&path, later)?;
+    fixture.database.progress_handler(30000, Some(|| true))?;
     let shown = read(&mut fixture, Some("h-finished"))?;
+    fixture.database.progress_handler(0, None::<fn() -> bool>)?;
     assert_eq!(shown.as_array().map(Vec::len), Some(1));
     assert_eq!(shown[0]["record"]["tokens"], 25);
     assert_eq!(shown[0]["record"]["requests"], 2);

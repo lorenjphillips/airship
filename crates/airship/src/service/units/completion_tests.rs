@@ -189,13 +189,11 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         finish(&service, &foreign, blocked).await?;
         let mut stale = failed.clone();
         stale.launch_id = units::new_launch_id()?;
-        let snapshot = snapshot(&service).await.map_err(failure)?;
-        let closed = snapshot
-            .units
-            .iter()
-            .find(|unit| unit.id == build.id && unit.closed.is_some())
-            .ok_or("missing closed lane")?
-            .clone();
+        let closed = by_id(&service, &build.id)
+            .await
+            .map_err(failure)?
+            .filter(|unit| unit.closed.is_some())
+            .ok_or("missing closed lane")?;
         let mut lanes = vec![stale; 128];
         lanes.extend([closed, failed, foreign, resolve, review]);
         let owners = [&owner, &other];
@@ -956,8 +954,9 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
                 .any(|u| u.id == owner.id && u.closed.is_none())
         );
         assert!(
-            saved
-                .units
+            select(&service, Selection::ClosedLane(selected.into()))
+                .await
+                .map_err(failure)?
                 .iter()
                 .any(|u| u.name == selected && u.closed.is_some())
         );
@@ -1103,9 +1102,14 @@ fn an_interrupted_lane_keeps_its_published_result_and_resumes_only_without_one()
             );
         }
         assert_eq!(resumed, [json!(["destination:unreported", "restart"])]);
-        let current = snapshot(&service).await.map_err(failure)?;
+        let current = select(
+            &service,
+            Selection::Ids(saved.iter().map(|lane| lane.id.clone()).collect()),
+        )
+        .await
+        .map_err(failure)?;
         for lane in &saved {
-            let unit = current.units.iter().find(|unit| unit.id == lane.id);
+            let unit = current.iter().find(|unit| unit.id == lane.id);
             let unit = unit.ok_or("missing lane")?;
             assert_eq!(unit.launch_id != lane.launch_id, lane.name == "unreported");
             let completion = super::super::runners::completion(&service, unit).await;

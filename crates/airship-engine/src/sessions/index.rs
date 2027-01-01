@@ -35,15 +35,28 @@ pub(super) struct Reference {
 }
 impl Reference {
     pub fn key(&self) -> String {
-        hash(format!("{}\0{}", self.runtime, self.session).as_bytes())
+        session_key(&self.runtime, &self.session)
     }
 }
 
+fn session_key(runtime: &str, session: &str) -> String {
+    hash(format!("{runtime}\0{session}").as_bytes())
+}
+
 pub(super) fn references(connection: &Connection, unit: &str) -> Result<Vec<Reference>> {
-    let mut statement = connection.prepare("SELECT DISTINCT unit,name,runtime,session,cwd,env,path FROM retained_sessions WHERE (?1='' OR name=?1 OR unit=?1) ORDER BY runtime,session,observed DESC LIMIT 10001")?;
+    let filter = if unit.is_empty() {
+        "?1=''"
+    } else {
+        "(name=?1 OR unit=?1)"
+    };
+    selected(connection, filter, unit)
+}
+
+pub(super) fn selected(connection: &Connection, filter: &str, key: &str) -> Result<Vec<Reference>> {
+    let mut statement = connection.prepare(&format!("SELECT DISTINCT unit,name,runtime,session,cwd,env,path FROM retained_sessions WHERE {filter} ORDER BY runtime,session,observed DESC LIMIT 10001"))?;
     let mut result = Vec::new();
     let mut bytes = 0;
-    let mut rows = statement.query([unit])?;
+    let mut rows = statement.query([key])?;
     while let Some(row) = rows.next()? {
         if result.len() >= 10_000 {
             return Err(Error::StoreBusy);
@@ -99,6 +112,7 @@ pub(super) fn open(paths: &Paths, now: u64) -> Result<Connection> {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     connection.busy_timeout(Duration::from_millis(250))?;
     connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS retention_check(id INTEGER PRIMARY KEY,token BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS index_meta(singleton INTEGER PRIMARY KEY,generation TEXT NOT NULL,version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,path TEXT NOT NULL,stamp TEXT NOT NULL,offset INTEGER NOT NULL,target INTEGER NOT NULL,complete INTEGER NOT NULL,warning TEXT);
 DROP TABLE IF EXISTS message_checkpoints;
@@ -745,30 +759,8 @@ fn searchable(event: &Value) -> String {
     text
 }
 
-pub(super) fn synchronize_retention(index: &Connection, authority: &Connection) -> Result<()> {
-    let retained: BTreeSet<_> = references(authority, "")?
-        .iter()
-        .map(Reference::key)
-        .collect();
-    let mut statement = index.prepare("SELECT id FROM sources")?;
-    let ids = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut purged = false;
-    for id in ids {
-        if retained.contains(&id) {
-            continue;
-        }
-        index.execute("DELETE FROM sources WHERE id=?1", [&id])?;
-        index.execute("DELETE FROM versions WHERE source=?1", [&id])?;
-        index.execute("DELETE FROM usage_totals WHERE source=?1", [&id])?;
-        purged = true;
-    }
-    if purged {
-        index.execute_batch("DELETE FROM snapshots; DELETE FROM cursors;")?;
-    }
-    Ok(())
-}
+mod retention;
+pub(super) use retention::synchronize_retention;
 
 fn receipts(
     connection: &Connection,

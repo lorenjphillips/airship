@@ -24,11 +24,7 @@ fn fresh_unit_can_retire_only_the_exact_closed_terminal_owner()
         "native_start":"ticks:1","boot_id":"fixture-boot","uid":1000,"gid":1000,
         "oneshot":false,"read_only":false,"created_at":0
     }))?;
-    let mut snapshot = Snapshot {
-        units: vec![saved],
-        launches: vec![],
-        jobs: vec![],
-    };
+    let mut snapshot = vec![saved];
     let launch = Launch {
         id: "old-launch".into(),
         unit_id: "old-unit".into(),
@@ -73,9 +69,9 @@ fn fresh_unit_can_retire_only_the_exact_closed_terminal_owner()
     foreign.launch = "foreign-launch".into();
     assert!(closed_pane_owner(&snapshot, &current, &[foreign], lookup).is_err());
     assert!(closed_pane_owner(&snapshot, &current, &[pane.clone(), pane.clone()], lookup).is_err());
-    snapshot.units[0].closed = None;
+    snapshot[0].closed = None;
     assert!(closed_pane_owner(&snapshot, &current, std::slice::from_ref(&pane), lookup).is_err());
-    snapshot.units[0].closed = Some(1);
+    snapshot[0].closed = Some(1);
     let changed = |saved: &Unit| {
         let mut record = lookup(saved)?;
         record.unit.as_mut().ok_or(storage::Error::NotFound)?.pane = None;

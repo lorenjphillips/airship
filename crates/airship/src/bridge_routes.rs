@@ -122,6 +122,7 @@ pub(super) async fn resolve(
     } else {
         airship_engine::units::resolve_target(&units::snapshot(service).await?.units, argument)
             .is_some()
+            || units::by_id(service, argument).await?.is_some()
     };
     if present {
         return Ok(service.host.clone());

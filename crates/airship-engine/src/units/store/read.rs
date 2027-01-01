@@ -7,6 +7,24 @@ pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<O
         Request::VerificationRoots(query) => {
             Reply::VerificationRoots(verification_roots(connection, query)?)
         }
+        Request::ClosedLanes(owner) => {
+            let mut statement = connection.prepare(
+                "SELECT launch_id FROM units WHERE closed IS NOT NULL AND json_valid(spec)
+                 AND json_extract(spec,'$.role')='lane' AND
+                 substr(json_extract(spec,'$.parent'),instr(json_extract(spec,'$.parent'),':')+1)=?1")?;
+            let mut launches = Vec::new();
+            let mut bytes = 0;
+            for launch in statement.query_map([owner], |row| row.get::<_, String>(0))? {
+                let launch = launch?;
+                bytes += launch.len() + 1;
+                if bytes > 8 * 1024 * 1024 {
+                    return Err(Error::StoreBusy);
+                }
+                launches.push(launch);
+            }
+            Reply::ClosedLanes(launches)
+        }
+        Request::Select(query) => Reply::Selected(select(connection, query)?),
         Request::Read => Reply::Snapshot(std::sync::Arc::new(snapshot(connection)?)),
         Request::Launch { unit, launch: id } => {
             let transaction = connection.transaction()?;
@@ -34,6 +52,13 @@ pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<O
         Request::History(key) => Reply::History(history(connection, 1000, true, key.as_deref())?),
         _ => return Ok(None),
     }))
+}
+
+pub(super) fn accepted_unit(connection: &Connection, operation: &str) -> Result<Option<Unit>> {
+    Ok(select_units(connection,
+        "id IN (SELECT unit FROM unit_jobs WHERE operation=?1 UNION ALL
+                SELECT id FROM (SELECT id FROM units WHERE operation_id=?1 ORDER BY name,id LIMIT 1))",
+        [operation])?.into_iter().next())
 }
 
 pub(super) fn complete(operation_id: String, result: &str) -> Result<Reply> {
@@ -84,15 +109,67 @@ fn job_history(transaction: Transaction<'_>, operation: &str) -> Result<Reply> {
     Ok(Reply::JobHistory(row.record))
 }
 
-pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
-    select_units(connection, "1", [])
+fn latest_by(field: &str, filter: &str) -> String {
+    let key = format!("json_extract(spec,'$.{field}')");
+    let rows = format!("FROM units WHERE json_valid(spec) {filter}");
+    format!(
+        "WITH RECURSIVE keys(k) AS (
+        SELECT (SELECT {key} {rows} AND {key} IS NOT NULL ORDER BY {key} LIMIT 1)
+        UNION ALL SELECT (SELECT {key} {rows} AND {key}>k ORDER BY {key} LIMIT 1)
+        FROM keys WHERE k IS NOT NULL LIMIT 10001)
+        SELECT (SELECT id {rows} AND {key}=k ORDER BY started DESC,name,id LIMIT 1) FROM keys"
+    )
+}
+
+pub(super) fn select(connection: &Connection, query: &Selection) -> Result<Vec<Unit>> {
+    match query {
+        Selection::Ids(ids) => select_units(connection, "id IN (SELECT value FROM json_each(?1))", [serde_json::to_string(ids)?]),
+        Selection::ClosedLane(key) => select_units(connection,
+            "id IN (SELECT id FROM units WHERE id=?1 UNION ALL
+                SELECT id FROM (SELECT id FROM units WHERE name=?1 AND closed IS NOT NULL
+                AND json_valid(spec) AND json_extract(spec,'$.role')='lane' AND coalesce(diagnostic,'') NOT GLOB 'moved to *'
+                ORDER BY closed DESC,id DESC LIMIT 1))
+             AND closed IS NOT NULL AND json_extract(spec,'$.role')='lane'
+             AND coalesce(diagnostic,'') NOT GLOB 'moved to *'", [key]),
+        Selection::PreviousPanes(name) => select_units(connection,
+            "id IN (SELECT id FROM units INDEXED BY units_closed_panes WHERE name=?1 AND closed IS NOT NULL AND pane IS NOT NULL
+                    UNION ALL SELECT id FROM (SELECT id FROM units WHERE name=?1 AND closed IS NOT NULL LIMIT 1))", [name]),
+        Selection::Worktree(path) => select_units(connection,
+            "id=(SELECT id FROM units WHERE json_valid(spec) AND
+                 coalesce(json_extract(spec,'$.worktree.path'),json_extract(spec,'$.runner.specification.worktree.path'))=?1
+                 ORDER BY closed IS NULL DESC,closed DESC,name,id LIMIT 1)", [path]),
+        Selection::Projects => select_units(connection, &format!("id IN ({})",
+            latest_by("cwd", "AND json_extract(spec,'$.worktree') IS NULL AND json_extract(spec,'$.runner') IS NULL")), []),
+        Selection::Directories => select_units(connection, &format!("id IN ({})", latest_by("cwd", "")), []),
+        Selection::Environments => select_units(connection, &format!("id IN ({})", latest_by("launch.env", "")), []),
+        Selection::Workspaces => select_units(connection, &format!(
+            "id IN (SELECT id FROM units WHERE closed IS NULL UNION ALL SELECT * FROM ({}) UNION ALL SELECT * FROM ({}))",
+            latest_by("cwd", ""),latest_by("launch.cwd", "")), []),
+        Selection::Aliases => select_units(connection,
+            "id IN (SELECT unit FROM unit_session_state WHERE json_valid(payload) AND json_extract(payload,'$.alias_launches') <> '{}')", []),
+        Selection::Fetches(since) => select_units(connection,
+            "closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.worktree.default_fetch_started')>=?1", [db(*since)?]),
+        Selection::Branches { since, known, limit } => select_units(connection,
+            "id IN (SELECT id FROM units WHERE closed IS NULL
+               UNION ALL SELECT value FROM json_each(?2)
+               UNION ALL SELECT id FROM (
+                 SELECT id FROM (
+                   SELECT id,closed,name,row_number() OVER (PARTITION BY name ORDER BY closed DESC,id) AS rank
+                   FROM units WHERE closed>?1 AND json_valid(spec) AND json_extract(spec,'$.role')='lane'
+                   AND (json_extract(spec,'$.worktree') IS NOT NULL OR json_type(spec,'$.runner.specification.worktree.branch')='text')
+                   AND coalesce(json_extract(spec,'$.worktree.detach'),0)=0
+                   AND json_extract(spec,'$.parent') IN (SELECT id FROM units WHERE closed IS NULL)
+                   AND name NOT IN (SELECT name FROM units INDEXED BY units_active_name WHERE closed IS NULL)
+                 ) WHERE rank=1 ORDER BY closed DESC,name,id LIMIT ?3))",
+             params![db(*since)?,serde_json::to_string(known)?,limit]),
+    }
 }
 
 pub(crate) fn open_units(connection: &Connection) -> Result<Vec<Unit>> {
     select_units(connection, "closed IS NULL", [])
 }
 
-pub(in crate::units) fn select_units(
+pub(crate) fn select_units(
     connection: &Connection,
     filter: &str,
     args: impl rusqlite::Params,
@@ -303,7 +380,17 @@ pub fn snapshot(connection: &Connection) -> Result<Snapshot> {
     }
     Ok(Snapshot {
         jobs,
-        units: units(connection)?,
+        units: select_units(connection,
+            "id IN (WITH RECURSIVE family(id) AS (
+                 SELECT id FROM units WHERE closed IS NULL
+                 UNION SELECT substr(json_extract(u.spec,'$.parent'),instr(json_extract(u.spec,'$.parent'),':')+1)
+                 FROM family f CROSS JOIN units u ON u.id=f.id
+                 WHERE json_valid(u.spec) AND json_extract(u.spec,'$.parent') IS NOT NULL
+             )
+             SELECT id FROM family
+             UNION ALL SELECT name FROM units INDEXED BY units_active_name WHERE closed IS NULL
+             UNION ALL SELECT unit FROM unit_jobs WHERE phase NOT IN ('finished','cancelled') AND command='close')",
+            [])?,
         launches,
     })
 }
@@ -383,8 +470,18 @@ pub(crate) fn history(
     open: bool,
     key: Option<&str>,
 ) -> Result<Vec<History>> {
-    let query = "SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history h WHERE (?3 IS NULL OR ?3 IN (id,name,launch_id)) AND (?2 OR role<>'lane' OR NOT EXISTS(SELECT 1 FROM units u WHERE u.id=h.unit_id AND u.launch_id=h.launch_id AND u.closed IS NULL)) ORDER BY closed DESC,id DESC LIMIT ?1";
-    history_rows(connection, query, params![limit, open, key])
+    let filter = if key.is_some() {
+        "id IN (SELECT id FROM unit_history WHERE id=?3
+                UNION ALL SELECT id FROM unit_history WHERE launch_id=?3
+                UNION ALL SELECT id FROM (SELECT id FROM unit_history WHERE name=?3 ORDER BY closed DESC,id DESC LIMIT ?1))"
+    } else {
+        "?3 IS NULL"
+    };
+    let query = format!("SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id
+        FROM unit_history h WHERE {filter} AND (?2 OR role<>'lane' OR NOT EXISTS(
+        SELECT 1 FROM units u WHERE u.id=h.unit_id AND u.launch_id=h.launch_id AND u.closed IS NULL))
+        ORDER BY closed DESC,id DESC LIMIT ?1");
+    history_rows(connection, &query, params![limit, open, key])
 }
 
 fn history_rows(

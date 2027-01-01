@@ -39,8 +39,8 @@ pub(super) async fn precopy(service: &Service, source: &Record) -> Result<(), Er
 }
 
 pub(super) async fn folders(service: &Service, first: &str) -> Result<Vec<PathBuf>, ErrorRecord> {
-    let snapshot = units::snapshot(service).await?;
-    let mut recent: Vec<_> = snapshot.units.iter().collect();
+    let mut recent = units::select(service, units::Selection::Directories).await?;
+    recent.extend(units::by_id(service, first).await?);
     recent.sort_by_key(|unit| (unit.id != first, std::cmp::Reverse(unit.started)));
     let mut folders: Vec<PathBuf> = Vec::new();
     for unit in recent {

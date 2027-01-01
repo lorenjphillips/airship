@@ -331,6 +331,27 @@ async fn read_snapshot(service: &Service) -> Result<Arc<Snapshot>, ErrorRecord> 
     }
 }
 
+pub(crate) use units::Selection;
+
+pub(crate) async fn select(
+    service: &Service,
+    query: Selection,
+) -> Result<Vec<units::Unit>, ErrorRecord> {
+    match units::request(&service.writer, Request::Select(query))
+        .await
+        .map_err(unit_error)?
+    {
+        Reply::Selected(rows) => Ok(rows),
+        _ => Err(error("internal", "unexpected unit selection")),
+    }
+}
+
+pub(crate) async fn by_id(service: &Service, id: &str) -> Result<Option<units::Unit>, ErrorRecord> {
+    Ok(select(service, Selection::Ids(vec![id.into()]))
+        .await?
+        .pop())
+}
+
 pub(super) async fn launch_record(
     service: &Service,
     unit: &str,

@@ -1,12 +1,33 @@
 # Completion pass reads (issue 628)
 
-Candidate selection loads open units, unreported candidates and their direct owners. With nothing to deliver, a completion-only pass avoids the general snapshot. The size limits still apply to the selected set. A full framework tick still uses a general snapshot for unrelated checks such as gate history.
+Candidate selection loads open units, unreported candidates and their direct owners. With nothing to deliver, a completion-only pass avoids the general snapshot. The size limits still apply to the selected set. A full framework tick also requests the general snapshot and selects gate history by fetch time.
 
-**Delivery still fails above 10,000 total units on the source (issue 646).** Local dispatch resolves the target through the general snapshot in `service/delivery/mod.rs`. Forwarding revalidates the caller through `verification_roots` in `units/store/read.rs`, which reads every unit's state. Both can return `StoreBusy`, as on main. The receiving host also needs a snapshot and caller verification. The candidate bound does not cover these reads.
+## Delivery with a long unit history (issue 646)
+
+The general snapshot selects open units, their ancestors, the targets of unfinished close jobs and IDs that match an open name. This preserves move routing, recovery after a close and the rule that an exact ID wins over a reused name. Admission includes the proposed parent by ID so that a closed owner still blocks a new lane. The existing row and byte limits apply to the selected records. No closed units expire.
+
+Local dispatch and the receiving host both use this snapshot. The sender of a forwarded result already verifies callers against matching process IDs or a specific launch. Since change 639, `verification_roots` selects unit states by the resulting owner IDs, and step verification starts from open units. The forwarding and receipt rules are unchanged.
+
+The history listing seeks by recency, name, history ID or launch ID. Token usage looks up only the runtime and session pairs in the returned page. The writer seeds retained sessions on open and maintains them with the existing triggers. The derived session index reconciles its sources on first use and after a retained session is removed or reassigned. That reconciliation can walk the distinct session keys. It commits the checked revision with any cache cleanup. It never removes unit history.
+
+Other consumers use separate indexes for prior panes, rename aliases, branch follow-up, worktree ownership and distinct directories or environments. Timed reminders read the closed launch IDs of the relevant owner to keep the same activity fingerprint when a stopped lane closes. Work for these queries depends on the requested results.
+
+### Delivering one result on an M1
+
+The table shows one baseline run and two runs with the fix, all in debug builds on the same machine. The baseline used `d26fd09f` with the benchmark's delivery case enabled at 10,000 and a queue and receipt check on failure. The forwarded benchmark has one owner on the peer. A separate regression puts 10,001 additional closed units on both hosts and checks that two passes enqueue exactly once.
+
+| Closed lanes | Path | Before ms | Before source requests | After ms (two runs) | After source requests |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 9,995 | Local | 507.28 | 28 | 59.85, 109.11 | 28 |
+| 9,995 | Forward | 97.63 | 11 | 131.12, 131.73 | 11 |
+| 10,000 | Local | 313.20 (refused) | 8 | 125.88, 124.57 | 28 |
+| 10,000 | Forward | 73.61 | 11 | 131.70, 131.80 | 11 |
+
+The refused pass returned `store_busy` at the snapshot and left the queue and receipt empty. Both paths now deliver one message and record the current launch in one five-lane batch. Forwarding to a small peer already worked on the baseline. Its timing varied without a change in source requests.
 
 ## Measuring a pass
 
-Run `AIRSHIP_TEST_NO_SERVICES=1 cargo test -p airship --lib completion_pass_cost -- --ignored --nocapture </dev/null`. Each row below times one call to `completions::pass` in a debug test build on an M4. Timings vary with load. The test checks counts and delivery outcomes.
+Run `AIRSHIP_TEST_NO_SERVICES=1 cargo test -p airship --lib completion_pass_cost -- --ignored --nocapture </dev/null`. Each row times one call to `completions::pass` in a debug test build. Timings vary with load. The test checks counts and delivery outcomes.
 
 Each sample starts with four live lanes and one owner, either local or on a disposable peer connected over a private socket. Every closed lane has a finished current `_finish` step. All have matching receipts except the single pending lane in the delivery cases. The pending lane counts toward the closed total. Opening the writers, rebuilding the index and checking candidate rows happen before the timer. The test probes writer submissions during the pass and checks the queue and source receipt afterward.
 
@@ -43,7 +64,7 @@ The baseline was a single run of a temporary test on `b92b1cbc`, before the cand
 
 Every pass made one selection and one batch request. None requested a snapshot, caller verification or peer work.
 
-## Indexed passes delivering one closed lane
+## Earlier M4 delivery measurements before issue 646
 
 | Closed | Path | Wall ms | Source requests | Peer requests | Selected rows | Source units per full read |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |

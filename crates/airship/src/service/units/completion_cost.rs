@@ -191,9 +191,7 @@ fn completion_pass_cost() -> TestResult {
         for closed in [1000, 9995, 10000] {
             for forwarded in [false, true] {
                 measure(closed, forwarded, false).await?;
-                if closed < 10000 {
-                    measure(closed, forwarded, true).await?;
-                }
+                measure(closed, forwarded, true).await?;
             }
         }
         Ok(())
@@ -282,4 +280,50 @@ async fn a_closed_lane_remains_reportable_until_the_owner_send_commits() -> Test
         .map_err(failure)?;
     assert!(source.units.iter().all(|unit| unit.id != lane.id));
     Ok(())
+}
+
+async fn deliver_with_history(forwarded: bool) -> TestResult {
+    let fixture = Fixture::new()?;
+    let (pair, owner, lane) = history(&fixture.0, 1, forwarded, true).await?;
+    for service in [&pair.origin, &pair.peer]
+        .into_iter()
+        .take(1 + usize::from(forwarded))
+    {
+        let db = rusqlite::Connection::open(service.home.join("state/control.sqlite3"))?;
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+             INSERT INTO units SELECT 'past-'||i,'past',host,spec,'past-'||i,NULL,NULL,'closed',NULL,1,1,2,operation_id
+             FROM n CROSS JOIN (SELECT * FROM units WHERE closed IS NULL LIMIT 1);"
+        )?;
+    }
+    let pair = pair.restart().await?;
+    if forwarded {
+        pair.connect().await?;
+    }
+    let destination = if forwarded { &pair.peer } else { &pair.origin };
+    let mut forwarding = Default::default();
+    for _ in 0..2 {
+        session_cmds::completions::pass(&pair.origin, &mut forwarding).await;
+    }
+    let messages = queue(destination, &owner).await?.messages;
+    pair.peer.jobs.abort().await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(
+        session_cmds::state(&pair.origin, &lane.id)
+            .await
+            .map_err(failure)?
+            .reported_launch,
+        Some(lane.launch_id)
+    );
+    Ok(())
+}
+
+#[test]
+fn local_delivery_with_closed_units() -> TestResult {
+    run(deliver_with_history(false))
+}
+
+#[test]
+fn forwarded_delivery_with_closed_units() -> TestResult {
+    run(deliver_with_history(true))
 }

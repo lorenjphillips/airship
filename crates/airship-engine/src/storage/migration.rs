@@ -218,19 +218,19 @@ pub(crate) fn migration_import(
     )?;
     tx.commit()?;
     validate(&connection)?;
-    let snapshot = crate::units::store::snapshot(&connection)?;
+    let count: i64 = connection.query_row("SELECT count(*) FROM units", [], |row| row.get(0))?;
     let history = crate::units::store::history(&connection, 1000, true, None)?;
     let decisions = read_decisions(&connection, Instant::now(), 8 * 1024 * 1024)?;
-    if snapshot.units.len() != imported.units.len() || decisions.len() != imported.decisions.len() {
+    if usize::try_from(count).ok() != Some(imported.units.len())
+        || decisions.len() != imported.decisions.len()
+    {
         return Err(Error::MigrationRequired);
     }
     for expected in &imported.units {
-        let saved = snapshot
-            .units
-            .iter()
-            .find(|unit| unit.id == expected.unit.id)
+        let saved = crate::units::store::select_units(&connection, "id=?1", [&expected.unit.id])?
+            .pop()
             .ok_or(Error::MigrationRequired)?;
-        if serde_json::to_value(saved)? != serde_json::to_value(&expected.unit)? {
+        if serde_json::to_value(&saved)? != serde_json::to_value(&expected.unit)? {
             return Err(Error::MigrationRequired);
         }
         if let Some(expected) = &expected.history

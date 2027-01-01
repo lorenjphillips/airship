@@ -2,7 +2,7 @@ use super::*;
 use airship_engine::{
     host::tmux::{ForeignServer, Pane, Socket},
     runtimes::Observation,
-    units::{Unit, lineage},
+    units::Unit,
 };
 
 pub(super) fn target_host(target: &str) -> Option<&str> {
@@ -22,15 +22,8 @@ async fn unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
 async fn closed_lane(service: &Service, target: &str) -> Result<Option<Unit>, ErrorRecord> {
     let local = target.strip_prefix(&format!("{}:", service.host));
     let name = local.unwrap_or(target);
-    let snapshot = units::snapshot(service).await?;
-    let lanes = snapshot.units.iter().filter(|unit| {
-        let record = || lineage::closed_record(&snapshot.units, &unit.id);
-        unit.spec.role == "lane"
-            && unit.closed.is_some()
-            && (unit.id == name || unit.name == name)
-            && record()["moved_to"].is_null()
-    });
-    Ok(lanes.max_by_key(|unit| unit.closed).cloned())
+    let lanes = units::select(service, units::Selection::ClosedLane(name.into())).await?;
+    Ok(lanes.into_iter().max_by_key(|unit| unit.closed))
 }
 
 fn select_unit(host: &str, target: &str, units: Vec<Unit>) -> Result<Unit, ErrorRecord> {

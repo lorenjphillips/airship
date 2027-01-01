@@ -1,6 +1,6 @@
 use super::*;
-use airship_engine::units::{Unit, worktree};
-use std::{collections::BTreeMap, fs, time::Instant};
+use airship_engine::units::{self as engine, Unit};
+use std::{fs, time::Instant};
 
 const LIMIT: Duration = Duration::from_millis(500);
 
@@ -20,12 +20,20 @@ pub(super) async fn check(service: &Service) -> Option<Check> {
     let deadline = Instant::now() + LIMIT;
     let read = async {
         let permit = SLOTS.try_acquire().map_err(|_| "Worktree scan busy")?;
-        let snapshot = units::snapshot(service)
-            .await
-            .map_err(|_| "Unit ownership unavailable")?;
+        let writer = service.writer.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            scan(&root, &snapshot.units, deadline)
+            scan(&root, deadline, |path| {
+                let query = units::Selection::Worktree(path.display().to_string());
+                let reply = writer
+                    .submit_blocking(storage::DbRequest::Units(engine::Request::Select(query)));
+                match reply {
+                    Ok(storage::DbReply::Units(engine::Reply::Selected(mut rows))) => {
+                        Ok(rows.pop())
+                    }
+                    _ => Err(io::Error::other("Unit ownership unavailable")),
+                }
+            })
         })
         .await
         .map_err(|_| "Worktree scan failed")?
@@ -46,20 +54,15 @@ fn present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-fn scan(root: &Path, units: &[Unit], deadline: Instant) -> io::Result<Option<Check>> {
+fn scan(
+    root: &Path,
+    deadline: Instant,
+    lookup: impl Fn(&Path) -> io::Result<Option<Unit>>,
+) -> io::Result<Option<Check>> {
     match fs::symlink_metadata(root) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Ok(metadata) if metadata.is_dir() => {}
         _ => return Err(io::Error::other("invalid worktree root")),
-    }
-    let mut owners = BTreeMap::new();
-    for unit in units {
-        if let Some(path) = worktree::owned_path(&unit.spec) {
-            let owner = owners.entry(path).or_insert(unit);
-            if unit.closed.unwrap_or(u64::MAX) > owner.closed.unwrap_or(u64::MAX) {
-                *owner = unit;
-            }
-        }
     }
     let mut rows = Vec::new();
     let mut directories = vec![root.to_owned()];
@@ -92,7 +95,7 @@ fn scan(root: &Path, units: &[Unit], deadline: Instant) -> io::Result<Option<Che
                 _ => continue,
             }
             let mut row = path.display().to_string();
-            if let Some(owner) = owners.get(path.as_path()) {
+            if let Some(owner) = lookup(&path)? {
                 if owner.closed.is_none() {
                     continue;
                 }

@@ -79,13 +79,14 @@ pub(in crate::service) async fn dispatch_settled(
             }
             CommandId::Show => {
                 let name = target(service, text(invocation, "target"))?;
-                let unit = units::resolve_target(&snapshot.units, name)
+                let Some(unit) = units::resolve_target(&snapshot.units, name)
                     .filter(|unit| unit.closed.is_none())
-                    .ok_or_else(|| {
-                        let mut missing = error("unit_not_found", "unit was not found");
-                        missing.details = units::lineage::closed_record(&snapshot.units, name);
-                        missing
-                    })?;
+                else {
+                    let mut missing = error("unit_not_found", "unit was not found");
+                    let retained = by_id(service, name).await?;
+                    missing.details = units::lineage::closed_record(retained.as_slice(), name);
+                    return Err(missing);
+                };
                 let mut observed = super::super::observations::public_unit(service, unit).await?;
                 if observed["process_kind"] == "runner"
                     && let Some(result) = super::super::runners::completion(service, unit).await?
@@ -171,12 +172,8 @@ pub(in crate::service) async fn dispatch_settled(
                         && (owner.is_empty() || owned == Some(owner))
                         && !open.contains(&row.launch_id)
                 });
-                let mut records = Vec::new();
-                for row in shown.take(limit) {
-                    let mut record = row.record.clone();
-                    super::super::lane_run::decorate_history(service, &snapshot.units, &mut record);
-                    records.push(record);
-                }
+                let mut records: Vec<_> = shown.take(limit).map(|row| row.record.clone()).collect();
+                super::super::lane_run::decorate_history(service, &mut records).await?;
                 json!({"records":records})
             }
             _ => return Err(error("bad_args", "unknown unit read")),

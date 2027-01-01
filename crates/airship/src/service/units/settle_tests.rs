@@ -182,13 +182,14 @@ fn pr_facts_follow_a_closed_lane_while_its_owner_is_open() -> TestResult {
         transition(&service, &lane, "closed").await?;
         let known =
             |state: &str| json!({"build-7":{"data":{"unit_id":lane.id,"pr":{"state":state}}}});
-        let saved = snapshot(&service).await.map_err(failure)?;
         for (state, wait, followed) in [
             ("MERGED", 60, true),
             ("OPEN", 7200, true),
             ("MERGED", 7200, false),
         ] {
-            let rows = session_cmds::followed(&saved.units, &known(state), now() + wait);
+            let rows = session_cmds::followed(&service, &known(state), now() + wait)
+                .await
+                .map_err(failure)?;
             let row = rows.iter().find(|row| row["name"] == "build-7");
             assert_eq!(row.is_some(), followed, "{state} {wait}");
             if let Some(row) = row {
@@ -199,8 +200,9 @@ fn pr_facts_follow_a_closed_lane_while_its_owner_is_open() -> TestResult {
             }
         }
         transition(&service, &owner, "closed").await?;
-        let saved = snapshot(&service).await.map_err(failure)?;
-        let rows = session_cmds::followed(&saved.units, &known("OPEN"), now());
+        let rows = session_cmds::followed(&service, &known("OPEN"), now())
+            .await
+            .map_err(failure)?;
         assert!(rows.is_empty());
         Ok(())
     })
