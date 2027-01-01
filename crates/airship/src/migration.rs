@@ -22,7 +22,7 @@ pub(crate) fn run(home: &Path, host: &str, invocation: Invocation) -> Result<Val
                     "migration writes require --operator",
                 ));
             }
-            let (own, _) = admit_run(home, host, &NativeProcessInspector)?;
+            let own = admit_run(home, host, &NativeProcessInspector)?;
             if invocation.command == CommandId::MigrateAbort {
                 return migrate::abort(home, own.identity.uid).map_err(storage_error);
             }

@@ -262,13 +262,7 @@ pub(super) async fn revalidate(
     ) {
         return Err(error("delegation_invalid", "onward forwarding is refused"));
     }
-    caller
-        .revalidate_with_helpers(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-            &framework::roots(service).await?,
-        )
-        .map_err(|e| error(e.code(), e.to_string()))?;
+    service.revalidate(caller, CallerCheck::Helpers).await?;
     caller
         .require_verified()
         .map_err(|e| error(e.code(), e.to_string()))?;

@@ -41,9 +41,7 @@ pub(super) fn input_attempt(db: &Connection, id: &str) -> Result<Reply> {
     {
         return Ok(Reply::Attempt(None));
     }
-    let root = storage::load_launch_roots(db)?
-        .into_iter()
-        .find(|root| root.unit_id == attempt.fence.unit && root.launch_id == attempt.fence.launch);
+    let root = storage::load_launch_root(db, &attempt.fence.unit, &attempt.fence.launch)?;
     if root
         .as_ref()
         .map(|root| root.managed())

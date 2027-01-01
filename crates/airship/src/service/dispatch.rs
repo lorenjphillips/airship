@@ -111,13 +111,7 @@ async fn dispatch_inner(
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
         } else {
-            caller
-                .revalidate_with_helpers(
-                    &NativeProcessInspector,
-                    &scope(&service.host, service.uid, &service.current_roots().await?),
-                    &framework::roots(service).await?,
-                )
-                .map_err(|e| error(e.code(), e.to_string()))?;
+            service.revalidate(caller, CallerCheck::Helpers).await?;
         }
     }
     if matches!(caller.principal(), Principal::Helper { .. }) {
@@ -272,13 +266,7 @@ async fn dispatch_inner(
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
         } else {
-            caller
-                .admit_with_helpers(
-                    &NativeProcessInspector,
-                    &scope(&service.host, service.uid, &service.current_roots().await?),
-                    &framework::roots(service).await?,
-                )
-                .map_err(|e| error(e.code(), e.to_string()))?;
+            service.revalidate(caller, CallerCheck::Mutation).await?;
         }
     }
     if matches!(

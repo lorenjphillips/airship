@@ -191,7 +191,7 @@ impl Database {
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(SCHEMA)?;
     connection.execute_batch(canary::SCHEMA)?;
-    connection.execute_batch(crate::units::store::SCHEMA)?;
+    crate::units::store::initialize(connection)?;
     connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(crate::units::move_hooks::SCHEMA)?;
     connection.execute_batch(crate::config::write::SCHEMA)?;

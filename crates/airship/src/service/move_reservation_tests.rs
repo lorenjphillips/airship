@@ -257,7 +257,7 @@ async fn launch_root_recovery_never_publishes_a_stale_authority_snapshot() -> Te
         .ok_or("launch root missing")?;
     let mut once = true;
     let roots = service
-        .current_roots_checked(|| {
+        .current_roots_checked(&[77], || {
             let change = std::mem::take(&mut once);
             let writer = service.writer.clone();
             let unit = current.clone();
@@ -320,7 +320,7 @@ async fn launch_root_recovery_never_publishes_a_stale_authority_snapshot() -> Te
     };
     let mut reads = 0;
     let settled = service
-        .current_roots_checked(|| {
+        .current_roots_checked(&[77], || {
             reads += 1;
             let changed = (reads <= 8).then(|| change(reads));
             async move {
@@ -337,7 +337,7 @@ async fn launch_root_recovery_never_publishes_a_stale_authority_snapshot() -> Te
     *context.authority.lock().await = None;
     let started = tokio::time::Instant::now();
     let (unstable, lock_wait) = tokio::join!(
-        service.current_roots_checked(|| {
+        service.current_roots_checked(&[77], || {
             reads += 1;
             change(reads)
         }),

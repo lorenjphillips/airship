@@ -89,17 +89,18 @@ impl Database {
         let revision = self.revision().units;
         match request {
             Request::Read => self.unit_snapshot().map(Reply::Snapshot),
-            Request::VerificationRoots => {
-                if let Some((_, roots)) = self
+            Request::VerificationRoots(ref query) => {
+                if let Some((_, _, roots)) = self
                     .unit_roots
                     .as_ref()
-                    .filter(|(saved, _)| *saved == revision)
+                    .filter(|(saved, key, _)| *saved == revision && key == query)
                 {
                     return Ok(Reply::VerificationRoots(roots.clone()));
                 }
+                let query = query.clone();
                 let reply = store::apply(&mut self.connection, request, now)?;
                 if let Reply::VerificationRoots(roots) = &reply {
-                    self.unit_roots = Some((revision, roots.clone()));
+                    self.unit_roots = Some((revision, query, roots.clone()));
                 }
                 Ok(reply)
             }

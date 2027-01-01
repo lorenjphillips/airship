@@ -76,11 +76,33 @@ fn units(database: &mut Database) -> Result<Arc<crate::units::Snapshot>> {
 }
 
 fn roots(database: &mut Database) -> Result<Vec<crate::identity::ManagedRoot>> {
-    let request = crate::units::Request::VerificationRoots;
+    let request = crate::units::Request::VerificationRoots(crate::units::RootQuery::Pids(vec![42]));
     match ask(database, DbRequest::Units(request))? {
         DbReply::Units(crate::units::Reply::VerificationRoots(roots)) => Ok(roots),
         _ => Err(Error::Closed),
     }
+}
+
+#[test]
+fn service_and_offline_reads_reject_unindexable_roots() -> Result<()> {
+    with_database(|mut db| {
+        let home = db.paths.home().to_owned();
+        let uid = std::fs::metadata(&home)?.uid();
+        for (id, pid) in [
+            (None, "42"),
+            (None, "43"),
+            (Some("id"), "text"),
+            (Some("id"), "42.5"),
+            (Some("id"), "-1"),
+            (Some("id"), "4294967296"),
+        ] {
+            db.connection.execute("INSERT INTO launch_roots VALUES(?1,'unit',?2,'ticks:1','boot',501,20,'[null,false,false]',0)", params![id, pid])?;
+            assert!(roots(&mut db).is_err(), "{pid}");
+            assert!(read_launch_roots(&home, uid, &[42]).is_err(), "{pid}");
+            db.connection.execute_batch("DELETE FROM launch_roots")?;
+        }
+        Ok(())
+    })
 }
 
 #[test]
@@ -250,7 +272,10 @@ fn unit_and_authority_reads_never_use_a_table_the_unit_revision_ignores() -> Res
                 Authorization::Allow
             }))?;
         let snapshot = database.unit_snapshot()?;
-        database.units_read(crate::units::Request::VerificationRoots, 1)?;
+        database.units_read(
+            crate::units::Request::VerificationRoots(crate::units::RootQuery::Pids(vec![42])),
+            1,
+        )?;
         assert!(crate::units::audit::eligible(
             &mut database.connection,
             &snapshot,

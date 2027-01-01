@@ -14,7 +14,9 @@ use storage::{Error, Result, db, optional_unsigned, unsigned};
 
 mod cascade;
 mod schema;
+#[cfg(test)]
 pub use schema::SCHEMA;
+pub(crate) use schema::initialize;
 
 fn event(transaction: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Result<()> {
     transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'unit.changed',id,revision,'public',?2,?3 FROM units WHERE id=?4", params![random_hex(16)?,serde_json::json!({"phase":phase}).to_string(),db(now)?,unit])?;
@@ -618,7 +620,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             root,
             evidence,
         } => {
-            let saved = units(&transaction)?
+            let saved = read::select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| {
                     row.id == unit
@@ -675,9 +677,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             {
                 return Err(Error::InvalidRequest("session_binding"));
             }
-            let current = storage::load_launch_roots(&transaction)?
-                .into_iter()
-                .find(|current| current.launch_id == launch && current.unit_id == unit)
+            let current = storage::load_launch_root(&transaction, &unit, &launch)?
                 .ok_or(Error::RevisionChanged)?;
             if current.managed()?.process != root.managed()?.process
                 || root.launch_id != launch
@@ -830,6 +830,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             )?;
             let changed=transaction.execute("INSERT INTO unit_stop_evidence VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload",params![launch,payload])?;
             if changed != 0 {
+                schema::index_stop(&transaction, &launch, &payload)?;
                 transaction.execute("UPDATE units SET revision=revision+1 WHERE id=?1", [&unit])?;
                 event(&transaction, &unit, "stop_evidence", now)?;
             }
@@ -1142,7 +1143,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::Session(_)
         | Request::Runner(_)
         | Request::Begin(_)
-        | Request::VerificationRoots
+        | Request::VerificationRoots(_)
         | Request::ReadStopEvidence { .. }
         | Request::Replay { .. }
         | Request::Requested { .. }

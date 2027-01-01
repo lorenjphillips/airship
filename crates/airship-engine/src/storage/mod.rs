@@ -1,9 +1,11 @@
 #[cfg(test)]
 use roots::identity_reader;
 mod roots;
+#[cfg(test)]
+pub(crate) use roots::load_launch_roots;
 use roots::register_launch_root;
 pub use roots::{LaunchRoot, read_helper_roots, read_launch_roots};
-pub(crate) use roots::{launch_root, load_launch_roots};
+pub(crate) use roots::{PID_LAUNCHES, candidate_roots, launch_root, load_launch_root};
 mod reader;
 mod revision;
 pub use revision::Revision;
@@ -26,6 +28,7 @@ use crate::decisions::{Asker, CreateDecision, Decision, DecisionInput, DecisionL
 use crate::events::{Cursor, Event, Frame, Subscriber, Subscription};
 use crate::operations::{Authorization, Operation, hash, random_hex};
 use crate::paths::{OwnerLock, Paths};
+use crate::units::RootQuery;
 use deadline::{Deadline, Watchdog};
 pub(crate) use migration::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -301,7 +304,6 @@ pub enum DbRequest {
         unit: Option<String>,
     },
     RegisterLaunchRoot(LaunchRoot),
-    LoadLaunchRoots,
     ServiceStop(ServiceStop),
     CreateDecision(CreateDecision),
     ValidateDecision(CreateDecision),
@@ -355,7 +357,6 @@ pub enum DbReply {
     Sessions(serde_json::Value),
     Status(Status),
     Operations(Vec<Operation>),
-    LaunchRoots(Vec<LaunchRoot>),
     LaunchRootRegistered,
     Committed(Box<CommitReceipt>),
     DecisionValidated,
@@ -501,7 +502,6 @@ impl RequestCharge {
                     ..
                 } => authorization_bytes(authorization) + unit.as_ref().map_or(0, String::len),
                 DbRequest::RegisterLaunchRoot(root) => serde_json::to_vec(root)?.len(),
-                DbRequest::LoadLaunchRoots => 0,
                 DbRequest::ReadStatus
                 | DbRequest::UnitsRevision
                 | DbRequest::UnitsAudit
@@ -635,7 +635,7 @@ struct Database {
     uncertain_commit: Option<(String, String)>,
     unit_changes: revision::UnitChanges,
     unit_snapshot: Option<(u64, revision::SnapshotRead)>,
-    unit_roots: Option<(u64, Vec<crate::identity::ManagedRoot>)>,
+    unit_roots: Option<(u64, RootQuery, Vec<crate::identity::ManagedRoot>)>,
     observation_commits: crate::observations::store::CommitCache,
     helper_roots: crate::framework::jobs::RootCache,
     read_memo: ReadMemo,

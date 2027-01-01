@@ -276,7 +276,7 @@ pub fn spawn(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<S
         return settle(launcher, unit, step, false);
     }
     let parent = launcher
-        .verification_roots()?
+        .verification_roots(super::RootQuery::Launch(unit.launch_id.clone()))?
         .into_iter()
         .find(|root| root.unit_id == unit.id && root.launch_id == unit.launch_id)
         .ok_or(storage::Error::Refused)?;

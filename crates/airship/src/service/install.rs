@@ -181,32 +181,30 @@ fn bootstrap_inner(
     } else {
         install::initial_host(home)?
     };
-    let (own, roots) = if bootstrap.is_some() {
+    let own = if bootstrap.is_some() {
         install::manager::refuse_test_services().map_err(|_| {
             error(
                 "invalid_value",
                 "native bootstrap requires injected service operations in tests",
             )
         })?;
-        (
-            NativeProcessInspector
-                .inspect(std::process::id())
-                .map_err(|e| error("caller_unverified", e.to_string()))?,
-            Vec::new(),
-        )
+        NativeProcessInspector
+            .inspect(std::process::id())
+            .map_err(|e| error("caller_unverified", e.to_string()))?
     } else {
         admit_run(home, &initial, &NativeProcessInspector)?
     };
-    let caller = identity::verify_local(
+    let caller = lifecycle::verify_offline(
         PeerCredentials {
             uid: own.identity.uid,
             gid: own.gid,
             pid: Some(own.identity.pid),
         },
         &NativeProcessInspector,
-        &scope(&initial, own.identity.uid, &roots),
-    )
-    .map_err(|e| error(e.code(), e.to_string()))?;
+        &initial,
+        bootstrap.is_none().then_some(home),
+        false,
+    )?;
     if bootstrap.is_none() {
         external(&caller)?;
     }
@@ -475,17 +473,18 @@ pub(super) async fn uninstall(
 
 pub fn offline_uninstall(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRecord> {
     let host = Config::load(home)?.host;
-    let (own, roots) = admit_run(home, &host, &NativeProcessInspector)?;
-    let caller = identity::verify_local(
+    let own = admit_run(home, &host, &NativeProcessInspector)?;
+    let caller = lifecycle::verify_offline(
         PeerCredentials {
             uid: own.identity.uid,
             gid: own.gid,
             pid: Some(own.identity.pid),
         },
         &NativeProcessInspector,
-        &scope(&host, own.identity.uid, &roots),
-    )
-    .map_err(|e| error(e.code(), e.to_string()))?;
+        &host,
+        Some(home),
+        false,
+    )?;
     external(&caller)?;
     if invocation.options.get("dry_run") == Some(&json!(true)) {
         return install::uninstall::preview(
@@ -526,7 +525,7 @@ pub fn offline_uninstall(home: &Path, invocation: &Invocation) -> Result<Value, 
     let context = units::initialize(
         paths.clone(),
         writer.clone(),
-        Arc::new(std::sync::RwLock::new(roots)),
+        Default::default(),
         Config::load(home)?.framework,
     )?;
     let snapshot = match writer

@@ -4,7 +4,9 @@ const SAVED_SPEC_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<Option<Reply>> {
     Ok(Some(match request {
-        Request::VerificationRoots => Reply::VerificationRoots(verification_roots(connection)?),
+        Request::VerificationRoots(query) => {
+            Reply::VerificationRoots(verification_roots(connection, query)?)
+        }
         Request::Read => Reply::Snapshot(std::sync::Arc::new(snapshot(connection)?)),
         Request::Launch { unit, launch: id } => {
             let transaction = connection.transaction()?;
@@ -444,13 +446,25 @@ fn history_rows(
 
 pub(super) fn verification_roots(
     connection: &Connection,
+    query: &RootQuery,
 ) -> Result<Vec<crate::identity::ManagedRoot>> {
+    let (launches, value) = match query {
+        RootQuery::Pids(pids) => (
+            format!("{} UNION SELECT launch FROM unit_stop_pids WHERE pid IN (SELECT value FROM json_each(?1) UNION ALL SELECT -1)
+                UNION SELECT launch FROM unit_stop_pids WHERE launch IS NULL
+                UNION SELECT launch FROM unit_stop_evidence WHERE launch IS NULL", storage::PID_LAUNCHES),
+            serde_json::to_string(pids)?,
+        ),
+        RootQuery::Launch(id) => ("SELECT ?1 AS candidate".into(), id.clone()),
+    };
+    let roots = storage::candidate_roots(connection, &launches, &value)?;
+    let owners: Vec<_> = roots.iter().map(|root| &root.unit_id).collect();
     let mut unit_states = std::collections::BTreeMap::new();
     let mut statement = connection.prepare(
-        "SELECT id,launch_id,closed IS NOT NULL,phase FROM units ORDER BY started,id LIMIT 10001",
+        "SELECT id,launch_id,closed IS NOT NULL,phase FROM units WHERE id IN (SELECT value FROM json_each(?1)) LIMIT 10001",
     )?;
     let mut bytes = 0;
-    for row in statement.query_map([], |row| {
+    for row in statement.query_map([serde_json::to_string(&owners)?], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -465,12 +479,13 @@ pub(super) fn verification_roots(
         }
         unit_states.insert(id, (launch, closed, phase));
     }
-    let roots = storage::load_launch_roots(connection)?;
-    let mut statement = connection
-        .prepare("SELECT launch,payload FROM unit_stop_evidence ORDER BY launch LIMIT 10001")?;
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT candidate,payload FROM ({launches}) LEFT JOIN unit_stop_evidence ON launch IS candidate
+         WHERE candidate IS NULL OR launch IS NOT NULL LIMIT 10001"
+    ))?;
     let mut evidence = std::collections::BTreeMap::new();
     let mut bytes = 0;
-    for row in statement.query_map([], |row| {
+    for row in statement.query_map([value], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })? {
         let (launch, payload) = row?;

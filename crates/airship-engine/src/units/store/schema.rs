@@ -1,3 +1,49 @@
+use super::*;
+
+pub(crate) fn initialize(connection: &Connection) -> Result<()> {
+    let install: bool = connection.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE tbl_name='unit_stop_pids' AND name='stop_pid_null')",
+        [],
+        |row| row.get(0),
+    )?;
+    connection.execute_batch(SCHEMA)?;
+    if install {
+        connection.execute_batch(
+            "DELETE FROM unit_stop_pids;
+            INSERT INTO unit_stop_pids SELECT DISTINCT launch,-1 FROM unit_stop_evidence;",
+        )?;
+    } else {
+        connection.execute_batch(
+            "DELETE FROM unit_stop_pids WHERE NOT EXISTS
+             (SELECT 1 FROM unit_stop_evidence WHERE launch IS unit_stop_pids.launch)",
+        )?;
+    }
+    let mut select = connection.prepare(
+        "WITH pending AS MATERIALIZED (SELECT DISTINCT launch FROM unit_stop_pids WHERE pid=-1)
+         SELECT e.launch,e.payload FROM pending p CROSS JOIN unit_stop_evidence e ON e.launch IS p.launch",
+    )?;
+    let mut rows = select.query([])?;
+    while let Some(row) = rows.next()? {
+        if let (Ok(launch), Ok(payload)) = (row.get_ref(0)?.as_str(), row.get_ref(1)?.as_str()) {
+            index_stop(connection, launch, payload)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn index_stop(connection: &Connection, launch: &str, payload: &str) -> Result<()> {
+    if let Ok(members) = serde_json::from_str::<Vec<launch::SavedStopMember>>(payload) {
+        connection
+            .prepare_cached("DELETE FROM unit_stop_pids WHERE launch=?1")?
+            .execute([launch])?;
+        let mut insert = connection.prepare_cached("INSERT INTO unit_stop_pids VALUES(?1,?2)")?;
+        for member in members {
+            insert.execute(params![launch, member.root.pid])?;
+        }
+    }
+    Ok(())
+}
+
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS conversation_titles(unit TEXT NOT NULL,key TEXT NOT NULL,manual TEXT,runtime TEXT,generated TEXT,local TEXT,first_user TEXT,first_reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0,epoch INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(unit,key));
 UPDATE conversation_titles SET first_user=NULL,first_reply=NULL,attempts=2;
@@ -20,6 +66,30 @@ CREATE TABLE IF NOT EXISTS unit_fresh_launches(launch TEXT PRIMARY KEY REFERENCE
 CREATE TABLE IF NOT EXISTS unit_launch_specs(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),spec TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runner_steps(unit TEXT NOT NULL REFERENCES units(id),key TEXT NOT NULL,revision INTEGER NOT NULL,launch TEXT NOT NULL REFERENCES unit_launches(id),unfinished INTEGER NOT NULL,payload TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(unit,key,revision));
 CREATE TABLE IF NOT EXISTS unit_stop_evidence(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS launch_roots_pid ON launch_roots(pid);
+CREATE INDEX IF NOT EXISTS invalid_root ON launch_roots(launch_id) WHERE launch_id IS NULL OR typeof(pid)<>'integer' OR pid NOT BETWEEN 0 AND 4294967295;
+CREATE INDEX IF NOT EXISTS stop_evidence_null ON unit_stop_evidence(launch) WHERE launch IS NULL;
+CREATE TABLE IF NOT EXISTS unit_stop_pids(launch TEXT,pid INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS stop_pid ON unit_stop_pids(pid);
+CREATE INDEX IF NOT EXISTS stop_launch ON unit_stop_pids(launch);
+CREATE INDEX IF NOT EXISTS stop_pid_null ON unit_stop_pids(launch) WHERE launch IS NULL;
+DROP TRIGGER IF EXISTS stop_pid_insert;
+DROP TRIGGER IF EXISTS stop_pid_update;
+DROP TRIGGER IF EXISTS stop_pid_delete;
+CREATE TRIGGER IF NOT EXISTS stop_evidence_insert AFTER INSERT ON unit_stop_evidence BEGIN
+ DELETE FROM unit_stop_pids WHERE launch IS NEW.launch;
+ INSERT INTO unit_stop_pids VALUES(NEW.launch,-1);
+END;
+DROP TRIGGER IF EXISTS stop_evidence_update;
+CREATE TRIGGER stop_evidence_update AFTER UPDATE ON unit_stop_evidence BEGIN
+ DELETE FROM unit_stop_pids WHERE launch IS NEW.launch OR
+  (launch IS OLD.launch AND NOT EXISTS(SELECT 1 FROM unit_stop_evidence WHERE launch IS OLD.launch));
+ INSERT INTO unit_stop_pids VALUES(NEW.launch,-1);
+END;
+DROP TRIGGER IF EXISTS stop_evidence_delete;
+CREATE TRIGGER stop_evidence_delete AFTER DELETE ON unit_stop_evidence BEGIN
+ DELETE FROM unit_stop_pids WHERE launch IS OLD.launch AND NOT EXISTS(SELECT 1 FROM unit_stop_evidence WHERE launch IS OLD.launch);
+END;
 CREATE TABLE IF NOT EXISTS unit_jobs(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,command TEXT NOT NULL,launch TEXT NOT NULL,spec TEXT NOT NULL,phase TEXT NOT NULL); CREATE INDEX IF NOT EXISTS unit_jobs_launch ON unit_jobs(launch);
 CREATE INDEX IF NOT EXISTS unit_jobs_unfinished ON unit_jobs(operation) WHERE phase NOT IN ('finished','cancelled');
 CREATE TABLE IF NOT EXISTS units(id TEXT PRIMARY KEY,name TEXT NOT NULL,host TEXT NOT NULL,spec TEXT NOT NULL,launch_id TEXT NOT NULL,session_id TEXT,pane TEXT,phase TEXT NOT NULL,diagnostic TEXT,revision INTEGER NOT NULL,started INTEGER NOT NULL,closed INTEGER,operation_id TEXT NOT NULL);

@@ -217,13 +217,7 @@ where
                 let started = tokio::time::Instant::now();
                 changes.borrow_and_update();
                 let result = async {
-                    let mut caller = identity::verify_local_with_helpers(
-                        peer,
-                        &NativeProcessInspector,
-                        &scope(&service.host, service.uid, &service.current_roots().await?),
-                        &framework::roots(&service).await?,
-                    )
-                    .map_err(|failure| error(failure.code(), failure.to_string()))?;
+                    let mut caller = service.verify(peer, &service.host, true).await?;
                     if caller.principal() != &principal {
                         return Err(error("caller_unverified", "subscription caller changed"));
                     }

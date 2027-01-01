@@ -186,12 +186,7 @@ pub(in crate::service) async fn dispatch(
     };
     let key = key.ok_or_else(|| error("idempotency_conflict", "request key is required"))?;
     let policy = super::super::framework::policy(service).await?;
-    caller
-        .revalidate(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-        )
-        .map_err(|e| error(e.code(), e.to_string()))?;
+    service.revalidate(caller, CallerCheck::Local).await?;
     let authorization = Authorization::for_caller(caller, false, None)
         .map_err(failure)?
         .at_policy(policy);

@@ -1,5 +1,5 @@
 mod binding;
-use binding::bind_session;
+pub(super) use binding::bind_session;
 mod followers;
 mod hooks;
 pub use hooks::hook;

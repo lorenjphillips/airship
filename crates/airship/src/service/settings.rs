@@ -19,17 +19,17 @@ pub(super) async fn service_caller(service: &Service) -> Result<VerifiedCaller, 
     let own = NativeProcessInspector
         .inspect(std::process::id())
         .map_err(|e| error("caller_unverified", e.to_string()))?;
-    let roots = service.current_roots().await?;
-    let caller = identity::verify_local(
+    let caller = Service::verify(
+        service,
         PeerCredentials {
             uid: own.identity.uid,
             gid: own.gid,
             pid: Some(own.identity.pid),
         },
-        &NativeProcessInspector,
-        &scope(&service.host, service.uid, &roots),
+        &service.host,
+        false,
     )
-    .map_err(|e| error(e.code(), e.to_string()))?;
+    .await?;
     external(&caller)?;
     Ok(caller)
 }

@@ -241,3 +241,28 @@ fn tracked_pid_reuse_is_ignored_and_account_change_refuses() -> Result<(), Calle
     }
     Ok(())
 }
+
+#[test]
+fn disappearance_or_reuse_at_either_inspection_ends_verification() -> Result<(), CallerUnverified> {
+    for after in [0, 1, 4] {
+        let mut inspector = FakeInspector::normal();
+        let mut caller = verify_local(peer(), &inspector, &managed(&[]))?;
+        let mut lookup = PeerLookup::new(Some(caller.evidence()?));
+        let mut scope = managed(&[]);
+        scope.lookup = Some(&lookup);
+        inspector.reads.borrow_mut().clear();
+        let mut reused = snapshot(30, 20);
+        reused.identity.start = NativeStartIdentity::LinuxTicks(4000);
+        inspector.change = Some((30, reused));
+        inspector.change_after = after;
+        inspector.missing = Some((30, after));
+        if after == 4 {
+            assert!(caller.admit_with_helpers(&inspector, &scope, &[]).is_err());
+        } else {
+            caller = verify_local(peer(), &inspector, &scope)?;
+        }
+        assert_eq!(caller.refusal(), Some(Refusal::PeerUnavailable));
+        assert!(!lookup.retry());
+    }
+    Ok(())
+}

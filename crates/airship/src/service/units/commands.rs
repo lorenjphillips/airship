@@ -364,13 +364,7 @@ pub(in crate::service) async fn dispatch_settled(
         workspace = Some(super::super::worktrees::fetch(service, name, spec, request).await?);
     }
     let _guard = context.gate.lock().await;
-    caller
-        .revalidate_with_helpers(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-            &super::super::framework::roots(service).await?,
-        )
-        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    service.revalidate(caller, CallerCheck::Helpers).await?;
     if super::super::framework::policy(service).await? != policy_revision {
         return Err(error(
             "busy",
@@ -542,12 +536,7 @@ pub(in crate::service) async fn dispatch_settled(
             .unwrap_or_default();
         spec = Some(saved);
     }
-    caller
-        .revalidate(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-        )
-        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    service.revalidate(caller, CallerCheck::Local).await?;
     let authorization = Authorization::for_caller(caller, false, None)
         .map_err(unit_error)?
         .at_policy(policy_revision);

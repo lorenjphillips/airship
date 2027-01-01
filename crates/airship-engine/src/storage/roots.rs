@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Path;
 
 const LAUNCH_ROOT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -136,7 +137,10 @@ pub(super) fn register_launch_root(
     Ok(())
 }
 
-pub fn read_launch_roots(home: &std::path::Path, uid: u32) -> Result<Vec<LaunchRoot>> {
+pub(crate) const PID_LAUNCHES: &str = "SELECT launch_id AS candidate FROM launch_roots WHERE pid IN (SELECT value FROM json_each(?1))
+    UNION SELECT launch_id FROM launch_roots WHERE launch_id IS NULL OR typeof(pid)<>'integer' OR pid NOT BETWEEN 0 AND 4294967295";
+
+pub fn read_launch_roots(home: &Path, uid: u32, pids: &[u32]) -> Result<Vec<LaunchRoot>> {
     use std::os::unix::fs::MetadataExt;
     for path in [home.to_owned(), home.join("state"), home.join("run")] {
         match std::fs::symlink_metadata(&path) {
@@ -180,7 +184,7 @@ pub fn read_launch_roots(home: &std::path::Path, uid: u32) -> Result<Vec<LaunchR
         |row| row.get(0),
     )?;
     if exists {
-        load_launch_roots(&connection)
+        candidate_roots(&connection, PID_LAUNCHES, &serde_json::to_string(pids)?)
     } else {
         Ok(Vec::new())
     }
@@ -249,9 +253,36 @@ pub(crate) fn launch_root(
     Ok(root)
 }
 
+pub(crate) fn load_launch_root(
+    connection: &Connection,
+    unit: &str,
+    launch: &str,
+) -> Result<Option<LaunchRoot>> {
+    let source = "launch_roots WHERE launch_id=?1 AND unit_id=?2";
+    Ok(select_roots(connection, source, [launch, unit])?.pop())
+}
+
+#[cfg(test)]
 pub(crate) fn load_launch_roots(connection: &Connection) -> Result<Vec<LaunchRoot>> {
-    let mut statement = connection.prepare("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM launch_roots ORDER BY launch_id LIMIT 10001")?;
-    let mut rows = statement.query([])?;
+    select_roots(connection, "launch_roots", [])
+}
+
+pub(crate) fn candidate_roots(
+    connection: &Connection,
+    launches: &str,
+    value: &str,
+) -> Result<Vec<LaunchRoot>> {
+    let source = format!("({launches}) CROSS JOIN launch_roots ON launch_id IS candidate");
+    select_roots(connection, &source, [value])
+}
+
+fn select_roots(
+    connection: &Connection,
+    source: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<LaunchRoot>> {
+    let mut statement = connection.prepare_cached(&format!("SELECT launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at FROM {source} ORDER BY launch_id LIMIT 10001"))?;
+    let mut rows = statement.query(args)?;
     let mut roots = Vec::new();
     let mut bytes = 0;
     while let Some(row) = rows.next()? {
@@ -267,7 +298,7 @@ pub fn read_helper_roots(
     home: &std::path::Path,
     uid: u32,
 ) -> Result<Vec<crate::identity::HelperRoot>> {
-    read_launch_roots(home, uid)?;
+    read_launch_roots(home, uid, &[])?;
     let database = home.join("state/control.sqlite3");
     if !database.exists() {
         return Ok(Vec::new());

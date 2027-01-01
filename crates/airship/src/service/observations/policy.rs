@@ -261,12 +261,7 @@ async fn attempt(
     let limits = serde_json::to_value(&spec.inputs)
         .map_err(|_| error("internal", "launch inputs serialization failed"))?;
     super::super::units::validate_policy(service, unit, &spec, &limits).await?;
-    caller
-        .revalidate(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-        )
-        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    service.revalidate(caller, CallerCheck::Local).await?;
     let change = policy::Change {
         fence: projection.fence.clone(),
         authorization: Authorization::for_caller(caller, false, None)

@@ -275,6 +275,37 @@ rejection also includes `host`. Dry-run slot preflight `detail` includes `host` 
 - Text matching `(?i)\[\s*answer\b` is refused (6 `answer_forgery`) everywhere except core's
   own answer relay, which writes `[answer <id>] Q: … — A: …` byte-exact.
 
+The service checks local callers against the following evidence. A refused match anywhere
+in the ancestry prevents fallback to external authority. Unit matches at one depth must
+agree on the unit and launch. The nearest unit match identifies the unit. A verified
+framework helper takes precedence, and all matching restrictions apply.
+
+| Evidence | When it applies | Refusal or exclusion |
+|---|---|---|
+| Launch root | `launch_roots` with the current `units.launch_id` of an open unit in `live`, `stop_intent` or `restart_intent`. A standalone registration with no unit row keeps its restrictions. | A matching closed, replaced, stopped or otherwise inactive launch refuses the caller. A change of account also refuses the caller. |
+| Stop evidence | Members in `unit_stop_evidence.payload` for that root's launch can identify a detached descendant. The root process must still verify. Unindexable payloads are always read. | Members inherit the same refusals. Evidence without a root grants nothing. |
+| Step root | The latest `runner_steps` revision per unit and key must be unfinished, on the current open launch and have an execution with a root and `stopped=false`. Its members count too. | The same three active phases qualify. A match in `launch_unknown` refuses. Other phases, closed units, replaced launches and stopped executions contribute no step evidence. |
+| Launch receipt | A matching receipt records the process in `launch_roots` and links `unit_launches.root_launch`. It makes the owner's current open launch live even from `stopped`. | A closed or replaced launch cannot regain authority from a receipt. Neither a launch identifier nor a client PID alone grants authority. |
+| Adopted root | An adopted process follows the launch root rules until release. | Release closes the unit, clears `root_launch` and deletes the root. That process no longer matches through the adoption. |
+| Framework helper | A running `framework_jobs` root with a verified process, current policy, valid scope and unexpired deadline identifies a helper for that job. | An exact inactive match, a conflicting active identity or matches for different jobs refuse the caller. Inactive roots with a reused PID are ignored. |
+
+An initial sample supplies PIDs from ancestry and account boundaries. The service loads
+launches whose root or stop members share a PID. Rust parses start times numerically.
+On insert or update, a trigger marks the launch in `unit_stop_pids` with PID `-1`,
+which matches every lookup. Rust replaces that marker with the decoded member PIDs
+in the same transaction. At startup Rust indexes marked launches, including writes by
+older binaries. Undecodable payloads keep their marker. Every lookup includes NULL
+launch keys and root PIDs that SQLite did not store as integers in the `u32` range.
+At an account boundary, a matching boot and PID suffice for refusal if the start is unreadable.
+Offline admission checks direct launch roots and framework helpers. Later local install and
+uninstall checks fetch direct roots again. Every classification uses fresh ancestry after
+the reads. A missing or replaced peer immediately gives `PeerUnavailable`.
+
+The 10,000-row and byte limits apply to one caller's candidates. Damaged records fail
+verification only when selected by PID or unindexable. A new PID triggers another lookup
+for the union of PIDs. A third lookup that still misses a PID refuses the caller.
+Snapshots and launch admission still read all units (issue 591).
+
 ## 7. Shared objects
 
 All fields are optional to readers; clients must tolerate missing and unknown fields. Times are
