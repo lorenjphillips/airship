@@ -57,11 +57,29 @@ pub async fn dispatch(
     let changes = observers.map(|observers| observers.transcripts.subscribe());
     let unit = find_unit(service, text(invocation, "target")).await?;
     let file = observers.map(|observers| observers.transcript_change(&unit.launch_id));
-    let reply = Box::pin(commands::transcript(service, invocation, &unit, None)).await?;
+    let mut reply = Box::pin(commands::transcript(service, invocation, &unit, None)).await?;
+    let detail = service
+        .units
+        .as_ref()
+        .filter(|_| adapter(service, &unit).is_ok_and(ReadAdapter::live_detail))
+        .filter(|_| text(invocation, "full").is_empty() && text(invocation, "before").is_empty())
+        .map(|context| &context.observers.live);
     let (Some(observers), Some(changes), Some(file)) = (observers, changes, file) else {
+        attach(detail, &mut reply.0);
         return Ok(reply);
     };
-    wait_for_transcript(changes, file, reply, text(invocation, "after"), async {
+    let held =
+        ["launch_id", "session_id"].map(|key| reply.0[key].as_str().unwrap_or_default().to_owned());
+    let known = invocation.options.get("live").and_then(Value::as_u64);
+    let changed = async {
+        if let (Some(live), Some(known)) = (detail, known) {
+            race(file, live.moved(&held[0], &held[1], known)).await;
+        } else {
+            file.await;
+        }
+    };
+    let after = text(invocation, "after");
+    let mut reply = wait_for_transcript(changes, changed, reply, after, async {
         if matches!(
             caller.verification_evidence(),
             identity::VerificationEvidence::Delegated(_)
@@ -89,7 +107,18 @@ pub async fn dispatch(
         let limit = Some(&observers.transcript_refreshes);
         Box::pin(commands::transcript(service, invocation, &current, limit)).await
     })
-    .await
+    .await?;
+    attach(detail, &mut reply.0);
+    Ok(reply)
+}
+
+fn attach(live: Option<&observations::live::Live>, page: &mut Value) {
+    if let Some(live) = live
+        && let Some(launch) = page["launch_id"].as_str()
+        && let Some(session) = page["session_id"].as_str()
+    {
+        page["live"] = live.view(launch, session);
+    }
 }
 
 async fn wait_for_transcript(

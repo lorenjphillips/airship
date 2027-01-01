@@ -367,3 +367,79 @@ async fn outstanding_follow_resets_on_file_recreation_and_session_change() -> Te
     assert_eq!(switched.data["events"][0]["text"], "new session");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_tool_start_reaches_a_waiting_follower_before_its_row_without_the_store() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let fixture = Fixture::new()?;
+    let (mut caller, _origin, _destination) =
+        delegated(&fixture.0, true, Default::default()).await?;
+    let path = fixture.0.join("session.jsonl");
+    let (service, mut follow, mut file) = open_chat(&fixture, &path, &mut caller).await?;
+    let observers = &service.units.as_ref().ok_or("context")?.observers;
+    let saved = units::snapshot(&service).await.map_err(failure)?;
+    let unit = saved.units.first().ok_or("unit")?;
+    follow.options.insert("live".into(), json!(0));
+    let submitted = Arc::new(AtomicUsize::new(0));
+    let count = submitted.clone();
+    service.writer.on_submission(Box::new(move |_| {
+        count.fetch_add(1, SeqCst);
+        Ok(())
+    }))?;
+    let hook = async |event: &str, launch: &str, call: &str| {
+        let mut caller = local(service.uid, &service.host, &unit.id, launch)?;
+        let payload = json!({"session_id":SESSION,"tool_use_id":call,"tool_name":"Bash","tool_input":{"command":"printf fixture"}});
+        let invocation = Invocation {
+            command: CommandId::Hook,
+            arguments: serde_json::from_value(json!({"runtime":"claude","event":event}))?,
+            options: serde_json::from_value(json!({"stdin":payload}))?,
+        };
+        let reply = dispatch(&service, &mut caller, &invocation, None, None).await;
+        TestResult::Ok(reply.map_err(failure)?.data)
+    };
+    let woken = during_wait(
+        observers,
+        dispatch(&service, &mut caller, &follow, None, None),
+        async {
+            let before = submitted.load(SeqCst);
+            for launch in ["another-launch", unit.launch_id.as_str()] {
+                assert_eq!(hook("PreToolUse", launch, "call-a").await?, Value::Null);
+            }
+            assert_eq!(submitted.load(SeqCst), before);
+            Ok(())
+        },
+    )
+    .await
+    .map_err(failure)?;
+    let live = &woken.data["live"];
+    assert_eq!(woken.data["events"], json!([]));
+    assert_eq!(woken.data["cursor"], follow.arguments["after"]);
+    assert_eq!(live["tools"].as_array().map(Vec::len), Some(1));
+    assert_eq!(live["tools"][0]["tool"]["title"], "printf fixture");
+
+    let row = json!({"type":"assistant","sessionId":SESSION,"uuid":"row","message":{"content":[{"type":"tool_use","id":"call-a","name":"Bash","input":{}}]}});
+    writeln!(file, "{row}")?;
+    let revision = live["revision"].clone();
+    follow.options.insert("live".into(), revision.clone());
+    let landed = dispatch(&service, &mut caller, &follow, None, None)
+        .await
+        .map_err(failure)?;
+    assert_eq!(landed.data["events"][0]["id"], live["tools"][0]["id"]);
+    assert_eq!(landed.data["live"]["tools"], json!([]));
+    assert_ne!(landed.data["live"]["revision"], revision);
+
+    hook("PreToolUse", &unit.launch_id, "call-b").await?;
+    follow.options.clear();
+    follow.arguments = serde_json::from_value(json!({"target":unit.id,"tail":"1"}))?;
+    let tail = dispatch(&service, &mut caller, &follow, None, None)
+        .await
+        .map_err(failure)?;
+    assert_eq!(tail.data["live"]["tools"].as_array().map(Vec::len), Some(1));
+    let before = tail.data["before"].clone();
+    follow.arguments.insert("before".into(), before);
+    let earlier = dispatch(&service, &mut caller, &follow, None, None)
+        .await
+        .map_err(failure)?;
+    assert!(earlier.data.get("live").is_none());
+    Ok(())
+}

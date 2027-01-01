@@ -18,7 +18,9 @@
         "StopFailure",
         "Notification",
         "PreCompact",
-        "SessionEnd"
+        "SessionEnd",
+        "PreToolUse",
+        "MessageDisplay"
       ]
     },
     "unit": {

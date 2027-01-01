@@ -31,7 +31,8 @@
             "waiting",
             "decision",
             "transcript",
-            "transcript_reset"
+            "transcript_reset",
+            "transcript_live"
           ]
         },
         "phase": {
@@ -48,6 +49,10 @@
           "type": "integer",
           "minimum": 0,
           "description": "On transcript lines: output tokens received since the last user prompt."
+        },
+        "live": {
+          "type": "object",
+          "description": "On transcript_live lines: the whole current live detail, shaped as data.live in the transcript schema."
         },
         "error": {
           "type": "object",
