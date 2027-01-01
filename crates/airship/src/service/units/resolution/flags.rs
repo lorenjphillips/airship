@@ -1,5 +1,5 @@
 use super::*;
-use airship_engine::framework::Role;
+use airship_engine::framework::{Role, flags::declarations};
 use serde_json::Map;
 
 pub(super) fn resolve(
@@ -15,63 +15,34 @@ pub(super) fn resolve(
         Some(Value::Object(map)) => map,
         Some(_) => return Err(ErrorRecord::usage("flags must be an object")),
     };
-    let declarations = role
-        .and_then(|role| role.fields.get("flags"))
-        .and_then(Value::as_array);
-    let lane = catalog::find("lane").ok_or_else(|| error("internal", "missing lane command"))?;
-    for flag in declarations.into_iter().flatten() {
-        let Some(name) = flag["name"].as_str() else {
-            continue;
-        };
-        let Some(value) = supplied
-            .remove(name)
-            .or_else(|| flag.get("default").cloned())
-        else {
-            continue;
-        };
-        let option = format!("--{name}");
-        if lane
-            .args
-            .iter()
-            .chain(catalog::GLOBAL_FLAGS)
-            .any(|arg| arg.name == name || arg.flags.contains(&option.as_str()))
-        {
-            return Err(ErrorRecord::usage(format!(
-                "{option} conflicts with a catalog argument"
-            )));
+    let role_name = text(invocation, "role");
+    let declared = declarations(role_name, role.and_then(|role| role.fields.get("flags")))
+        .map_err(|failure| error(&failure.code, failure.message))?;
+    for (name, flag) in declared {
+        if let Some(value) = supplied.remove(name) {
+            let value = flag.parse(&value).ok_or_else(|| {
+                let mut failure = ErrorRecord::usage(format!(
+                    "invalid value for --{name}, expected {}",
+                    flag.kind
+                ));
+                if flag.kind == "bool" {
+                    failure.hint = Some(format!(
+                        "Put role flags after the role and reference, or use --{name}=true."
+                    ));
+                }
+                failure
+            })?;
+            flags.insert(name.into(), value);
+        } else if let Some(default) = flag.default {
+            flags.insert(name.into(), default);
         }
-        let kind = flag["type"].as_str().unwrap_or_default();
-        let value = typed(kind, value).ok_or_else(|| {
-            ErrorRecord::usage(format!("invalid value for {option}, expected {kind}"))
-        })?;
-        flags.insert(name.into(), value);
     }
     if let Some(name) = supplied.keys().next() {
         return Err(ErrorRecord::usage(format!(
-            "unknown option --{name} for role {}",
-            text(invocation, "role")
+            "unknown option --{name} for role {role_name}"
         )));
     }
     Ok(flags)
-}
-
-fn typed(kind: &str, value: Value) -> Option<Value> {
-    match (kind, value) {
-        ("bool", value @ Value::Bool(_)) | ("text", value @ Value::String(_)) => Some(value),
-        ("bool", Value::String(value)) => value.parse::<bool>().ok().map(Value::Bool),
-        ("list", Value::String(value)) => value
-            .split(',')
-            .map(|item| {
-                let item = item.trim();
-                (!item.is_empty()).then(|| Value::String(item.into()))
-            })
-            .collect::<Option<Vec<_>>>()
-            .map(Value::Array),
-        ("list", Value::Array(items)) if items.iter().all(Value::is_string) => {
-            Some(Value::Array(items))
-        }
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -102,12 +73,12 @@ mod tests {
             fs::create_dir_all(&dir)?;
             fs::write(dir.join("run"), "#!/bin/sh\nexit 0\n")?;
             fs::set_permissions(dir.join("run"), fs::Permissions::from_mode(0o755))?;
-            let framework = json!({
+            let mut framework = json!({
                 "api":1,"name":"sample","summary":"Synthetic framework","version":"1.0.0",
                 "requires_core":">=1.0,<2",
                 "roles":{"inspect":{"kind":"lane","runtime":"stub","run":"run","flags":[
                     {"name":"strict","type":"bool","default":true},
-                    {"name":"label","type":"text"},
+                    {"name":"label","type":"text","default":null},
                     {"name":"paths","type":"list"}
                 ]}}
             });
@@ -126,18 +97,24 @@ mod tests {
                 ("strict", json!("maybe")),
                 ("label", json!(true)),
                 ("paths", json!(["a", false])),
+                ("paths", json!(["", "--host=x"])),
+                ("paths", json!(["a", "  "])),
+                ("paths", json!(",x")),
             ] {
                 call.arguments.insert("flags".into(), json!({field:value}));
                 let refused = submit(&call).await?.err().ok_or("invalid flags accepted")?;
                 assert_eq!(refused.code, "bad_args", "{refused:?}");
                 assert!(refused.message.contains(field), "{refused:?}");
             }
-            let typed = json!({"strict":false, "label":"true,a=b", "paths":["a,b","c"]});
             for (name, supplied, expected) in [
-                ("typed", typed.clone(), typed),
+                (
+                    "typed",
+                    json!({"strict":false, "label":"true,a=b", "paths":[" a,b "," c"]}),
+                    json!({"strict":false, "label":"true,a=b", "paths":["a,b","c"]}),
+                ),
                 (
                     "words",
-                    json!({"strict":"false","paths":"a,b"}),
+                    json!({"strict":"false","paths":" a, b "}),
                     json!({"strict":false,"paths":["a","b"]}),
                 ),
                 (
@@ -156,10 +133,27 @@ mod tests {
                     .find(|unit| unit.name == name)
                     .and_then(|unit| unit.spec.runner.as_ref())
                     .ok_or("missing runner")?;
+                if expected.get("label").is_none() {
+                    assert!(runner.specification["flags"].get("label").is_none());
+                }
                 for (key, value) in expected.as_object().ok_or("flags")? {
                     assert_eq!(runner.specification["flags"][key], *value);
                 }
             }
+            framework["roles"]["inspect"]["flags"][0]["default"] = json!("yes");
+            fs::write(dir.join("framework.json"), framework.to_string())?;
+            let mut call = invocation(&fixture.0);
+            call.command = CommandId::Lane;
+            call.arguments["role"] = json!("inspect");
+            let refused = submit(&call)
+                .await?
+                .err()
+                .ok_or("invalid declaration accepted")?;
+            assert_eq!(refused.code, "framework_invalid", "{refused:?}");
+            assert!(
+                refused.message.contains("inspect") && refused.message.contains("strict"),
+                "{refused:?}"
+            );
             Ok(())
         })
     }

@@ -52,7 +52,14 @@ fn split(
             args.push(token);
             args.extend(tokens);
             break;
-        } else if has_role && let Some(name) = option.strip_prefix("--") {
+        } else if let Some(name) = option.strip_prefix("--") {
+            if !has_role {
+                return Err(usage(
+                    "bad_args",
+                    format!("unexpected option {option} before the role"),
+                    Some("Put role flags after the role and reference."),
+                ));
+            }
             if name.is_empty() || name.starts_with('-') {
                 return Err(ErrorRecord::usage(format!("invalid option {option}")));
             }

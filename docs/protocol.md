@@ -42,10 +42,18 @@ to values, as in `{"role":"gate","flags":{"prs":["12","13"]}}`. The target
 host checks its active role declaration before running the resolver. A `bool`
 accepts a boolean or the string `true` or `false`. A `text` value stays a
 string. A `list` accepts an array of strings or comma-separated text with
-nonempty items. The resolver and runner receive the typed values and declared
+items trimmed in both forms. Empty or whitespace-only items are invalid.
+The resolver and runner receive the typed values and declared
 defaults alongside the existing launch arguments in `flags`. Catalog options
 keep their normal meaning. Unknown options and invalid role flag values return
 `bad_args` (exit 2) naming the option.
+
+Each role declares its flags as an array of objects with a unique `name` and
+a `type` of `bool`, `text` or `list`. Names match `^[a-z][a-z0-9-]{0,31}$`
+and cannot reuse lane arguments or global options. A `default` must be a JSON
+boolean, string or array of nonempty strings matching the declared type.
+A missing or null default leaves the flag absent. Invalid declarations return
+`framework_invalid` identifying the role and flag.
 
 For `lane` and `lane run`, remote placement sends the caller's working directory
 as `~/relative/path` when it falls under either the configured account home or

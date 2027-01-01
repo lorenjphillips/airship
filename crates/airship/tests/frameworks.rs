@@ -204,6 +204,14 @@ fn lane_refuses_unknown_options_and_invalid_role_inputs() -> Result<(), Box<dyn 
             "{refusal}"
         );
     }
+    for args in [["--draft", "build", "7"], ["build", "--draft", "7"]] {
+        let mut request = vec!["lane"];
+        request.extend(args);
+        request.extend(["--cwd", work, "--dry-run"]);
+        let refusal = service.run(&request).ok_or("missing refusal")?;
+        assert_eq!(refusal["error"]["code"], "bad_args", "{refusal}");
+        assert!(refusal["error"]["hint"].is_string(), "{refusal}");
+    }
     let invalid = service
         .run(&["lane", "gate", "--prs=12,oops", "--cwd", work])
         .ok_or("missing refusal")?;

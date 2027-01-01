@@ -50,28 +50,7 @@
           }
         },
         "flags": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "type": {
-                "enum": ["bool", "text", "list"]
-              },
-              "default": {
-                "oneOf": [
-                  { "type": "boolean" },
-                  { "type": "string" },
-                  { "type": "array", "items": { "type": "string" } }
-                ]
-              },
-              "help": {
-                "type": "string"
-              }
-            }
-          }
+          "$ref": "framework#/$defs/role_flags"
         },
         "default_tier": {
           "type": [
