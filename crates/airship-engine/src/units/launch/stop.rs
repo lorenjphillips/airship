@@ -300,8 +300,18 @@ impl Launcher {
             format!("Stop evidence is incomplete. The reservation remains held. {cause}");
         self.mark(unit, "launch_unknown", Some(diagnostic))
     }
+    fn cleanup(&self, unit: &Unit) -> storage::Result<Option<String>> {
+        if worktree::owned_path(&unit.spec).is_none() {
+            return Ok(None);
+        }
+        let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
+            return Err(storage::Error::Closed);
+        };
+        worktree::cleanup(&self.paths, unit, &snapshot.units)
+    }
     fn closed(&self, unit: &Unit) -> storage::Result<()> {
-        let kept = super::super::worktree::cleanup(&self.paths, unit)
+        let kept = self
+            .cleanup(unit)
             .unwrap_or_else(|failure| Some(format!("Workspace was kept: {failure}")));
         self.mark(unit, "closed", kept)
     }

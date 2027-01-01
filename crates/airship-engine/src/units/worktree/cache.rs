@@ -118,6 +118,58 @@ fn tagged(dir: &OwnedFd, device: Dev) -> Result<bool> {
     }
 }
 
+fn check_repositories(
+    dir: &OwnedFd,
+    device: Dev,
+    depth: usize,
+    remaining: &mut usize,
+    deadline: Instant,
+) -> Result<()> {
+    if depth == 0 || fs::fstat(dir)?.st_dev != device || Instant::now() >= deadline {
+        return Err("ignored directory scan limit or mount boundary reached".into());
+    }
+    for entry in Dir::read_from(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == c"." || name == c".." {
+            continue;
+        }
+        if *remaining == 0 || Instant::now() >= deadline {
+            return Err("ignored directory scan limit reached".into());
+        }
+        *remaining -= 1;
+        if name.to_bytes().eq_ignore_ascii_case(b".git") {
+            return Err("nested repository in an ignored directory".into());
+        }
+        if entry.file_type().is_file() {
+            continue;
+        }
+        let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(stat.st_mode).is_dir() {
+            let child = child_dir(dir, name, &stat)?;
+            check_repositories(&child, device, depth - 1, remaining, deadline)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_ignored(root: &Path, status: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let device = fs::lstat(root)?.st_dev;
+    let mut remaining = MAX_ENTRIES;
+    for record in status.split_terminator('\0') {
+        if let Some(path) = record.strip_prefix("!! ").and_then(|p| p.strip_suffix('/')) {
+            let full = root.join(path);
+            if full.canonicalize()? != full || !full.starts_with(root) {
+                return Err("ignored directory changed".into());
+            }
+            let dir = fs::open(&full, DIRECTORY, Mode::empty())?;
+            check_repositories(&dir, device, MAX_DEPTH, &mut remaining, deadline)?;
+        }
+    }
+    Ok(())
+}
+
 struct Scan<'a> {
     root: &'a Path,
     git: &'a Path,
@@ -184,6 +236,8 @@ impl Scan<'_> {
         }
         git(&["check-ignore", "--", &format!("./{path}/")])
             .map_err(|_| "Git did not confirm the directory is ignored")?;
+        let mut budget = self.remaining;
+        check_repositories(&dir, stat.st_dev, MAX_DEPTH, &mut budget, self.deadline)?;
         let full = self.root.join(relative);
         if full.canonicalize()? != full {
             return Err("cache path changed".into());

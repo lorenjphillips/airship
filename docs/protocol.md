@@ -407,6 +407,7 @@ that controller remains in the inventory. A configured alias that fails is still
   local lane is marked stopping in one transaction before any is killed, so none sends a late report, and that
   repeats until no local lane runs. The result lists `stopped_lanes`, and `unreachable_hosts` whose lanes were not
   checked and do not block the stop.
+- Close keeps the worktree and its caches when another open unit works there, even if stopped.
 - Closing a resumable unit keeps its managed worktree. In a retained worktree, close removes a directory
   only when Git ignores it, it has no tracked files and its regular `CACHEDIR.TAG` starts with the standard
   signature line. Candidates are direct children of the worktree or of one of its immediate subdirectories.
@@ -416,7 +417,10 @@ that controller remains in the inventory. A configured alias that fails is still
   including allocated file bytes removed. Shared storage and snapshots can affect actual free space.
 - A plain `lane run --worktree` uses the same unsaved-work check on every close path, even after its
   terminal disappears. Ignored output alone does not keep a disposable worktree or its temporary branch.
-  Uncommitted work and unpublished commits keep the worktree.
+  Uncommitted work and unpublished commits keep the worktree. Plain and framework lanes keep a disposable
+  worktree if the scan of ignored directories finds a `.git` entry or cannot finish within two seconds,
+  one million entries and 64 directory levels. Cache removal also skips directories containing a `.git` entry
+  or whose scan is incomplete.
 - On a running host, `doctor` warns in `storage.worktrees` about managed worktrees without an open owner.
   The check includes the last known owner and close reason when available. It inspects at most 1,024 entries
   across the two managed path layouts and lists up to 32 worktrees within 500 ms. It reports incomplete

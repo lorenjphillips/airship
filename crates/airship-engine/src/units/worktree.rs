@@ -660,16 +660,21 @@ fn unsaved_work(
     base: &str,
     pushed: Option<&str>,
 ) -> storage::Result<Option<String>> {
-    let changed = git(
-        executable,
-        path,
-        &["status", "--porcelain", "--untracked-files=all"],
-    )?;
+    let args = ["status", "--porcelain", "-z", "-uall", "--ignored=matching"];
+    let changed = git(executable, path, &args)?;
     let head = git(executable, path, &["rev-parse", "HEAD"])?;
-    let work = if !changed.is_empty() {
+    let work = if changed
+        .split_terminator('\0')
+        .any(|row| !row.starts_with("!! "))
+    {
         "uncommitted changes"
     } else if !published(executable, path, &head, base, pushed)? {
         "unpushed commits"
+    } else if let Err(reason) = cache::check_ignored(path, &changed) {
+        return Ok(Some(format!(
+            "Workspace {} was kept ({reason}).",
+            path.display()
+        )));
     } else {
         return Ok(None);
     };

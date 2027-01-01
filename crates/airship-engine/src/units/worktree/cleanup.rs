@@ -1,5 +1,5 @@
 use super::*;
-use crate::units::plain;
+use crate::{moves::retention, units::plain};
 
 struct Workspace<'a> {
     executable: &'a Path,
@@ -52,19 +52,18 @@ pub fn unsaved(home: &Path, unit: &Unit) -> storage::Result<Option<String>> {
     )
 }
 
-pub fn cleanup(paths: &Paths, unit: &Unit) -> storage::Result<Option<String>> {
+pub fn cleanup(paths: &Paths, unit: &Unit, units: &[Unit]) -> storage::Result<Option<String>> {
     let spec = &unit.spec;
-    let Some(Workspace {
-        executable,
-        source,
-        path,
-        base,
-        branch,
-        resumable,
-    }) = workspace(spec)?
-    else {
+    let Some(tree) = workspace(spec)? else {
         return Ok(None);
     };
+    let (path, executable, source) = (tree.path, tree.executable, tree.source);
+    if retention::occupied(path, retention::others(units, Some(&unit.id))) {
+        return Ok(Some(format!(
+            "Workspace was kept with its caches because another open unit works in {}.",
+            path.display()
+        )));
+    }
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -78,10 +77,10 @@ pub fn cleanup(paths: &Paths, unit: &Unit) -> storage::Result<Option<String>> {
         } else {
             plain::prepare(paths, spec)?;
         }
-        let kept = if resumable {
+        let kept = if tree.resumable {
             Some(format!("Workspace {} was kept for resume.", path.display()))
         } else {
-            unsaved_work(executable, path, base, pushed)?
+            unsaved_work(executable, path, tree.base, pushed)?
         };
         if let Some(reason) = kept {
             let caches = cache::clean(path, executable, expected)
@@ -94,7 +93,7 @@ pub fn cleanup(paths: &Paths, unit: &Unit) -> storage::Result<Option<String>> {
         {
             return Err(invalid("worktree_identity"));
         }
-    } else if resumable || spec.worktree.is_none() {
+    } else if tree.resumable || spec.worktree.is_none() {
         return Ok(None);
     }
     let path = path.to_str().ok_or(invalid("worktree_path"))?;
@@ -102,14 +101,14 @@ pub fn cleanup(paths: &Paths, unit: &Unit) -> storage::Result<Option<String>> {
     if metadata.is_some() {
         removal?;
     }
-    let Some(branch) = branch else {
+    let Some(branch) = tree.branch else {
         return Ok(None);
     };
     let reference = format!("refs/heads/{branch}");
     let Ok(tip) = git(executable, source, &["rev-parse", "--verify", &reference]) else {
         return Ok(None);
     };
-    if !published(executable, source, &tip, base, pushed)? {
+    if !published(executable, source, &tip, tree.base, pushed)? {
         return Ok(Some(format!(
             "Branch {branch} was kept because it has unpushed commits."
         )));
