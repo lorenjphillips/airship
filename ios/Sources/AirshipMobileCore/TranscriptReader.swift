@@ -97,7 +97,7 @@ extension MobileStore {
     }
 
     public func loadEarlier(anchor: String) async {
-        guard let read = timeline.earlier, timeline.events.contains(where: { $0.id == anchor }) else { return }
+        guard let read = timeline.earlier, timeline.events.contains(where: { $0.id == ToolRun.event(anchor) }) else { return }
         transcripts.timeline.browse(at: anchor)
         await perform(read)
     }

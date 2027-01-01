@@ -35,8 +35,9 @@ public struct ConversationTimeline: Sendable {
     }
 
     mutating func toggle(_ id: String) {
-        guard events.contains(where: { $0.id == id && ($0.kind == "thinking" || $0.kind == "tool") }) else { return }
-        if !expanded.insert(id).inserted { expanded.remove(id) }
+        guard events.contains(where: { $0.id == ToolRun.event(id) && ($0.kind == "thinking" || $0.kind == "tool") }) else { return }
+        let change = disclosure(id)
+        if change.open { expanded.subtract(change.keys) } else { expanded.formUnion(change.keys) }
     }
 
     mutating func showAll(_ id: String) {
@@ -51,7 +52,7 @@ public struct ConversationTimeline: Sendable {
     }
 
     mutating func browse(at id: String) {
-        guard events.contains(where: { $0.id == id }) else { return }
+        guard events.contains(where: { $0.id == ToolRun.event(id) }) else { return }
         if !browsing { browsingCursor = cursor }
         anchor = id
     }
@@ -135,9 +136,11 @@ public struct ConversationTimeline: Sendable {
             events[index] = event
             eventBytes = size
             showAll(id)
+            if event.kind == "thinking" { expanded.insert(id) }
         }
         if !previous.expanded.isEmpty {
-            expanded = previous.expanded.intersection(events.lazy.filter { $0.kind == "thinking" || $0.kind == "tool" }.map(\.id))
+            let retained = Set(events.lazy.filter { $0.kind == "thinking" || $0.kind == "tool" }.map(\.id))
+            expanded = previous.expanded.union(expanded).filter { retained.contains(ToolRun.event($0)) }
         }
         if !previous.whole.isEmpty {
             whole = previous.whole.union(whole).intersection(events.lazy.filter { $0.kind == "tool" }.map(\.id))
@@ -196,8 +199,9 @@ public struct ConversationTimeline: Sendable {
         }
         if prepend { events = Array(events.dropFirst(oldCount)) + events.prefix(oldCount) }
         var window = events[...]
+        let anchored = anchor.map(ToolRun.event)
         while window.count > Self.limit || eventBytes > Self.byteLimit {
-            if prepend, window.last?.id != anchor {
+            if prepend, window.last?.id != anchored {
                 eventBytes -= window.removeLast().bytes
                 needsLatest = true
             } else {
