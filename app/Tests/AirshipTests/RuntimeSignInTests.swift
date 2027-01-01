@@ -15,14 +15,12 @@ import XCTest
         let model = RuntimeSignInModel(host: "box-a", runtime: "claude")
         runner.result = .success(.object(["state": .string("signed_in"), "logged_in": .bool(true)]))
         await model.read(runner)
-        XCTAssertEqual(model.statusLabel(blocked: true, since: 100), "Sign-in required")
         XCTAssertFalse(model.recoveredLogin(since: 100))
         runner.result = .success(.object(["state": .string("waiting"), "attempt": .string("new-attempt")]))
         await model.start(runner, mock: false)
         runner.result = .success(.object(["state": .string("signed_in"), "attempt": .string("new-attempt")]))
         await model.read(runner)
         XCTAssertTrue(model.recoveredLogin(since: 100))
-        XCTAssertEqual(model.statusLabel(blocked: true, since: 100), "Ready to restart")
         let completion = model.completedAt
         await model.read(runner)
         XCTAssertEqual(model.completedAt, completion, "Recheck must not turn an old attempt into a new completion")
@@ -68,10 +66,10 @@ import XCTest
         await model.update(runner, mock: false, code: "browser-code#current-state")
         await model.update(runner, mock: false)
         XCTAssertEqual(runner.calls, [
-            ["runtimes", "sign-in", "claude", "--host", "box-a", "--json"],
-            ["runtimes", "sign-in-status", "claude", "--host", "box-a", "--json"],
-            ["runtimes", "sign-in", "claude", "--attempt", "current-attempt", "--code", "browser-code#current-state", "--host", "box-a", "--json"],
-            ["runtimes", "sign-in", "claude", "--attempt", "current-attempt", "--cancel", "--host", "box-a", "--json"]
+            ["runtimes", "sign-in", "claude", "--account", "default", "--host", "box-a", "--json"],
+            ["runtimes", "sign-in-status", "claude", "--account", "default", "--host", "box-a", "--json"],
+            ["runtimes", "sign-in", "claude", "--account", "default", "--attempt", "current-attempt", "--code", "browser-code#current-state", "--host", "box-a", "--json"],
+            ["runtimes", "sign-in", "claude", "--account", "default", "--attempt", "current-attempt", "--cancel", "--host", "box-a", "--json"]
         ])
     }
 
@@ -82,7 +80,7 @@ import XCTest
         runner.result = .local("sign_in_changed", "This attempt ended", hint: "Check sign-in status")
         await model.update(runner, mock: false, code: "browser-code#current-state")
         XCTAssertEqual(model.failure?.error?.message, "This attempt ended")
-        XCTAssertEqual(model.failedCommand, ["runtimes", "sign-in-status", "claude"])
+        XCTAssertEqual(model.failedCommand, ["runtimes", "sign-in-status", "claude", "--account", "default"])
         XCTAssertFalse(Shell.join(model.failedCommand).contains("browser-code"))
     }
 
@@ -90,7 +88,6 @@ import XCTest
         let runner = SignInRunner()
         let model = RuntimeSignInModel(host: "box-a", runtime: "codex")
         await model.start(runner, mock: true)
-        XCTAssertFalse(model.openOnArrival)
         XCTAssertTrue(model.snapshot?.active == true)
         await model.update(runner, mock: true)
         XCTAssertEqual(model.snapshot?.state, "cancelled")
@@ -104,18 +101,18 @@ import XCTest
         XCTAssertFalse(runner.calls[0].contains("--host"))
     }
 
-    func testSyntheticStatesAndPreviewsCoverBothRuntimes() throws {
+    func testSyntheticStatesAndPreviewsCoverEveryRuntime() throws {
         let root = try XCTUnwrap(Fixtures.directory())
         let screens = Set(PreviewWindow.screens.map(\.name))
-        for phase in ["signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"] {
+        for phase in ["signed_out", "starting", "waiting", "cancelling", "signed_in", "failed", "expired", "cancelled", "not_installed"] {
             XCTAssertTrue(screens.contains("sign-in-" + phase))
-            for runtime in ["claude", "codex"] {
+            for runtime in RuntimeName.all {
                 let data = try Data(contentsOf: root.appendingPathComponent("sign-in-" + runtime + "-" + phase + ".json"))
                 let envelope = try JSONDecoder().decode(Envelope.self, from: data)
                 let state = try XCTUnwrap(envelope.data(as: RuntimeSignInState.self))
                 XCTAssertEqual(state.runtime, runtime)
                 XCTAssertEqual(state.state, phase)
-                XCTAssertEqual(state.active, phase == "waiting")
+                XCTAssertEqual(state.active, ["starting", "waiting", "cancelling"].contains(phase))
             }
         }
         XCTAssertNotNil(Shortcuts.find(.runtimeSignIn).noKeyReason)

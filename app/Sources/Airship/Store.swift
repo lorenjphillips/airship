@@ -205,7 +205,8 @@ enum ConnectionPhase: String {
     private var answeringDialogs: Set<String> = []
     private var clearedDialogs: [String: String] = [:]
     var machineApprovalFailures: [String: Envelope] = [:]
-    var runtimeSignIns: [String: RuntimeSignInModel] = [:]
+    @ObservationIgnored var runtimeSignIns: [String: RuntimeSignInModel] = [:]
+    @ObservationIgnored var signInPanes: [String: SignInPane] = [:]
     let mock: Bool
     let fixtures: URL?
     let sessionPreferences: UserDefaults
@@ -545,6 +546,7 @@ enum ConnectionPhase: String {
             }
             if inventoryLive, !mock, inventoryWatch.stale(id, frame: status, inventory: inventory.first(where: { $0.id == id })) || inventoryWatch.due() { Task { await reloadInventory(report: false) } }
             notifier.consume(host: id, label: label(id), frame: visible)
+            if visible.reachable != false, visible.error == nil, let units = visible.units { settleSignInPanes(id, units) }
             if let identity = status.framework?.identity { frameworkReads.observe(identity, host: id, store: self) }
             Task { await retryAnswers() }
         case .beat(let id, _):
@@ -732,5 +734,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { cancelRestoration(); reconnects.cancel(); viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); stopFeed(); notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { cancelRestoration(); reconnects.cancel(); runtimeSignIns.values.forEach { $0.stop() }; viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); stopFeed(); notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
 }
