@@ -251,52 +251,121 @@ fn moved_title_and_old_transcript_backfill_preserve_conversation_identity() -> R
     Ok(())
 }
 
-#[test]
-fn backfill_retries_missing_paths_and_keeps_native_metadata() -> Result<()> {
-    let mut db = database()?;
+fn retained() -> Result<Connection> {
+    let db = database()?;
     db.execute_batch(crate::sessions::SCHEMA)?;
     db.execute("INSERT INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed) VALUES('unit','launch','claude','session','fixture','local','/fixture','{}',1,1)", [])?;
+    Ok(db)
+}
+
+#[tokio::test(start_paused = true)]
+async fn missing_transcript_finishes_until_path_changes() -> Result<()> {
+    let mut db = retained()?;
+    let start = tokio::time::Instant::now();
     db.execute_batch(
         "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096)
          INSERT INTO title_backfill(unit,session,runtime,path,pending)
          SELECT 'old',i,'fixture','',0 FROM n;",
     )?;
     db.progress_handler(2000, Some(|| true))?;
-    assert!(apply(&mut db, Request::Backfill, 1)?.is_null());
+    assert!(apply(&mut db, Request::NextBackfill, 0)?.is_null());
+    assert!(apply(&mut db, Request::Backfill, 0)?.is_null());
     db.progress_handler(0, None::<fn() -> bool>)?;
-    assert!(current(&db)?["title"].is_null());
-    let path = std::env::temp_dir().join(format!(
+    let path = transcript_path()?;
+    observe(&db, "unit", &[], Some("Earlier title"), 0)?;
+    db.execute(
+        "UPDATE retained_sessions SET path=?1",
+        [path.to_string_lossy().as_ref()],
+    )?;
+    apply(&mut db, Request::Backfill, 0)?;
+    assert!(apply(&mut db, Request::NextBackfill, 0)?.is_null());
+    let content =
+        json!({"type":"custom-title","sessionId":"session","customTitle":"Historical native name"})
+            .to_string();
+    std::fs::write(&path, content)?;
+    tokio::time::advance(std::time::Duration::from_secs(3600)).await;
+    let now = start.elapsed().as_secs();
+    let before = db.total_changes();
+    apply(&mut db, Request::Backfill, now)?;
+    assert_eq!(db.total_changes(), before);
+    assert_eq!(current(&db)?["title"], "Earlier title");
+    let moved = path.with_extension("moved");
+    std::fs::rename(path, &moved)?;
+    db.execute(
+        "UPDATE retained_sessions SET path=?1",
+        [moved.to_string_lossy().as_ref()],
+    )?;
+    apply(&mut db, Request::Backfill, now)?;
+    assert_eq!(current(&db)?["title"], "Historical native name");
+    let length = std::fs::metadata(&moved)?.len();
+    std::fs::remove_file(&moved)?;
+    db.execute(
+        "UPDATE retained_sessions SET offset=?1",
+        [storage::db(length)?],
+    )?;
+    apply(&mut db, Request::Backfill, now)?;
+    assert!(apply(&mut db, Request::NextBackfill, now)?.is_null());
+    let later = json!({"type":"custom-title","sessionId":"session","customTitle":"New title"});
+    let resumed = format!("{}{later}\n", "x".repeat(length as usize));
+    std::fs::write(&moved, &resumed)?;
+    db.execute(
+        "UPDATE retained_sessions SET offset=?1",
+        [resumed.len() as i64],
+    )?;
+    apply(&mut db, Request::Backfill, now)?;
+    std::fs::remove_file(moved)?;
+    assert_eq!(current(&db)?["title"], "New title");
+    assert!(apply(&mut db, Request::NextBackfill, now)?.is_null());
+    Ok(())
+}
+
+fn transcript_path() -> Result<std::path::PathBuf> {
+    Ok(std::env::temp_dir().join(format!(
         "airship-title-backfill-{}.jsonl",
         crate::operations::random_hex(12)?
-    ));
-    let result = (|| -> Result<()> {
-        db.execute(
-            "UPDATE retained_sessions SET path=?1",
-            [path.to_string_lossy().as_ref()],
-        )?;
-        apply(&mut db, Request::Backfill, 2)?;
-        assert!(current(&db)?["title"].is_null());
-        let content = json!({"type":"custom-title","sessionId":"session","customTitle":"Historical native name"}).to_string() + "\n";
-        std::fs::write(&path, content.as_bytes())?;
-        db.execute(
-            "UPDATE retained_sessions SET offset=?1",
-            [content.len() as i64],
-        )?;
-        apply(&mut db, Request::Backfill, 3)?;
-        assert_eq!(current(&db)?["title"], "Historical native name");
-        apply(&mut db, Request::Backfill, 10)?;
-        assert_eq!(
-            db.query_row(
-                "SELECT count(*) FROM title_backfill WHERE pending=1",
-                [],
-                |row| row.get::<_, i64>(0)
-            )?,
-            0
-        );
-        Ok(())
-    })();
-    if path.exists() {
-        std::fs::remove_file(path)?;
+    )))
+}
+
+#[tokio::test(start_paused = true)]
+async fn backfill_skips_the_entire_oversized_line_and_reads_later_turns() -> Result<()> {
+    let mut db = retained()?;
+    let path = transcript_path()?;
+    let first =
+        json!({"type":"user","sessionId":"session","message":{"content":"Improve search results"}});
+    let oversized =
+        json!({"type":"custom-title","sessionId":"session","customTitle":"Skipped title"});
+    let second =
+        json!({"type":"user","sessionId":"session","message":{"content":"Sort results by date"}});
+    let title = json!({"type":"ai-title","sessionId":"session","aiTitle":"Search ordering"});
+    std::fs::write(
+        &path,
+        format!(
+            "{first}\n{}{oversized}\n{second}\n{title}\n",
+            " ".repeat(200 * 1024)
+        ),
+    )?;
+    db.execute(
+        "UPDATE retained_sessions SET path=?1",
+        [path.to_string_lossy().as_ref()],
+    )?;
+    let start = tokio::time::Instant::now();
+    for step in 0..8 {
+        let now = start.elapsed().as_secs();
+        if apply(&mut db, Request::NextBackfill, now)?.is_null() {
+            break;
+        }
+        apply(&mut db, Request::Backfill, now)?;
+        if step == 0 {
+            db.execute_batch("ALTER TABLE title_backfill DROP COLUMN skipping")?;
+            crate::sessions::seed(&db)?;
+        }
+        if step < 3 {
+            assert_eq!(current(&db)?["title"], "Improve search results");
+        }
+        tokio::time::advance(std::time::Duration::from_secs(5)).await;
     }
-    result
+    std::fs::remove_file(path)?;
+    assert_eq!(current(&db)?["title"], "Search ordering");
+    assert!(apply(&mut db, Request::NextBackfill, start.elapsed().as_secs())?.is_null());
+    Ok(())
 }

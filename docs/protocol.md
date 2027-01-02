@@ -1955,9 +1955,14 @@ as one ending in a date, is treated the same way; set a manual title to show it.
 Claude launches with its unit name only when that name was chosen, because a named
 session stops generating its own title; a generated name reported as a title is ignored.
 
-Historical backfill uses an indexed, durable progress queue with bounded reads, five-second
-spacing, and hourly retries for unavailable files. Transcript updates requeue work immediately;
-completed entries do not require periodic history scans. Unusable input does not finalize a
+Historical backfill uses an indexed, durable queue. Each step reads at most 64 KiB and
+256 lines with a 10 ms time budget. A line too long for a full step is skipped through its
+newline in bounded steps. The queue saves the offset and whether the scan is skipping a line.
+An unavailable transcript ends the scan and keeps the saved title and position. A retained
+offset change requeues the scan at its saved position. A new path starts a new scan.
+The service applies the title mode at startup and on configuration refresh. It waits for
+title queue or mode changes and the next due time, with at least five seconds between passes
+(issue 687). Unusable input does not finalize a
 generic title. All candidates survive moves. Provisional title state binds transactionally and
 is pruned when its launch or conversation ends.
 

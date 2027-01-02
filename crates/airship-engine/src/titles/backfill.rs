@@ -11,14 +11,31 @@ pub(super) fn run(db: &Connection, now: u64) -> Result<Option<String>> {
     if !exists || mode(db)? == "off" {
         return Ok(None);
     }
-    let row: Option<(String,String,String,String,u64,bool)> = db.query_row("SELECT unit,session,runtime,path,offset,custom_seen FROM title_backfill WHERE pending=1 AND next_at<=?1 ORDER BY next_at,unit,session LIMIT 1", [storage::db(now)?], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,storage::unsigned(row,4)?,row.get(5)?))).optional()?;
-    let Some((unit, session, runtime, path, offset, custom_seen)) = row else {
+    let mut statement = db.prepare(
+        "SELECT unit,session,runtime,path,offset,custom_seen,skipping FROM title_backfill
+         WHERE pending=1 AND next_at<=?1 ORDER BY next_at,unit,session LIMIT 1",
+    )?;
+    let mut rows = statement.query([storage::db(now)?])?;
+    let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    let Some(mut scan) = scan(&runtime, &session, &path, offset, custom_seen) else {
+    let unit: String = row.get(0)?;
+    let session: String = row.get(1)?;
+    let runtime: String = row.get(2)?;
+    let offset = storage::unsigned(row, 4)?;
+    let scan = scan(
+        &runtime,
+        &session,
+        &row.get::<_, String>(3)?,
+        offset,
+        row.get(5)?,
+        offset != 0 && row.get(6)?,
+    );
+    drop(rows);
+    let Some(mut scan) = scan else {
         db.execute(
-            "UPDATE title_backfill SET next_at=?3 WHERE unit=?1 AND session=?2",
-            params![unit, session, storage::db(now.saturating_add(3600))?],
+            "UPDATE title_backfill SET pending=0 WHERE unit=?1 AND session=?2",
+            params![unit, session],
         )?;
         return Ok(None);
     };
@@ -36,7 +53,7 @@ pub(super) fn run(db: &Connection, now: u64) -> Result<Option<String>> {
             scan.native = Some(candidate(&title));
         }
     }
-    db.execute("UPDATE title_backfill SET offset=?3,pending=?4,next_at=?5,custom_seen=?6 WHERE unit=?1 AND session=?2", params![unit,session,storage::db(scan.offset)?,!scan.done,storage::db(now.saturating_add(5))?,scan.custom_seen])?;
+    db.execute("UPDATE title_backfill SET offset=?3,pending=?4,next_at=?5,custom_seen=?6,skipping=?7 WHERE unit=?1 AND session=?2", params![unit,session,storage::db(scan.offset)?,!scan.done,storage::db(now.saturating_add(5))?,scan.custom_seen,scan.skipping])?;
     let key = format!("session:{session}");
     let local = scan
         .text
@@ -66,9 +83,17 @@ struct Scan {
     offset: u64,
     done: bool,
     custom_seen: bool,
+    skipping: bool,
 }
 
-fn scan(runtime: &str, session: &str, path: &str, offset: u64, custom_seen: bool) -> Option<Scan> {
+fn scan(
+    runtime: &str,
+    session: &str,
+    path: &str,
+    offset: u64,
+    custom_seen: bool,
+    skipping: bool,
+) -> Option<Scan> {
     let adapter = crate::runtimes::ReadAdapter::retained(runtime)?;
     let mut file = std::fs::OpenOptions::new()
         .read(true)
@@ -79,7 +104,7 @@ fn scan(runtime: &str, session: &str, path: &str, offset: u64, custom_seen: bool
     if !meta.is_file() {
         return None;
     }
-    let offset = if offset > meta.len() { 0 } else { offset };
+
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut reader = BufReader::new(file.take(64 * 1024));
     let mut parser = adapter.index_parser(session, Vec::new());
@@ -89,27 +114,37 @@ fn scan(runtime: &str, session: &str, path: &str, offset: u64, custom_seen: bool
         native: None,
         offset,
         done: false,
-        custom_seen: offset != 0 && custom_seen,
+        custom_seen,
+        skipping,
     };
+    let mut line = Vec::new();
     for _ in 0..256 {
-        if std::time::Instant::now() >= deadline {
+        if result.offset >= meta.len()
+            || (result.offset > offset && std::time::Instant::now() >= deadline)
+        {
             break;
         }
-        let mut line = String::new();
-        let bytes = reader.read_line(&mut line).ok()?;
+        line.clear();
+        let bytes = reader.read_until(b'\n', &mut line).ok()? as u64;
         if bytes == 0 {
-            result.done = result.offset >= meta.len();
             break;
         }
-        if !line.ends_with('\n') && result.offset + (bytes as u64) < meta.len() {
-            break;
+        let terminated = line.ends_with(b"\n");
+        if result.skipping {
+            result.offset += bytes;
+            result.skipping = !terminated;
+            continue;
         }
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => {
-                result.offset += bytes as u64;
-                continue;
+        if !terminated && result.offset + bytes < meta.len() {
+            if result.offset == offset {
+                result.offset += bytes;
+                result.skipping = true;
             }
+            break;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+            result.offset += bytes;
+            continue;
         };
         if result.offset == 0 && !adapter.retained_header(&value, session) {
             return None;
@@ -126,10 +161,8 @@ fn scan(runtime: &str, session: &str, path: &str, offset: u64, custom_seen: bool
                     .map(|event| event.text);
             }
         }
-        result.offset += bytes as u64;
+        result.offset += bytes;
     }
-    if result.offset == offset && !result.done {
-        return None;
-    }
+    result.done = result.offset >= meta.len() || result.offset == offset;
     Some(result)
 }

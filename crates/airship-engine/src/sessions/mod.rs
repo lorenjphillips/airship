@@ -22,7 +22,7 @@ CREATE TRIGGER IF NOT EXISTS retained_session_reassigned AFTER UPDATE OF runtime
 WHEN OLD.runtime<>NEW.runtime OR OLD.session<>NEW.session BEGIN
  UPDATE retained_session_state SET token=randomblob(16) WHERE id=1;
 END;
-CREATE TABLE IF NOT EXISTS title_backfill(unit TEXT NOT NULL,session TEXT NOT NULL,runtime TEXT NOT NULL,path TEXT NOT NULL,offset INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 1,next_at INTEGER NOT NULL DEFAULT 0,custom_seen INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(unit,session));
+CREATE TABLE IF NOT EXISTS title_backfill(unit TEXT NOT NULL,session TEXT NOT NULL,runtime TEXT NOT NULL,path TEXT NOT NULL,offset INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 1,next_at INTEGER NOT NULL DEFAULT 0,custom_seen INTEGER NOT NULL DEFAULT 0,skipping INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(unit,session));
 CREATE INDEX IF NOT EXISTS title_backfill_pending ON title_backfill(next_at,unit,session) WHERE pending=1;
 CREATE TRIGGER IF NOT EXISTS title_backfill_insert AFTER INSERT ON retained_sessions WHEN NEW.path IS NOT NULL BEGIN
  INSERT OR IGNORE INTO title_backfill(unit,session,runtime,path) VALUES(NEW.unit,NEW.session,NEW.runtime,NEW.path);
@@ -176,6 +176,16 @@ pub(crate) fn observe(
 }
 
 pub(crate) fn seed(connection: &Connection) -> storage::Result<()> {
+    if !connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('title_backfill') WHERE name='skipping')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        connection.execute(
+            "ALTER TABLE title_backfill ADD COLUMN skipping INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     let seeded: i64 = connection.query_row(
         "SELECT seeded FROM retained_session_state WHERE id=1",
         [],
