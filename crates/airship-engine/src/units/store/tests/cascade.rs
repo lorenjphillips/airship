@@ -411,6 +411,10 @@ fn closed_units_leave_the_snapshot_and_remain_in_history() -> Result<()> {
         let rows = read::select(&db, &Selection::ClosedLane(target.into()))?;
         assert_eq!(rows[0].id, expected);
     }
+    assert_eq!(
+        read::select(&db, &Selection::Workspaces)?[0].name,
+        "planner"
+    );
     let branches = Selection::Branches {
         since: 0,
         known: Vec::new(),

@@ -212,6 +212,7 @@ pub enum Selection {
     ClosedLane(String),
     PreviousPanes(String),
     Worktree(String),
+    Workspaces,
     Aliases,
     Branches {
         since: u64,
@@ -221,21 +222,10 @@ pub enum Selection {
     Fetches(u64),
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct FolderCursor {
-    launch: bool,
-    after: Option<String>,
-}
-
 #[derive(Clone, Debug)]
 pub enum LocationQuery {
-    SavedFolders(FolderCursor),
     Projects,
     MoveFolders(String),
-    Workspace {
-        paths: Vec<String>,
-        own: Option<String>,
-    },
     CheckpointHomes {
         adapters: Vec<crate::runtimes::ReadAdapter>,
         home: Option<String>,
@@ -384,16 +374,8 @@ pub struct History {
 #[derive(Clone, Debug)]
 pub enum Reply {
     Selected(Vec<Unit>),
-    SavedFolders {
-        paths: Vec<String>,
-        next: Option<FolderCursor>,
-    },
     Projects(Vec<(String, u64)>),
     MoveFolders(Vec<std::path::PathBuf>),
-    Workspace {
-        occupied: bool,
-        open: Vec<String>,
-    },
     CheckpointHomes(Vec<std::path::PathBuf>),
     ClosedLanes(Vec<String>),
     Conversation(conversation::State),
@@ -641,12 +623,7 @@ impl Request {
             Self::ClosedLanes(owner) => owner.len(),
             Self::Locations(query) => match query {
                 LocationQuery::Projects => 0,
-                LocationQuery::SavedFolders(cursor) => cursor.after.as_ref().map_or(0, String::len),
                 LocationQuery::MoveFolders(id) => id.len(),
-                LocationQuery::Workspace { paths, own } => {
-                    paths.iter().map(String::len).sum::<usize>()
-                        + own.as_ref().map_or(0, String::len)
-                }
                 LocationQuery::CheckpointHomes { adapters, home } => {
                     adapters.len() + home.as_ref().map_or(0, String::len)
                 }

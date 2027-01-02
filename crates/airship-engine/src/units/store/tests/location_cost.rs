@@ -22,7 +22,7 @@ fn locations() -> Result<Connection> {
 }
 
 #[test]
-fn closed_locations_leave_discovery_and_cleanup_bounded() -> Result<()> {
+fn closed_locations_leave_checkpoint_project_and_transfer_reads_bounded() -> Result<()> {
     let mut db = locations()?;
     db.progress_handler(2000, Some(|| true))?;
     let homes = locations::homes(&db, &ReadAdapter::ALL, Some("/default"))?;
@@ -49,18 +49,6 @@ fn closed_locations_leave_discovery_and_cleanup_bounded() -> Result<()> {
         .collect::<Vec<_>>();
     assert_eq!(folders, expected);
 
-    for (path, expected) in [
-        ("/missing", false),
-        ("/tree/1000", true),
-        ("/launch", true),
-        ("/tree/0", false),
-    ] {
-        let Reply::Workspace { occupied, .. } = locations::workspace(&db, &[path.into()], None)?
-        else {
-            return Err(Error::Closed);
-        };
-        assert_eq!(occupied, expected);
-    }
     db.progress_handler(32000, Some(|| true))?;
     let projects = locations::projects(&db)?;
     let expected = (6002..=10001)
@@ -128,12 +116,6 @@ fn locations_follow_replacements_and_keep_separate_project_and_move_rankings() -
         ranked()?,
         [("/fixture".into(), 1000), ("/changed".into(), 30)]
     );
-    let Reply::Workspace { occupied, open } =
-        locations::workspace(&db, &["/fixture".into()], Some(&unit.id))?
-    else {
-        return Err(Error::Closed);
-    };
-    assert!(!occupied && open.is_empty());
     Ok(())
 }
 
@@ -206,50 +188,6 @@ fn checkpoint_homes_preserve_equivalent_spellings_until_resolution() -> Result<(
     let homes = locations::homes(&db, &[ReadAdapter::Codex], Some("/default"))?;
     let spellings: Vec<_> = homes.iter().map(|p| p.as_os_str()).collect();
     assert_eq!(spellings, ["//alias", "/alias", "/default/.codex"]);
-    Ok(())
-}
-
-#[test]
-fn cleanup_pages_cover_all_distinct_saved_folders_with_bounded_work() -> Result<()> {
-    let mut db = locations()?;
-    let mut expected = BTreeSet::from(["/fixture".to_string()]);
-    for i in 1..=10001 {
-        expected.insert(format!("/tree/{i}"));
-        expected.insert(format!("/launch/{i}"));
-    }
-    let mut cursor = Some(FolderCursor::default());
-    while let Some(page) = cursor {
-        db.progress_handler(if page.launch { 48000 } else { 6500 }, Some(|| true))?;
-        let Reply::SavedFolders { paths, next } = locations::saved_folders(&db, &page)? else {
-            return Err(Error::Closed);
-        };
-        assert!(paths.len() <= 1000);
-        for path in paths {
-            assert!(expected.remove(&path), "{path}");
-        }
-        cursor = next;
-    }
-    assert!(expected.is_empty());
-    Ok(())
-}
-
-#[test]
-fn cleanup_seeks_past_repeated_launch_folders() -> Result<()> {
-    let mut db = repeated_starts()?;
-    db.execute_batch(
-        "UPDATE units SET spec=json_set(spec,'$.launch.cwd','/other') WHERE id='past-1'",
-    )?;
-    db.progress_handler(2000, Some(|| true))?;
-    let mut cursor = Some(FolderCursor::default());
-    let mut found = Vec::new();
-    while let Some(page) = cursor {
-        let Reply::SavedFolders { paths, next } = locations::saved_folders(&db, &page)? else {
-            return Err(Error::Closed);
-        };
-        found.extend(paths);
-        cursor = next;
-    }
-    assert_eq!(found, ["/fixture", "/repeat/project", "/other"]);
     Ok(())
 }
 

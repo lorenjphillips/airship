@@ -1,8 +1,5 @@
 use super::*;
-use airship_engine::{
-    runtimes::AdapterError,
-    units::{self as engine_units, LocationQuery},
-};
+use airship_engine::units as engine_units;
 use moves::retention::{self, Cleaned, Cleanup, Errors};
 use std::{collections::BTreeMap, sync::LazyLock};
 use tokio::{sync::Mutex, task::AbortHandle, time::Instant};
@@ -71,68 +68,6 @@ pub(super) async fn schedule(service: &Service, records: &[Record], config: &Val
     }
 }
 
-fn unavailable() -> AdapterError {
-    AdapterError {
-        code: "internal".into(),
-        message: "units are unavailable".into(),
-    }
-}
-
-fn locations(writer: &Writer, query: LocationQuery) -> Result<engine_units::Reply, AdapterError> {
-    let request = DbRequest::Units(engine_units::Request::Locations(query));
-    match writer.submit_blocking(request) {
-        Ok(DbReply::Units(reply)) => Ok(reply),
-        _ => Err(unavailable()),
-    }
-}
-
-fn occupied(writer: &Writer, path: &Path, own: Option<&str>) -> Result<bool, AdapterError> {
-    let real = path.canonicalize();
-    let real = real.as_deref().unwrap_or(path);
-    let mut paths = vec![path.to_string_lossy().into_owned()];
-    if real != path {
-        paths.push(real.to_string_lossy().into_owned());
-    }
-    let query = LocationQuery::Workspace {
-        paths,
-        own: own.map(str::to_owned),
-    };
-    let engine_units::Reply::Workspace { occupied, open } = locations(writer, query)? else {
-        return Err(unavailable());
-    };
-    Ok(occupied || retention::occupied_paths(path, &open))
-}
-
-fn occupied_for_cleanup(
-    writer: &Writer,
-    path: &Path,
-    own: Option<&str>,
-) -> Result<bool, AdapterError> {
-    let used = occupied(writer, path, own)?;
-    if used || own.is_some() {
-        return Ok(used);
-    }
-    let mut cursor = Some(Default::default());
-    while let Some(page) = cursor {
-        let engine_units::Reply::SavedFolders { paths, next } =
-            locations(writer, LocationQuery::SavedFolders(page))?
-        else {
-            return Err(unavailable());
-        };
-        if retention::occupied_paths(path, &paths) {
-            return Ok(true);
-        }
-        cursor = next;
-    }
-    Ok(false)
-}
-
-fn clean(writer: &Writer, cleanup: &Cleanup, view: &View) -> Cleaned {
-    cleanup.clean(view, SystemClock.now(), &|path, own| {
-        occupied_for_cleanup(writer, path, own)
-    })
-}
-
 async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
     let found = cleanup.clone();
     let search = tokio::task::spawn_blocking(move || {
@@ -150,7 +85,23 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
             continue;
         };
         let (cleanup, writer) = (cleanup.clone(), writer.clone());
-        let cleaned = tokio::task::spawn_blocking(move || clean(&writer, &cleanup, &view));
+        let runtime = tokio::runtime::Handle::current();
+        let cleaned = tokio::task::spawn_blocking(move || {
+            cleanup.clean(&view, SystemClock.now(), &|path, own| {
+                let units = engine_units::request(
+                    &writer,
+                    engine_units::Request::Select(units::Selection::Workspaces),
+                );
+                let Ok(engine_units::Reply::Selected(units)) = runtime.block_on(units) else {
+                    let (code, message) = ("internal".into(), "units are unavailable".into());
+                    return Err(airship_engine::runtimes::AdapterError { code, message });
+                };
+                Ok(match own {
+                    Some(_) => retention::occupied(path, retention::others(&units, own)),
+                    None => retention::occupied(path, &units),
+                })
+            })
+        });
         let cleaned = cleaned.await.unwrap_or_else(|failure| Cleaned {
             errors: [(id.clone(), failure.to_string())].into(),
             ..Cleaned::default()
@@ -170,91 +121,25 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
 
 pub(super) async fn kept(service: &Service, id: &str) -> Option<Value> {
     let view = view(service, id).await.ok()?;
-    let writer = service.writer.clone();
+    let units = units::select(service, units::Selection::Workspaces)
+        .await
+        .ok()?;
     let config = airship_engine::config::document::Document::load(&service.home)
         .and_then(|config| config.resolved(Some(&service.host), "", &service.home));
     let cleanup = cleanup(service, &config.unwrap_or_default());
     let errors = PACE.lock().await.errors.get(id).cloned();
-    let id = id.to_owned();
     let kept = move || {
-        let path = cleanup.home.join("moves").join(id).join("workspace");
-        let used = occupied(&writer, &path, None).ok()?;
-        Some(
-            cleanup.kept(&view, &errors.unwrap_or_default(), |candidate| {
-                candidate == path && used
-            }),
-        )
+        cleanup.kept(&view, &errors.unwrap_or_default(), |path| {
+            retention::occupied(path, &units)
+        })
     };
-    let kept = tokio::task::spawn_blocking(kept).await.ok()??;
+    let kept = tokio::task::spawn_blocking(kept).await.ok()?;
     serde_json::to_value(kept).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cleanup_keeps_an_aborted_workspace_while_a_closed_folder_links_to_it()
-    -> crate::service::units::start_tests::TestResult {
-        use std::{fs, os::unix::fs::symlink};
-        let root = crate::service::units::start_tests::Fixture::new()?;
-        let paths = Paths::resolve(&root.0.join("service"), fs::metadata(&root.0)?.uid())?;
-        let record = super::super::tests::record(State::Aborted);
-        let cleanup = Cleanup {
-            host: record.binding.destination.clone(),
-            home: paths.home().into(),
-            days: 7,
-        };
-        let writer = Writer::open(
-            paths.clone(),
-            cleanup.host.clone(),
-            Arc::new(SystemClock),
-            DecisionLimits::default(),
-        )?;
-        let saved = root.0.join("old");
-        fs::create_dir(&saved)?;
-        let spec = json!({"cwd":saved,"launch":{"cwd":saved}});
-        rusqlite::Connection::open(paths.database())?.execute(
-            "INSERT INTO units VALUES('old','old',?1,?2,'launch',NULL,NULL,'closed',NULL,1,1,2,'move')",
-            rusqlite::params![cleanup.host, spec.to_string()],
-        )?;
-        let workspace = cleanup
-            .home
-            .join("moves")
-            .join(&record.binding.id)
-            .join("workspace");
-        fs::create_dir_all(&workspace)?;
-        let view = View {
-            source: None,
-            destination: Some(record),
-            attempts: vec![],
-            events: vec![],
-        };
-        let run = || clean(&writer, &cleanup, &view);
-        fs::remove_dir(&saved)?;
-        symlink(&workspace, &saved)?;
-        assert!(!occupied(&writer, &workspace, None)?);
-        assert!(run().errors.is_empty());
-        assert!(saved.is_dir() && workspace.is_dir());
-        fs::remove_file(&saved)?;
-        assert!(run().errors.is_empty());
-        assert!(!workspace.exists());
-        fs::create_dir(&workspace)?;
-        writer.on_submission(Box::new(|request| {
-            if matches!(
-                request,
-                DbRequest::Units(engine_units::Request::Locations(
-                    LocationQuery::SavedFolders(_)
-                ))
-            ) {
-                return Err(storage::Error::StoreBusy);
-            }
-            Ok(())
-        }))?;
-        assert!(!run().errors.is_empty());
-        assert!(workspace.is_dir());
-        Ok(())
-    }
 
     #[tokio::test(start_paused = true)]
     async fn a_pass_follows_a_finished_move_and_is_otherwise_hourly() {

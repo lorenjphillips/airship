@@ -68,15 +68,10 @@ The adapter indexes replace `units_env`. A previous build recreates that environ
 
 The writer seeds one row per working directory when installing the location table or changing the service home. Unit inserts, updates and deletes refresh the affected directories in the same transaction. Each directory records the newest unit and the newest eligible project timestamp separately. The refresh trigger tests the service home once per folder and leaves the project timestamp null there without searching the folder’s history. The project index excludes worktrees and runners. Discovery reads in timestamp and path order and checks path components against the service home until it accepts 4,000 folders. This also excludes imported spellings with repeated separators. Merging with other sources can only improve a candidate’s rank if that source also supplies the path. Transfer puts the moving unit first, then reads by descending start time, name and ID until it has 32 distinct paths.
 
-Cleanup probes both saved directory fields for the workspace itself and its slash-delimited descendants, including the resolved workspace path. It also checks open units for links on disk. The kept-folder report in `move show` stops here. Restoring an original folder considers only other open units.
-
-Before comparing or removing a called-off move’s workspace, background cleanup also resolves saved folders on disk if the probes and open units found no occupant. This catches closed units whose folders have since become links into the workspace. Each read takes up to 1,000 keys, first in `unit_locations` working directory order, then by successive seeks in `units_launch_cwd`, skipping launch folders already covered by working directories. The cursor advances past the last key even when the whole page overlaps. Cleanup stops on the first match or read failure and keeps the workspace in either case. There is no total folder limit.
-
-SQLite progress callbacks counted instructions on a stable-plan store with one open unit and 10,001 closed units with distinct names, environments, working directories and launch directories. Each old read reached the row limit and returned `StoreBusy`. The transfer measurement includes the moving unit in the new read. The old read failed before the separate unit lookup. The cleanup row measures the fast check for a missing directory. In the additional background check, a full working directory page took 5,013 instructions and a full page of launch keys took at most 44,014, excluding filesystem work.
+SQLite progress callbacks counted instructions on a stable-plan store with one open unit and 10,001 closed units with distinct names, environments, working directories and launch directories. Each old read reached the row limit and returned `StoreBusy`. The transfer measurement includes the moving unit in the new read. The old read failed before the separate unit lookup.
 
 | Read | Before | After |
 | --- | ---: | ---: |
 | Checkpoint, three adapters | 790,135 | 378 |
 | Project candidates | 910,211 | 20,019 |
 | Transfer folders | 790,135 | 109 |
-| Workspace occupancy, fast check | 1,280,238 | 78 |

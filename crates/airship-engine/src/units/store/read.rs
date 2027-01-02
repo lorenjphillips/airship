@@ -25,13 +25,9 @@ pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<O
             Reply::ClosedLanes(launches)
         }
         Request::Locations(query) => match query {
-            LocationQuery::SavedFolders(cursor) => locations::saved_folders(connection, cursor)?,
             LocationQuery::Projects => Reply::Projects(locations::projects(connection)?),
             LocationQuery::MoveFolders(first) => {
                 Reply::MoveFolders(locations::folders(connection, first)?)
-            }
-            LocationQuery::Workspace { paths, own } => {
-                locations::workspace(connection, paths, own.as_deref())?
             }
             LocationQuery::CheckpointHomes { adapters, home } => {
                 Reply::CheckpointHomes(locations::homes(connection, adapters, home.as_deref())?)
@@ -122,6 +118,18 @@ fn job_history(transaction: Transaction<'_>, operation: &str) -> Result<Reply> {
     Ok(Reply::JobHistory(row.record))
 }
 
+fn latest_by(field: &str, filter: &str) -> String {
+    let key = format!("json_extract(spec,'$.{field}')");
+    let rows = format!("FROM units WHERE json_valid(spec) {filter}");
+    format!(
+        "WITH RECURSIVE keys(k) AS (
+        SELECT (SELECT {key} {rows} AND {key} IS NOT NULL ORDER BY {key} LIMIT 1)
+        UNION ALL SELECT (SELECT {key} {rows} AND {key}>k ORDER BY {key} LIMIT 1)
+        FROM keys WHERE k IS NOT NULL LIMIT 10001)
+        SELECT (SELECT id {rows} AND {key}=k ORDER BY started DESC,name,id LIMIT 1) FROM keys"
+    )
+}
+
 pub(super) fn select(connection: &Connection, query: &Selection) -> Result<Vec<Unit>> {
     match query {
         Selection::Ids(ids) => select_units(connection, "id IN (SELECT value FROM json_each(?1))", [serde_json::to_string(ids)?]),
@@ -139,6 +147,9 @@ pub(super) fn select(connection: &Connection, query: &Selection) -> Result<Vec<U
             "id=(SELECT id FROM units WHERE json_valid(spec) AND
                  coalesce(json_extract(spec,'$.worktree.path'),json_extract(spec,'$.runner.specification.worktree.path'))=?1
                  ORDER BY closed IS NULL DESC,closed DESC,name,id LIMIT 1)", [path]),
+        Selection::Workspaces => select_units(connection, &format!(
+            "id IN (SELECT id FROM units WHERE closed IS NULL UNION ALL SELECT * FROM ({}) UNION ALL SELECT * FROM ({}))",
+            latest_by("cwd", ""),latest_by("launch.cwd", "")), []),
         Selection::Aliases => select_units(connection,
             "id IN (SELECT unit FROM unit_session_state WHERE json_valid(payload) AND json_extract(payload,'$.alias_launches') <> '{}')", []),
         Selection::Fetches(since) => select_units(connection,
