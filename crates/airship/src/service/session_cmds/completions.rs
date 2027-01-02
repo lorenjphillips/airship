@@ -13,7 +13,7 @@ pub(in crate::service) const FLOOR: u64 = 60;
 #[derive(Default)]
 pub(in crate::service) struct Schedule {
     seen: u64,
-    due: Option<Instant>,
+    pub(in crate::service) due: Option<Instant>,
 }
 
 impl Schedule {

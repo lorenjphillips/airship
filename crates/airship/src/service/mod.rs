@@ -305,7 +305,7 @@ impl Service {
     async fn gauges(&self) -> Value {
         json!({
             "jobs": self.jobs.reap().await,
-            "status_watchers": self.writer.status_watchers(),
+            "status_watchers": self.writer.status_watchers().saturating_sub(1),
             "connections": self.connections.count.load(std::sync::atomic::Ordering::Acquire),
         })
     }

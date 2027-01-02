@@ -24,12 +24,14 @@ Formatting, lint, Airship Clippy, and the focused delivery, mid-turn, and compac
 
 The ignored dialog process check passed. The grouped ignored run passed all 12 suite cases and two soak cases. The idle soak failed there and on an isolated retry with `launch_ownership_changing` after starting a synthetic lane. The baseline passed three isolated runs, and the final patch passed an isolated rerun.
 
-## Background delivery (issue 665)
+## Background delivery (issues 665 and 669)
 
 The work list starts with open, live units and checks their attempts, queues and answered decisions. The background loop caches the resulting IDs until the writer's total change count advances. Launch receipts and recovery both update the unit row, so the next pass can pick up retained work even after an empty result. Receipt reconciliation still uses the separate pending-attempt list because stopped units can have receipts to reconcile.
 
-A unit that is not live has no deliverable work. If no other unit has work to deliver, the loop may rest for its idle interval. When the unit becomes live again, its first delivery can take up to one idle interval (one second by default) instead of one tick (250 ms by default).
+A stopped unit can keep queued messages. When a launch receipt makes the unit live during an idle wait, the loop checks delivery within one tick (250 ms by default). The loop marks the writer revision seen before each pass. The watch channel retains any later change, including one between the final check and the wait. A burst can advance the next pass only as far as the tick floor. Store refusals keep their full backoff even if the writer changes. Stop interrupts either wait.
 
-With one pending message on a closed unit, six paused-clock passes ran one second apart and made just one delivery request, on the first pass. With a live unit blocked by a dialog, eight 250 ms ticks made one work list request and four queue reads for the live unit. Counts were identical with zero and 300 closed queues holding 16 KiB messages.
+With one pending message on a closed unit, the loop ran 10 passes in the first 10 paused seconds both before and after issue 669. Only the first pass requested delivery work. The four-tick idle ceiling remains one second by default. A held dialog schedules a retry after one second. With a 400 ms tick and no further writes, the first three passes ran at 0.4, 1.4 and 2.4 seconds.
+
+With a live unit blocked by a dialog, eight direct delivery checks 250 ms apart made one work list request and four queue reads for the live unit. Counts were identical with zero and 300 closed queues holding 16 KiB messages.
 
 The engine test uses two live units and 500 closed units. Each closed unit has an 8 KiB queued message and an undelivered answer. The work list query returned only the live unit with pending work in fewer than 1,000 SQLite virtual machine instructions.

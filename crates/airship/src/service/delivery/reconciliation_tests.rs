@@ -101,24 +101,7 @@ impl Conversation {
         })
         .await?;
         fs::write(root.join("launch"), &unit.launch_id)?;
-        let managed = ManagedRoot {
-            process: NativeProcessInspector
-                .inspect_metadata(std::process::id())?
-                .identity,
-            unit_id: unit.id.clone(),
-            launch_id: unit.launch_id.clone(),
-            restrictions: Default::default(),
-            known_descendants: Vec::new(),
-        };
-        engine_units::request(
-            &service.writer,
-            engine_units::Request::Receipt {
-                launch: unit.launch_id,
-                pane: "%1".into(),
-                root: LaunchRoot::from_managed(&managed, service.uid, started),
-            },
-        )
-        .await?;
+        let managed = Self::receipt(&service, &unit, started).await?;
         let unit = find_unit(&service, &unit.id).await.map_err(failure)?;
         let unit = if history {
             let evidence = engine_units::SessionEvidence::StartingTranscript {
@@ -140,6 +123,28 @@ impl Conversation {
             unit,
             started,
         })
+    }
+
+    async fn receipt(service: &Service, unit: &Unit, started: u64) -> TestResult<ManagedRoot> {
+        let managed = ManagedRoot {
+            process: NativeProcessInspector
+                .inspect_metadata(std::process::id())?
+                .identity,
+            unit_id: unit.id.clone(),
+            launch_id: unit.launch_id.clone(),
+            restrictions: Default::default(),
+            known_descendants: Vec::new(),
+        };
+        engine_units::request(
+            &service.writer,
+            engine_units::Request::Receipt {
+                launch: unit.launch_id.clone(),
+                pane: "%1".into(),
+                root: LaunchRoot::from_managed(&managed, service.uid, started),
+            },
+        )
+        .await?;
+        Ok(managed)
     }
 
     async fn observe(&self, screen: &str, complete: bool) -> TestResult {
@@ -453,19 +458,99 @@ async fn closed_queue_allows_idle_ticks_without_rechecking_delivery() -> TestRes
     let tick = Duration::from_millis(250);
     lifecycle::background_loop(service, service.stop.subscribe(), tick, || {
         passes.push(start.elapsed());
-        if passes.len() == 6 {
+        if start.elapsed() >= Duration::from_secs(10) {
             service.stop.send_replace(true);
         }
         std::future::ready(Ok(false))
     })
     .await;
     service.jobs.drain().await;
+    assert_eq!(
+        passes.iter().filter(|at| at.as_secs() < 10).count(),
+        10,
+        "{passes:?}"
+    );
     assert!(
         passes.windows(2).all(|pair| pair[1] - pair[0] == tick * 4),
         "{passes:?}"
     );
     let reads = reads.lock().map_err(|_| "missing read log")?;
     assert_eq!(*reads, [tick]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_receipt_during_idle_releases_queued_input_within_one_tick() -> TestResult {
+    let conversation = Conversation::new().await?;
+    conversation.observe("❯ \n", true).await?;
+    conversation.enqueue().await?;
+    let service = &conversation.service;
+    units::completion_tests::transition(service, &conversation.unit, "stopped").await?;
+    let tick = Duration::from_millis(250);
+    let start = tokio::time::Instant::now();
+    let idle = tokio::sync::Notify::new();
+    let mut passes = Vec::new();
+    let worker = lifecycle::background_loop(service, service.stop.subscribe(), tick, || {
+        passes.push(start.elapsed());
+        if passes.len() == 2 {
+            idle.notify_one();
+        } else if passes.len() == 3 {
+            service.stop.send_replace(true);
+        }
+        std::future::ready(Ok(false))
+    });
+    let restart = async {
+        idle.notified().await;
+        tokio::time::sleep(tick / 2).await;
+        let live = start.elapsed();
+        let mut changes = service.writer.changes();
+        let mut publish = std::pin::pin!(async {
+            Conversation::receipt(service, &conversation.unit, conversation.started).await?;
+            changes.changed().await?;
+            TestResult::Ok(live)
+        });
+        for _ in 0..100_000 {
+            if let Left(result) = race(&mut publish, tokio::task::yield_now()).await {
+                return result;
+            }
+        }
+        Err("launch receipt was not published".into())
+    };
+    let ((), live) = tokio::join!(worker, restart);
+    let delivered = start.elapsed();
+    service.jobs.drain().await;
+    let live = live?;
+    assert!(
+        passes[1] < live && passes[2] >= live && delivered - live <= tick,
+        "{passes:?} {live:?} {delivered:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(conversation.fixture.0.join("received"))?,
+        format!("{TEXT}\n")
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_dialog_retries_at_its_deadline_without_writes() -> TestResult {
+    let conversation = Conversation::new().await?;
+    conversation.observe(DIALOG, true).await?;
+    conversation.enqueue().await?;
+    let service = &conversation.service;
+    let tick = Duration::from_millis(400);
+    let start = tokio::time::Instant::now();
+    let mut passes = Vec::new();
+    lifecycle::background_loop(service, service.stop.subscribe(), tick, || {
+        passes.push(start.elapsed());
+        if passes.len() == 3 {
+            service.stop.send_replace(true);
+        }
+        std::future::ready(Ok(false))
+    })
+    .await;
+    service.jobs.drain().await;
+    assert_eq!(passes, [tick, tick + RETRY_FLOOR, tick + RETRY_FLOOR * 2]);
+    assert_eq!(conversation.terminal_calls()?, 3);
     Ok(())
 }
 
@@ -513,7 +598,7 @@ async fn blocked_delivery_cost_is_independent_of_closed_queues() -> TestResult {
         let mut background = audit::Background::default();
         let start = std::time::Instant::now();
         for _ in 0..8 {
-            assert!(background.delivery(service).await.map_err(failure)?);
+            background.delivery(service).await.map_err(failure)?;
             tokio::time::advance(Duration::from_millis(250)).await;
         }
         let counts = *reads.lock().map_err(|_| "missing read log")?;

@@ -30,6 +30,15 @@ impl Held {
         }
     }
 
+    fn retry_at(&self) -> Option<tokio::time::Instant> {
+        let seen = self.0.lock().ok()?;
+        let now = tokio::time::Instant::now();
+        seen.values()
+            .map(|(_, _, at)| *at + RETRY_FLOOR)
+            .filter(|due| *due > now)
+            .min()
+    }
+
     fn still(&self, projection: &Projection) -> bool {
         let fence = &projection.fence;
         self.0.lock().is_ok_and(|seen| {
@@ -304,22 +313,22 @@ pub(in crate::service) async fn work_units(service: &Service) -> Result<Vec<Stri
 
 pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let pending = work_units(service).await?;
-    poll_units(service, &pending, now).await
+    poll_units(service, &pending, now).await.map(|_| ())
 }
 
 pub(in crate::service) async fn poll_units(
     service: &Service,
     pending: &[String],
     wall_time: impl Fn() -> u64,
-) -> Result<(), ErrorRecord> {
+) -> Result<Option<tokio::time::Instant>, ErrorRecord> {
     let Some(context) = &service.units else {
-        return Ok(());
+        return Ok(None);
     };
     context
         .held
         .keep(|unit| pending.binary_search_by(|id| id.as_str().cmp(unit)).is_ok());
     if pending.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     for unit in units::snapshot(service).await?.units.iter().filter(|unit| {
         unit.closed.is_none() && unit.phase == "live" && pending.binary_search(&unit.id).is_ok()
@@ -334,7 +343,7 @@ pub(in crate::service) async fn poll_units(
             report_stall(service, unit, wall_time(), &detail).await?;
         }
     }
-    Ok(())
+    Ok(context.held.retry_at())
 }
 
 async fn report_stall(
