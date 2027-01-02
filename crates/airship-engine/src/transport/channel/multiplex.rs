@@ -15,7 +15,7 @@ struct MultiplexedState {
     capabilities: Vec<String>,
     authority: ChannelAuthority,
     binding: ChannelBinding,
-    sending: Mutex<Sending>,
+    sending: Arc<Mutex<Sending>>,
     pending: StdMutex<BTreeMap<u64, mpsc::Sender<Message>>>,
     capacity: Semaphore,
     polls: Arc<Semaphore>,
@@ -23,6 +23,11 @@ struct MultiplexedState {
     bulk_waiters: Option<Arc<Semaphore>>,
     issued: std::sync::atomic::AtomicU64,
     _permit: Option<OwnedSemaphorePermit>,
+}
+
+async fn send_pong(authority: &ChannelAuthority, sending: Arc<Mutex<Sending>>) -> Result<()> {
+    let mut sending = sending.lock().await;
+    write_probe(authority, &mut sending.writer, ChannelMessage::Pong).await
 }
 
 impl Drop for MultiplexedState {
@@ -71,6 +76,8 @@ impl Drop for PendingRequest {
 pub struct ChannelRequests<S> {
     channel: AuthenticatedChannel<S>,
     reader: tokio::io::ReadHalf<TlsStream<S>>,
+    writer: Arc<Mutex<ChannelWriter>>,
+    activity: StdMutex<liveness::Activity>,
 }
 
 #[derive(Clone)]
@@ -109,10 +116,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
             capabilities: self.capabilities.clone(),
             authority: self.authority.clone(),
             binding: self.binding.clone(),
-            sending: Mutex::new(Sending {
+            sending: Arc::new(Mutex::new(Sending {
                 writer: Box::pin(writer),
                 sequence: self.sequence,
-            }),
+            })),
             pending: StdMutex::new(BTreeMap::new()),
             capacity: Semaphore::new(limit),
             polls: Arc::new(Semaphore::new(MAX_LONG_POLLS)),
@@ -123,11 +130,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
         });
         let weak = Arc::downgrade(&state);
         runtime.spawn(async move {
+            let mut pong = None;
             loop {
-                let message = guard(&self.authority, receive(&mut reader)).await;
+                let message = guard(&self.authority, async {
+                    let mut read = std::pin::pin!(receive(&mut reader));
+                    if let Some(write) = &mut pong {
+                        tokio::select! {
+                            biased;
+                            result = write => {
+                                pong = None;
+                                result?;
+                            }
+                            message = &mut read => return message,
+                        }
+                    }
+                    read.await
+                })
+                .await;
                 let Some(state) = weak.upgrade() else {
                     break;
                 };
+                if matches!(message, Ok(ChannelMessage::Ping))
+                    && liveness::probes(&state.capabilities)
+                {
+                    if pong.is_none() {
+                        pong = Some(Box::pin(send_pong(&self.authority, state.sending.clone())));
+                    }
+                    continue;
+                }
                 let Ok(ChannelMessage::DelegatedReply { sequence, response }) = message else {
                     break;
                 };
@@ -191,6 +221,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
             ChannelRequests {
                 channel: self,
                 reader,
+                writer: responder.writer.clone(),
+                activity: StdMutex::new(liveness::Activity::now()),
             },
             responder,
         ))
@@ -199,8 +231,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
 
 impl<S: AsyncRead + AsyncWrite + Unpin> ChannelRequests<S> {
     pub async fn receive(&mut self) -> Result<DelegatedCaller> {
-        let (message, charge) =
-            guard(&self.channel.authority, receive_charged(&mut self.reader)).await?;
+        let result = guard(&self.channel.authority, async {
+            if liveness::probes(&self.channel.capabilities) {
+                liveness::receive_idle(
+                    &self.channel.authority,
+                    &mut self.reader,
+                    &self.writer,
+                    &self.activity,
+                )
+                .await
+            } else {
+                receive_charged(&mut self.reader).await
+            }
+        })
+        .await;
+        let (message, charge) = result.inspect_err(|_| self.channel.close())?;
         let ChannelMessage::DelegatedRequest { request } = message else {
             self.channel.close();
             return Err(Error::Delegation);
@@ -222,6 +267,7 @@ impl ChannelResponder {
             admitted.expires.saturating_duration_since(Instant::now()),
             guard(&self.authority, async {
                 let mut writer = self.writer.lock().await;
+                self.authority.revalidate()?;
                 let mut delivery = FrameDelivery {
                     authority: &self.authority,
                     complete: false,
@@ -248,6 +294,22 @@ impl ChannelResponder {
     }
 }
 
+pub(super) async fn write_probe(
+    authority: &ChannelAuthority,
+    writer: &mut (impl AsyncWrite + Unpin),
+    message: ChannelMessage,
+) -> Result<()> {
+    let mut delivery = FrameDelivery {
+        authority,
+        complete: false,
+    };
+    time::timeout(liveness::PROBE_WRITE_LIMIT, send_frame(writer, message))
+        .await
+        .map_err(|_| Error::Deadline)??;
+    delivery.complete = true;
+    Ok(())
+}
+
 struct FrameDelivery<'a> {
     authority: &'a ChannelAuthority,
     complete: bool,
@@ -261,6 +323,11 @@ impl Drop for FrameDelivery<'_> {
 }
 
 impl MultiplexedChannel {
+    #[cfg(test)]
+    pub(in crate::transport) async fn send_for_test(&self, message: ChannelMessage) -> Result<()> {
+        send(&mut self.0.sending.lock().await.writer, message).await
+    }
+
     pub fn connection_id(&self) -> &str {
         &self.0.binding.connection_id
     }

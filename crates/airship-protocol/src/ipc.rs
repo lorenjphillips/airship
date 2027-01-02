@@ -25,12 +25,14 @@ pub use codec::{decode_authenticated_value, decode_value};
 
 pub const CHANNEL_MINORS: &[u32] = &[0];
 pub const STATUS_HEARTBEAT: &str = "status-heartbeat-v1";
+pub const CHANNEL_LIVENESS: &str = "channel-liveness-v1";
 pub const CHANNEL_CAPABILITIES: &[&str] = &[
     "delegation-v1",
     "multiplex-v1",
     "bulk-v1",
     "move-preflight-v1",
     STATUS_HEARTBEAT,
+    CHANNEL_LIVENESS,
 ];
 
 pub fn negotiate_channel(minors: &[u32], capabilities: &[String]) -> Option<(u32, Vec<String>)> {

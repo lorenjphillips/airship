@@ -127,8 +127,16 @@ fn stepped(failures: &mut u32) -> Duration {
     delay.min(Duration::from_secs(15))
 }
 
+pub(super) fn hello_error(error: Error) -> Error {
+    match error {
+        Error::Io(error) => handshake_error(&error),
+        _ => Error::Incompatible,
+    }
+}
+
 pub(super) fn handshake_error(error: &std::io::Error) -> Error {
     use rustls::AlertDescription as Alert;
+    use std::io::ErrorKind;
     match error
         .get_ref()
         .and_then(|error| error.downcast_ref::<rustls::Error>())
@@ -148,6 +156,18 @@ pub(super) fn handshake_error(error: &std::io::Error) -> Error {
             | Alert::CertificateRequired,
         )) => Error::Refused,
         Some(rustls::Error::InvalidCertificate(_)) => Error::Certificate,
+        _ if matches!(
+            error.kind(),
+            ErrorKind::UnexpectedEof
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::WriteZero
+                | ErrorKind::NotConnected
+        ) =>
+        {
+            Error::HandshakeClosed
+        }
         _ => Error::Authentication,
     }
 }

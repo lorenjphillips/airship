@@ -52,6 +52,10 @@ fn slept(
 fn unreachable(failure: Error, diagnostics: &Diagnostics) -> Error {
     match failure {
         Error::Certificate | Error::Refused => Error::Unreachable(failure.to_string()),
+        Error::HandshakeClosed => Error::Unreachable(match diagnostics.last_line() {
+            Some(line) => format!("{failure}. {line}"),
+            None => failure.to_string(),
+        }),
         Error::Authentication | Error::Deadline | Error::Io(_) | Error::Codec => {
             let cause = failure.to_string();
             let detail = diagnostics.last_line().unwrap_or(cause);

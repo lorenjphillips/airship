@@ -44,7 +44,7 @@
     "crates/airship-engine/src/runtimes/move_trust.rs": 1063,
     "crates/airship-engine/src/runtimes/signin.rs": 823,
     "crates/airship-engine/src/storage/tests.rs": 2105,
-    "crates/airship-engine/src/transport/channel/mod.rs": 909,
+    "crates/airship-engine/src/transport/channel/mod.rs": 874,
     "crates/airship-engine/src/units/store/mod.rs": 1158,
     "crates/airship-engine/src/units/store/tests.rs": 2003,
     "crates/airship-protocol/src/catalog_data.rs": 2331,

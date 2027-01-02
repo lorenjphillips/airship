@@ -140,6 +140,18 @@ async fn both<A, B>(
 const REFUSED: &str = "echo 'ssh: connect to host box-b port 22: Connection refused' >&2\nexit 255";
 
 #[test]
+fn ssh_warning_preserves_handshake_closure() -> TestResult {
+    let warning = "Warning: synthetic SSH notice";
+    let diagnostics = Diagnostics::default();
+    diagnostics.record(warning.as_bytes());
+    let Error::Unreachable(detail) = unreachable(Error::HandshakeClosed, &diagnostics) else {
+        return Err("unexpected error class".into());
+    };
+    assert!(detail.starts_with(&Error::HandshakeClosed.to_string()) && detail.ends_with(warning));
+    Ok(())
+}
+
+#[test]
 fn refused_host_fails_once_then_fails_fast_during_backoff() -> TestResult {
     let fixture = Fixture::new()?;
     let route = fixture.shim(REFUSED)?;
@@ -343,3 +355,6 @@ fn wall_clock_jump_beyond_awake_time_counts_as_sleep() {
     assert!(slept(start, woke));
     assert!(!slept(start, rewound));
 }
+
+#[path = "inbound_tests.rs"]
+mod inbound_tests;

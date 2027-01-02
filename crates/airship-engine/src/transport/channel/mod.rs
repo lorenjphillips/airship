@@ -1,10 +1,13 @@
+mod liveness;
 mod multiplex;
+mod pool;
 pub use multiplex::{ChannelRequests, ChannelResponder, MultiplexedChannel, ReservedPoll};
+pub use pool::ChannelPool;
 
 use super::{
     ChannelAuthority, Error, Result, ServiceIdentity, TrustStore,
     identity::{roots, server_name},
-    retry::handshake_error,
+    retry::{handshake_error, hello_error},
 };
 use crate::identity::VerifiedCaller;
 use airship_protocol::ipc::{
@@ -24,38 +27,6 @@ use tokio::{
     sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc},
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
-
-#[derive(Clone)]
-pub struct ChannelPool {
-    channels: Arc<Semaphore>,
-    pub(crate) peers: Arc<super::ssh::PeerBridges>,
-    control_requests: Arc<Semaphore>,
-    bulk_requests: Arc<Semaphore>,
-    bulk_waiters: Arc<Semaphore>,
-}
-
-impl Default for ChannelPool {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-impl ChannelPool {
-    pub fn new() -> Self {
-        Self {
-            channels: Arc::new(Semaphore::new(8)),
-            peers: Arc::default(),
-            control_requests: Arc::new(Semaphore::new(32)),
-            bulk_requests: Arc::new(Semaphore::new(2)),
-            bulk_waiters: Arc::new(Semaphore::new(16)),
-        }
-    }
-    fn reserve(&self) -> Result<OwnedSemaphorePermit> {
-        self.channels
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Capacity)
-    }
-}
 
 pub struct ForwardRequest {
     pub invocation: Invocation,
@@ -150,15 +121,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 binding,
                 supported_minor,
                 capabilities,
-            } = receive(&mut stream)
-                .await
-                .map_err(|failure| match failure {
-                    Error::Io(failure) => match handshake_error(&failure) {
-                        refused @ (Error::Certificate | Error::Refused) => refused,
-                        _ => Error::Incompatible,
-                    },
-                    _ => Error::Incompatible,
-                })?
+            } = receive(&mut stream).await.map_err(hello_error)?
             else {
                 return Err(Error::Delegation);
             };
@@ -176,7 +139,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                     capabilities: capabilities.clone(),
                 },
             )
-            .await?;
+            .await
+            .map_err(hello_error)?;
             Ok(Self {
                 stream: Some(stream),
                 authority: authority.clone(),
@@ -290,14 +254,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                             .collect(),
                     },
                 )
-                .await?;
+                .await
+                .map_err(hello_error)?;
                 let ChannelMessage::ChannelHello {
                     binding: received,
                     supported_minor,
                     capabilities,
-                } = receive(&mut stream)
-                    .await
-                    .map_err(|_| Error::Incompatible)?
+                } = receive(&mut stream).await.map_err(hello_error)?
                 else {
                     return Err(Error::Delegation);
                 };
@@ -651,7 +614,7 @@ fn response_limit(invocation: &ipc::Invocation) -> Result<Duration> {
         .map_err(|_| Error::Deadline)
 }
 
-fn prepare_request(
+pub(super) fn prepare_request(
     binding: &ChannelBinding,
     sequence: u64,
     request: ForwardRequest,
@@ -769,7 +732,7 @@ pub fn request_hash(request: &DelegatedRequest) -> Result<String> {
         .collect())
 }
 
-async fn receive_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {
+pub(super) async fn receive_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {
     let length = stream.read_u32().await? as usize;
     if length == 0 || length > ipc::MAX_FRAME_LEN {
         return Err(Error::Codec);
@@ -812,7 +775,10 @@ async fn receive_charged(
     }
 }
 
-async fn send_frame(stream: &mut (impl AsyncWrite + Unpin), message: ChannelMessage) -> Result<()> {
+pub(super) async fn send_frame(
+    stream: &mut (impl AsyncWrite + Unpin),
+    message: ChannelMessage,
+) -> Result<()> {
     let bytes =
         ipc::encode_authenticated(&ChannelRecord::new(message)).map_err(|_| Error::Codec)?;
     stream.write_all(&bytes).await?;
