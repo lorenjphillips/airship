@@ -56,6 +56,8 @@ private struct SplitMix: RandomNumberGenerator {
 }
 
 @main struct ChatLayoutHarness {
+    static let focusTool = Notification.Name("focusTool")
+
     struct Work: Equatable, CustomStringConvertible {
         var follows = 0, scrolls = 0, geometry = 0, sizes = 0, heights = 0, placements = 0
         var description: String { "follow \(follows), scroll \(scrolls), geometry \(geometry), size \(sizes), viewport writes \(heights), placements \(placements)" }
@@ -101,6 +103,7 @@ private struct SplitMix: RandomNumberGenerator {
         }
     }
 
+    @MainActor static var aims = 0
     @MainActor static var waiters: [CheckedContinuation<Void, Never>]?
     @MainActor static func correctionTick() async throws {
         guard waiters != nil else { return try await Task.sleep(for: .milliseconds(16)) }
@@ -119,10 +122,50 @@ private struct SplitMix: RandomNumberGenerator {
         let ready = waiters ?? []
         waiters = []
         for waiter in ready { waiter.resume() }
-        await withCheckedContinuation { continuation in
-            RunLoop.main.perform { continuation.resume() }
+        let advanced = await withCheckedContinuation { continuation in
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            let finish: (Bool) -> Void = { observed in
+                guard !timer.isCancelled else { return }
+                timer.cancel()
+                continuation.resume(returning: observed)
+            }
+            timer.schedule(deadline: .now() + 15)
+            timer.setEventHandler { finish(false) }
+            timer.activate()
+            let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, Int.max) { _, _ in
+                DispatchQueue.main.async { finish(true) }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
         }
+        precondition(advanced, "Timed out waiting for beforeWaiting at \(beat.withLock { $0.stage })")
         host.layoutSubtreeIfNeeded()
+    }
+
+    @MainActor static func loadPinned(_ chat: ChatSession, _ host: NSView, gap: () -> CGFloat, blank: () -> Bool, paceCorrections: Bool = false, load: () -> Void) async -> Bool {
+        let start = ContinuousClock.now
+        var correcting = false, turn = 0, drain: Int?, passed = true
+        var first: String?, gaps: [String] = []
+        load()
+        while true {
+            beat.withLock { $0.used = clock() }
+            await frame(host)
+            turn += 1
+            if waiters?.isEmpty == false { correcting = true }
+            let distance = gap(), empty = blank()
+            let pinned = abs(distance) <= 13 && !empty && !chat.history.browsing
+            let elapsed = start.duration(to: .now)
+            if correcting && pinned && first == nil { first = "turn \(turn) after \(elapsed)" }
+            if !pinned { gaps.append("\(turn)=\(distance)\(empty ? " blank" : "")\(chat.history.browsing ? " browsing" : "")") }
+            let drained = correcting && aims == 0
+            if drained && drain == nil { drain = turn }
+            if turn == 36 || turn == drain { passed = passed && pinned }
+            if (drained && turn >= 36) || elapsed >= .seconds(15) {
+                print("\(beat.withLock { $0.stage }) first pin \(first ?? "never"), drain turn \(drain.map(String.init) ?? "none"), \(elapsed >= .seconds(15) ? "timed out" : "checked") on turn \(turn) after \(elapsed), gaps (turn=pt) \(gaps)")
+                return passed && drained && pinned && turn >= 36 && elapsed < .seconds(15)
+            }
+            if !correcting { try? await Task.sleep(for: .milliseconds(5)) }
+            else if paceCorrections && waiters?.isEmpty == false { try? await Task.sleep(for: .milliseconds(16)) }
+        }
     }
 
     static func record(_ key: WritableKeyPath<Work, Int>) {
@@ -210,10 +253,11 @@ private struct SplitMix: RandomNumberGenerator {
             for length in [1, 70] {
                 let stage = "quiet append \(count) round \(round) length \(length)"
                 beat.withLock { $0 = (clock(), stage) }
-                chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: rows, before: "earlier"))
-                latest()
-                for _ in 0..<36 { await frame(host) }
-                guard abs(gap()) <= 13, !blank(), !chat.history.browsing else {
+                let pinned = await loadPinned(chat, host, gap: gap, blank: blank) {
+                    chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: rows, before: "earlier"))
+                    latest()
+                }
+                guard pinned, !chat.history.browsing else {
                     fail("\(stage) failed to pin at load, gap \(gap())")
                     continue
                 }
@@ -252,9 +296,10 @@ private struct SplitMix: RandomNumberGenerator {
                 default: return reply(id, lines: 1)
                 }
             }
-            chat.history.replace(TranscriptPage(session_id: "live-session", events: rows))
-            for _ in 0..<36 { await frame(host) }
-            guard abs(gap()) <= 13, !blank(), !chat.history.browsing else {
+            let pinned = await loadPinned(chat, host, gap: gap, blank: blank, paceCorrections: true) {
+                chat.history.replace(TranscriptPage(session_id: "live-session", events: rows))
+            }
+            guard pinned, !chat.history.browsing else {
                 fail("\(stage) failed to pin at load, gap \(gap())")
                 continue
             }
@@ -343,31 +388,41 @@ private struct SplitMix: RandomNumberGenerator {
             let end = Date().addingTimeInterval(seconds)
             repeat { await turn(stage) } while Date() < end
         }
-        func change(_ stage: String, _ action: () -> Void) async {
+        func change(_ stage: String, drainCorrections: Bool = false, _ action: () -> Void) async {
             log.start(stage)
             passes.withLock { $0 = [] }
             beat.withLock { $0 = (clock(), stage) }
             var quiet = 0, total = 0, tail: [String] = []
+            if drainCorrections { waiters = [] }
+            defer { if drainCorrections { finishFrames() } }
+            let deadline = ContinuousClock.now + .seconds(3)
             action()
             repeat {
-                await turn(stage)
+                if drainCorrections {
+                    beat.withLock { $0 = (clock(), stage) }
+                    await frame(host)
+                    if ContinuousClock.now >= deadline { fail(stage + ": corrections never settled"); return }
+                } else { await turn(stage) }
                 let seen = passes.withLock { values in defer { values = [] }; return values }
-                quiet = seen.isEmpty ? quiet + 1 : 0
+                quiet = seen.isEmpty && (!drainCorrections || aims == 0) ? quiet + 1 : 0
                 if !seen.isEmpty { total += seen.count; tail = (tail + seen).suffix(6) }
             } while quiet < 12 && total <= passLimit
             changes += 1
             busiest = max(busiest, total)
             if total > passLimit { fail("\(stage): layout never settled, offset/content/viewport " + tail.joined(separator: " ")) }
         }
-        func expect(_ stage: String, _ condition: () -> Bool, _ detail: () -> String) async {
-            let end = Date().addingTimeInterval(3)
-            var since: Date?
-            while Date() < end {
+        func expect(_ stage: String, by end: ContinuousClock.Instant = .now + .seconds(3), _ condition: () -> Bool, _ detail: () -> String) async {
+            var since: ContinuousClock.Instant?
+            while ContinuousClock.now < end {
                 await turn(stage)
-                since = condition() ? since ?? Date() : nil
-                if let since, Date().timeIntervalSince(since) > 0.1 { return }
+                since = condition() ? since ?? .now : nil
+                let now = ContinuousClock.now
+                if let since, now <= end, since.duration(to: now) > .milliseconds(100) { return }
             }
             fail(stage + ": " + detail())
+        }
+        func loadedPage(_ stage: String, first: String) async {
+            await expect(stage, by: .now + .seconds(15), { chat.history.items.first?.id == first }) { "earlier page starting with \(first) did not load" }
         }
         func resize(_ height: Int) { window.setContentSize(NSSize(width: 900, height: height)) }
         func openRuns() {
@@ -416,12 +471,17 @@ private struct SplitMix: RandomNumberGenerator {
         func latest(_ stage: String) async {
             await jump(stage, .latest) { act(.chatLatest) }
         }
-        func pinned(_ stage: String) async { await expect(stage, { abs(gap()) <= 13 }) { "\(gap()) points from the bottom" } }
+        func pinned(_ stage: String, _ action: () -> Void = {}) async {
+            let end = ContinuousClock.now + .seconds(3)
+            action()
+            await expect(stage, by: end, { !blank() && abs(gap()) <= 13 }) { "blank or \(gap()) points from the bottom" }
+        }
         func held(_ stage: String, _ action: () -> Void) async {
             guard let mark = places().first else { fail(stage + ": no reply on screen"); return }
+            let end = ContinuousClock.now + .seconds(3)
             action()
             await settle(0.15, stage)
-            await expect(stage, { places()[mark.key].map { abs($0 - mark.value) <= 1.5 } ?? false }) { "\(mark.key) moved from \(mark.value) to \(places()[mark.key] ?? .nan)" }
+            await expect(stage, by: end, { places()[mark.key].map { abs($0 - mark.value) <= 1.5 } ?? false }) { "\(mark.key) moved from \(mark.value) to \(places()[mark.key] ?? .nan)" }
         }
 
         func shown(_ stage: String, _ row: String) async {
@@ -436,24 +496,21 @@ private struct SplitMix: RandomNumberGenerator {
         chat.history.replace(page)
         act(.chatLatest)
         await pinned("pinned after load")
-        chat.history.apply([reply("row-120", lines: 3), tool("row-121"), reply("row-122", lines: 4)])
-        await pinned("pinned after live events")
-        chat.history.apply([reply("row-122", lines: 12)])
-        await pinned("pinned while a reply grows")
+        await pinned("pinned after live events") {
+            chat.history.apply([reply("row-120", lines: 3), tool("row-121"), reply("row-122", lines: 4)])
+        }
+        await pinned("pinned while a reply grows") { chat.history.apply([reply("row-122", lines: 12)]) }
         let agent = TranscriptEvent(id: "agent", kind: "tool", tool: TranscriptTool(category: "task", title: "synthetic agent", status: "running"))
-        chat.history.apply([agent])
-        await pinned("pinned above an agent")
+        await pinned("pinned above an agent") { chat.history.apply([agent]) }
         let plain = scroller()?.documentView?.frame.height ?? .nan
         var busy = agent
         busy.tool?.progress = TranscriptProgress(steps: 12, latest: "synthetic step", status: "running")
         chat.history.apply([busy])
         await expect("agent progress line", { (scroller()?.documentView?.frame.height ?? .nan) > plain + 10 }) { "the row did not grow for its progress" }
         await pinned("pinned while an agent reports progress")
-        for height in [460, 1040, 520, 900, 640] { resize(height); await pinned("pinned at height \(height)") }
-        chat.ended = true
-        await pinned("pinned above a notice")
-        chat.ended = false
-        await pinned("pinned after the notice")
+        for height in [460, 1040, 520, 900, 640] { await pinned("pinned at height \(height)") { resize(height) } }
+        await pinned("pinned above a notice") { chat.ended = true }
+        await pinned("pinned after the notice") { chat.ended = false }
 
         chat.find.show(chat.history.items); chat.find.query = "row-60:"; chat.find.update(chat.history.items, scroll: true)
         await shown("find", "row-60")
@@ -465,22 +522,22 @@ private struct SplitMix: RandomNumberGenerator {
         let earlier: [JSONValue] = (0..<40).map { .object(["id": .string("early-\($0)"), "kind": .string("assistant"), "text": .string(String(repeating: "words ", count: 1 + $0 * 31 % 60))]) }
         (store.cli as? MockCLI)?.useChatResponse("transcript", .success(.object(["session_id": .string("synthetic-0"), "events": .array(earlier), "before": .string("older")])))
         act(.chatEarlier)
-        await expect("paging", { chat.history.items.first?.id == "early-0" }) { "earlier messages did not load" }
+        await loadedPage("paging", first: "early-0")
         await shown("paging keeps place", "row-60")
 
         let table = "| Step | Result | Notes |\n| --- | --- | --- |\n" + String(repeating: "| Check | Complete | Synthetic result with several words |\n", count: 100)
         let events = (0..<400).map { index in
             index % 20 == 17 ? TranscriptEvent(id: "table-\(index)", kind: "assistant", text: table) : tool("tool-\(index)")
         }
-        await change("open session with tables") {
+        await change("open session with tables", drainCorrections: true) {
             resize(520)
             store.openTerminal("box-a", "thread-1")
             chat.history.replace(TranscriptPage(session_id: "synthetic-1", events: events, before: "earlier"))
             openRuns()
         }
-        await pinned("latest after tables")
+        await expect("latest after tables", { !blank() && abs(gap()) <= 13 }) { "blank or missed bottom by \(gap()) points" }
         guard let target = store.terminal else { preconditionFailure("No table session") }
-        await change("held queue and failed transcript page") {
+        await change("held queue and failed transcript page", drainCorrections: true) {
             let warning = Blocked(kind: "input_held", text: "Submit or clear the text in Terminal to resume delivery.", fingerprint: "held")
             store.frames["box-a"]?.units?[1].activity = "needs_you"
             store.frames["box-a"]?.units?[1].blocked = warning
@@ -508,7 +565,7 @@ private struct SplitMix: RandomNumberGenerator {
         trace.withLock { $0 = Trace(active: true) }
         let older = JSONValue.object(["id": .string("older"), "kind": .string("assistant"), "text": .string("Older message")])
         pageReply.resume(returning: .success(.object(["session_id": .string("synthetic-0"), "events": .array([older])])))
-        await expect("late page", { chat.history.items.first?.id == "older" }) { "earlier messages did not load after Find" }
+        await loadedPage("late page", first: "older")
         let late = trace.withLock { value in defer { value = Trace() }; return value.total }
         if late.scrolls != 0 { fail("late page scrolled after Find moved the reader to row-30") }
         store.cli = original
@@ -925,6 +982,134 @@ private struct SplitMix: RandomNumberGenerator {
         await jump("load before reconciliation") { chat.history.replace(page) }
         chat.find.show(chat.history.items)
         await findTallReply("find after reconciliation") { chat.history.reconcile(tallPage) }
+
+        let retained = reply("retained", lines: 3)
+        let origin = TranscriptPage(session_id: "first", events: fill("first") + [retained] + fill("tail") + [tool("toggle")])
+        let refetch = TranscriptPage(session_id: "second", events: fill("second") + fill("prefix") + [retained] + fill("end"))
+        chat.find.close()
+        chat.history.replace(refetch)
+        chat.find.show(chat.history.items)
+        await jump("read before replacement") { chat.find.query = "retained:"; chat.find.update(chat.history.items, scroll: true) }
+        chat.find.close()
+        await shown("read before replacement", retained.id)
+        if !chat.history.browsing || chat.history.scrollAnchor != retained.id { fail("Missing reading anchor before replacement") }
+        await jump("find overrides retained anchor") {
+            chat.history.reconcile(origin)
+            chat.find.show(chat.history.items)
+            chat.find.query = "first-10:"; chat.find.update(chat.history.items, scroll: true)
+        }
+        await shown("find overrides retained anchor", "first-10")
+        chat.find.close()
+        await jump("context overrides retained anchor") {
+            chat.contextAnchor = "second-10"
+            chat.history.reconcile(TranscriptPage(session_id: "third", events: fill("first") + fill("second")))
+        }
+        await shown("context overrides retained anchor", "second-10")
+
+        enum Reader { case following, reading, find, opening, switching, empty, shrinking }
+        let positions: [(Reader, Bool)] = [
+            (.following, true), (.following, false),
+            (.reading, true), (.reading, false),
+            (.find, true), (.find, false),
+            (.opening, true), (.switching, false),
+            (.empty, true), (.empty, false),
+            (.shrinking, false)
+        ]
+        for (reader, overlap) in positions {
+            let stage = "\(reader) \(overlap ? "retained" : "disjoint")"
+            let body = reply("chapter", lines: 120)
+            let control = printed("disclosure", "detail")
+            let rows = fill("start") + [body] + fill("finish") + [control] + [reply("after-tool", lines: 20)]
+            let disclosure = reader == .opening
+            let mark = disclosure ? "finish-29" : body.id
+            var next = overlap ? rows : fill("different") + fill("fresh")
+            if reader == .shrinking { next = fill("small") }
+            if reader == .following { next.append(reply("last", lines: 4)) }
+            let replacement = TranscriptPage(session_id: "replacement", events: next)
+            await jump(stage + " setup", .latest) {
+                chat.find.close()
+                chat.history.reset()
+                chat.history.replace(TranscriptPage(session_id: "original", events: rows))
+            }
+            if reader != .following {
+                await jump(stage + " locate") {
+                    chat.find.show(chat.history.items)
+                    chat.find.query = reader == .find ? "Line 74 of" : mark + ":"
+                    chat.find.update(chat.history.items, scroll: true)
+                }
+                if reader == .find {
+                    await selectedLine(stage + " locate", prefix: mark)
+                } else {
+                    await change(stage + " close find", drainCorrections: true) { chat.find.close() }
+                    await shown(stage + " locate", mark)
+                    if !disclosure, let scroll = scroller() {
+                        let clip = scroll.contentView
+                        clip.scroll(to: clip.bounds.offsetBy(dx: 0, dy: 1600).origin)
+                        scroll.reflectScrolledClipView(clip)
+                        await expect(stage + " browse", { abs((places()[mark] ?? 0) + 1600) <= 1.5 }) { "could not scroll inside the reply" }
+                    }
+                }
+                if (!disclosure && (places()[mark] ?? 0) > -1000) || chat.history.scrollAnchor != mark { fail(stage + " lost the starting position") }
+            }
+            let offset = places()[mark] ?? .nan
+            if reader == .switching {
+                await jump(stage + " away", .latest) {
+                    store.openTerminal("box-a", "thread-1")
+                    chat.history.replace(TranscriptPage(session_id: "other", events: fill("other")))
+                }
+            }
+            if reader == .empty {
+                await change(stage + " clear", drainCorrections: true) {
+                    chat.history.reconcile(TranscriptPage(session_id: "empty", events: []))
+                }
+                if !blank() || !places().isEmpty || chat.history.browsing || chat.history.scrollAnchor != nil {
+                    fail(stage + " retained a row after clearing")
+                }
+            }
+            let unchanged = overlap && (reader == .reading || reader == .find)
+            trace.withLock { $0 = Trace(active: unchanged) }
+            let keepPosition = unchanged || disclosure
+            await jump(stage, keepPosition ? .standard : .latest) {
+                if reader == .switching { store.openTerminal("box-a", "thread-0") }
+                if disclosure {
+                    chat.selectedToolID = control.id
+                    act(.toolToggle)
+                    if !chat.history.expanded.contains(control.id) { fail(stage + " failed to toggle") }
+                }
+                chat.history.reconcile(replacement)
+            }
+            let work = trace.withLock { value in defer { value = Trace() }; return value.total }
+            if unchanged && work.scrolls != 0 { fail("\(stage) issued \(work.scrolls) scrolls on an unchanged viewport") }
+            if keepPosition {
+                let moved = places()[mark] ?? .nan
+                if !(abs(moved - offset) <= 1.5) || (!disclosure && !chat.history.browsing) {
+                    fail("\(stage) moved \(mark) from \(offset) to \(moved)")
+                }
+                if reader == .find { await selectedLine(stage, prefix: mark) }
+            }
+            if disclosure { await latest(stage + " return to latest") }
+        }
+
+        let copy = fill("copy") + [tool("copy-tool")]
+        await jump("load before selecting text", .latest) { chat.history.replace(TranscriptPage(session_id: "copy", events: copy)) }
+        func selectedReply() -> MessageTextView? { views(MessageTextView.self, in: host).first { $0.string.hasPrefix("copy-29:") } }
+        let selection = NSRange(location: 0, length: 4)
+        guard let text = selectedReply(), window.makeFirstResponder(text), window.firstResponder === text else {
+            preconditionFailure("The selected reply could not take focus")
+        }
+        text.setSelectedRange(selection)
+        await jump("reconnect while copying", .latest) {
+            chat.history.reconcile(TranscriptPage(session_id: "copy", events: copy + [reply("added", lines: 1)]))
+        }
+        if window.firstResponder !== text || selectedReply() !== text || text.selectedRange() != selection { fail("Reconnect lost text focus or selection") }
+        NotificationCenter.default.post(name: focusTool, object: "copy-tool")
+        func toolFocused() -> Bool { ShellState.shared.chatToolFocused && chat.selectedToolID == "copy-tool" }
+        await expect("focus disclosure", toolFocused) { "The disclosure did not take focus" }
+        let responder = window.firstResponder
+        await jump("reconnect with focused disclosure", .latest) {
+            chat.history.reconcile(TranscriptPage(session_id: "copy", events: copy + [reply("added", lines: 1), reply("extra", lines: 1)]))
+        }
+        if !toolFocused() || window.firstResponder !== responder { fail("Reconnect lost disclosure focus") }
 
         window.contentView = NSView()
         await turn("unmount")

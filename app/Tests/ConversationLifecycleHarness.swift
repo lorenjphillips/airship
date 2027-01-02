@@ -157,9 +157,50 @@ import Foundation
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
         func until(_ label: String, _ predicate: () -> Bool) async throws {
-            let deadline = Date().addingTimeInterval(5)
-            while !predicate(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-            check(predicate(), label)
+            let ready = try await FixtureEvent.waitUntil(predicate)
+            check(ready, label)
+        }
+        func checkExit(_ label: String, _ runner: ConversationRunner, legacy: URL? = nil) async throws {
+            let exited = try await FixtureEvent.followersExited(in: runner.directory, legacy: legacy) {
+                let calls = runner.callsOnDisk() + (legacy.map { runner.callsOnDisk($0) } ?? [])
+                return calls.map { $0["pid"] as? Int32 ?? 0 }
+            }
+            check(exited, "\(runner.runtime) within four seconds: " + label)
+        }
+        do {
+            let runner = ConversationRunner(path: fixture, root: root, runtime: "reset")
+            try FileManager.default.createDirectory(at: runner.directory, withIntermediateDirectories: true)
+            func publish(_ session: String) throws {
+                let page = JSONValue.object(["session_id": .string(session), "events": .array([])])
+                try JSONEncoder().encode(page).write(to: runner.transcript, options: .atomic)
+            }
+            try publish("original")
+            let follower = Process(), input = Pipe(), output = Pipe()
+            follower.executableURL = URL(fileURLWithPath: fixture)
+            follower.arguments = ["transcript", runner.unitID, "--follow", "--record-eof"]
+            follower.standardInput = input
+            follower.standardOutput = output
+            try follower.run()
+            defer { if follower.isRunning { follower.terminate() } }
+            let initial = FixtureEvent(), reset = FixtureEvent()
+            let reader = Task {
+                for try await line in output.fileHandleForReading.bytes.lines {
+                    switch TranscriptParser.parse(Data(line.utf8)) {
+                    case .page(let page) where page.session_id == "original": initial.signal()
+                    case .reset(let page) where page?.session_id == "replacement": reset.signal(); return
+                    default: break
+                    }
+                }
+            }
+            await initial.wait("controlled follower's original page")
+            try publish("replacement")
+            await reset.wait("controlled follower's later ownership reset")
+            try await reader.value
+            let premature = try await FixtureEvent.waitUntil(by: .now + .milliseconds(250)) { !follower.isRunning }
+            check(!premature && follower.isRunning, "Follower must stay alive after a later reset while stdin is open")
+            try input.fileHandleForWriting.close()
+            try await checkExit("Closing stdin releases the reset follower", runner)
+            check(FileManager.default.fileExists(atPath: runner.directory.appendingPathComponent("stdin-eof").path), "Reset follower must observe EOF on stdin before exiting")
         }
         for runtime in ["claude", "codex"] {
             let suite = "conversation-lifecycle-" + UUID().uuidString
@@ -466,7 +507,7 @@ import Foundation
             await capturedSend.value
             check(store.chat.inputs.first?.operationID == "old-operation" && store.chat.draft == "Old next draft", "Offscreen first acceptance cannot replace retained uncertainty or next draft")
             store.shutdown()
-            try await until("Owned transcript children stop on shutdown", { (runner.callsOnDisk() + runner.callsOnDisk(legacyDirectory)).allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            try await checkExit("Owned transcript children stop on shutdown", runner, legacy: legacyDirectory)
             replacement.session_id = nil; replacement.queue = MessageQueue(revision: 0, messages: [])
             let replacementKey = target.host + "|unit:" + replacement.unit_id!
             let readingDrafts = ConversationDrafts(defaults: prefs)
@@ -491,7 +532,7 @@ import Foundation
             lateEvents.append(["id": "late-old-event", "kind": "assistant", "text": "Old stream event"])
             try JSONSerialization.data(withJSONObject: ["session_id": runner.session, "events": lateEvents]).write(to: staged)
             check(rename(staged.path, runner.transcript.path) == 0, "Late old stream event remains contained")
-            try await until("Explicit replacement selection terminates old owned processes before another open task", { runner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            try await checkExit("Explicit replacement selection terminates old owned processes before another open task", runner)
             check(!readingStore.chat.history.items.contains { $0.id == "late-old-event" } && readingStore.chat.inputs.isEmpty && readingStore.chat.draft == "Replacement saved draft" && readingStore.chat.draftAttachments == [nextFile], "Late old stream cannot replace the selected draft or acquire original inputs")
             readingDrafts.configure(durable: false); readingDrafts.configure(durable: true)
             check(readingDrafts.get(replacementKey).boundSession == nil && readingDrafts.get(target.host + "|unit:" + runner.unitID).inputs?.first?.operationID == retained.operationID, "Persisted replacement binding and original pending scope remain separate")
@@ -551,7 +592,7 @@ import Foundation
             generationRunner.pending?.resume(returning: generationUnknown); generationRunner.pending = nil
             try await until("Old-generation unknown completion settles", { !generationStore.chat.sending })
             check(generationStore.chat.inputs.count == 2 && generationStore.chat.inputs.first?.id == generationInputID && generationStore.chat.inputs.last?.phase == .unknown && generationStore.chat.draft == "Keep the next draft\n\t  ", "Clear preserves original accepted and unknown work without copying text into the composer")
-            try await until("Clear terminates old follower before replacement open", { generationRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            try await checkExit("Clear terminates old follower before replacement open", generationRunner)
             generationStore.chat.selectDraft(target, store: generationStore)
             check(generationStore.chat.inputs.allSatisfy { $0.conversationRevision == 0 && $0.unitID == generationRunner.unitID && $0.launchID == generationRunner.launchID } && generationStore.chat.inputLabel(generationStore.chat.inputs.last!).contains("Previous conversation"), "Accepted and unknown records retain one original immutable binding after clear")
             check(generationStore.chat.canSubmit(target, store: generationStore), "Known earlier-revision uncertainty does not block an explicit current-conversation draft")
@@ -628,7 +669,7 @@ import Foundation
             try await until("Stream reset ahead of the feed cannot acquire a new generation", { generationStore.chat.failure?.code == "conversation_changed" })
             check(generationStore.chat.history.items.isEmpty && generationStore.unitForDisplay(target)?.conversation_revision == 1 && generationStore.chat.inputs[1].conversationRevision == 0 && generationStore.chat.inputs[1].phase == .unknown && generationStore.chat.draft == "Keep the next draft\n\t  ", "Reset ownership preserves selected revision, original uncertainty and next text until authoritative feed")
             generationStore.shutdown()
-            try await until("Generation tests release all owned children", { generationRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            try await checkExit("Generation tests release all owned children", generationRunner)
             let refusalRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             refusalRunner.namespace = "refusal-"
             let refusalStore = AirshipStore(env: [:], runner: refusalRunner, preferences: prefs)
@@ -1191,7 +1232,7 @@ import Foundation
             lossRunner.transcriptPending?.resume(returning: .success(try JSONDecoder().decode(JSONValue.self, from: lossPageBytes))); lossRunner.transcriptPending = nil
             await heldLossPage.value
             check(lossStore.chat.history.items.isEmpty && lossStore.chat.failure != nil, "Late optional page cannot erase stream loss or repopulate incomplete history")
-            try await until("Stream loss retires every original owned child", { lossRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            try await checkExit("Stream loss retires every original owned child", lossRunner)
             lossStore.chat.reconnect(lossTarget, store: lossStore)
             try await Task.sleep(for: .milliseconds(100))
             check(lossRunner.callsOnDisk().count == 1 && lossRunner.calls.filter { $0.first == "send" }.isEmpty, "Loss does not trigger automatic follower retries or input replay")
@@ -1200,7 +1241,7 @@ import Foundation
             try await until("Explicit reconnect reloads authoritative history with one new follower", { lossStore.chat.failure == nil && lossStore.chat.history.items.contains { $0.id == "before-loss" } && lossRunner.callsOnDisk().count == 2 })
             check(lossStore.chat.inputs.first?.id == lossInput.id && lossStore.chat.inputs.first?.phase == .unknown && lossStore.chat.draft == "Next ordinary text\n\t  ", "Explicit history resync never retries or rewrites input")
             lossStore.shutdown()
-            try await until("Loss recovery shutdown releases all owned children", { lossRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            try await checkExit("Loss recovery shutdown releases all owned children", lossRunner)
         }
         print("Conversation lifecycle harness: \(checks) checks passed")
     }
