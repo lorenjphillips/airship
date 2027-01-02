@@ -311,10 +311,16 @@ pub(super) fn transcript(
     let mut index = index::open(paths, now)?;
     index::synchronize_retention(&index, connection)?;
     let token = if request.before.is_empty() {
-        let references: Vec<_> = index::references(connection, &request.unit)?
-            .into_iter()
-            .filter(|reference| reference.session == request.session)
-            .collect();
+        let references = if request.unit.is_empty() {
+            index::selected(connection, "session=?1", [&request.session])?
+        } else {
+            index::selected(
+                connection,
+                "rowid IN (SELECT rowid FROM retained_sessions WHERE name=?1 AND session=?2
+                    UNION ALL SELECT rowid FROM retained_sessions WHERE unit=?1 AND session=?2)",
+                [&request.unit, &request.session],
+            )?
+        };
         if references.is_empty()
             || references
                 .iter()

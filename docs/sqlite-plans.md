@@ -18,10 +18,9 @@ No reader needed a parameter replaced with a literal. The other reads of these t
 | units_active_name | Snapshots, admission, completion, step verification, policy, permissions, providers, usage and uninstall specify closed IS NULL. |
 | units_closed_panes | Previous panes requires both closed and pane to be non-null. |
 | units_closed_lanes | Lane lookup repeats the closed, valid JSON, lane and moved-diagnostic conditions. |
-| units_fetches | The timestamp comparison implies a non-null fetch time. The closed and valid JSON conditions are explicit. |
-| units_closed_branches | The cutoff comparison implies a non-null close time. Role, JSON, worktree, branch type and detach checks are literal. |
+| units_owner_fetches | The read repeats the closed lane, valid JSON, detached worktree, matching base, absent failure and fetch before or at start checks. |
+| units_owner_branches | The cutoff comparison implies a non-null close time. Role, JSON, worktree, branch type and detach checks are literal. |
 | units_aliases | Alias selection checks valid JSON and excludes the literal empty object. |
-| units_closed_owner | Owner lookup binds the owner and specifies closed, valid JSON and lane. |
 | units_worktree | Path lookup requires valid JSON. |
 | units_project | Latest project requires valid JSON and absent worktree and runner. |
 | units_cwd | Directory and workspace lookups require valid JSON. |
@@ -89,3 +88,26 @@ SQLite progress callbacks counted instructions on a stable-plan store with one o
 When a source reaches Released, Cancelled or RolledBack, the same transaction marks its active hold released and emits one runner.release event if the row changed. Keeping the payload and receipt allows retries. Destination abort and expiry still discard the provisional hold.
 
 On open, the writer scans only unreleased holds. For each it looks up the local source record by move ID and role, and requires a terminal Released record for the same unit. Peer reports live in move_steps. In-flight, cancelled and rolled-back moves cannot qualify. This repair emits no historical events. Once repaired, a row leaves the partial index.
+
+## Gate, transcript and reminder costs for issue 659
+
+Gate checks seek separately for each applicable owner with a verified repository identity. The index narrows the fetch interval by owner start time and matches the framework, runner role and repository. The service combines those closed lanes with open lanes and checks the runner before spending any of its 256 receipt lookups, newest fetch first. This budget is shared across owners. A single owner can have 256 newer PR-only gates or gates with a custom command ahead of a valid main gate. Limiting the SQL selection to 256 would hide that receipt. The store still returns StoreBusy above 10,000 matching rows or 64 MiB of saved specs.
+
+Branch follow-up seeks recent branches for each open parent before ranking by name across those parents. Open names still take precedence and known open pull requests still bypass the time cutoff.
+
+Transcript lookup seeks the requested session by name in `retained_name_session` and by unit ID in `retained_session_unit`. With no unit filter it uses the session prefix alone. It groups identical references before applying the reference limits. Within a runtime and session it orders by the latest observation of each group, then by unit, name, directory, environment and path. This matters because only the first reference supplies the transcript file. The runtime ambiguity check still applies.
+
+Timed reminders read one token per owner. At installation the writer hashes the sorted launch IDs and finished flags in the previous build's format. The seed counts closed, stopped and failed lanes as finished. It preserves the previous treatment of a pending stop. The triggers check JSON validity before extraction and only text parents identify owners. They replace the token in the unit transaction when membership, launch ID or finished status changes. Removing the last lane restores the empty fingerprint. A change and its reversal between ticks can register as activity. Returning to an older build after a token change can reset backoff.
+
+For comparisons on writes, stop and close admission, including a cascade, count `stop_intent` as finished. Stopping a running lane changes the token at admission. Confirmation and closing an already stopped lane leave it alone. If the job stays pending there is no further change. An unconfirmed stop can enter `launch_unknown`, a late launch receipt can restore `live`, and an expired acceptance can restore the prior phase. Returning to an unfinished phase changes the token again unless the runner has failed. Normal reconciliation skips pending stops. These exceptional returns do not justify another stored marker. Restart follows a separate path. `restart_intent` counts as unfinished unless the runner has failed, so entering it from stopped can change the token. Stopping the old launch and replacing its ID are separate changes.
+
+On a stable-plan in-memory store with 30,001 closed lanes split between detached and branch worktrees and a retained session per lane, building the four new indexes took 2,057,328 SQLite instructions. Installing the activity table, seed and triggers took 1,532,520. Refreshing the triggers on a later open took 3,357 without reseeding. Comparing the same phase updates with and without activity triggers, a live lane becoming unknown added 133 instructions, stop admission added 311 and stop confirmation added 122. These counts exclude disk I/O and Rust hashing.
+
+SQLite progress callbacks counted instructions on stable plans. The gate fixture had one match and 10,001 recent detached lanes of the same owner with a different framework. The reminder read used that same owner. For branch follow-up the 10,001 lanes had branches and an absent parent. The transcript fixture had one requested session and 10,001 other sessions with the same unit name. Transcript counts cover the authority connection. Counts exclude service sorting, serialization and one-time installation. The old gate and transcript reads returned StoreBusy.
+
+| Read | Before | After |
+| --- | ---: | ---: |
+| Closed gate candidates | 290,036 | 149 |
+| Branch follow-up | 210,341 | 254 |
+| Retained transcript | 530,100 | 1,143 |
+| Reminder lane activity | 50,018 | 12 |
