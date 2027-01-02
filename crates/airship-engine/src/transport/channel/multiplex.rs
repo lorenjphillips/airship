@@ -1,5 +1,4 @@
 use super::*;
-use crate::transport::bulk_slot;
 use airship_protocol::catalog;
 use tokio::{sync::SemaphorePermit, time};
 
@@ -24,6 +23,19 @@ struct MultiplexedState {
     bulk_waiters: Option<Arc<Semaphore>>,
     issued: std::sync::atomic::AtomicU64,
     _permit: Option<OwnedSemaphorePermit>,
+}
+
+impl MultiplexedState {
+    async fn pong(self: Arc<Self>) -> Result<()> {
+        let mut sending = self.sending.lock().await;
+        write_probe(
+            &self.authority,
+            &mut sending.writer,
+            ChannelMessage::Pong,
+            liveness::PONG_WRITE_LIMIT,
+        )
+        .await
+    }
 }
 
 impl Drop for MultiplexedState {
@@ -126,25 +138,31 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
         });
         let weak = Arc::downgrade(&state);
         runtime.spawn(async move {
+            let mut pong = None;
             loop {
-                let message = guard(&self.authority, receive(&mut reader)).await;
+                let message = guard(&self.authority, async {
+                    let mut read = std::pin::pin!(receive(&mut reader));
+                    if let Some(write) = &mut pong {
+                        tokio::select! {
+                            biased;
+                            result = write => {
+                                pong = None;
+                                result?;
+                            }
+                            message = &mut read => return message,
+                        }
+                    }
+                    read.await
+                })
+                .await;
                 let Some(state) = weak.upgrade() else {
                     break;
                 };
                 if matches!(message, Ok(ChannelMessage::Ping))
                     && liveness::probes(&state.capabilities)
                 {
-                    let pong = guard(&state.authority, async {
-                        let mut sending = state.sending.lock().await;
-                        time::timeout(
-                            liveness::PROBE_DEADLINE,
-                            send_frame(&mut sending.writer, ChannelMessage::Pong),
-                        )
-                        .await
-                        .map_err(|_| Error::Deadline)?
-                    });
-                    if pong.await.is_err() {
-                        break;
+                    if pong.is_none() {
+                        pong = Some(Box::pin(state.pong()));
                     }
                     continue;
                 }
@@ -223,7 +241,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> ChannelRequests<S> {
     pub async fn receive(&mut self) -> Result<DelegatedCaller> {
         let result = guard(&self.channel.authority, async {
             if liveness::probes(&self.channel.capabilities) {
-                liveness::receive_idle(&mut self.reader, &self.writer, &self.last_read).await
+                liveness::receive_idle(
+                    &self.channel.authority,
+                    &mut self.reader,
+                    &self.writer,
+                    &self.last_read,
+                )
+                .await
             } else {
                 receive_charged(&mut self.reader).await
             }
@@ -251,6 +275,7 @@ impl ChannelResponder {
             admitted.expires.saturating_duration_since(Instant::now()),
             guard(&self.authority, async {
                 let mut writer = self.writer.lock().await;
+                self.authority.revalidate()?;
                 let mut delivery = FrameDelivery {
                     authority: &self.authority,
                     complete: false,
@@ -277,6 +302,23 @@ impl ChannelResponder {
     }
 }
 
+pub(super) async fn write_probe(
+    authority: &ChannelAuthority,
+    writer: &mut (impl AsyncWrite + Unpin),
+    message: ChannelMessage,
+    limit: Duration,
+) -> Result<()> {
+    let mut delivery = FrameDelivery {
+        authority,
+        complete: false,
+    };
+    time::timeout(limit, send_frame(writer, message))
+        .await
+        .map_err(|_| Error::Deadline)??;
+    delivery.complete = true;
+    Ok(())
+}
+
 struct FrameDelivery<'a> {
     authority: &'a ChannelAuthority,
     complete: bool,
@@ -290,6 +332,11 @@ impl Drop for FrameDelivery<'_> {
 }
 
 impl MultiplexedChannel {
+    #[cfg(test)]
+    pub(in crate::transport) async fn send_for_test(&self, message: ChannelMessage) -> Result<()> {
+        send(&mut self.0.sending.lock().await.writer, message).await
+    }
+
     pub fn connection_id(&self) -> &str {
         &self.0.binding.connection_id
     }
@@ -402,41 +449,12 @@ impl MultiplexedChannel {
         time::timeout_at(
             expires,
             guard(&self.0.authority, async {
-                let mut request = request;
-                request.remaining = expires.saturating_duration_since(time::Instant::now());
-                let (mut delegated, mut plan) =
-                    prepare_request(&self.0.binding, u64::MAX, request, caller)?;
-                let transfer = if plan.is_some() {
-                    let slot = time::timeout_at(expires, bulk_slot())
-                        .await
-                        .map_err(|_| Error::Capacity)?;
-                    Some(slot.map_err(|_| Error::Capacity)?)
-                } else {
-                    None
-                };
+                let (tx, mut rx) = mpsc::channel(4);
                 let mut sending = self.0.sending.lock().await;
                 let sequence = sending.sequence.checked_add(1).ok_or(Error::Replay)?;
-                delegated.sequence = sequence;
-                let remaining = expires.saturating_duration_since(time::Instant::now());
-                delegated.remaining_ms =
-                    u64::try_from(remaining.as_millis()).map_err(|_| Error::Deadline)?;
-                if delegated.remaining_ms == 0 {
-                    return Err(Error::Capacity);
-                }
-                if let Some(bulk) = &mut plan {
-                    let ipc::bulk::Frame::Begin { template, .. } = &mut bulk.begin else {
-                        return Err(Error::Codec);
-                    };
-                    if template.is_null() {
-                        plan = request_plan(&delegated)?;
-                    } else {
-                        let header = template.get_mut("request").ok_or(Error::Codec)?;
-                        header["sequence"] = sequence.to_string().into();
-                        header["remaining_ms"] = delegated.remaining_ms.into();
-                    }
-                }
-                let bulk = plan.zip(transfer);
-                let (tx, mut rx) = mpsc::channel(4);
+                let mut request = request;
+                request.remaining = expires.saturating_duration_since(time::Instant::now());
+                let delegated = prepare_request(&self.0.binding, sequence, request, caller)?;
                 self.0
                     .pending
                     .lock()
@@ -451,15 +469,15 @@ impl MultiplexedChannel {
                 self.0
                     .issued
                     .store(sequence, std::sync::atomic::Ordering::Release);
-                let writer = &mut sending.writer;
-                let sent = if let Some((plan, slot)) = bulk {
-                    drop(delegated);
-                    send_bulk(writer, plan, slot).await
-                } else {
-                    let request = Box::new(delegated);
-                    send_frame(writer, ChannelMessage::DelegatedRequest { request }).await
-                };
-                if sent.is_err() {
+                if send(
+                    &mut sending.writer,
+                    ChannelMessage::DelegatedRequest {
+                        request: Box::new(delegated),
+                    },
+                )
+                .await
+                .is_err()
+                {
                     self.0.authority.close();
                     return Err(Error::OutcomeUnknown);
                 }

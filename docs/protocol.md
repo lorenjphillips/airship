@@ -1757,21 +1757,25 @@ rules. Opening a channel never displaces an existing one.
 When both hosts negotiate `channel-liveness-v1`, the server probes multiplexed channels
 after 60 seconds without an inbound byte. A reply being written delays the probe until
 the writer is free. The server then allows 10 seconds to write and flush one `ping`.
-After a successful flush it allows another 10 seconds for an inbound byte. The client's
-multiplexed reader answers with a `pong`. Any inbound byte, including part of a request,
-restarts the idle minute. Either timeout closes the channel and releases its slot without
-waiting for the local relay process to notice the end of its stream.
+After the flush, the server waits 45 seconds for an inbound byte. This covers the
+30 seconds a sender can spend waiting for a transfer slot while holding the sending
+lock, plus 15 seconds for an answer. The client keeps reading and dispatching replies
+while it waits for the lock, then has 10 seconds to write and flush a `pong`. Any
+inbound byte, including part of a request, restarts the idle minute. A failed probe
+closes the channel and releases its slot without waiting for the local relay process
+to notice the end of its stream. If transfer admission itself times out during a
+multiplexed request send, the client closes the channel and reports
+`operation_outcome_unknown`.
 
 After a host wakes, dead channels left by a restarted peer can keep that peer out for
-up to about 70 seconds when the server is reading, reply writes are unblocked and the
+up to about 105 seconds when the server is reading, reply writes are unblocked and the
 ping flushes promptly. When all eight requests on a channel are in flight, the server
 pauses reading and probing until one finishes. Those requests have their own deadlines.
 Without the capability, multiplexed channels receive no probes and have no idle limit.
 Plain channels retain their 30-second request read limit.
 
 Bulk content has two active transfer slots per process, shared by local IPC and authenticated
-channels. A multiplexed client obtains a transfer slot before taking the channel's sending
-lock. Up to 16 callers may wait for a slot. Excess callers receive a capacity error.
+channels. Up to 16 callers may wait for a slot; excess callers receive a capacity error.
 Waiting uses semaphore notification, lasts at most 30 seconds, and counts toward the caller's
 existing frame or request deadline. Cancellation and timeout release admission and any acquired
 slot. Receiving reserves retained bytes only after acquiring a transfer slot. Byte-budget

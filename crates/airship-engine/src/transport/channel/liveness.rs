@@ -1,12 +1,15 @@
 use super::*;
+use crate::transport::BULK_ADMISSION_LIMIT;
 use std::task::{Context, Poll};
 use tokio::{
     io::ReadBuf,
-    time::{Instant, timeout_at},
+    time::{Instant, timeout, timeout_at},
 };
 
 const IDLE: Duration = Duration::from_secs(60);
-pub(super) const PROBE_DEADLINE: Duration = Duration::from_secs(10);
+const PING_WRITE_LIMIT: Duration = Duration::from_secs(10);
+pub(super) const PONG_WRITE_LIMIT: Duration = Duration::from_secs(10);
+const ANSWER_WINDOW: Duration = BULK_ADMISSION_LIMIT.saturating_add(Duration::from_secs(15));
 
 pub(super) fn probes(capabilities: &[String]) -> bool {
     capabilities.iter().any(|cap| cap == ipc::CHANNEL_LIVENESS)
@@ -33,6 +36,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for Reader<'_, R> {
 }
 
 pub(super) async fn receive_idle(
+    authority: &ChannelAuthority,
     stream: &mut (impl AsyncRead + Unpin),
     writer: &Mutex<impl AsyncWrite + Unpin>,
     last: &StdMutex<Instant>,
@@ -58,14 +62,15 @@ pub(super) async fn receive_idle(
             if before + IDLE > Instant::now() {
                 continue;
             }
-            tokio::time::timeout(
-                PROBE_DEADLINE,
-                send_frame(&mut *writer, ChannelMessage::Ping),
+            multiplex::write_probe(
+                authority,
+                &mut *writer,
+                ChannelMessage::Ping,
+                PING_WRITE_LIMIT,
             )
-            .await
-            .map_err(|_| Error::Deadline)??;
+            .await?;
             drop(writer);
-            if let Ok(result) = timeout_at(Instant::now() + PROBE_DEADLINE, &mut read).await {
+            if let Ok(result) = timeout(ANSWER_WINDOW, &mut read).await {
                 break result?;
             }
             if activity()? == before {

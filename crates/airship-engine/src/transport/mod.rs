@@ -19,13 +19,15 @@ pub use trust::{ChannelAuthority, Enrollment, TrustStore};
 use std::{fmt, io, time::Duration};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
+const BULK_ADMISSION_LIMIT: Duration = Duration::from_secs(30);
+
 pub async fn bulk_slot()
 -> std::result::Result<SemaphorePermit<'static>, airship_protocol::ipc::bulk::Error> {
     use airship_protocol::ipc::bulk::Error::TransferCapacity;
     static ACTIVE: Semaphore = Semaphore::const_new(2);
     static WAITING: Semaphore = Semaphore::const_new(16);
     let _waiting = WAITING.try_acquire().map_err(|_| TransferCapacity)?;
-    tokio::time::timeout(Duration::from_secs(30), ACTIVE.acquire())
+    tokio::time::timeout(BULK_ADMISSION_LIMIT, ACTIVE.acquire())
         .await
         .map_err(|_| TransferCapacity)?
         .map_err(|_| TransferCapacity)

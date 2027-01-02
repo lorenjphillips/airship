@@ -158,7 +158,7 @@ fn request(channel: &Channel, body: Option<String>) -> TestResult<ChannelMessage
     let mut input = forward(body);
     input.scope.host = binding.destination.identity.host.clone();
     input.remaining = 300 * SECOND;
-    let (request, _) = prepare_request(binding, 1, input, &caller)?;
+    let request = prepare_request(binding, 1, input, &caller)?;
     Ok(ChannelMessage::DelegatedRequest {
         request: Box::new(request),
     })
@@ -260,7 +260,7 @@ async fn a_byte_after_the_ping_preserves_the_partial_request() -> TestResult {
     let (mut requests, _responder) = channel.requests()?;
     let client = async {
         assert_eq!(read(&mut peer).await?, ChannelMessage::Ping);
-        sleep(9 * SECOND).await;
+        sleep(44 * SECOND).await;
         peer.write_all(&frame[..1]).await?;
         peer.flush().await?;
         sleep(6 * SECOND).await;
@@ -268,14 +268,14 @@ async fn a_byte_after_the_ping_preserves_the_partial_request() -> TestResult {
         peer.flush().await?;
         TestResult::Ok(())
     };
-    let (received, sent) = timeout(80 * SECOND, both(requests.receive(), client)).await?;
+    let (received, sent) = timeout(111 * SECOND, both(requests.receive(), client)).await?;
     sent?;
     received?;
     Ok(())
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_slow_reply_finishes_before_the_ping_and_its_ten_second_deadline() -> TestResult {
+async fn a_slow_reply_delays_the_ping_without_shortening_the_answer_window() -> TestResult {
     let _serial = TRANSFERS.lock().await;
     let f = Fixture::new()?;
     let (channel, mut peer) = incoming(&f, false, 65536).await?;
@@ -317,13 +317,13 @@ async fn a_slow_reply_finishes_before_the_ping_and_its_ten_second_deadline() -> 
         assert_eq!(start.elapsed().as_secs(), 74);
         TestResult::Ok(Instant::now())
     };
-    let (closed, sent, ping) = timeout(85 * SECOND, async {
+    let (closed, sent, ping) = timeout(120 * SECOND, async {
         tokio::join!(requests.receive(), send, client)
     })
     .await?;
     sent?;
     assert!(matches!(closed, Err(Error::Deadline)));
-    assert_eq!(ping?.elapsed().as_secs(), 10);
+    assert_eq!(ping?.elapsed().as_secs(), 45);
     Ok(())
 }
 
@@ -395,20 +395,22 @@ async fn six_silent_inbound_and_two_outbound_allow_reentry_after_the_probe() -> 
                 Result::Ok(Instant::now())
             };
             let (closed, ping) = both(requests.receive(), ping).await;
-            assert_eq!(ping?.elapsed().as_secs(), 10);
+            assert_eq!(ping?.elapsed().as_secs(), 45);
             assert!(matches!(closed, Err(Error::Deadline)));
             Result::Ok(requests)
         }));
     }
-    let (accepted, connected) = pair(&f).await?;
-    assert!(matches!(accepted, Err(Error::Capacity)));
-    closed(connected)?;
     let [a, b, c, d, e, g] = stale.as_mut_slice() else {
         return Err("expected six stale channels".into());
     };
     let start = Instant::now();
-    let _expired = timeout(71 * SECOND, async { tokio::try_join!(a, b, c, d, e, g) }).await??;
-    assert_eq!(start.elapsed().as_secs(), 70);
+    let mut waiting = std::pin::pin!(async { tokio::try_join!(a, b, c, d, e, g) });
+    assert!(timeout(104 * SECOND, &mut waiting).await.is_err());
+    let (accepted, connected) = pair(&f).await?;
+    assert!(matches!(accepted, Err(Error::Capacity)));
+    closed(connected)?;
+    let _expired = timeout(2 * SECOND, waiting).await??;
+    assert_eq!(start.elapsed(), 105 * SECOND);
     let mut fresh = Vec::new();
     for _ in 0..6 {
         fresh.push(incoming(&f, false, 65536).await?);
@@ -421,20 +423,42 @@ async fn six_silent_inbound_and_two_outbound_allow_reentry_after_the_probe() -> 
 
 #[tokio::test(start_paused = true)]
 async fn blocked_ping_after_a_complete_reply_returns_the_slot() -> TestResult {
+    blocked_ping(62).await?;
+    blocked_ping(71).await
+}
+
+async fn blocked_ping(limit: u32) -> TestResult {
     let f = Fixture::new()?;
     let (channel, mut peer) = incoming(&f, false, 32).await?;
     let first = request(&channel, None)?;
     let (mut requests, responder) = channel.requests()?;
     let (work, ()) = tokio::try_join!(requests.receive(), write(&mut peer, first))?;
     let start = Instant::now();
-    let sent = responder.respond(&work, reply("box-a", ""));
+    let accepted = Message::Accepted {
+        id: "c".repeat(32),
+        operation_id: format!("op-{}", "d".repeat(32)).try_into()?,
+        cursor: ipc::Cursor {
+            generation: "g".into(),
+            seq: 1,
+        },
+    };
+    let sent = responder.respond(&work, accepted);
     let ((), received) = tokio::try_join!(sent, read(&mut peer))?;
     assert!(matches!(received, ChannelMessage::DelegatedReply { .. }));
-    assert!(matches!(
-        timeout(71 * SECOND, requests.receive()).await?,
-        Err(Error::Deadline)
-    ));
-    assert_eq!(start.elapsed().as_secs(), 70);
+    let queued = async {
+        sleep(61 * SECOND).await;
+        responder.respond(&work, reply("box-a", "queued")).await
+    };
+    let receive = async { timeout(limit * SECOND, requests.receive()).await };
+    let (closed, sent) = timeout(71 * SECOND, both(receive, queued)).await?;
+    assert!(matches!(sent, Err(Error::Revoked)));
+    if limit == 62 {
+        assert!(closed.is_err());
+        assert!(matches!(requests.receive().await, Err(Error::Revoked)));
+    } else {
+        assert!(matches!(closed?, Err(Error::Deadline)));
+        assert_eq!(start.elapsed(), 70 * SECOND);
+    }
     let mut fresh = Vec::new();
     for _ in 0..8 {
         fresh.push(incoming(&f, false, 65536).await?);
@@ -450,21 +474,25 @@ async fn current_client_exchanges_only_legacy_frames_with_previous_server() -> T
     let client = client?.multiplex()?;
     let capabilities = client.capabilities();
     assert!(!capabilities.iter().any(|cap| cap == ipc::CHANNEL_LIVENESS));
-    let caller = crate::identity::external_caller("box-a")?;
     assert!(timeout(80 * SECOND, previous(&mut server)).await.is_err());
+    exchange(&client, &mut server).await?;
+    assert!(timeout(80 * SECOND, previous(&mut server)).await.is_err());
+    client.revalidate()?;
+    Ok(())
+}
+
+async fn exchange(client: &MultiplexedChannel, server: &mut Wire) -> TestResult {
+    let caller = crate::identity::external_caller("box-a")?;
     let response = reply("box-b", "");
     let serve = async {
-        let ChannelMessage::DelegatedRequest { request } = previous(&mut server).await? else {
+        let ChannelMessage::DelegatedRequest { request } = previous(server).await? else {
             return Err("missing request".into());
         };
-        write(
-            &mut server,
-            ChannelMessage::DelegatedReply {
-                sequence: request.sequence.to_string(),
-                response: Box::new(response.clone()),
-            },
-        )
-        .await?;
+        let frame = ChannelMessage::DelegatedReply {
+            sequence: request.sequence.to_string(),
+            response: Box::new(response.clone()),
+        };
+        write(server, frame).await?;
         TestResult::Ok(())
     };
     let mut input = forward(None);
@@ -472,8 +500,6 @@ async fn current_client_exchanges_only_legacy_frames_with_previous_server() -> T
     let (received, sent) = both(client.forward(input, &caller), serve).await;
     sent?;
     assert_eq!(received?, response);
-    assert!(timeout(80 * SECOND, previous(&mut server)).await.is_err());
-    client.revalidate()?;
     Ok(())
 }
 
@@ -484,30 +510,17 @@ async fn pair(f: &Fixture) -> TestResult<(Result<Channel>, Result<Channel>)> {
         certificate: f.origin.certificate(),
     })?;
     let (near, far) = duplex(65536);
+    let origin = &f.origin.endpoint().identity;
+    let server = Channel::accept_enrolled(far, &f.origin, &f.trust, &f.pool);
     Ok(both(
-        Channel::accept_enrolled(far, &f.origin, &f.trust, &f.pool),
-        Channel::connect(
-            near,
-            &f.peer,
-            &trust,
-            &f.origin.endpoint().identity,
-            &ChannelPool::new(),
-        ),
+        server,
+        Channel::connect(near, &f.peer, &trust, origin, &ChannelPool::new()),
     )
     .await)
 }
 
 #[tokio::test(start_paused = true)]
 async fn queued_transfer_answers_the_idle_probe() -> TestResult {
-    queued(false).await
-}
-
-#[tokio::test(start_paused = true)]
-async fn small_request_passes_a_queued_transfer() -> TestResult {
-    queued(true).await
-}
-
-async fn queued(small: bool) -> TestResult {
     let _serial = TRANSFERS.lock().await;
     let f = Fixture::new()?;
     let (server, client) = pair(&f).await?;
@@ -517,68 +530,79 @@ async fn queued(small: bool) -> TestResult {
     let slots = [bulk_slot().await?, bulk_slot().await?];
     let start = Instant::now();
     let serve = async {
-        for _ in 0..=usize::from(small) {
-            let work = requests.receive().await?;
-            let large = work.request().body.is_some();
-            assert_eq!(start.elapsed().as_secs(), if large { 74 } else { 61 });
-            if large {
-                assert_eq!(work.request().remaining_ms, 15_000);
-                let available = async { tokio::try_join!(bulk_slot(), bulk_slot()) };
-                drop(timeout(SECOND, available).await??);
-            }
-            responder.respond(&work, reply("box-a", "")).await?;
-        }
-        TestResult::Ok(())
+        let earlier = requests.receive().await?;
+        let answer = async {
+            sleep(61 * SECOND).await;
+            responder.respond(&earlier, reply("box-a", "early")).await
+        };
+        let (work, ()) = tokio::try_join!(requests.receive(), answer)?;
+        assert_eq!(start.elapsed(), 74 * SECOND);
+        assert!(work.request().body.is_some());
+        responder.respond(&work, reply("box-a", "sent")).await
+    };
+    let earlier = async {
+        let mut input = forward(None);
+        input.remaining = 90 * SECOND;
+        let response = client.forward(input, &caller).await?;
+        assert_eq!(response, reply("box-a", "early"));
+        assert_eq!(start.elapsed(), 61 * SECOND);
+        tokio::time::sleep_until(start + 74 * SECOND).await;
+        drop(slots);
+        Result::Ok(())
     };
     let transfer = async {
         sleep(59 * SECOND).await;
-        let size = bulk::THRESHOLD + usize::from(!small);
-        client
-            .forward(forward(Some("x".repeat(size))), &caller)
-            .await
+        let large = forward(Some("x".repeat(bulk::THRESHOLD + 1)));
+        let response = client.forward(large, &caller).await?;
+        assert_eq!(response, reply("box-a", "sent"));
+        Result::Ok(())
     };
-    let release = async {
-        if small {
-            sleep(61 * SECOND).await;
-            timeout(SECOND, client.forward(forward(None), &caller)).await??;
-        }
-        tokio::time::sleep_until(start + 74 * SECOND).await;
-        drop(slots);
-        TestResult::Ok(())
-    };
-    let (served, sent, released) = timeout(90 * SECOND, async {
-        tokio::join!(serve, transfer, release)
-    })
-    .await?;
-    released?;
-    served?;
-    sent?;
+    tokio::try_join!(serve, earlier, transfer)?;
     client.revalidate()?;
     Ok(())
 }
 
 #[tokio::test(start_paused = true)]
-async fn transfer_capacity_timeout_preserves_the_next_sequence() -> TestResult {
+async fn pong_follows_a_full_transfer_admission_wait() -> TestResult {
     let _serial = TRANSFERS.lock().await;
     let f = Fixture::new()?;
-    let (server, client) = pair(&f).await?;
-    let (mut requests, responder) = server?.requests()?;
-    let client = client?.multiplex()?;
-    let caller = crate::identity::external_caller("box-b")?;
+    let (client, server) = outgoing(&f, Server::Current).await?;
+    let mut server = server.ok_or("missing server")?;
+    let client = client?;
+    let large = request(&client, Some("x".repeat(bulk::THRESHOLD + 1)))?;
+    let client = client.multiplex()?;
     let _slots = [bulk_slot().await?, bulk_slot().await?];
-    let mut large = forward(Some("x".repeat(bulk::THRESHOLD)));
-    large.remaining = 3 * SECOND;
     let start = Instant::now();
-    assert!(matches!(
-        client.forward(large, &caller).await,
-        Err(Error::Capacity)
-    ));
-    assert_eq!(start.elapsed().as_secs(), 3);
-    let work = async {
-        let work = requests.receive().await?;
-        assert_eq!(work.request().sequence, 1);
-        responder.respond(&work, reply("box-a", "")).await
+    let wait = async {
+        sleep(59 * SECOND).await;
+        assert!(matches!(
+            client.send_for_test(large).await,
+            Err(Error::Capacity)
+        ));
+        assert_eq!(start.elapsed(), 89 * SECOND);
+        Result::Ok(())
     };
-    tokio::try_join!(work, client.forward(forward(None), &caller))?;
-    Ok(())
+    let probe = async {
+        sleep(60 * SECOND).await;
+        write(&mut server, ChannelMessage::Ping).await?;
+        write(&mut server, ChannelMessage::Ping).await?;
+        let next = ipc::encode_authenticated(&ChannelRecord::new(ChannelMessage::Ping))?;
+        server.write_all(&next[..1]).await?;
+        server.flush().await?;
+        let pong = timeout(45 * SECOND, read(&mut server)).await??;
+        assert_eq!(pong, ChannelMessage::Pong);
+        assert_eq!(start.elapsed(), 89 * SECOND);
+        assert!(timeout(SECOND, read(&mut server)).await.is_err());
+        server.write_all(&next[1..]).await?;
+        server.flush().await?;
+        assert_eq!(
+            timeout(SECOND, read(&mut server)).await??,
+            ChannelMessage::Pong
+        );
+        TestResult::Ok(())
+    };
+    let (result, pong) = both(wait, probe).await;
+    result?;
+    pong?;
+    exchange(&client, &mut server).await
 }

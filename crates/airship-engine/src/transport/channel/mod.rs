@@ -384,7 +384,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         self.authority.check_binding(&self.binding, true)?;
         let remaining = request.remaining;
         let sequence = self.sequence.checked_add(1).ok_or(Error::Replay)?;
-        let (delegated, _) = prepare_request(&self.binding, sequence, request, caller)?;
+        let delegated = prepare_request(&self.binding, sequence, request, caller)?;
         self.sequence = sequence;
         let expected_id = delegated.request_key.random.clone();
         let expected_command = delegated.invocation.command.wire();
@@ -619,7 +619,7 @@ pub(super) fn prepare_request(
     sequence: u64,
     request: ForwardRequest,
     caller: &VerifiedCaller,
-) -> Result<(DelegatedRequest, Option<ipc::bulk::Plan>)> {
+) -> Result<DelegatedRequest> {
     let remaining_ms = u64::try_from(request.remaining.as_millis()).map_err(|_| Error::Deadline)?;
     if remaining_ms == 0 || request.remaining > response_limit(&request.invocation)? {
         return Err(Error::Deadline);
@@ -648,18 +648,14 @@ pub(super) fn prepare_request(
     };
     validate_scope(&delegated)?;
     delegated.request_hash = request_hash(&delegated)?;
-    let plan = request_plan(&delegated)?;
-    Ok((delegated, plan))
-}
-
-fn request_plan(delegated: &DelegatedRequest) -> Result<Option<ipc::bulk::Plan>> {
     ipc::bulk::Plan::new(
         serde_json::to_value(ChannelRecord::new(ChannelMessage::DelegatedRequest {
             request: Box::new(delegated.clone()),
         }))
         .map_err(|_| Error::Codec)?,
     )
-    .map_err(|_| Error::Codec)
+    .map_err(|_| Error::Codec)?;
+    Ok(delegated)
 }
 
 fn validate_scope(request: &DelegatedRequest) -> Result<()> {
@@ -797,15 +793,7 @@ async fn send(stream: &mut (impl AsyncWrite + Unpin), message: ChannelMessage) -
         return send_frame(stream, record.message).await;
     };
     drop(record);
-    let transfer = super::bulk_slot().await.map_err(|_| Error::Capacity)?;
-    send_bulk(stream, plan, transfer).await
-}
-
-async fn send_bulk(
-    stream: &mut (impl AsyncWrite + Unpin),
-    plan: ipc::bulk::Plan,
-    _transfer: tokio::sync::SemaphorePermit<'_>,
-) -> Result<()> {
+    let _transfer = super::bulk_slot().await.map_err(|_| Error::Capacity)?;
     let ipc::bulk::Frame::Begin { contents, .. } = &plan.begin else {
         return Err(Error::Codec);
     };
@@ -813,9 +801,17 @@ async fn send_bulk(
     send_frame(stream, ChannelMessage::Bulk { frame: plan.begin }).await?;
     for (body, reference) in plan.bodies.iter().zip(contents) {
         for (index, bytes) in body.chunks(ipc::bulk::CHUNK_LEN).enumerate() {
-            let offset = (index * ipc::bulk::CHUNK_LEN) as u64;
-            let frame = ipc::bulk::Frame::chunk(&reference.content, offset, bytes);
-            send_frame(stream, ChannelMessage::Bulk { frame }).await?;
+            send_frame(
+                stream,
+                ChannelMessage::Bulk {
+                    frame: ipc::bulk::Frame::chunk(
+                        &reference.content,
+                        (index * ipc::bulk::CHUNK_LEN) as u64,
+                        bytes,
+                    ),
+                },
+            )
+            .await?;
             tokio::task::yield_now().await;
         }
     }
