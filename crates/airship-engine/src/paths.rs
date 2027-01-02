@@ -140,6 +140,14 @@ impl Paths {
         self.home.join("state/control.sqlite3")
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn test_connection(&self) -> rusqlite::Result<rusqlite::Connection> {
+        crate::storage::open_connection(
+            self.database(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+    }
+
     pub fn checkpoints(&self) -> PathBuf {
         self.home.join("checkpoints")
     }

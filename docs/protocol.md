@@ -461,11 +461,20 @@ that controller remains in the inventory. A configured alias that fails is still
   redirect and session state, including the ordered receipts, in one local SQLite row per
   move reservation. This row survives service restarts. It stays out of the move record
   sent to peers because a full receipt history can exceed that record's 256 KiB limit.
-  A repeated import keeps the original copy. After launch, an abort stops the destination
-  and records the unit as closed. The abort holds the lease until the pane used by that
-  launch is closed or gone. A retry skips the stop and checks the pane again. Finalizing
-  an abort or expiry restores the former record and receipts, removes the launches added
-  by the move and releases the name and capacity in one transaction. The restored record
+  A repeated import keeps the original copy.
+
+  After launch on another host, an abort confirms shutdown and records the closed unit,
+  abort diagnostic and close event together before removing the pane. A missing terminal
+  alone cannot prove shutdown. If the service exits before recording closure, a retry
+  must confirm shutdown again. Once closure is recorded the destination can restart,
+  skip the stop and finish removing the pane. It keeps the lease until the pane is gone.
+
+  For issue 678, if the service exits after recording its intent to finalize an abort
+  or expiry, the destination resolves the original intent with its saved evidence.
+  A failed finalization stays failed. The final transaction releases the lease, name
+  and capacity and undoes the imports. On a first import it redirects the closed unit
+  to the source and clears the removed pane. On a return it restores the former record
+  and receipts and removes the launches added by the move. The restored record
   keeps its pane only if the return never launched into it. Pending lane results can follow
   the old redirect again. Completing the move keeps the imported state. Either outcome
   removes the saved copy with the reservation.
@@ -661,7 +670,8 @@ that controller remains in the inventory. A configured alias that fails is still
   report any still outstanding.
 - An unsaved lane whose owner is already gone is held for one hour, then closed the same way. An owner on another
   host counts as gone only when that host answers that it closed there and did not move. An unreachable host, or an
-  owner with no record, does not.
+  owner with no record, does not. A move lease makes a closure provisional. The local sweep checks the lease
+  together with the closed record, and a remote host withholds the closure while the lease remains.
 - `lane reap` skips a lane with unsaved work and gives the reason in `skipped`. Without a name it also skips
   interrupted lanes.
 - `lane.status` is computed when read, never stored: the first match of `needs_input`, `ci_failed`,

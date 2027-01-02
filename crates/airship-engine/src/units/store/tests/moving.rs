@@ -1150,6 +1150,11 @@ fn first_import_keeps_questions_and_references_only_on_commit() -> Result<()> {
                     Some(move_hooks::DESTINATION_ABORTED.into()),
                     1010,
                 )?;
+                let pending = select_units(&db, "id=?1", [&unit.id])?
+                    .pop()
+                    .ok_or(Error::NotFound)?;
+                assert_eq!(pending.pane.as_deref(), Some("%2"));
+                assert!(move_hooks::lease(&db, &unit.id)?.is_some());
             } else {
                 let rejected = Request::NotAttempted {
                     unit: intent.id,
@@ -1184,19 +1189,7 @@ fn first_import_keeps_questions_and_references_only_on_commit() -> Result<()> {
                 .pop()
                 .ok_or(Error::NotFound)?;
             one_close(&db, &unit.id)?;
-            if launch && state == State::Aborted {
-                let pane = closed.pane.clone().ok_or(Error::NotFound)?;
-                apply(
-                    &mut db,
-                    Request::RetirePane {
-                        unit: unit.id.clone(),
-                        launch: closed.launch_id.clone(),
-                        pane,
-                    },
-                    9001,
-                )?;
-                assert!(retained(&db, &unit.id)?.is_empty());
-            }
+            assert!(closed.pane.is_none());
             let mut next = source.clone();
             next_session(&mut next)?;
             commit_again(&mut db, &next)?;

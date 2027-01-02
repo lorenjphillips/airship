@@ -45,7 +45,7 @@ fn forget_checks(service: &Service) -> TestResult {
     Ok(())
 }
 
-async fn held(service: &Service) -> TestResult<Vec<(String, String, String)>> {
+pub(super) async fn held(service: &Service) -> TestResult<Vec<(String, String, String)>> {
     let listed = read(service, CommandId::Ls, json!({})).await?;
     let rows = listed["units"].as_array().into_iter().flatten();
     let rows = rows.filter(|row| row["role"] == "lane").map(|row| {
