@@ -1712,6 +1712,8 @@ the indexed version; a new search refreshes it. Clients should display coverage 
 empty, loading and error states and keep the original anchor when changing selection asynchronously.
 
 Queued plain answers, including those accepted with `--accept-all`, remain eligible for delivery in answer order across policy revisions (issue 708).
+Maintenance keeps an armed batch’s list of answered questions past seven days while any answer is waiting for delivery, moving with its unit or awaiting confirmation (issue 715).
+Once every answer is delivered or resolved, the next maintenance pass can compact the expired result.
 An approval that carries a host or settings action can be delivered only under the policy revision that accepted it.
 If the revision changes while the approval is queued, the question stays `answered` with `delivered:false`.
 
