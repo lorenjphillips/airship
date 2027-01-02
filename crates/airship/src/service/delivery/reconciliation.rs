@@ -295,31 +295,35 @@ pub(in crate::service) async fn seal_clear(
     Ok(())
 }
 
-pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
-    poll_with_clock(service, now).await
+pub(in crate::service) async fn work_units(service: &Service) -> Result<Vec<String>, ErrorRecord> {
+    let Reply::PendingUnits(pending) = request(service, Request::WorkUnits).await? else {
+        return Err(error("internal", "delivery work units unavailable"));
+    };
+    Ok(pending)
 }
 
-async fn poll_with_clock(
+pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
+    let pending = work_units(service).await?;
+    poll_units(service, &pending, now).await
+}
+
+pub(in crate::service) async fn poll_units(
     service: &Service,
+    pending: &[String],
     wall_time: impl Fn() -> u64,
 ) -> Result<(), ErrorRecord> {
     let Some(context) = &service.units else {
         return Ok(());
     };
-    let Reply::PendingUnits(pending) = request(service, Request::WorkUnits).await? else {
-        return Err(error("internal", "delivery work units unavailable"));
-    };
     context
         .held
-        .keep(|unit| pending.iter().any(|pending| pending == unit));
+        .keep(|unit| pending.binary_search_by(|id| id.as_str().cmp(unit)).is_ok());
     if pending.is_empty() {
         return Ok(());
     }
-    for unit in
-        units::snapshot(service).await?.units.iter().filter(|unit| {
-            unit.closed.is_none() && unit.phase == "live" && pending.contains(&unit.id)
-        })
-    {
+    for unit in units::snapshot(service).await?.units.iter().filter(|unit| {
+        unit.closed.is_none() && unit.phase == "live" && pending.binary_search(&unit.id).is_ok()
+    }) {
         if context
             .held
             .still(&observations::projection(service, unit).await?)
