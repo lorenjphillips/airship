@@ -39,17 +39,17 @@ pub(super) async fn precopy(service: &Service, source: &Record) -> Result<(), Er
 }
 
 pub(super) async fn folders(service: &Service, first: &str) -> Result<Vec<PathBuf>, ErrorRecord> {
-    let mut recent = units::select(service, units::Selection::Directories).await?;
-    recent.extend(units::by_id(service, first).await?);
-    recent.sort_by_key(|unit| (unit.id != first, std::cmp::Reverse(unit.started)));
-    let mut folders: Vec<PathBuf> = Vec::new();
-    for unit in recent {
-        let folder = PathBuf::from(&unit.spec.cwd);
-        if !folders.contains(&folder) {
-            folders.push(folder);
-        }
+    use airship_engine::units;
+    match units::request(
+        &service.writer,
+        units::Request::Locations(units::LocationQuery::MoveFolders(first.into())),
+    )
+    .await
+    .map_err(storage_error)?
+    {
+        units::Reply::MoveFolders(paths) => Ok(paths),
+        _ => Err(error("internal", "unexpected move folders reply")),
     }
-    Ok(folders)
 }
 
 pub(super) async fn offer_history(

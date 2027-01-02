@@ -1,6 +1,6 @@
 use super::*;
 
-const SAVED_SPEC_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const SAVED_SPEC_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<Option<Reply>> {
     Ok(Some(match request {
@@ -24,6 +24,15 @@ pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<O
             }
             Reply::ClosedLanes(launches)
         }
+        Request::Locations(query) => match query {
+            LocationQuery::Projects => Reply::Projects(locations::projects(connection)?),
+            LocationQuery::MoveFolders(first) => {
+                Reply::MoveFolders(locations::folders(connection, first)?)
+            }
+            LocationQuery::CheckpointHomes { adapters, home } => {
+                Reply::CheckpointHomes(locations::homes(connection, adapters, home.as_deref())?)
+            }
+        },
         Request::Select(query) => Reply::Selected(select(connection, query)?),
         Request::Read => Reply::Snapshot(std::sync::Arc::new(snapshot(connection)?)),
         Request::Launch { unit, launch: id } => {
@@ -138,10 +147,6 @@ pub(super) fn select(connection: &Connection, query: &Selection) -> Result<Vec<U
             "id=(SELECT id FROM units WHERE json_valid(spec) AND
                  coalesce(json_extract(spec,'$.worktree.path'),json_extract(spec,'$.runner.specification.worktree.path'))=?1
                  ORDER BY closed IS NULL DESC,closed DESC,name,id LIMIT 1)", [path]),
-        Selection::Projects => select_units(connection, &format!("id IN ({})",
-            latest_by("cwd", "AND json_extract(spec,'$.worktree') IS NULL AND json_extract(spec,'$.runner') IS NULL")), []),
-        Selection::Directories => select_units(connection, &format!("id IN ({})", latest_by("cwd", "")), []),
-        Selection::Environments => select_units(connection, &format!("id IN ({})", latest_by("launch.env", "")), []),
         Selection::Workspaces => select_units(connection, &format!(
             "id IN (SELECT id FROM units WHERE closed IS NULL UNION ALL SELECT * FROM ({}) UNION ALL SELECT * FROM ({}))",
             latest_by("cwd", ""),latest_by("launch.cwd", "")), []),

@@ -34,6 +34,7 @@ impl Database {
         configure(&connection, true)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         initialize_schema(&transaction)?;
+        crate::units::store::locations::set_home(&transaction, paths.home())?;
         let existing: Option<(u64, String)> = transaction
             .query_row(
                 "SELECT schema_version,host_identity FROM meta WHERE singleton=1",
