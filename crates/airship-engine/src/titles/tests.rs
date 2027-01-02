@@ -369,3 +369,49 @@ async fn backfill_skips_the_entire_oversized_line_and_reads_later_turns() -> Res
     assert!(apply(&mut db, Request::NextBackfill, start.elapsed().as_secs())?.is_null());
     Ok(())
 }
+
+#[test]
+fn oversized_first_record_cannot_supply_another_sessions_title() -> Result<()> {
+    let mut db = retained()?;
+    let path = transcript_path()?;
+    let header =
+        json!({"type":"session_meta","payload":{"id":"other","padding":"x".repeat(200 * 1024)}});
+    let user = json!({"type":"event_msg","payload":{"type":"user_message","message":"Sort search results"}});
+    std::fs::write(&path, format!("{header}\n{user}\n"))?;
+    db.execute(
+        "UPDATE retained_sessions SET runtime='codex',path=?1",
+        [path.to_string_lossy().as_ref()],
+    )?;
+    apply(&mut db, Request::Backfill, 0)?;
+    std::fs::remove_file(path)?;
+    assert!(apply(&mut db, Request::NextBackfill, 0)?.is_null());
+    assert!(current(&db)?["title"].is_null());
+    Ok(())
+}
+
+#[test]
+fn unreadable_transcript_retries_after_an_hour() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut db = retained()?;
+    let path = transcript_path()?;
+    let title =
+        json!({"type":"custom-title","sessionId":"session","customTitle":"Search ordering"});
+    std::fs::write(&path, title.to_string())?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))?;
+    if std::fs::File::open(&path).is_ok() {
+        std::fs::remove_file(path)?;
+        return Ok(());
+    }
+    db.execute(
+        "UPDATE retained_sessions SET path=?1",
+        [path.to_string_lossy().as_ref()],
+    )?;
+    apply(&mut db, Request::Backfill, 100)?;
+    assert_eq!(apply(&mut db, Request::NextBackfill, 100)?, 3600);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    apply(&mut db, Request::Backfill, 3700)?;
+    std::fs::remove_file(path)?;
+    assert_eq!(current(&db)?["title"], "Search ordering");
+    assert!(apply(&mut db, Request::NextBackfill, 3700)?.is_null());
+    Ok(())
+}

@@ -20,7 +20,12 @@ pub(super) async fn run(service: Arc<Service>) {
     let mut changes = service.writer.title_changes();
     let floor = Duration::from_secs(5);
     let mut earliest = tokio::time::Instant::now();
-    let mut configured = refresh(&service).await.is_ok();
+    while refresh(&service).await.is_err() {
+        tokio::select! {
+            _ = stop.changed() => return,
+            _ = tokio::time::sleep(floor) => {}
+        }
+    }
     loop {
         tokio::select! {
             _ = stop.changed() => return,
@@ -33,12 +38,7 @@ pub(super) async fn run(service: Arc<Service>) {
             continue;
         };
         if delay == 0 {
-            if !configured {
-                configured = refresh(&service).await.is_ok();
-            }
-            if configured {
-                let _ = request(&service.writer, Request::Backfill).await;
-            }
+            let _ = request(&service.writer, Request::Backfill).await;
             continue;
         }
         tokio::select! {
@@ -99,47 +99,121 @@ pub(super) async fn refresh_path(service: &Service) -> Result<(), ErrorRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::units::start_tests::{Fixture, TestResult, service};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::service::units::start_tests::{self, Fixture, TestResult, service};
+    use airship_engine::observations;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::mpsc;
 
-    #[tokio::test(start_paused = true)]
-    async fn idle_titles_submit_no_work_for_ten_minutes() -> TestResult {
-        let fixture = Fixture::new()?;
-        let service = Arc::new(service(&fixture.0).await?);
-        let submissions = Arc::new(AtomicUsize::new(0));
-        let count = submissions.clone();
+    fn submissions(
+        service: &Service,
+        fail_first_mode: bool,
+    ) -> TestResult<mpsc::Receiver<Request>> {
+        let (send, receive) = mpsc::channel(8);
+        let fail = AtomicBool::new(fail_first_mode);
         service.writer.on_submission(Box::new(move |request| {
             if let DbRequest::Units(airship_engine::units::Request::Session(session)) = request
-                && matches!(
-                    session.as_ref(),
-                    airship_engine::units::session_ops::Request::Titles(_)
-                )
+                && let airship_engine::units::session_ops::Request::Titles(title) = session.as_ref()
             {
-                count.fetch_add(1, Ordering::Relaxed);
+                send.try_send(title.clone())
+                    .map_err(|_| storage::Error::Closed)?;
+                if matches!(title, Request::Mode(_)) && fail.swap(false, Ordering::Relaxed) {
+                    return Err(storage::Error::StoreBusy);
+                }
             }
             Ok(())
         }))?;
-        let idle = async {
-            for _ in 0..100_000 {
-                if submissions.load(Ordering::Relaxed) >= 2 {
-                    break;
-                }
-                tokio::task::yield_now().await;
+        Ok(receive)
+    }
+
+    #[test]
+    fn idle_titles_submit_no_work_for_ten_minutes() -> TestResult {
+        start_tests::run(async {
+            tokio::time::pause();
+            let fixture = Fixture::new()?;
+            let service = Arc::new(service(&fixture.0).await?);
+            let mut requests = submissions(&service, false)?;
+            let idle = async {
+                assert!(
+                    matches!(requests.recv().await, Some(Request::Mode(mode)) if mode == "local")
+                );
+                assert!(matches!(requests.recv().await, Some(Request::NextBackfill)));
+                service.writer.submit(DbRequest::Maintain).await?;
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                assert!(matches!(
+                    requests.try_recv(),
+                    Err(mpsc::error::TryRecvError::Empty)
+                ));
+                request(&service.writer, Request::Mode("off".into())).await?;
+                assert!(
+                    matches!(requests.recv().await, Some(Request::Mode(mode)) if mode == "off")
+                );
+                assert!(matches!(requests.recv().await, Some(Request::NextBackfill)));
+                TestResult::Ok(())
+            };
+            tokio::select! {
+                biased;
+                _ = run(service.clone()) => Err("title loop stopped".into()),
+                result = idle => result,
             }
-            let startup = submissions.load(Ordering::Relaxed);
-            assert!(startup >= 2);
-            service.writer.submit(DbRequest::Maintain).await?;
-            tokio::time::sleep(Duration::from_secs(600)).await;
-            assert_eq!(submissions.load(Ordering::Relaxed), startup);
-            let after_mode = startup + 1;
+        })
+    }
+
+    #[test]
+    fn failed_startup_refresh_retries_while_stored_mode_is_off() -> TestResult {
+        start_tests::run(async {
+            tokio::time::pause();
+            let fixture = Fixture::new()?;
+            let service = Arc::new(service(&fixture.0).await?);
             request(&service.writer, Request::Mode("off".into())).await?;
-            service.writer.submit(DbRequest::Maintain).await?;
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            service.stop.send_replace(true);
-            assert!(submissions.load(Ordering::Relaxed) > after_mode);
-            TestResult::Ok(())
-        };
-        let ((), result) = tokio::join!(run(service.clone()), idle);
-        result
+            let unit =
+                crate::service::moves::reservation_tests::bound_unit(&service, "claude").await?;
+            let path = fixture.0.join("history.jsonl");
+            let message = json!({
+                "type":"user","sessionId":unit.session_id,
+                "message":{"content":"Improve search results"}
+            });
+            std::fs::write(&path, message.to_string())?;
+            observations::request(
+                &service.writer,
+                observations::Request::Commit {
+                    projection: Box::new(observations::Projection {
+                        fence: observations::Fence {
+                            unit: unit.id.clone(),
+                            launch: unit.launch_id,
+                            session: unit.session_id,
+                            unit_revision: unit.revision,
+                            revision: 0,
+                        },
+                        runtime: "claude".into(),
+                        data: json!({"transcript":path}),
+                    }),
+                    events: vec![],
+                    retain: None,
+                    reset: false,
+                },
+            )
+            .await?;
+            let mut requests = submissions(&service, true)?;
+            let recovery = async {
+                assert!(
+                    matches!(requests.recv().await, Some(Request::Mode(mode)) if mode == "local")
+                );
+                let failed = tokio::time::Instant::now();
+                assert!(
+                    matches!(requests.recv().await, Some(Request::Mode(mode)) if mode == "local")
+                );
+                assert_eq!(failed.elapsed().as_secs(), 5);
+                assert!(matches!(requests.recv().await, Some(Request::NextBackfill)));
+                assert!(matches!(requests.recv().await, Some(Request::Backfill)));
+                let result = request(&service.writer, Request::Read(unit.id)).await?;
+                assert_eq!(result["title"], "Improve search results");
+                TestResult::Ok(())
+            };
+            tokio::select! {
+                biased;
+                _ = run(service.clone()) => Err("title loop stopped".into()),
+                result = recovery => result,
+            }
+        })
     }
 }

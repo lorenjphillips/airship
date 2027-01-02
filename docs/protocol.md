@@ -1956,13 +1956,17 @@ Claude launches with its unit name only when that name was chosen, because a nam
 session stops generating its own title; a generated name reported as a title is ignored.
 
 Historical backfill uses an indexed, durable queue. Each step reads at most 64 KiB and
-256 lines with a 10 ms time budget. A line too long for a full step is skipped through its
-newline in bounded steps. The queue saves the offset and whether the scan is skipping a line.
-An unavailable transcript ends the scan and keeps the saved title and position. A retained
-offset change requeues the scan at its saved position. A new path starts a new scan.
-The service applies the title mode at startup and on configuration refresh. It waits for
-title queue or mode changes and the next due time, with at least five seconds between passes
-(issue 687). Unusable input does not finalize a
+256 lines with a 10 ms time budget. The first record must fit in one step and identify
+the retained session. Otherwise the scan ends without importing a title. Later oversized
+lines are skipped through their newline in bounded steps. The queue saves the offset and
+whether the scan is skipping a line. A missing transcript, a nonregular file or a runtime
+without a reader ends the scan. Other I/O failures retry after one hour. Both outcomes
+preserve the saved title and position. A retained offset change requeues the scan at its
+saved position. A new path starts a new scan.
+The service retries a failed startup configuration read or mode update every five seconds,
+even with titles off or the queue empty. After success, configuration changes apply through
+explicit refreshes. The worker waits for queue or mode changes or the next due time, with
+at least five seconds between passes (issue 687). Unusable input does not finalize a
 generic title. All candidates survive moves. Provisional title state binds transactionally and
 is pruned when its launch or conversation ends.
 

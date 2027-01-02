@@ -357,7 +357,7 @@ impl PreflightInspection {
 
 #[cfg(test)]
 #[path = "../move_reservation_tests.rs"]
-mod reservation_tests;
+pub(super) mod reservation_tests;
 
 #[cfg(test)]
 mod tests;
