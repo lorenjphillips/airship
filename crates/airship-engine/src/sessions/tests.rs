@@ -984,6 +984,13 @@ fn transcript_finds_one_session_after_repeated_name_reuse() -> Result<()> {
             [if by_id { "renamed" } else { "unit" }],
         )?;
         fixture.file("wanted", &[message("wanted", "event", 1, "retained")])?;
+        fixture.database.execute_batch(
+            "UPDATE retained_sessions SET launch='f',observed=1;
+             INSERT INTO retained_sessions SELECT unit,'b',runtime,session,name,host,cwd,env,NULL,0,2,2,NULL
+                FROM retained_sessions WHERE launch='f';
+             INSERT INTO retained_sessions SELECT unit,'a',runtime,session,name,host,cwd,env,path,0,3,3,NULL
+                FROM retained_sessions WHERE launch='f';",
+        )?;
         fixture.database.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
         INSERT INTO retained_sessions SELECT CASE WHEN ?1 THEN 'unit' ELSE 'past-'||i END,i,'claude',i,'unit','local','','{}',NULL,0,1,1,2 FROM n",[by_id])?;
         fixture.database.progress_handler(3000, Some(|| true))?;

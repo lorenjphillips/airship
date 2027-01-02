@@ -15,24 +15,25 @@ pub(super) fn read(db: &Connection, owner: &str) -> Result<String> {
 fn owner(row: &str) -> String {
     let parent = format!("json_extract({row}.spec,'$.parent')");
     format!(
-        "CASE WHEN json_valid({row}.spec) AND json_extract({row}.spec,'$.role')='lane'
-        THEN substr({parent},instr({parent},':')+1) END"
+        "CASE WHEN json_valid({row}.spec) THEN
+            CASE WHEN json_extract({row}.spec,'$.role')='lane' AND json_type({row}.spec,'$.parent')='text'
+            THEN substr({parent},instr({parent},':')+1) END END"
     )
 }
 
 fn finished(row: &str) -> String {
     format!(
-        "({row}.closed IS NOT NULL OR {row}.phase IN ('stopped','closed')
-        OR json_extract({row}.spec,'$.runner.failure') IS NOT NULL)"
+        "CASE WHEN {row}.closed IS NOT NULL OR {row}.phase IN ('stopped','closed') THEN 1
+         WHEN json_valid({row}.spec) THEN json_extract({row}.spec,'$.runner.failure') IS NOT NULL
+         ELSE 0 END"
     )
 }
 
 pub(super) fn install(db: &Connection) -> Result<()> {
-    if db.table_exists(None, "lane_activity")? {
-        return Ok(());
+    if !db.table_exists(None, "lane_activity")? {
+        db.execute_batch("CREATE TABLE lane_activity(owner TEXT PRIMARY KEY, lanes INTEGER NOT NULL, token TEXT NOT NULL)")?;
+        seed(db)?;
     }
-    db.execute_batch("CREATE TABLE lane_activity(owner TEXT PRIMARY KEY, lanes INTEGER NOT NULL, token TEXT NOT NULL)")?;
-    seed(db)?;
     let old = owner("OLD");
     let new = owner("NEW");
     let remove = format!(
@@ -42,11 +43,14 @@ pub(super) fn install(db: &Connection) -> Result<()> {
     let add = format!("INSERT INTO lane_activity SELECT {new},1,lower(hex(randomblob(32))) WHERE {new} IS NOT NULL
         ON CONFLICT(owner) DO UPDATE SET lanes=lanes+1,token=excluded.token;");
     db.execute_batch(&format!(
-        "CREATE TRIGGER lane_added AFTER INSERT ON units BEGIN {add} END;
+        "DROP TRIGGER IF EXISTS lane_added;
+         DROP TRIGGER IF EXISTS lane_removed;
+         DROP TRIGGER IF EXISTS lane_changed;
+         CREATE TRIGGER lane_added AFTER INSERT ON units BEGIN {add} END;
          CREATE TRIGGER lane_removed AFTER DELETE ON units BEGIN {remove} END;
          CREATE TRIGGER lane_changed AFTER UPDATE OF spec,launch_id,phase,closed ON units
          WHEN {old} IS NOT {new} OR ({new} IS NOT NULL AND
-             (OLD.launch_id<>NEW.launch_id OR {}<>{}))
+             (OLD.launch_id<>NEW.launch_id OR (OLD.phase='stop_intent' OR {})<>(NEW.phase='stop_intent' OR {})))
          BEGIN {remove} {add} END;",
         finished("OLD"),
         finished("NEW")

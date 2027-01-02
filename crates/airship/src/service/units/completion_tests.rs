@@ -824,7 +824,7 @@ async fn completions_reach_a_recently_ticked_owner_within_the_completion_gap() -
 fn only_other_messages_and_owned_lanes_count_as_a_change_between_nudges() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;
-        let service = service(&fixture.0).await?;
+        let service = quiet(&fixture.0).await?;
         let owner = launch(&service, "planner", None, 71).await?;
         let other = launch(&service, "other", None, 72).await?;
         let read = async || -> TestResult<Value> {
@@ -843,9 +843,21 @@ fn only_other_messages_and_owned_lanes_count_as_a_change_between_nudges() -> Tes
         assert_ne!(started["lanes"], quiet["lanes"]);
         assert_eq!(read().await?, started);
         finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
-        transition(&service, &lane, "stopped").await?;
+        super::lanes_tests::complete_start(&service, &lane).await?;
+        let stop = super::lanes_tests::accept(&service, &lane.name, false).await?;
+        let stopping = read().await?;
+        assert_ne!(stopping["lanes"], started["lanes"]);
+        run_job(&service, &stop).await.map_err(failure)?;
         let finished = read().await?;
-        assert_ne!(finished["lanes"], started["lanes"]);
+        assert_eq!(finished, stopping);
+        let mut forge = super::gate_due_tests::Forge::default();
+        let mut tick = json!({"hook":"tick.check","id":"idle","now":60000,"settings":{},"state":{},
+            "input":{"units":[{"unit_id":owner.id,"name":owner.name,"role":"orchestrator",
+                "activity":"idle","since":0,"started":0}],"activity":{&owner.id:finished}}});
+        let sent = native::hook("default.ticks", &tick, &mut forge)?;
+        assert_eq!(sent["result"]["actions"][0]["unit"], owner.name);
+        tick["state"][&owner.id] = sent["result"]["actions"][0]["seen"].clone();
+        tick["input"]["last_sent"][&owner.name] = tick["now"].clone();
         let stale = snapshot(&service).await.map_err(failure)?;
         assert!(
             stale
@@ -858,12 +870,25 @@ fn only_other_messages_and_owned_lanes_count_as_a_change_between_nudges() -> Tes
             .iter()
             .find(|unit| unit.id == owner.id)
             .ok_or("missing owner")?;
-        transition(&service, &lane, "closed").await?;
+        let close =
+            super::lanes_tests::accept_command(&service, CommandId::Close, &lane.name, false)
+                .await?;
+        assert_eq!(read().await?, finished);
+        run_job(&service, &close).await.map_err(failure)?;
         let during = session_cmds::nudge_activity(&service, &[(planner, None)], &json!({}))
             .await
             .map_err(failure)?;
         assert_eq!(during[&owner.id], finished);
         assert_eq!(read().await?, finished);
+        tick["input"]["activity"] = during;
+        for (minutes, count) in [(61, 0), (119, 0), (120, 1)] {
+            tick["now"] = json!(60000 + minutes * 60);
+            let reply = native::hook("default.ticks", &tick, &mut forge)?;
+            assert_eq!(
+                reply["result"]["actions"].as_array().map(Vec::len),
+                Some(count)
+            );
+        }
 
         let changed = |tick: Value, status: &str, asker: &str, submitted| -> TestResult<u64> {
             let queue = serde_json::from_value(json!({"unit":owner.id,"revision":1,"messages":[

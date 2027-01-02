@@ -3,7 +3,8 @@ use super::start_tests::{Fixture, TestResult, failure, local, run, service};
 use super::*;
 use airship_framework_default::native;
 
-struct Forge {
+#[derive(Default)]
+pub(super) struct Forge {
     merged_at: u64,
     build_label: Option<String>,
 }
@@ -146,12 +147,7 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             runner["vars"] = json!({"default_branch":"main"});
         })
         .await?;
-        for (lane, status) in [
-            (&red, "failed"),
-            (&green, "done"),
-            (&prefix, "done"),
-            (&named, "done"),
-        ] {
+        for (lane, status) in [(&red, "failed"), (&prefix, "done"), (&named, "done")] {
             finish(
                 &first,
                 lane,
@@ -169,6 +165,25 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             )
             .await?;
         }
+        finish(
+            &first,
+            &green,
+            json!({"launch_id":green.launch_id,"status":"done","summary":"passed"}),
+        )
+        .await?;
+        let paths = &first
+            .units
+            .as_ref()
+            .ok_or("missing context")?
+            .launcher
+            .paths;
+        paths.test_connection()?.execute(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<256)
+             INSERT INTO units SELECT 'pr-'||i,'pr-'||i,host,json_set(spec,'$.parent',?1),
+                'pr-'||i,NULL,NULL,phase,NULL,1,started,closed,operation_id
+             FROM units CROSS JOIN n WHERE id=?2",
+            [&owner.id, &prefix.id],
+        )?;
         drop(first);
         let service = service(&fixture.0).await?;
         let saved = snapshot(&service).await.map_err(failure)?;
@@ -238,16 +253,10 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             },
         )]
         .into();
-        let counted = session_cmds::verified_gates(
-            &service,
-            std::iter::once(&named),
-            &eligible,
-            &framework,
-            now(),
-        )
-        .await
-        .map_err(failure)?;
-        assert_eq!(counted, json!({&owner.id:named_fetch}));
+        let closed = session_cmds::gate_input(&service, &[], &[&owner], &framework, &json!({}))
+            .await
+            .map_err(failure)?;
+        assert_eq!(closed["main_gates"], json!({&owner.id:named_fetch}));
         let mut legacy = green.clone();
         let mut unverified = named.clone();
         for lane in [&mut legacy, &mut unverified] {

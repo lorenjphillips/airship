@@ -544,15 +544,25 @@ fn lane_activity_preserves_existing_backoff_and_tracks_finished_launches() -> Re
         'previous',NULL,NULL,'closed',NULL,1,1,2,operation_id FROM units WHERE id=?2",
         params![owner.id, lane.id],
     )?;
+    db.execute(
+        "UPDATE units SET phase='stop_intent' WHERE id=?1",
+        [&lane.id],
+    )?;
     initialize(&db)?;
     let mut launches = [(lane.launch_id.as_str(), false), ("previous", true)];
     launches.sort_unstable();
     let token = || activity::read(&db, &owner.id);
-    let live = token()?;
-    assert_eq!(live, hash(&serde_json::to_vec(&launches)?));
+    let seeded = token()?;
+    assert_eq!(seeded, hash(&serde_json::to_vec(&launches)?));
+    db.execute(
+        "UPDATE units SET phase='launch_unknown' WHERE id=?1",
+        [&lane.id],
+    )?;
+    let unknown = token()?;
+    assert_ne!(unknown, seeded);
     db.execute("UPDATE units SET phase='stopped' WHERE id=?1", [&lane.id])?;
     let stopped = token()?;
-    assert_ne!(stopped, live);
+    assert_ne!(stopped, unknown);
     initialize(&db)?;
     db.execute(
         "UPDATE units SET phase='closed',closed=1002 WHERE id=?1",
@@ -564,5 +574,36 @@ fn lane_activity_preserves_existing_backoff_and_tracks_finished_launches() -> Re
         [&lane.id],
     )?;
     assert_ne!(token()?, stopped);
+    Ok(())
+}
+
+#[test]
+fn malformed_specs_and_non_text_parents_do_not_count_as_lanes() -> Result<()> {
+    let mut db = database()?;
+    let unit = launch(&mut db, "planner", "orchestrator", None)?;
+    for batch in ["seed", "insert"] {
+        for (i, spec) in [
+            "{",
+            r#"{"role":"lane","parent":42}"#,
+            r#"{"role":"lane","parent":{}}"#,
+        ]
+        .iter()
+        .enumerate()
+        {
+            db.execute(
+                "INSERT INTO units SELECT ?1,?1,host,?2,?1,NULL,NULL,'live',NULL,1,1,NULL,operation_id
+                 FROM units WHERE id=?3",
+                params![format!("{batch}-{i}"),spec,unit.id],
+            )?;
+        }
+        if batch == "seed" {
+            initialize(&db)?;
+        }
+        db.execute("UPDATE units SET phase='stopped' WHERE id<>?1", [&unit.id])?;
+        for owner in ["42", "{}"] {
+            assert_eq!(activity::read(&db, owner)?, hash(b"[]"));
+        }
+        assert_eq!(db.execute("DELETE FROM units WHERE id<>?1", [&unit.id])?, 3);
+    }
     Ok(())
 }
