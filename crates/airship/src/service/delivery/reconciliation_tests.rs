@@ -304,8 +304,27 @@ async fn disconnected_send_recovers_only_after_the_same_request_is_acknowledged(
         let first = send(&invocation).await.map_err(failure)?;
         let operation = first.data["operation_id"].clone();
         let message = first.data["message_id"].clone();
-        let (mut server, client) = UnixStream::pair()?;
+        let (mut server, client) = std::os::unix::net::UnixStream::pair()?;
+        server.set_nonblocking(true)?;
         drop(client);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            match std::io::Read::read(&mut server, &mut [0]) {
+                Ok(count) => {
+                    assert_eq!(count, 0, "expected EOF from disconnected client");
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "expected EOF within 3 seconds of disconnecting the client"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let mut server = UnixStream::from_std(server)?;
         assert!(
             finish(
                 service,
