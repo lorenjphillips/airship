@@ -8,6 +8,69 @@ enum ChatScrollHarness {
                                         containerSize: CGSize(width: 720, height: viewport)))
     }
 
+    @MainActor static func readingPosition() {
+        let history = ChatHistory(), scroll = ChatScroll()
+        let call = TranscriptEvent(id: "above", kind: "tool", tool: TranscriptTool(category: "task", title: "Synthetic task", status: "ok"))
+        func reply(_ n: Int) -> TranscriptEvent { TranscriptEvent(id: "reader", kind: "assistant", text: "Reply \(n)") }
+        history.replace(TranscriptPage(session_id: "first", events: [call, reply(0)]))
+        history.browse()
+        func layout(_ offset: CGFloat, _ height: CGFloat = 46, width: CGFloat = 720) -> ChatExtent {
+            let viewport = CGRect(x: 0, y: offset, width: width, height: 600)
+            let rows = [("reader", CGRect(x: 0, y: 954 + height, width: width, height: 97)),
+                        ("above", CGRect(x: 0, y: 954, width: width, height: height))]
+            return ChatExtent(region: .middle, height: 10000, short: true, visibleRows: ["above", "reader"], first: "above",
+                              place: ChatPlace(rows, viewport: viewport, history: history))
+        }
+        let start = layout(990), tall = layout(1012, 68), readable = layout(960), fractional = layout(998.5)
+        scroll.extent = start
+        precondition(scroll.correction(to: layout(990, 68), scale: 2) == nil, "Opening a row without a new revision moved the reader")
+        history.apply([reply(1)])
+        precondition(scroll.correction(to: layout(990, 68), scale: 2) == 22, "A row that grew above the reader was not held")
+        precondition(scroll.correction(to: layout(989.5, 68), scale: 2) == 22.5, "Pixel rounding moved the reader")
+        precondition(scroll.correction(to: layout(970), scale: 2) == nil, "A scroll without a height change was undone")
+        precondition(scroll.correction(to: layout(990, 68, width: 520), scale: 2) == nil, "Reflow during an update moved the reader")
+        scroll.extent = fractional
+        precondition(scroll.correction(to: layout(998.5, 68), scale: 1) == 22.5, "The corrected clip was left between pixels")
+        scroll.extent = tall
+        precondition(scroll.correction(to: layout(990), scale: 2) == nil, "A shrink the stack already corrected was corrected again")
+        scroll.extent = readable
+        precondition(scroll.correction(to: layout(960, 68), scale: 2) == nil, "A row the reader can see was pushed out of view")
+
+        scroll.extent = start
+        for delta: CGFloat in [22, -22, 20, -20, 0.5, -0.5] {
+            scroll.phase(.interacting, at: .middle, history: history, context: false) {}
+            if delta < 0 {
+                _ = scroll.correction(to: start, scale: 2)
+                scroll.phase(.idle, at: .middle, offset: 990 + delta, history: history, context: false) {}
+            }
+            let shift = scroll.correction(to: layout(990 + delta, 68), scale: 2) ?? 0
+            precondition(1022 - (990 + delta + shift) == 10 - delta, "Growing above the reader lost a scroll of \(delta)")
+            if delta > 0 { scroll.phase(.idle, at: .middle, history: history, context: false) {} }
+        }
+
+        var offset: CGFloat = 990
+        scroll.extent = layout(offset)
+        for step in 1...4 {
+            let height = 46 + CGFloat(step) / 2
+            history.apply([reply(step + 1)])
+            offset += scroll.correction(to: layout(offset, height), scale: 2) ?? 0
+            precondition(954 + height - offset == 10, "One-pixel revisions accumulated drift")
+            scroll.extent = layout(offset, height)
+        }
+
+        scroll.extent = layout(980)
+        history.toggle(call.id)
+        history.apply([reply(6)])
+        precondition(scroll.correction(to: layout(980, 126), scale: 2) == nil, "A concurrent revision scrolled an opened call away")
+        history.toggle(call.id)
+        scroll.extent = layout(990)
+        history.scrollAnchor = "reader"
+        var agent = call
+        agent.tool?.progress = TranscriptProgress(steps: 1, latest: "Synthetic step", status: "running")
+        history.reconcile(TranscriptPage(session_id: "second", events: [agent, reply(6)]))
+        precondition(history.browsing && scroll.correction(to: layout(990, 68), scale: 2) == nil, "Retained IDs carried a scroll into another session")
+    }
+
     @MainActor static func run() {
         var height: CGFloat = 600
         var writes = 0
@@ -23,18 +86,7 @@ enum ChatScrollHarness {
         precondition(ChatLayout.heightChange(from: height, to: .infinity) == nil)
         precondition(ChatLayout.heightChange(from: height, to: .nan) == nil)
 
-        func place(_ revision: Int, _ offset: CGFloat, showing: CGFloat = 10, _ height: CGFloat = 46) -> ChatPlace {
-            let top = 1000 - 46 + showing - 10
-            return ChatPlace([("reader", CGRect(x: 0, y: top + height, width: 720, height: 97)), ("above", CGRect(x: 0, y: top, width: 720, height: height))], offset: offset, revision: revision)
-        }
-        let start = place(1, 990)
-        precondition(start.shift(to: place(2, 990, 68)) == 22, "A row that grew above the reader was not held")
-        precondition(start.shift(to: place(2, 989.5, 68)) == 22.5, "Pixel rounding moved the reader")
-        precondition(start.shift(to: place(2, 970, 68)) == 22, "Holding a row undid the reader's own scroll")
-        precondition(place(1, 1012, 68).shift(to: place(2, 990)) == nil, "A shrink the stack already corrected was corrected again")
-        precondition(start.shift(to: place(1, 990, 68)) == nil, "Opening a row without a new revision moved the reader")
-        precondition(start.shift(to: place(2, 970)) == nil, "A scroll without a height change was undone")
-        precondition(place(1, 990, showing: 40).shift(to: place(2, 990, showing: 40, 68)) == nil, "A row the reader can see was pushed out of view")
+        readingPosition()
 
         let history = ChatHistory()
         let scroll = ChatScroll()

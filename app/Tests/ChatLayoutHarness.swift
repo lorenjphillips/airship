@@ -934,6 +934,10 @@ private struct SplitMix: RandomNumberGenerator {
             chat.find.close()
         }
 
+        func mark(_ id: String) -> CGRect? {
+            guard let clip = scroller()?.contentView, let view = views(RowMarkView.self, in: host).first(where: { $0.id == id }) else { return nil }
+            return view.convert(view.bounds, to: clip).offsetBy(dx: 0, dy: -clip.bounds.minY)
+        }
         func task(_ steps: Int?, _ status: String = "running") -> TranscriptEvent {
             let progress = steps.map { TranscriptProgress(steps: $0, latest: "synthetic step \($0)", status: status) }
             return TranscriptEvent(id: "agent", kind: "tool", tool: TranscriptTool(category: "task", title: "synthetic agent", status: "ok", progress: progress))
@@ -944,13 +948,23 @@ private struct SplitMix: RandomNumberGenerator {
             await jump("read with an agent \(place)") { chat.find.query = row + ":"; chat.find.update(chat.history.items, scroll: true) }
             await shown("read with an agent \(place)", row)
             chat.find.close()
+            if row == "after-0", let clip = scroller()?.contentView, let reader = mark(row) {
+                clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + reader.minY - 1))
+                scroller()?.reflectScrolledClipView(clip)
+            }
             await settle(1, "close find with an agent \(place)")
+            if row == "after-0", !(mark("agent").map { $0.minY < 0 && $0.maxY > 0 } ?? false) {
+                fail("The agent just above the reader was not placed")
+            }
             let below = places()["after-0"] ?? .nan
             trace.withLock { $0 = Trace(active: true) }
             for (steps, status) in [(1, "running"), (12, "running"), (13, "ok")] {
+                let before = trace.withLock { $0.total.scrolls }
                 let stage = "agent \(place) reports \(steps) steps"
                 await change(stage) { chat.history.apply([task(steps, status)]) }
                 await shown(stage, row)
+                let count = trace.withLock { $0.total.scrolls } - before
+                if count > (row == "after-0" && steps == 1 ? 1 : 0) { fail("\(stage) scrolled \(count) times") }
                 if blank() || !chat.history.browsing { fail("\(stage): the reader lost their place") }
                 if row == "before-29" {
                     await expect(stage, { (places()["after-0"] ?? .nan) > below + 10 }) { "the agent's row did not grow for its progress" }
@@ -971,14 +985,10 @@ private struct SplitMix: RandomNumberGenerator {
         func printing(_ output: String?) -> TranscriptEvent {
             TranscriptEvent(id: "call", kind: "tool", tool: TranscriptTool(category: "shell", title: "synthetic", status: "ok", result: output.map { .init(text: $0) }))
         }
-        func mark(_ id: String) -> CGRect? {
-            guard let clip = scroller()?.contentView, let view = views(RowMarkView.self, in: host).first(where: { $0.id == id }) else { return nil }
-            return view.convert(view.bounds, to: clip).offsetBy(dx: 0, dy: -clip.bounds.minY)
-        }
         let updates = [("an agent's progress", [task(nil), task(1), task(12), task(13, "ok"), task(nil)]), ("a note", [note(2), note(30), note(32), note(2)]),
                        ("a call's result", [printing(nil), printing("one line"), printing("one\ntwo\nthree"), printing(nil)])]
         for (name, versions) in updates {
-            for showing in [0.5, 10.0, 20.0] {
+            for showing: CGFloat in [0.5, 10.0, 20.0] {
                 let stage = "\(name) with \(showing) points showing above the reader", id = versions[0].id
                 chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + [versions[0]] + fill("after")))
                 if id == "call" && !chat.history.expanded.contains(id) { chat.history.toggle(id) }
@@ -992,19 +1002,32 @@ private struct SplitMix: RandomNumberGenerator {
                 guard let clip = scroller()?.contentView, let reader = mark("after-0") else { fail("\(stage): the reader is not on screen"); continue }
                 clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + reader.minY - showing))
                 scroller()?.reflectScrolledClipView(clip)
+                guard mark(id)?.maxY == showing, mark("after-0")?.minY == showing else {
+                    fail("\(stage) missed the requested position, row ends at \(mark(id)?.maxY ?? .nan)")
+                    continue
+                }
                 for _ in 0..<4 { await frame(host) }
                 let start = mark("after-0")?.minY ?? .nan
-                var height = mark(id)?.height ?? .nan
+                guard let above = mark(id), above.minY < 0, above.maxY > 0, above.maxY == start,
+                      abs(start - showing) <= 1, chat.history.browsing else {
+                    fail("\(stage) started with \(mark(id)?.maxY ?? .nan) points showing and the reader at \(start)")
+                    continue
+                }
+                var height = above.height
                 trace.withLock { $0 = Trace(active: true) }
                 var resized = 0
                 for version in versions.dropFirst() {
+                    let before = trace.withLock { $0.total.scrolls }
                     beat.withLock { $0 = (clock(), stage) }
                     chat.history.apply([version])
                     for _ in 0..<8 { await frame(host) }
                     let place = mark("after-0")?.minY ?? .nan, next = mark(id)?.height ?? height
-                    if abs(next - height) > 1 { resized += 1 }
+                    let budget = abs(next - height) > 1 ? 1 : 0
+                    let count = trace.withLock { $0.total.scrolls } - before
+                    if count > budget { fail("\(stage) scrolled \(count) times for a height change from \(height) to \(next)") }
+                    resized += budget
                     height = next
-                    if !(abs(place - start) <= 1) || !chat.history.browsing { fail("\(stage) moved the reader from \(start) to \(place)") }
+                    if !(abs(place - start) <= 1 && abs(place - showing) <= 1) || !chat.history.browsing { fail("\(stage) moved the reader from \(start) to \(place)") }
                 }
                 let work = trace.withLock { value in defer { value = Trace() }; return value.total }
                 print("\(stage): \(resized) height changes, \(work.scrolls) scrolls, reader from \(start) to \(mark("after-0")?.minY ?? .nan)")

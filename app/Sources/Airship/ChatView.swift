@@ -148,7 +148,7 @@ struct ChatPane: View {
                 }
                 .onDisappear { scroll.reset(); disclosure.cancel() }
                 .onScrollPhaseChange { _, phase, context in
-                    scroll.phase(phase, at: ChatScrollRegion(context.geometry), history: chat.history, context: chat.contextSession != nil, page: { page(proxy) })
+                    scroll.phase(phase, at: ChatScrollRegion(context.geometry), offset: context.geometry.visibleRect.minY, history: chat.history, context: chat.contextSession != nil, page: { page(proxy) })
                 }
                 .background {
                     ChatRevisionObserver(history: chat.history, inputs: queue.inputs, notice: chat.interruptNotice) { revised, resized in
