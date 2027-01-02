@@ -206,7 +206,7 @@ pub(super) fn mutation(
     if authorization.policy_revision != policy {
         return Err(Error::RevisionChanged);
     }
-    let (count,running):(u64,u64)=tx.query_row("SELECT count(*),(SELECT count(*) FROM active_operations WHERE generation=?1) FROM operations WHERE generation=?1",[&generation],|row|Ok((unsigned(row,0)?,unsigned(row,1)?)))?;
+    let (count, running) = crate::storage::generation_counts(&tx, &generation)?;
     if count >= 180000 || running >= 1024 {
         return Err(Error::StoreBusy);
     }

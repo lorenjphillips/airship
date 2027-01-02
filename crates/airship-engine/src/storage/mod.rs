@@ -15,6 +15,8 @@ pub(crate) use reader::read_decisions;
 #[cfg(test)]
 use reader::{lookup_operation, read_status};
 mod database;
+#[cfg(test)]
+pub(crate) use database::SCHEMA;
 pub(crate) use database::initialize_schema;
 mod decisions;
 mod dispatch;
@@ -760,6 +762,20 @@ pub(crate) fn optional_unsigned(
         .transpose()
 }
 
+pub(crate) fn total_operation_count(connection: &Connection) -> Result<u64> {
+    let sql = "SELECT coalesce(sum(total),0) FROM operation_totals";
+    Ok(connection.query_row(sql, [], |row| unsigned(row, 0))?)
+}
+
+pub(crate) fn generation_counts(connection: &Connection, generation: &str) -> Result<(u64, u64)> {
+    Ok(connection.query_row(
+        "SELECT coalesce((SELECT total FROM operation_totals WHERE generation=?1),0),
+                (SELECT count(*) FROM active_operations WHERE generation=?1)",
+        [generation],
+        |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
+    )?)
+}
+
 pub(crate) fn active_operation_count(connection: &Connection) -> Result<u64> {
     Ok(
         connection.query_row("SELECT count(*) FROM active_operations", [], |row| {
@@ -767,20 +783,6 @@ pub(crate) fn active_operation_count(connection: &Connection) -> Result<u64> {
         })?,
     )
 }
-
-pub(crate) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL,host_identity TEXT NOT NULL,generation TEXT NOT NULL,migration_epoch INTEGER NOT NULL,oldest_retained_seq INTEGER NOT NULL,rust_accepted INTEGER NOT NULL,clock_floor INTEGER NOT NULL,policy_revision INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS launch_roots(launch_id TEXT PRIMARY KEY,unit_id TEXT NOT NULL,pid INTEGER NOT NULL,native_start TEXT NOT NULL,boot_id TEXT NOT NULL,uid INTEGER NOT NULL,gid INTEGER NOT NULL,restrictions TEXT NOT NULL,created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,host TEXT NOT NULL,asker_key TEXT NOT NULL,asker_kind TEXT NOT NULL,asker TEXT NOT NULL,question TEXT NOT NULL,recommendation TEXT NOT NULL,options TEXT NOT NULL,context TEXT NOT NULL,status TEXT NOT NULL,revision INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,answer TEXT,answered_at INTEGER,answered_by TEXT,delivery TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,delivered_at INTEGER,delivered_via TEXT,moving_from_status TEXT,moving_to TEXT);
-CREATE TABLE IF NOT EXISTS decision_actions(decision TEXT PRIMARY KEY REFERENCES decisions(id) ON DELETE CASCADE,content TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS decisions_order ON decisions(created_at,id);
-CREATE INDEX IF NOT EXISTS decisions_asker ON decisions(asker_key,status);
-CREATE TABLE IF NOT EXISTS operations(generation TEXT NOT NULL,id TEXT PRIMARY KEY,request_key TEXT NOT NULL,issued_at INTEGER NOT NULL,principal_key TEXT NOT NULL,payload_hash TEXT NOT NULL,payload BLOB,kind TEXT NOT NULL,phase TEXT NOT NULL,outcome TEXT NOT NULL,revision INTEGER NOT NULL,result TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,deadline INTEGER,policy_revision INTEGER NOT NULL,UNIQUE(generation,request_key));
-CREATE VIEW IF NOT EXISTS active_operations AS SELECT * FROM operations WHERE (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown') AND NOT(kind='send' AND phase IN ('delivery_unknown','cancelled'));
-CREATE INDEX IF NOT EXISTS operations_retention ON operations(updated_at);
-CREATE INDEX IF NOT EXISTS operations_cascade ON operations(payload_hash) WHERE kind IN ('stop','close');
-CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,transaction_id TEXT NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,revision INTEGER NOT NULL,visibility TEXT NOT NULL,payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB))<=16384),created_at INTEGER NOT NULL);
-";
 
 #[cfg(test)]
 #[derive(PartialEq, Eq)]
