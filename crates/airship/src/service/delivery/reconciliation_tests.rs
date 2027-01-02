@@ -495,17 +495,16 @@ async fn blocked_delivery_cost_is_independent_of_closed_queues() -> TestResult {
             assert_eq!(count, closed);
             tx.commit()?;
         }
-        let reads = Arc::new(std::sync::Mutex::new((0, 0, 0)));
+        let reads = Arc::new(std::sync::Mutex::new((0, 0)));
         let probe = reads.clone();
         let live = conversation.unit.id.clone();
         service.writer.on_submission(Box::new(move |request| {
             let mut counts = probe.lock().map_err(|_| storage::Error::Closed)?;
-            counts.0 += 1;
             match request {
-                DbRequest::Delivery(Request::WorkUnits) => counts.1 += 1,
+                DbRequest::Delivery(Request::WorkUnits) => counts.0 += 1,
                 DbRequest::Delivery(Request::Queue(id)) => {
                     assert_eq!(id, &live);
-                    counts.2 += 1;
+                    counts.1 += 1;
                 }
                 _ => {}
             }
@@ -519,14 +518,13 @@ async fn blocked_delivery_cost_is_independent_of_closed_queues() -> TestResult {
         }
         let counts = *reads.lock().map_err(|_| "missing read log")?;
         eprintln!(
-            "closed={closed} elapsed={:?} requests={} lists={} queues={}",
+            "closed={closed} elapsed={:?} lists={} queues={}",
             start.elapsed(),
             counts.0,
-            counts.1,
-            counts.2
+            counts.1
         );
-        assert_eq!(counts.1, 1);
-        assert!(counts.2 >= 2);
+        assert_eq!(counts.0, 1);
+        assert!(counts.1 >= 2);
         assert_eq!(*baseline.get_or_insert(counts), counts);
     }
     Ok(())

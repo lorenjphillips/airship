@@ -334,8 +334,9 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
                      EXISTS (SELECT 1 FROM delivery_pending_attempts a WHERE a.unit=u.id)
                      OR EXISTS (SELECT 1 FROM delivery_queues q, json_each(q.payload,'$.messages') m
                                 WHERE q.unit=u.id AND json_extract(m.value,'$.status')='pending')
-                     OR u.id IN (SELECT json_extract(asker,'$.unit') FROM decisions
-                                 WHERE asker_kind='unit' AND status='answered' AND delivered=0)
+                     OR EXISTS (SELECT 1 FROM decisions d INDEXED BY decisions_asker
+                                WHERE d.asker_key='unit:'||u.id AND d.asker_kind='unit'
+                                  AND d.status='answered' AND d.delivered=0)
                  ) ORDER BY u.id LIMIT 10001"
             } else {
                 "SELECT DISTINCT unit FROM delivery_pending_attempts ORDER BY unit LIMIT 10001"

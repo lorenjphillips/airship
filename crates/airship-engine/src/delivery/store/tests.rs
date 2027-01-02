@@ -1922,7 +1922,7 @@ fn queue_cas_unknown_edit_and_capacity_are_atomic() -> Result<()> {
     Ok(())
 }
 #[test]
-fn work_units_skip_closed_queue_history_within_a_fixed_query_budget() -> Result<()> {
+fn work_units_skip_closed_queue_and_decision_history_within_a_fixed_query_budget() -> Result<()> {
     let mut db = database()?;
     enqueue(&mut db, "waiting")?;
     db.execute_batch(
@@ -1931,7 +1931,14 @@ fn work_units_skip_closed_queue_history_within_a_fixed_query_budget() -> Result<
          NULL,NULL,'closed',NULL,1,1000,1001,'start' FROM n;
          INSERT INTO delivery_queues SELECT id,1,json_set(payload,'$.unit',id,
          '$.messages[0].text',printf('%.*c',8192,'x'))
-         FROM units CROSS JOIN delivery_queues WHERE closed IS NOT NULL AND unit='unit';",
+         FROM units CROSS JOIN delivery_queues WHERE closed IS NOT NULL AND unit='unit';
+         INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,
+                               context,status,revision,created_at,updated_at,answer,answered_at,delivery)
+         SELECT 'decision-'||id,host,'unit:'||id,'unit',json_object('kind','unit','unit',id),
+                'Which?','one','[]','','answered',2,1000,1001,'one',1001,'pane'
+         FROM units WHERE closed IS NOT NULL;
+         INSERT INTO units VALUES('idle','idle','fixture','{}','idle-launch','idle-session',
+                                  '%2','live',NULL,1,1000,NULL,'start');",
     )?;
     db.progress_handler(1000, Some(|| true))?;
     assert!(matches!(apply(&mut db, Request::WorkUnits, 1000)?,

@@ -28,4 +28,8 @@ The ignored dialog process check passed. The grouped ignored run passed all 12 s
 
 The work list starts with open, live units and checks their attempts, queues and answered decisions. The background loop caches the resulting IDs until the writer's total change count advances. Launch receipts and recovery both update the unit row, so the next pass can pick up retained work even after an empty result. Receipt reconciliation still uses the separate pending-attempt list because stopped units can have receipts to reconcile.
 
-With one pending message on a closed unit, six paused-clock passes ran one second apart and made just one delivery request, on the first pass. With a live unit blocked by a dialog, eight 250 ms ticks made 24 writer requests, including one work list and four queue reads, all for the live unit. Counts were identical with zero and 300 closed queues holding 16 KiB messages. A separate engine check found the live unit with 500 closed queues holding 8 KiB messages before SQLite reached 1,000 virtual machine instructions.
+A unit that is not live has no deliverable work. If no other unit has work to deliver, the loop may rest for its idle interval. When the unit becomes live again, its first delivery can take up to one idle interval (one second by default) instead of one tick (250 ms by default).
+
+With one pending message on a closed unit, six paused-clock passes ran one second apart and made just one delivery request, on the first pass. With a live unit blocked by a dialog, eight 250 ms ticks made one work list request and four queue reads for the live unit. Counts were identical with zero and 300 closed queues holding 16 KiB messages.
+
+The engine test uses two live units and 500 closed units. Each closed unit has an 8 KiB queued message and an undelivered answer. The work list query returned only the live unit with pending work in fewer than 1,000 SQLite virtual machine instructions.
