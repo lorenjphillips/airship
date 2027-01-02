@@ -489,11 +489,42 @@ that controller remains in the inventory. A configured alias that fails is still
   destination proof. Restart uses the saved rollback intent and the same restore
   launch ID until the source releases its lease.
 
-  For both first imports and returns, the destination records each question, action and
-  retained session reference it inserts under the move reservation. Imports skip existing
-  questions and actions independently. When retention changes an existing reference, the
-  destination saves its original name and end time once. Aborting or expiring the move
-  removes the inserts and restores those values after the last unit update. If another
+  At freeze the source records the IDs of the unit's open and answered questions
+  that are undelivered and have no delivery link (issue 689). In the same transaction
+  it saves their status, marks them moving to the destination and increments their
+  revisions. Only questions this move froze that are still moving to this destination
+  travel with the unit. Release leaves the source copies marked moving. Source
+  rollback restores only this move's exports.
+
+  The destination records inserted questions, actions and retained session references
+  under its reservation. When a question returns to a host that still holds an
+  undelivered copy moving elsewhere for the same unit, the destination saves that
+  copy and replaces it with the newer revision. An equal or older revision fails
+  the whole import. Repeating the import leaves the first saved copy intact.
+  Delivered answers and resolved questions stay final.
+
+  Go restores the imported questions to open or answered and increments their
+  revisions. Commit resolves only outbound copies omitted from the carry. Abort
+  or expiry removes inserts and restores each replaced copy with its original
+  status, target, revision, answer, author and times.
+
+  An undelivered answer travels with its author and time. The move creates no
+  delivery job on the destination, so the service there does not deliver the
+  answer (issue 710). If the unit returns with the answer still pending, the
+  original job can deliver it on the host where it was given.
+
+  Only a forced deploy during a move can leave an upgrade to recover a previous
+  build's freeze. When it first creates the export table, the upgrade adopts a
+  source lease's undelivered moving questions if the target matches and the last
+  update time matches a source freeze event for that move. If retention removed
+  the events, the upgrade cannot recover those exports. If the clock stayed at
+  its floor across two moves to the same host, an older copy can match the new
+  freeze time. Later opens preserve even an empty export. Update hosts together.
+  An older destination can still leave returning questions stuck.
+
+  When retention changes an existing reference, the destination saves its original name
+  and end time once. Aborting or expiring the move removes the inserts and restores
+  those values after the last unit update. If another
   reference to the same session remains, title backfill starts again at offset zero on
   the most recently observed remaining transcript. Rollback also releases the runner
   hold for this move. Completion keeps the imported data. Deleting the reservation

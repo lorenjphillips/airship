@@ -1,5 +1,9 @@
-use crate::storage::Result;
-use rusqlite::{Transaction, params};
+use crate::{
+    decisions::Decision,
+    moves::Binding,
+    storage::{Error, Result, db, unsigned},
+};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS move_imports(
@@ -9,6 +13,16 @@ CREATE TABLE IF NOT EXISTS move_imports(
 CREATE TABLE IF NOT EXISTS move_decision_inserts(
     move_id TEXT NOT NULL REFERENCES move_reservations(move_id) ON DELETE CASCADE,
     decision TEXT NOT NULL, action INTEGER NOT NULL, PRIMARY KEY(move_id,decision,action)
+);
+CREATE TABLE IF NOT EXISTS move_decision_changes(
+    move_id TEXT NOT NULL REFERENCES move_reservations(move_id) ON DELETE CASCADE,
+    decision TEXT NOT NULL, moving_from_status TEXT NOT NULL, moving_to TEXT NOT NULL,
+    revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, answer TEXT, answered_at INTEGER,
+    answered_by TEXT, PRIMARY KEY(move_id,decision)
+);
+CREATE TABLE IF NOT EXISTS move_decision_omissions(
+    move_id TEXT NOT NULL REFERENCES move_reservations(move_id) ON DELETE CASCADE,
+    decision TEXT NOT NULL, PRIMARY KEY(move_id,decision)
 );
 CREATE TABLE IF NOT EXISTS move_session_changes(
     move_id TEXT NOT NULL REFERENCES move_imports(move_id) ON DELETE CASCADE,
@@ -29,6 +43,85 @@ WHEN OLD.name<>NEW.name OR OLD.ended IS NOT NEW.ended BEGIN
 END;
 ";
 
+pub(super) fn reconcile(
+    tx: &Transaction<'_>,
+    binding: &Binding,
+    decision: &Decision,
+    now: u64,
+) -> Result<bool> {
+    let previous = tx.query_row(
+        "INSERT INTO move_decision_changes
+         SELECT ?1,id,moving_from_status,moving_to,revision,updated_at,answer,answered_at,answered_by
+         FROM decisions WHERE id=?2 AND asker_key=?3 AND status='moving' AND moving_to<>?4
+         AND delivered=0 RETURNING revision",
+        params![
+            binding.id,
+            decision.id,
+            format!("unit:{}", binding.unit),
+            binding.destination
+        ],
+        |row| unsigned(row, 0),
+    ).optional()?;
+    let Some(revision) = previous else {
+        return Ok(false);
+    };
+    if decision.revision <= revision {
+        return Err(Error::Refused);
+    }
+    tx.execute(
+        "UPDATE decisions SET moving_to=?2,moving_from_status=?3,revision=?4,
+                    updated_at=?5,answer=?6,answered_at=?7,answered_by=?8 WHERE id=?1",
+        params![
+            decision.id,
+            binding.destination,
+            decision.moving_from_status,
+            db(decision.revision)?,
+            db(now)?,
+            decision.answer,
+            decision.answered_at.map(db).transpose()?,
+            decision.answered_by
+        ],
+    )?;
+    Ok(true)
+}
+
+pub(super) fn record_omissions(
+    tx: &Transaction<'_>,
+    binding: &Binding,
+    carried: &[String],
+) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO move_decision_omissions
+         SELECT ?1,id FROM decisions WHERE asker_key=?2 AND status='moving' AND moving_to<>?3
+         AND delivered=0 AND id NOT IN (SELECT value FROM json_each(?4))",
+        params![
+            binding.id,
+            format!("unit:{}", binding.unit),
+            binding.destination,
+            serde_json::to_string(carried)?
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn commit(tx: &Transaction<'_>, binding: &Binding, now: u64) -> Result<()> {
+    tx.execute(
+        "UPDATE decisions SET status='resolved',moving_from_status=NULL,moving_to=NULL,
+                revision=revision+1,updated_at=?1
+         WHERE asker_key=?2 AND status='moving' AND moving_to<>?3 AND delivered=0
+         AND id IN (SELECT decision FROM move_decision_omissions WHERE move_id=?4)
+         AND EXISTS(SELECT 1 FROM move_unit_leases WHERE unit_id=?5 AND move_id=?4 AND role='destination')",
+        params![
+            db(now)?,
+            format!("unit:{}", binding.unit),
+            binding.destination,
+            binding.id,
+            binding.unit
+        ],
+    )?;
+    Ok(())
+}
+
 pub(super) fn undo(tx: &Transaction<'_>, id: &str, unit: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM decision_actions WHERE decision IN
@@ -38,6 +131,13 @@ pub(super) fn undo(tx: &Transaction<'_>, id: &str, unit: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM decisions WHERE id IN
          (SELECT decision FROM move_decision_inserts WHERE move_id=?1 AND action=0)",
+        [id],
+    )?;
+    tx.execute(
+        "UPDATE decisions AS d SET status='moving',moving_from_status=c.moving_from_status,
+                moving_to=c.moving_to,revision=c.revision,updated_at=c.updated_at,
+                answer=c.answer,answered_at=c.answered_at,answered_by=c.answered_by
+         FROM move_decision_changes c WHERE c.move_id=?1 AND d.id=c.decision",
         [id],
     )?;
     tx.execute(
