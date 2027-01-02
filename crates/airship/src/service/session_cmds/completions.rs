@@ -200,7 +200,7 @@ async fn completion_rows<'a>(
     if owners.is_empty() {
         return Ok(results);
     }
-    let mut lanes = lineage::reportable(&source.units, owners);
+    let mut lanes = lineage::reportable(&source.units, owners, forwarded);
     lanes.retain(|lane| source.pending.contains(&lane.id));
     if let Some(checked) = units::settle::checked(service)? {
         results.settling = lanes
@@ -212,9 +212,7 @@ async fn completion_rows<'a>(
         let chunk = lanes
             .by_ref()
             .filter(|lane| {
-                lane.spec
-                    .parent
-                    .as_deref()
+                lineage::completion_parent(lane, forwarded)
                     .and_then(|parent| results.rows.get(parent))
                     .is_none_or(|batch| batch.len() <= native::COMPLETION_BATCH)
             })
@@ -278,12 +276,12 @@ async fn completion_rows<'a>(
                         .collect::<String>()
                 })
                 .unwrap_or_default();
-            let Some(parent) = lane.spec.parent.as_deref() else {
+            let Some(parent) = lineage::completion_parent(lane, forwarded) else {
                 continue;
             };
             results.rows.entry(parent).or_default().push(json!({
                 "task":task,"unit_id":lane.id,"launch_id":lane.launch_id,"name":lane.name,
-                "parent":lane.spec.parent,"role":lane.spec.role,"result":result
+                "parent":parent,"role":lane.spec.role,"result":result
             }));
         }
     }

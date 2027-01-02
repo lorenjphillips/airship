@@ -449,17 +449,23 @@ that controller remains in the inventory. A configured alias that fails is still
   A cycle, an invalid redirect, a longer chain or an unreachable host schedules a retry after one minute.
   The move snapshot copies the owner's receipts into the optional `remote_reported` array in
   `carry.json`, alongside runner steps and decisions. Each entry is a `lane_id:launch_id` pair.
+  With no receipts, the file and import request keep their earlier byte order. When resuming
+  an interrupted snapshot, the source adds receipts only if the file matches the earlier
+  snapshot byte for byte. It leaves conflicting files untouched and refuses the snapshot.
   The source keeps its receipts after release and can still acknowledge retries. The destination
   merges the array into that unit's session state in the same transaction as the import. An absent
   array leaves existing receipts intact. Older receivers ignore the new field.
   If a reply was lost, the returning owner acknowledges the launch without another wake.
   On the lane's own host, the completion pass marks the matching launch reported before sending
-  any remaining results.
-  Each owner retains up to 4096 distinct remote launch receipts in admission order. On import,
+  any remaining results. If the owner moved here, the lane's original host prefix on the parent
+  does not prevent local delivery. The hook receives the owner's bare unit ID.
+  Each owner retains up to 4,096 distinct remote launch receipts in admission order. On import,
   the source's order takes precedence for shared entries. Destination-only entries come first,
   oldest first, and the merge drops the oldest entries beyond the limit. Receipts saved by older
-  builds use their stored order because their admission times are unknown. At capacity a new
-  remote admission still waits, leaving the lane eligible for retry.
+  builds use their stored order because their admission times are unknown. Admission accepts the
+  whole batch and drops the oldest receipts to make room. If a result's acknowledgment was lost
+  and the lane retries only after its owner admitted 4,096 later results, that result can wake
+  the owner a second time.
   Forwarding starts one hour before a host first runs a version that keeps this start time. A lane that closed
   before the start is never sent to an owner on another host, because no mark shows whether that owner already
   knows. This is a one-time exception at that upgrade, and it also drops a result that was still waiting then if

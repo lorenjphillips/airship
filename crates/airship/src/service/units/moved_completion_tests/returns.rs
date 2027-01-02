@@ -219,6 +219,75 @@ enum Retry {
 }
 
 #[tokio::test]
+async fn qualified_lane_wakes_its_owner_once_between_moves() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut hosts = Hosts::new(&fixture.0).await?;
+    with_frozen_time(boxed(|| async {
+        let a = &hosts.pair.origin;
+        let b = &hosts.pair.peer;
+        let id = &hosts.owner.id;
+        let parent = format!("{}:{id}", b.host);
+        let lane = launch(a, "build", Some(&parent), 71).await?;
+        hosts.pair.connect().await?;
+        boxed(|| transfer(b, a, id)).await?;
+        hosts.complete(&lane).await?;
+        completions::pass(a, &mut hosts.forwarding).await;
+        assert!(hosts.reported(&lane).await?);
+        assert_eq!(queue(a, &hosts.owner).await?.messages.len(), 1);
+        rusqlite::Connection::open(a.home.join("state/control.sqlite3"))?
+            .execute("UPDATE delivery_queues SET payload=json_set(payload,'$.messages[0].status','delivered')", [])?;
+        boxed(|| transfer(a, b, id)).await?;
+        completions::pass(a, &mut hosts.forwarding).await;
+        assert!(hosts.reported(&lane).await?);
+        assert_eq!(queue(a, &hosts.owner).await?.messages.len(), 1);
+        assert!(queue(b, &hosts.owner).await?.messages.is_empty());
+        hosts.stop().await;
+        Ok(())
+    })).await?
+}
+
+#[tokio::test]
+async fn remote_batch_evicts_only_the_oldest_receipts_even_after_a_full_move() -> TestResult {
+    use super::super::completion_tests::rewrite;
+    for (count, moved) in [(4095, false), (4096, false), (4096, true)] {
+        let fixture = Fixture::new()?;
+        let mut hosts = Hosts::start(&fixture.0, moved).await?;
+        with_frozen_time(boxed(|| async {
+            let id = &hosts.owner.id;
+            let a = &hosts.pair.origin;
+            let b = &hosts.pair.peer;
+            let key = |n: usize| format!("u-old:{n:032x}");
+            rewrite(if moved { a } else { b }, id, |state| {
+                state.remote_reported = (0..count).map(key).collect()
+            })
+            .await?;
+            if moved {
+                boxed(|| transfer(a, b, id)).await?;
+            }
+            let parent = format!("{}:{id}", b.host);
+            let first = launch(a, "first", Some(&parent), 71).await?;
+            let second = launch(a, "second", Some(&parent), 72).await?;
+            hosts.complete(&first).await?;
+            hosts.complete(&second).await?;
+            hosts.pair.connect().await?;
+            completions::pass(a, &mut hosts.forwarding).await;
+            let saved = session_cmds::state(b, id).await.map_err(failure)?;
+            assert_eq!(saved.remote_reported.len(), 4096);
+            assert_eq!(saved.remote_reported[0], key(count + 2 - 4096));
+            for lane in [first, second] {
+                assert!(hosts.reported(&lane).await?);
+                assert!(saved.has_receipt(&lane.id, &lane.launch_id));
+            }
+            assert_eq!(queue(b, &hosts.owner).await?.messages.len(), 1);
+            hosts.stop().await;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        }))
+        .await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn lost_ack_then_return_to_the_lane_host_wakes_once() -> TestResult {
     retry_after_loss(Retry::Local).await
 }

@@ -483,13 +483,7 @@ pub(super) async fn effect(
                     moves::session::put(&bundle, Path::new("handoff.md"), handoff)
                         .map_err(adapter_error)?;
                 }
-                moves::session::put(
-                    &bundle,
-                    Path::new("carry.json"),
-                    &serde_json::to_vec(&carry).map_err(|e| error("internal", e.to_string()))?,
-                )
-                .map_err(adapter_error)?;
-                moves::workspace::bundle_digest(&bundle).map_err(adapter_error)
+                moves::carry::finish_snapshot(&bundle, &carry).map_err(adapter_error)
             })
             .await
             .map_err(|failure| error("internal", failure.to_string()))??;
