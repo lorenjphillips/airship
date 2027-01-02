@@ -96,11 +96,14 @@ On a stable-plan in-memory store, `EXPLAIN QUERY PLAN` showed these lookups.
 
 | Operation | SQLite access |
 | --- | --- |
-| Freeze | Look up the source lease by unit and open questions by `decisions_asker(asker_key,status)`. Mark questions by primary key using the export index prefix `(unit,move_id)`. |
-| Carry | Read the same export prefix and seek each decision by ID. Sort just those matches by creation time and ID in a temporary B-tree. The read keeps the 1 MiB limit and checks for a 1,001st row. |
-| Import | Look up each prior decision by primary key to save it, redirect it or attach a missing action. |
-| Go or source rollback | Seek moving questions by `decisions_asker`. Check membership using the export prefix and the insert and change indexes by move ID. |
-| Commit | Seek moving questions by `decisions_asker` and verify the destination lease by its unit primary key. |
-| Abort or expiry | Read saved changes by move ID and restore each decision by primary key. |
+| Upgrade | Check for the export table before creating it. On first creation, read source leases through `move_leases_role(role,move_id,unit_id)`, seek the source record by `(id,role)` and match moving rows by `decisions_asker(asker_key,status)`. |
+| Freeze | Seek the lease by role, move and unit. Find open and answered questions by `decisions_asker` and probe `delivery_links` by decision primary key. Mark questions by primary key using the export prefix `(unit,move_id)`. |
+| Carry | Read the same export prefix and seek each decision and action by ID. Sort just those matches by creation time and ID in a temporary B-tree. The read keeps the 1 MiB limit and checks for a 1,001st row. |
+| Import | Seek each decision by primary key to compare revisions, save, redirect or attach an action. Insert records and saved originals use keys starting with the move ID. |
+| Missing questions | Seek moving rows by `decisions_asker`. SQLite builds a membership list from `json_each` over at most 1,000 carried IDs. Record only omitted outbound IDs under `(move_id,decision)`. |
+| Go or source rollback | Seek moving rows by `decisions_asker`. Check membership by the export prefix and the insert and change indexes by move ID. The update returns the changed rows and checks the destination lease by unit primary key. |
+| Arm an answer | Read the generation and policy by the singleton meta key. Insert the operation and job by operation ID and the undo record by `(move_id,operation)`. |
+| Commit | Seek moving rows by `decisions_asker`, omissions by move ID and the destination lease by unit primary key. |
+| Abort or expiry | Read jobs, inserts and changes by move ID. Delete jobs and operations by operation ID, delete inserted actions and decisions by decision ID and restore changed decisions by ID. Foreign key checks use `delivery_controls_operation` and `unit_launches_operation` alongside existing operation keys. |
 
 The regression fixture adds 10,001 older questions for the same unit, including a moving copy with the same destination. With a SQLite progress callback interrupting at 20,000 instructions, the source carried only the new open question and rolled back without reopening the old copy.

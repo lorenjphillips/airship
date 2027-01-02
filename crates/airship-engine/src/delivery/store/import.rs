@@ -10,6 +10,26 @@ fn operation(tx: &Transaction<'_>, id: &str, action: &Action, created: u64) -> R
     Ok(())
 }
 
+pub(crate) fn arm_answer(
+    tx: &Transaction<'_>,
+    operation_id: &str,
+    id: String,
+    text: Option<String>,
+    created: u64,
+) -> Result<()> {
+    operation(
+        tx,
+        operation_id,
+        &Action::Answer {
+            id,
+            text,
+            accept: false,
+            choose: None,
+        },
+        created,
+    )
+}
+
 pub(crate) fn import(tx: &Transaction<'_>, queues: &[Queue], decisions: &[Decision]) -> Result<()> {
     for queue in queues {
         require_unit(tx, &queue.unit)?;
@@ -79,15 +99,11 @@ pub(crate) fn import(tx: &Transaction<'_>, queues: &[Queue], decisions: &[Decisi
             )?;
             if !decision.delivered && decision.delivery != "poll" {
                 let operation_id = format!("migration-answer-{}", hash(decision.id.as_bytes()));
-                operation(
+                arm_answer(
                     tx,
                     &operation_id,
-                    &Action::Answer {
-                        id: decision.id.clone(),
-                        text: decision.answer.clone(),
-                        accept: false,
-                        choose: None,
-                    },
+                    decision.id.clone(),
+                    decision.answer.clone(),
                     decision.answered_at.ok_or(Error::MigrationRequired)?,
                 )?;
             }

@@ -470,22 +470,36 @@ that controller remains in the inventory. A configured alias that fails is still
   the old redirect again. Completing the move keeps the imported state. Either outcome
   removes the saved copy with the reservation.
 
-  At freeze the source records the IDs of the unit's open, unanswered questions under
-  the source lease and marks them moving in the same transaction. Only those IDs can
-  enter this move's carry or reopen on source rollback. An older outbound copy is
-  already moving at freeze, even if it names the same destination. It stays out of
-  both sets regardless of the number of moves or the hosts’ clocks. Releasing the
-  lease removes the list. The carry format and ordering are unchanged (issue 689).
+  At freeze the source records the unit's open questions and undelivered answers
+  with no delivery attempt under the source lease (issue 689). In the same transaction
+  it marks them moving, saves their previous status and increments their revisions.
+  Only these questions enter the carry or return to their previous status on rollback.
+  The carry includes the answer, who gave it and when. An unsettled delivery attempt
+  still blocks the move. Release removes the export list and leaves the source copies
+  marked moving, so they cannot accept or deliver answers there.
 
-  For both first imports and returns, the destination records each question, action and
-  retained session reference it inserts under the move reservation. If a carried question
-  matches an unanswered outbound copy for this unit, the import saves the original once,
-  points the copy here and takes the higher revision. Go restores only questions inserted
-  or reconciled by this move and advances their revision once. Commit marks remaining
-  outbound copies resolved because the owning host no longer carried them. An import
-  leaves answered, resolved and delivered questions intact. Abort or expiry restores
-  the outbound copy's original moving state, target, revision and update time, without
-  a revision bump. As with session references, retries keep the first saved values.
+  The destination records each question, action and retained session reference it
+  inserts under the move reservation. It replaces an outbound copy for this unit only
+  when the incoming revision is greater. It saves the original once and keeps the
+  incoming revision. An equal or older copy changes nothing, including the action.
+  Go restores the previous status of each inserted or replaced question and increments
+  its revision again. This keeps the live revision ahead of every earlier outbound
+  copy without comparing host clocks. Commit resolves outbound copies omitted from
+  the carry. It leaves the live answer in place.
+
+  Go also arms queued answers in that transaction, once per move and question.
+  The destination lease blocks delivery until commit. Only the delivery receipt on
+  the host running the unit marks the answer delivered. Abort or expiry removes
+  the imported jobs, operations and inserts and restores any replaced copy with
+  its original answer, target, status, revision and update time. The source keeps
+  its original job throughout, so rollback makes it eligible again.
+
+  When an upgrade first creates the export table, each source lease adopts the
+  unit's moving questions addressed to that move's destination. Later opens leave
+  even an empty export list alone. The carry format is unchanged and hosts negotiate
+  no capability for question ownership. Update hosts together. A destination on the
+  previous build can still leave a returning question stuck or a queued answer
+  undeliverable until it is updated.
 
   When retention changes an existing reference, the destination saves its original name
   and end time once. Aborting or expiring the move removes the inserts and restores

@@ -242,14 +242,9 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
 }
 
 fn database() -> Result<Connection> {
-    let connection = Connection::open_in_memory()?;
+    let connection = storage::open_connection(":memory:", rusqlite::OpenFlags::default())?;
     connection.execute_batch("PRAGMA foreign_keys=ON")?;
-    connection.execute_batch(storage::SCHEMA)?;
-    connection.execute_batch(crate::notifications::SCHEMA)?;
-    connection.execute_batch(crate::units::store::SCHEMA)?;
-    connection.execute_batch(crate::delivery::store::SCHEMA)?;
-    connection.execute_batch(crate::observations::store::SCHEMA)?;
-    connection.execute_batch(store::SCHEMA)?;
+    storage::initialize_schema(&connection)?;
     connection.execute(
         "INSERT INTO meta VALUES(1,2,'host-test','generation-test',0,0,1,0,0)",
         [],

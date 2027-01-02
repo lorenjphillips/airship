@@ -246,6 +246,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(canary::SCHEMA)?;
     crate::units::store::initialize(connection)?;
     connection.execute_batch(crate::notifications::SCHEMA)?;
+    let adopt_exports = !connection.table_exists(None, "move_decision_exports")?;
     connection.execute_batch(crate::units::move_hooks::SCHEMA)?;
     connection.execute_batch(crate::config::write::SCHEMA)?;
     connection.execute_batch(crate::config::host_apply::SCHEMA)?;
@@ -260,6 +261,16 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(crate::install::SCHEMA)?;
     connection.execute_batch(crate::install::uninstall::SCHEMA)?;
     connection.execute_batch(crate::moves::store::SCHEMA)?;
+    if adopt_exports {
+        connection.execute(
+            "INSERT INTO move_decision_exports
+             SELECT l.unit_id,l.move_id,d.id FROM move_unit_leases l
+             JOIN move_records m ON m.id=l.move_id AND m.role='source'
+             JOIN decisions d ON d.asker_key='unit:'||l.unit_id AND d.status='moving'
+             WHERE l.role='source' AND d.moving_to=json_extract(m.payload,'$.binding.destination')",
+            [],
+        )?;
+    }
     crate::units::steps::repair_holds(connection)?;
     connection.execute_batch(crate::framework::jobs::SCHEMA)?;
     connection.execute_batch(crate::observations::store::SCHEMA)?;
