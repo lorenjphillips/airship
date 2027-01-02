@@ -965,6 +965,7 @@ private struct SplitMix: RandomNumberGenerator {
             await pinned("pinned below an agent at \(steps) steps")
         }
 
+        if chat.history.browsing { fail("Expected to be following before replacing the transcript with a long note") }
         let brief = TranscriptEvent(id: "brief", kind: "thinking", text: "brief: " + String(repeating: "Synthetic words. ", count: 60))
         chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [brief, reply("next", lines: 60)]))
         func belowNote() -> CGFloat {
@@ -975,6 +976,7 @@ private struct SplitMix: RandomNumberGenerator {
         chat.find.show(chat.history.items)
         await jump("find in a long note") { chat.find.query = "brief:"; chat.find.update(chat.history.items, scroll: true) }
         await shown("find in a long note", "brief")
+        if !chat.history.browsing || chat.history.scrollAnchor != brief.id { fail("Find in a long note lost the reading position") }
         let matched = belowNote()
         chat.find.close()
         await expect("show more returns after find", { belowNote() > matched + 10 }) { "the note had \(matched) points below it with a match and \(belowNote()) without" }
