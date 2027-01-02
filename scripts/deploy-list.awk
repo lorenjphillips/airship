@@ -3,15 +3,16 @@ function advance() {
     while (ch ~ /[ \t\r\n]/)
 }
 
-function string(    start, c) {
+function string(    start, c, hex) {
     if (ch != "\"") exit 1
     start = pos
     while ((c = substr(input, ++pos, 1)) != "\"") {
-        if (c == "" || c ~ /[[:cntrl:]]/) exit 1
+        if (c == "" || c < " ") exit 1
         if (c == "\\") {
             c = substr(input, ++pos, 1)
             if (c == "u") {
-                if (substr(input, pos+1, 4) !~ /^[[:xdigit:]]{4}$/) exit 1
+                hex = substr(input, pos+1, 4)
+                if (length(hex) != 4 || hex ~ /[^0-9a-fA-F]/) exit 1
                 pos += 4
             } else if (c !~ /^["\\\/bfnrt]$/) exit 1
         }
@@ -31,7 +32,7 @@ function value(path, depth,    token, endchar, key, child, seen, start) {
             do {
                 if (token == "{") {
                     key = string()
-                    if (seen[key]++ || ch != ":") exit 1
+                    if (index(key, "\\") || seen[key]++ || ch != ":") exit 1
                     advance()
                     child = path SUBSEP substr(key, 2, length(key)-2)
                 } else child = path SUBSEP "[]"
@@ -55,12 +56,13 @@ function value(path, depth,    token, endchar, key, child, seen, start) {
     if (depth == 1) envelope[substr(path, 2)] = token
     if (path == list && token == "[") listed = 1
     if (path == row SUBSEP "id") id = token
-    if (path == row SUBSEP "lane" SUBSEP "status") status = token
+    if (path == row SUBSEP "phase") phase = token
+    if (path == row SUBSEP "activity") activity = token
     if (path == row) {
         if (token != "{" || id !~ /^".+"$/) exit 1
-        if (kind == "lane" && status !~ /^"(needs_input|ci_failed|changes_requested|merge_conflict|mergeable|working|idle)"$/) exit 1
-        if (kind == "move" || status == "\"working\"") print id
-        id = status = ""
+        if (kind == "lane" && (phase !~ /^".+"$/ || activity !~ /^".+"$/)) exit 1
+        if (kind == "move" || (phase == "\"live\"" && activity !~ /^"(idle|shell|stopped|done|failed)"$/)) print id
+        id = phase = activity = ""
     }
 }
 

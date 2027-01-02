@@ -48,7 +48,11 @@ See [release procedures](docs/releasing.md) for packaging and signing.
 
 Before building or replacing anything, deploy checks the local host and every SSH destination
 using each host's installed `$AIRSHIP_HOME/bin/airship` (default `~/.airship/bin/airship`).
-A missing binary means first install. Run `DEPLOY_DRY_RUN=1 make deploy` for the same reads
+Each preflight line names the home checked on that host. An explicit or inherited
+`AIRSHIP_HOME` is forwarded to every host. A first install requires both a confirmed
+missing binary at that home and no registered service on the host. An inaccessible path
+or a registered service with no binary there leaves both checks unknown.
+Run `DEPLOY_DRY_RUN=1 make deploy` for the same reads
 and refusal status without building or installing. These checks are a snapshot. Wait for work
 to finish and avoid starting new moves or lanes during deployment.
 
@@ -56,12 +60,19 @@ to finish and avoid starting new moves or lanes during deployment.
   pending releases and rollbacks reported within ten minutes. Both lists use move records.
   Neither detects a leftover unit lease or reservation without a corresponding listed record.
   Use `DEPLOY_ALLOW_MOVES=1` when deploying a fix for a stuck move.
-- `lane ls` reports lanes whose `lane.status` is `working`. A restart ends lanes run by the
-  service, so these block deployment unless you set `DEPLOY_ALLOW_WORKING_LANES=1` or defer
+  If a host has more stored move records than the list can return, deployment refuses
+  until you set `DEPLOY_ALLOW_MOVES=1`, even if every move finished. Issue 691 tracks this limit.
+- A lane blocks a restart when the unit in `lane ls` has phase `live` and its activity is
+  anything except `idle`, `shell`, `stopped`, `done` or `failed`. Unknown activities count as
+  working regardless of pull request status. A restart ends service-run lanes.
+  To proceed, set `DEPLOY_ALLOW_WORKING_LANES=1` or defer
   the restart with `DEPLOY_SKIP_RESTART=1`. Skipping restart still checks moves.
 
 Failed reads and unexpected replies block deployment until the affected check is overridden.
-If SSH fails, both checks are unknown. Overrides keep findings visible.
+Each host gets `DEPLOY_TIMEOUT` seconds (default 30) for the entire preflight, including
+SSH and any text listings. A failed SSH connection or an expired deadline before the checks
+finish leaves both checks unknown. Text listings are for display only. A failed listing
+leaves the decision unchanged. Overrides keep findings visible.
 
 ## Cached local CLI reads
 

@@ -27,9 +27,76 @@ resolve_home() {
   case "$AIRSHIP_HOME" in /*) ;; *) fail 'AIRSHIP_HOME must be absolute.' ;; esac
 }
 
+service_manager() {
+  system=$(uname -s)
+  launchctl=/bin/launchctl
+  systemctl=/usr/bin/systemctl
+  if [ "$AIRSHIP_TEST_NO_SERVICES" = 1 ]; then
+    if [ -n "${DEPLOY_TEST_LAUNCHCTL:-}" ]; then
+      launchctl=$DEPLOY_TEST_LAUNCHCTL
+      system=Darwin
+    elif [ -n "${DEPLOY_TEST_SYSTEMCTL:-}" ]; then
+      systemctl=$DEPLOY_TEST_SYSTEMCTL
+      system=Linux
+    else
+      system=Disabled
+      skip_restart=1
+    fi
+  fi
+  domain=gui/$(id -u)
+  service=$domain/party.airship.service
+  plist=$HOME/Library/LaunchAgents/party.airship.service.plist
+}
+
+no_service() {
+  service_manager
+  case "$system" in
+    Disabled) return 0 ;;
+    Darwin)
+      job=0
+      "$launchctl" print "$service" >/dev/null 2>&1 || job=$?
+      [ "$job" = 113 ] ;;
+    Linux)
+      state=$("$systemctl" --user show --property=LoadState airship.service 2>/dev/null) || return 1
+      [ "$state" = LoadState=not-found ] ;;
+    *) return 1 ;;
+  esac
+}
+
+end_tree() {
+  kill -STOP "$1" 2>/dev/null || return 0
+  for child in $(ps -A -o pid= -o ppid= | awk -v parent="$1" '$2 == parent {print $1}'); do
+    end_tree "$child"
+  done
+  kill -KILL "$1" 2>/dev/null || :
+}
+
+wait_bounded() {
+  worker=$1
+  (
+    sleep "$timeout" &
+    clock=$!
+    trap 'kill "$clock" 2>/dev/null || :; wait "$clock" || :; exit 0' TERM
+    wait "$clock"
+    end_tree "$worker"
+  ) </dev/null >/dev/null 2>&1 &
+  watchdog=$!
+  status=0
+  wait "$worker" 2>/dev/null || status=$?
+  kill "$watchdog" 2>/dev/null || :
+  wait "$watchdog" 2>/dev/null || :
+  return "$status"
+}
+
+show() {
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s: %s\n' "$host" "$line" >&2
+  done
+}
+
 check_list() {
-  if ! answer=$("$installed" "$@" --json </dev/null); then
-    printf '%s: %s failed: %s\n' "$host" "$*" "$answer" >&2
+  if ! answer=$("$installed" "$@" --json </dev/null 2>/dev/null); then
+    printf '%s failed: %s\n' "$*" "$answer" | show
     return 1
   fi
   if ! findings=$(printf '%s\n' "$answer" | LC_ALL=C awk -v kind="$1" "$parser"); then
@@ -41,33 +108,51 @@ check_list() {
     return 0
   fi
   if [ "$1" = lane ]; then
-    printf '%s: working lanes (restart ends service-run lanes):\n%s\n' "$host" "$findings" >&2
+    printf 'working lanes (restart ends service-run lanes):\n%s\n' "$findings" | show
     [ "$skip_restart" = 1 ]
   else
-    printf '%s: %s:\n%s\n' "$host" "$*" "$findings" >&2
-    "$installed" "$@" </dev/null >&2 || printf '%s: text listing failed\n' "$host" >&2
+    printf '%s:\n%s\n' "$*" "$findings" | show
+    listings="$listings $3"
     return 1
   fi
 }
 
-if [ "${1:-}" = --preflight ]; then
-  PATH=/usr/bin:/bin:/usr/sbin:/sbin
-  resolve_home "$2"
-  host=$3 skip_restart=$4 parser=$5 AIRSHIP_TEST_NO_SERVICES=$6
+preflight() {
+  resolve_home "$1"
+  host="$2 ($AIRSHIP_HOME)" skip_restart=$3 parser=$4 AIRSHIP_TEST_NO_SERVICES=$5
+  printf '%s\n' "$host"
   export AIRSHIP_HOME AIRSHIP_TEST_NO_SERVICES
   unset AIRSHIP_UNIT AIRSHIP_UNIT_ID AIRSHIP_UNIT_DIR AIRSHIP_LAUNCH AIRSHIP_SPEC \
     AIRSHIP_CALLER AIRSHIP_FORWARDED AIRSHIP_ORIGIN_HOST AIRSHIP_DELEGATED AIRSHIP_JSON TMUX TMUX_PANE
   installed=$AIRSHIP_HOME/bin/airship
-  if [ ! -e "$installed" ] && [ ! -L "$installed" ]; then
+  if [ ! -f "$installed" ] || [ ! -x "$installed" ]; then
+    if error=$(LC_ALL=C ls -d "$installed" 2>&1); then
+      fail "$host: installed binary is not executable"
+    fi
+    case "$error" in
+      *': No such file or directory') ;;
+      *) fail "$host: cannot examine installed binary" ;;
+    esac
+    no_service || fail "$host: cannot rule out a registered service"
     printf '%s: first install, nothing in flight\n' "$host" >&2
     printf 'checked\n'
-    exit 0
+    return 0
   fi
-  issues=checked
+  issues=checked listings=
   check_list move ls --active || issues="checked moves"
   check_list move ls --attention || issues="checked moves"
   check_list lane ls || issues="$issues lanes"
   printf '%s\n' "$issues"
+  for flag in $listings; do
+    ("$installed" move ls "$flag" </dev/null || printf 'text listing failed\n') 2>&1 | show
+  done
+}
+
+if [ "${1:-}" = --preflight ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  timeout=$7
+  preflight "$2" "$3" "$4" "$5" "$6" </dev/null &
+  wait_bounded "$!"
   exit 0
 fi
 
@@ -148,23 +233,7 @@ if [ "${1:-}" = --install ]; then
   skip_restart=$5 timeout=$6
   AIRSHIP_TEST_NO_SERVICES=$7
   export AIRSHIP_HOME AIRSHIP_TEST_NO_SERVICES
-  system=$(uname -s)
-  launchctl=/bin/launchctl
-  systemctl=/usr/bin/systemctl
-  if [ "$AIRSHIP_TEST_NO_SERVICES" = 1 ]; then
-    if [ -n "${DEPLOY_TEST_LAUNCHCTL:-}" ]; then
-      launchctl=$DEPLOY_TEST_LAUNCHCTL
-      system=Darwin
-    elif [ -n "${DEPLOY_TEST_SYSTEMCTL:-}" ]; then
-      systemctl=$DEPLOY_TEST_SYSTEMCTL
-      system=Linux
-    else
-      skip_restart=1
-    fi
-  fi
-  domain=gui/$(id -u)
-  service=$domain/party.airship.service
-  plist=$HOME/Library/LaunchAgents/party.airship.service.plist
+  service_manager
   [ ! -f "$source" ] || [ "$(sha256 "$source")" = "$expected" ] || fail 'Uploaded SHA256 mismatch.'
   mkdir -p "$AIRSHIP_HOME/bin"
   stage=$(mktemp -d "$AIRSHIP_HOME/bin/.deploy.XXXXXXXX")
@@ -274,12 +343,33 @@ override() {
     refused=1
   fi
 }
-host=local
-result=$(/bin/sh "$script" --preflight "${AIRSHIP_HOME:-}" "$host" "$skip_restart" "$parser" "$no_services") || result=failed
-review "$result"
-for host in ${DEPLOY_HOSTS:-}; do
-  result=$(ssh_command "$host" "/bin/sh -s -- --preflight $(quote "${AIRSHIP_HOME:-}") $(quote "$host") $(quote "$skip_restart") $(quote "$parser") $(quote "$no_services")" <"$script") || result=failed
+check_host() {
+  host="$1 (${AIRSHIP_HOME:-~/.airship})"
+  status=0
+  if [ "$2" = local ]; then
+    result=$(/bin/sh "$script" --preflight "${AIRSHIP_HOME:-}" "$1" "$skip_restart" "$parser" "$no_services" "$timeout") || status=$?
+  else
+    result=$(
+      ssh_command "$1" "/bin/sh -s -- --preflight $(quote "${AIRSHIP_HOME:-}") $(quote "$1") $(quote "$skip_restart") $(quote "$parser") $(quote "$no_services") $timeout" <"$script" &
+      wait_bounded "$!"
+    ) || status=$?
+  fi
+  newline='
+'
+  case "$result" in
+    *"$newline"*) host=${result%%"$newline"*} result=${result#*"$newline"} ;;
+    *) [ -z "$result" ] || host=$result; result=failed ;;
+  esac
+  case "$status:$result" in
+    0:*) ;;
+    137:"checked moves"*) printf '%s: text listing timed out\n' "$host" >&2 ;;
+    *) result=failed ;;
+  esac
   review "$result"
+}
+check_host local local
+for destination in ${DEPLOY_HOSTS:-}; do
+  check_host "$destination" remote
 done
 [ "$refused" = 0 ] || fail 'Deploy refused by preflight.'
 if [ "${DEPLOY_DRY_RUN:-0}" = 1 ]; then
