@@ -1,9 +1,8 @@
+pub(crate) mod locations;
 mod read;
-pub(crate) use read::history;
 pub(super) use read::open_units;
-pub(crate) use read::select_units;
 pub use read::snapshot;
-
+pub(crate) use read::{history, select_units};
 mod import;
 pub(crate) use import::{Stopped, import_stopped};
 
@@ -1142,6 +1141,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::Launch { .. }
         | Request::Read
         | Request::ClosedLanes(_)
+        | Request::Locations(_)
         | Request::Select(_)
         | Request::History(_)
         | Request::View => return Err(Error::InvalidRequest("request")),

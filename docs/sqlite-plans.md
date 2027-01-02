@@ -26,7 +26,8 @@ No reader needed a parameter replaced with a literal. The other reads of these t
 | units_project | Latest project requires valid JSON and absent worktree and runner. |
 | units_cwd | Directory and workspace lookups require valid JSON. |
 | units_launch_cwd | Workspace launch directory lookup requires valid JSON. |
-| units_env | Environment lookup requires valid JSON. |
+| units_* home indexes | Each adapter reads its non-null override and, separately, a non-null HOME where that override is null. Both require valid JSON. |
+| recent_projects | Project discovery specifies project IS NOT NULL. |
 | deliverable_lanes (temporary) | The completion view uses the bare deliverable predicate. |
 | runner_step_active_hold | Hold admission specifies released=0. |
 | operations_active | The active_operations view repeats the literal phase, outcome and send exclusions. |
@@ -58,3 +59,19 @@ For issue 670, the `sqlite-open` lint requires production file opens under `crat
 The lint reads the source without expanding macros, so it misses calls inside macros. It reports an in-memory path stored in a variable. Write the literal `":memory:"` at the call site or use `open_in_memory`. It also reports matching calls on a type named `Connection` from another crate. Such a call would need a baseline entry.
 
 Hold admission runs with a 2,000-instruction budget both while a hold blocks dispatch and after release. With 4,096 historical holds, the second attempt must establish that no active hold remains. Dispatch succeeded within budget with the normal query. Temporarily forcing a table scan with `NOT INDEXED` caused SQLite to interrupt the test.
+
+## Checkpoint and location costs for issue 659
+
+Checkpoint exclusions include the service home and the default configuration directory for every configured adapter. Each adapter also contributes every saved override and each fallback derived from a saved HOME without that override. Successive index seeks skip repeated values, including launches with different unit names. The store merges only identical strings. Capture resolves each spelling independently before merging paths, since one spelling may exceed the filesystem path length limit. The exclusion set has no recency cutoff. A read exceeding the byte budget fails before capture.
+
+The adapter indexes replace `units_env`. A previous build recreates that environment index at its next start. Rebuilding it on a stable-plan in-memory store with 10,000 units took 160,535 SQLite instructions and a median of 10.8 ms over five isolated runs. Switching back drops it again.
+
+The writer seeds one row per working directory when installing the location table or changing the service home. Unit inserts, updates and deletes refresh the affected directories in the same transaction. Each directory records the newest unit and the newest eligible project timestamp separately. The refresh trigger tests the service home once per folder and leaves the project timestamp null there without searching the folder’s history. The project index excludes worktrees and runners. Discovery reads in timestamp and path order and checks path components against the service home until it accepts 4,000 folders. This also excludes imported spellings with repeated separators. Merging with other sources can only improve a candidate’s rank if that source also supplies the path. Transfer puts the moving unit first, then reads by descending start time, name and ID until it has 32 distinct paths.
+
+SQLite progress callbacks counted instructions on a stable-plan store with one open unit and 10,001 closed units with distinct names, environments, working directories and launch directories. Each old read reached the row limit and returned `StoreBusy`. The transfer measurement includes the moving unit in the new read. The old read failed before the separate unit lookup.
+
+| Read | Before | After |
+| --- | ---: | ---: |
+| Checkpoint, three adapters | 790,135 | 378 |
+| Project candidates | 910,211 | 20,019 |
+| Transfer folders | 790,135 | 109 |
