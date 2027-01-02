@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 fn ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
-fn boundary(text: &str, start: usize, len: usize) -> bool {
+pub(super) fn boundary(text: &str, start: usize, len: usize) -> bool {
     !text
         .as_bytes()
         .get(start.wrapping_sub(1))
@@ -537,6 +537,12 @@ mod tests {
                 "crates/a/src/lib.rs",
                 r#"
                 #[cfg(test)] mod fixtures;
+                #[cfg(test)] mod db;
+                #[cfg(test)] use rusqlite::Connection as TestDb;
+                #[cfg(test)] impl Db { fn run() { Connection::open(path); } }
+                impl Prod { #[cfg(test)] fn run() { Connection::open(path); } }
+                use other::Connection as Other;
+                use rusqlite::Connection;
                 #[cfg(test)] mod tests { fn run() { Connection::open(path); } }
                 fn run() {
                     Connection::open_in_memory();
@@ -545,7 +551,19 @@ mod tests {
                 }
             "#,
             ),
-            ("crates/a/src/fixtures.rs", open),
+            ("crates/a/src/main.rs", "mod db;"),
+            ("crates/a/src/fixtures.rs", "mod nested;"),
+            ("crates/a/src/fixtures/nested/mod.rs", "mod deep;"),
+            ("crates/a/src/fixtures/nested/deep.rs", open),
+            ("crates/a/src/direct.rs", "use rusqlite::Connection as Db;"),
+            (
+                "crates/a/src/group.rs",
+                "use rusqlite::{params, Connection as Db};",
+            ),
+            (
+                "crates/a/src/vfs.rs",
+                "fn connect() { Connection :: open_with_flags_and_vfs (path, flags, vfs); }",
+            ),
             ("crates/a/src/tests.rs", open),
             ("crates/a/src/db_tests.rs", open),
             ("crates/a/tests/db.rs", open),
@@ -565,6 +583,9 @@ mod tests {
             paths,
             [
                 "crates/a/src/lib.rs",
+                "crates/a/src/direct.rs",
+                "crates/a/src/group.rs",
+                "crates/a/src/vfs.rs",
                 "crates/a/src/db.rs",
                 "crates/airship-engine/src/storage/mod.rs"
             ]

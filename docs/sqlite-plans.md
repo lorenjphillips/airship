@@ -35,6 +35,8 @@ No reader needed a parameter replaced with a literal. The other reads of these t
 
 Cost tests interrupt SQLite at a virtual machine instruction budget with unrelated history present. This checks that work stays bounded even where another index can satisfy the same lookup.
 
-For issue 670, the `sqlite-open` lint requires production file opens under `crates/` to go through `storage::open_connection`. Test code and in-memory opens are exempt. The baseline allows zero direct opens outside the helper.
+For issue 670, the `sqlite-open` lint requires production file opens under `crates/` to go through `storage::open_connection`. Import `rusqlite::Connection` under its own name. Test code and calls with the literal `":memory:"` are exempt. The baseline allows zero direct opens outside the helper.
+
+The lint reads the source without expanding macros, so it misses calls inside macros. It reports an in-memory path stored in a variable. Write the literal `":memory:"` at the call site or use `open_in_memory`. It also reports matching calls on a type named `Connection` from another crate. Such a call would need a baseline entry.
 
 Hold admission runs with a 2,000-instruction budget both while a hold blocks dispatch and after release. With 4,096 historical holds, the second attempt must establish that no active hold remains. Dispatch succeeded within budget with the normal query. Temporarily forcing a table scan with `NOT INDEXED` caused SQLite to interrupt the test.
