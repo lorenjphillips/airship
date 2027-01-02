@@ -36,13 +36,32 @@ AIRSHIP_APP_DEST="$app_dest" app/dev.sh --no-open
 Keep `app/.build` for development runtime resources. Set `AIRSHIP_DEV_SIGN_ID` to choose a signing identity.
 GUI and preview checks require a dedicated test environment; follow the app guide's containment rules.
 
+Preserve [MIT licensing](LICENSE) and third-party notices.
+Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
+
+## Development deployment
+
 For an intentional development deployment, use `make deploy`, plus space-separated SSH destinations
 in `DEPLOY_HOSTS` (environment or gitignored `local.mk`). This updates the installed CLI and services;
 it is not a test. Development deploys use `profile.fast`; shipped releases use `make release-artifacts`.
 See [release procedures](docs/releasing.md) for packaging and signing.
 
-Preserve [MIT licensing](LICENSE) and third-party notices.
-Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
+Before building or replacing anything, deploy checks the local host and every SSH destination
+using each host's installed `$AIRSHIP_HOME/bin/airship` (default `~/.airship/bin/airship`).
+A missing binary means first install. Run `DEPLOY_DRY_RUN=1 make deploy` for the same reads
+and refusal status without building or installing. These checks are a snapshot. Wait for work
+to finish and avoid starting new moves or lanes during deployment.
+
+- `move ls --active` and `move ls --attention` block deployment for active moves, frozen moves,
+  pending releases and rollbacks reported within ten minutes. Both lists use move records.
+  Neither detects a leftover unit lease or reservation without a corresponding listed record.
+  Use `DEPLOY_ALLOW_MOVES=1` when deploying a fix for a stuck move.
+- `lane ls` reports lanes whose `lane.status` is `working`. A restart ends lanes run by the
+  service, so these block deployment unless you set `DEPLOY_ALLOW_WORKING_LANES=1` or defer
+  the restart with `DEPLOY_SKIP_RESTART=1`. Skipping restart still checks moves.
+
+Failed reads and unexpected replies block deployment until the affected check is overridden.
+If SSH fails, both checks are unknown. Overrides keep findings visible.
 
 ## Cached local CLI reads
 

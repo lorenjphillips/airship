@@ -186,31 +186,300 @@ impl Launchd {
     }
 }
 
-#[test]
-fn dry_run_describes_signature_check_and_fresh_registration() -> Outcome {
-    let output = deploy(
-        &[],
-        &[("DEPLOY_DRY_RUN", "1"), ("DEPLOY_HOSTS", "builder.example")],
+const READER: &str = r#"#!/bin/sh
+set -eu
+[ -z "${AIRSHIP_UNIT-}${AIRSHIP_UNIT_ID-}${AIRSHIP_UNIT_DIR-}${AIRSHIP_CALLER-}${AIRSHIP_LAUNCH-}${AIRSHIP_JSON-}${TMUX-}${TMUX_PANE-}" ] || exit 9
+[ "$0" = "$AIRSHIP_HOME/bin/airship" ] || exit 10
+case "$*" in
+  'move ls --active --json') list=active ;;
+  'move ls --attention --json') list=attention ;;
+  'lane ls --json') list=lanes ;;
+  'move ls --active'|'move ls --attention') cat "$HOME/listing"; exit ;;
+  *) exit 11 ;;
+esac
+if [ -f "$HOME/$list" ]; then
+  cat "$HOME/$list"
+  [ ! -f "$HOME/fail" ]
+  exit
+fi
+case "$1" in
+  move) data='{"moves":[]}' ;;
+  lane) data='{"units":[{"id":"box:resting","title":"\"status\":\"working\"","lane":{"status":"idle"}}]}' ;;
+esac
+printf '{"schema":"airship/v1","command":"%s ls","host":"box","ok":true,"data":%s,"warnings":[]}\n' "$1" "$data"
+"#;
+
+fn executable(path: &Path, body: &str) -> std::io::Result<()> {
+    fs::write(path, body)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+fn reader(home: &Path) -> std::io::Result<PathBuf> {
+    let bin = home.join(".airship/bin");
+    fs::create_dir_all(&bin)?;
+    let installed = bin.join("airship");
+    executable(&installed, READER)?;
+    Ok(installed)
+}
+
+fn preflight(root: &Path) -> std::io::Result<Command> {
+    executable(&root.join("cargo"), "#!/bin/sh\n: >\"$HOME/built\"\n")?;
+    executable(
+        &root.join("ssh"),
+        r#"#!/bin/sh
+while [ "$1" = -o ]; do shift 2; done
+case "$2" in '/bin/sh -s -- --preflight '*) ;; *) exit 1 ;; esac
+export HOME="$HOME/$1"
+exec /bin/sh -c "$2"
+"#,
     )?;
-    assert!(output.status.success());
-    let text = String::from_utf8(output.stdout)?;
-    let hosts: Vec<_> = text.lines().skip(1).collect();
-    assert_eq!(hosts.len(), 2, "{text}");
-    assert!(hosts[0].starts_with("local: dry run;"), "{text}");
-    assert!(hosts[1].starts_with("builder.example: dry run;"), "{text}");
-    for line in hosts {
-        assert!(
-            line.contains("/usr/bin/codesign --verify --strict"),
-            "{line}"
-        );
-        assert!(line.contains("save airship.prev and atomic mv"), "{line}");
-        assert!(
-            line.contains("/bin/launchctl bootout gui/<uid>/party.airship.service"),
-            "{line}"
-        );
-        assert!(line.contains("bootstrap gui/<uid>"), "{line}");
-        assert!(!line.contains("kickstart -k"), "{line}");
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg(script())
+        .env_clear()
+        .env("HOME", root)
+        .env("PATH", "/usr/bin:/bin")
+        .env("CARGO", root.join("cargo"))
+        .env("CARGO_TARGET_DIR", root)
+        .env("AIRSHIP_TEST_NO_SERVICES", "1")
+        .env("DEPLOY_TEST_SSH", root.join("ssh"))
+        .stdin(Stdio::null());
+    for key in [
+        "AIRSHIP_UNIT",
+        "AIRSHIP_UNIT_ID",
+        "AIRSHIP_UNIT_DIR",
+        "AIRSHIP_CALLER",
+        "AIRSHIP_LAUNCH",
+        "AIRSHIP_JSON",
+        "TMUX",
+        "TMUX_PANE",
+    ] {
+        command.env(key, "1");
     }
+    Ok(command)
+}
+
+fn build_fixture(root: &Path) -> Outcome {
+    let (source, _) = candidate(root, "fast", true)?;
+    fs::rename(source, root.join("fast/airship"))?;
+    Ok(())
+}
+
+fn reply(command: &str, data: serde_json::Value) -> String {
+    serde_json::json!({"schema":"airship/v1","command":command,"host":"box","ok":true,"data":data,"warnings":[]}).to_string()
+}
+
+#[test]
+fn dry_run_checks_each_destination_without_installing() -> Outcome {
+    let root = scratch("dry")?;
+    let remote = root.join("builder.example");
+    let installed = reader(&remote)?;
+    let mut command = preflight(&root)?;
+    command
+        .env("DEPLOY_DRY_RUN", "1")
+        .env("DEPLOY_HOSTS", "builder.example");
+    let output = command.output()?;
+    assert!(output.status.success(), "{output:?}");
+    let plan = String::from_utf8(output.stdout)?;
+    for host in ["local", "builder.example"] {
+        let line = plan
+            .lines()
+            .find(|line| line.starts_with(host))
+            .ok_or("missing host")?;
+        for action in [
+            "/usr/bin/codesign",
+            "airship.prev",
+            "/bin/launchctl",
+            "bootout",
+            "bootstrap",
+        ] {
+            assert!(line.contains(action), "{line}");
+        }
+    }
+    fs::write(remote.join("active"), "invalid")?;
+    assert!(!command.output()?.status.success());
+    assert!(!root.join("built").exists());
+    assert!(!root.join(".airship").exists());
+    assert_eq!(fs::read_to_string(installed)?, READER);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn moves_block_before_build_across_all_hosts() -> Outcome {
+    let root = scratch("moves")?;
+    build_fixture(&root)?;
+    let local = reader(&root)?;
+    let remote = root.join("builder.example");
+    let other = reader(&remote)?;
+    let local_move = root.join("active");
+    fs::write(
+        &local_move,
+        reply(
+            "move ls",
+            serde_json::json!({"moves":[{"id":"moving-one"}]}),
+        ),
+    )?;
+    fs::write(root.join("listing"), "unit-one")?;
+    fs::write(
+        remote.join("attention"),
+        reply(
+            "move ls",
+            serde_json::json!({"moves":[{"id":"frozen-two"}]}),
+        ),
+    )?;
+    fs::write(remote.join("listing"), "unit-two")?;
+
+    let mut command = preflight(&root)?;
+    command
+        .env("DEPLOY_HOSTS", "builder.example")
+        .env("DEPLOY_SKIP_RESTART", "1");
+    for both in [true, false] {
+        if !both {
+            fs::remove_file(&local_move)?;
+        }
+        let output = command.output()?;
+        assert!(!output.status.success());
+        let report = String::from_utf8(output.stderr)?;
+        assert_eq!(report.contains("unit-one"), both, "{report}");
+        assert!(
+            report.contains("builder.example")
+                && report.contains("unit-two")
+                && report.contains("frozen-two"),
+            "{report}"
+        );
+        assert!(!root.join("built").exists());
+        assert_eq!(fs::read_to_string(&local)?, READER);
+        assert_eq!(fs::read_to_string(&other)?, READER);
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn local_move_requires_its_own_override_even_in_dry_run() -> Outcome {
+    let root = scratch("local-move")?;
+    build_fixture(&root)?;
+    let installed = reader(&root)?;
+    fs::write(
+        root.join("active"),
+        reply(
+            "move ls",
+            serde_json::json!({"moves":[{"id":"moving-one"}]}),
+        ),
+    )?;
+    fs::write(root.join("listing"), "unit-one")?;
+    let mut command = preflight(&root)?;
+    command.env("DEPLOY_ALLOW_WORKING_LANES", "1");
+    for dry in ["1", "0"] {
+        let output = command.env("DEPLOY_DRY_RUN", dry).output()?;
+        assert!(!output.status.success());
+        assert!(String::from_utf8(output.stderr)?.contains("moving-one"));
+        assert!(!root.join("built").exists());
+        assert_eq!(fs::read_to_string(&installed)?, READER);
+    }
+    let output = command.env("DEPLOY_ALLOW_MOVES", "1").output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8(output.stderr)?.contains("unit-one"));
+    assert_eq!(fs::read(installed)?, fs::read(root.join("fast/airship"))?);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn working_lane_blocks_restart_and_stays_visible_when_allowed() -> Outcome {
+    let root = scratch("lanes")?;
+    build_fixture(&root)?;
+    let installed = reader(&root)?;
+    fs::write(
+        root.join("lanes"),
+        reply(
+            "lane ls",
+            serde_json::json!({"units":[
+                {"id":"box:resting","lane":{"status":"idle"},"activity":"working"},
+                {"id":"box:building","lane":{"status":"working"},"activity":"idle"}
+            ]}),
+        ),
+    )?;
+    for switch in [
+        None,
+        Some("DEPLOY_SKIP_RESTART"),
+        Some("DEPLOY_ALLOW_WORKING_LANES"),
+    ] {
+        let mut command = preflight(&root)?;
+        command.env("DEPLOY_ALLOW_MOVES", "1");
+        if let Some(key) = switch {
+            reader(&root)?;
+            command.env(key, "1");
+        }
+        let output = command.output()?;
+        assert_eq!(output.status.success(), switch.is_some(), "{output:?}");
+        let report = String::from_utf8(output.stderr)?;
+        assert!(
+            report.contains("box:building") && !report.contains("box:resting"),
+            "{report}"
+        );
+        assert_eq!(fs::read_to_string(&installed)? == READER, switch.is_none());
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn failed_or_unexpected_reads_are_not_clearance() -> Outcome {
+    let root = scratch("unchecked")?;
+    reader(&root)?;
+    let mut command = preflight(&root)?;
+    command.env("DEPLOY_DRY_RUN", "1");
+    let clear = reply("move ls", serde_json::json!({"moves":[]}));
+    fs::write(root.join("attention"), &clear)?;
+    fs::write(root.join("fail"), "")?;
+    assert!(!command.output()?.status.success());
+    fs::remove_file(root.join("fail"))?;
+    assert!(command.output()?.status.success());
+    for bad in [
+        clear.replace("true", "false"),
+        clear.replace("moves", "units"),
+        clear.replace("[]", "null"),
+        format!("{clear} garbage"),
+        String::new(),
+    ] {
+        fs::write(root.join("attention"), bad)?;
+        assert!(!command.output()?.status.success());
+    }
+    command.env("DEPLOY_ALLOW_MOVES", "1");
+    assert!(command.output()?.status.success());
+    fs::write(
+        root.join("lanes"),
+        reply(
+            "lane ls",
+            serde_json::json!({"units":[{"id":"box:unknown"}]}),
+        ),
+    )?;
+    assert!(!command.output()?.status.success());
+    assert!(
+        command
+            .env("DEPLOY_ALLOW_WORKING_LANES", "1")
+            .output()?
+            .status
+            .success()
+    );
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn first_deploy_builds_and_installs() -> Outcome {
+    let root = scratch("first-install")?;
+    build_fixture(&root)?;
+    let output = preflight(&root)?.output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert!(root.join("built").exists());
+    assert_eq!(
+        fs::read(root.join(".airship/bin/airship"))?,
+        fs::read(root.join("fast/airship"))?
+    );
+    fs::remove_dir_all(root)?;
     Ok(())
 }
 

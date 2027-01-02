@@ -12,10 +12,11 @@ sha256() {
   fi
   printf '%s\n' "${digest%% *}"
 }
-remote() {
-  /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 \
-    -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$@" </dev/null
+ssh_command() {
+  "$ssh" -o BatchMode=yes -o ConnectTimeout=10 \
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$@"
 }
+remote() { ssh_command "$@" </dev/null; }
 
 resolve_home() {
   AIRSHIP_HOME=${1:-"$HOME/.airship"}
@@ -25,6 +26,50 @@ resolve_home() {
   esac
   case "$AIRSHIP_HOME" in /*) ;; *) fail 'AIRSHIP_HOME must be absolute.' ;; esac
 }
+
+check_list() {
+  if ! answer=$("$installed" "$@" --json </dev/null); then
+    printf '%s: %s failed: %s\n' "$host" "$*" "$answer" >&2
+    return 1
+  fi
+  if ! findings=$(printf '%s\n' "$answer" | LC_ALL=C awk -v kind="$1" "$parser"); then
+    printf '%s: invalid %s JSON envelope\n' "$host" "$*" >&2
+    return 1
+  fi
+  if [ -z "$findings" ]; then
+    printf '%s: %s clear\n' "$host" "$*" >&2
+    return 0
+  fi
+  if [ "$1" = lane ]; then
+    printf '%s: working lanes (restart ends service-run lanes):\n%s\n' "$host" "$findings" >&2
+    [ "$skip_restart" = 1 ]
+  else
+    printf '%s: %s:\n%s\n' "$host" "$*" "$findings" >&2
+    "$installed" "$@" </dev/null >&2 || printf '%s: text listing failed\n' "$host" >&2
+    return 1
+  fi
+}
+
+if [ "${1:-}" = --preflight ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  resolve_home "$2"
+  host=$3 skip_restart=$4 parser=$5 AIRSHIP_TEST_NO_SERVICES=$6
+  export AIRSHIP_HOME AIRSHIP_TEST_NO_SERVICES
+  unset AIRSHIP_UNIT AIRSHIP_UNIT_ID AIRSHIP_UNIT_DIR AIRSHIP_LAUNCH AIRSHIP_SPEC \
+    AIRSHIP_CALLER AIRSHIP_FORWARDED AIRSHIP_ORIGIN_HOST AIRSHIP_DELEGATED AIRSHIP_JSON TMUX TMUX_PANE
+  installed=$AIRSHIP_HOME/bin/airship
+  if [ ! -e "$installed" ] && [ ! -L "$installed" ]; then
+    printf '%s: first install, nothing in flight\n' "$host" >&2
+    printf 'checked\n'
+    exit 0
+  fi
+  issues=checked
+  check_list move ls --active || issues="checked moves"
+  check_list move ls --attention || issues="checked moves"
+  check_list lane ls || issues="$issues lanes"
+  printf '%s\n' "$issues"
+  exit 0
+fi
 
 if [ "${1:-}" = --digest ]; then
   PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -204,7 +249,41 @@ done
 cd "$(dirname "$0")/.."
 script=$PWD/scripts/deploy.sh
 binary=${CARGO_TARGET_DIR:-target}/fast/airship
+parser=$(cat scripts/deploy-list.awk)
+ssh=/usr/bin/ssh
+if [ "$no_services" = 1 ]; then ssh=${DEPLOY_TEST_SSH:-$ssh}; fi
+refused=0
+review() {
+  case "$1" in
+    checked) return ;;
+    "checked moves"|"checked lanes"|"checked moves lanes") ;;
+    *) printf '%s: preflight failed, moves and lanes unchecked\n' "$host" >&2; set -- "unchecked moves lanes" ;;
+  esac
+  case "$1" in
+    *moves*) override DEPLOY_ALLOW_MOVES "${DEPLOY_ALLOW_MOVES:-0}" ;;
+  esac
+  case "$1" in
+    *lanes*) override DEPLOY_ALLOW_WORKING_LANES "${DEPLOY_ALLOW_WORKING_LANES:-0}" ;;
+  esac
+}
+override() {
+  if [ "$2" = 1 ]; then
+    printf '%s: continuing with %s=1\n' "$host" "$1" >&2
+  else
+    printf '%s: set %s=1 to override\n' "$host" "$1" >&2
+    refused=1
+  fi
+}
+host=local
+result=$(/bin/sh "$script" --preflight "${AIRSHIP_HOME:-}" "$host" "$skip_restart" "$parser" "$no_services") || result=failed
+review "$result"
+for host in ${DEPLOY_HOSTS:-}; do
+  result=$(ssh_command "$host" "/bin/sh -s -- --preflight $(quote "${AIRSHIP_HOME:-}") $(quote "$host") $(quote "$skip_restart") $(quote "$parser") $(quote "$no_services")" <"$script") || result=failed
+  review "$result"
+done
+[ "$refused" = 0 ] || fail 'Deploy refused by preflight.'
 if [ "${DEPLOY_DRY_RUN:-0}" = 1 ]; then
+  printf 'Preflight passed, deploy would proceed.\n' >&2
   printf '%s build --locked --profile fast -p airship --bin airship\n' "${CARGO:-cargo}"
   for host in local ${DEPLOY_HOSTS:-}; do
     printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, /usr/bin/codesign --verify --strict the staged copy (macOS arm64), save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): require ~/Library/LaunchAgents/party.airship.service.plist before the mv, then /bin/launchctl enable and /bin/launchctl bootout gui/<uid>/party.airship.service, bootstrap gui/<uid> with that plist, which also starts it (macOS; a job loaded meanwhile with a new pid counts as registered once bootout succeeded or the job was seen absent; a fresh registration drops the launch constraint pinned to the previous binary; an exit in between attempts bootstrap once more, and an unchanged binary whose job is not loaded is registered again) or /usr/bin/systemctl --user restart airship.service (Linux); airship.restart-pending is kept beside the binary from before the mv, also when the restart is disabled, until the new process is registered, and while it exists an unchanged binary is restarted, even if the service was restarted by hand; verify SHA256 and service status --json ready within %ss\n' \
