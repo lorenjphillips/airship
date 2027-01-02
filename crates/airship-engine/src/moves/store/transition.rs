@@ -250,6 +250,14 @@ pub(super) fn transition(
 pub(crate) fn finish(transaction: &Transaction<'_>, record: &Record, now: u64) -> Result<()> {
     use crate::units::move_hooks;
 
+    if record.role == Role::Source && record.state.terminal() {
+        crate::units::steps::release_hold(
+            transaction,
+            &record.binding.unit,
+            &record.binding.id,
+            now,
+        )?;
+    }
     match record.state {
         State::Released => move_hooks::release_source(transaction, record, now)?,
         State::Aborted | State::Expired if record.role == Role::Destination => {
