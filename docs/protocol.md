@@ -652,12 +652,14 @@ that controller remains in the inventory. A configured alias that fails is still
   while other units continue to reconcile.
 - For issue 705, a stop matches the root and previously proven members by boot, user, process ID
   and native start time. It follows parent links and refuses a root that does not lead its session.
-  A session led by the root or an accepted member counts only if a fresh read after the listing
-  verifies an accepted process still alive in that session. A group number alone proves nothing.
-  Launch and runner-step entries without the proof flag are ignored until the scan independently
-  proves membership and saves it with the flag. When the root is gone and no saved member survives,
-  Airship cannot distinguish orphans in the old session from strangers. It leaves them running
-  without recording them, and they do not delay confirmation.
+  Each pass can find orphans in a session led by the root or an accepted member only if a fresh
+  read after listing verifies an accepted process still alive in that session. Even a live root
+  cannot establish this for another session that loses its last witness during the pass. A group
+  number alone proves nothing.
+- Launches and runner steps retain all saved members for caller verification. An old entry still
+  ties a detached process to its unit. The stop ignores entries without a proof flag, so a process
+  known only through such an entry is left running and does not delay confirmation. Independent
+  proof of the same process, group and session sets the flag in place. New members are appended.
 - When the terminal is missing, reconciliation checks for survivors without signalling them. A runner step
   keeps its root and descendant evidence under `launch_unknown` with launch authority revoked.
   Only a live unit can claim or dispatch a step. Releasing capacity checks the current execution

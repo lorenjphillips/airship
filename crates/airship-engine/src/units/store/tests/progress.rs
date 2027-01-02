@@ -99,23 +99,23 @@ fn stopping_fences_step_dispatch_but_keeps_revoked_descendant_evidence() -> Resu
     step["execution"]["members"] = json!([{"root":root,"parent":43,"group":43,"session":43}]);
     let execution: crate::units::step_exec::Execution =
         serde_json::from_value(step["execution"].take())?;
-    let update = |evidence_only| steps::Request::Execution {
+    let update = |revision, evidence_only, execution| steps::Request::Execution {
         unit: unit.id.clone(),
         launch: launch.clone(),
         key: "agent".into(),
-        revision: 1,
+        revision,
         runner: None,
         evidence_only,
-        execution: Box::new(execution.clone()),
+        execution: Box::new(execution),
     };
     for phase in ["stop_intent", "restart_intent", "launch_unknown"] {
         db.execute("UPDATE units SET phase=?1", [phase])?;
         assert!(matches!(
-            steps::apply(&mut db, update(false), 1002),
+            steps::apply(&mut db, update(1, false, execution.clone()), 1002),
             Err(Error::Refused)
         ));
     }
-    steps::apply(&mut db, update(true), 1002)?;
+    steps::apply(&mut db, update(1, true, execution.clone()), 1002)?;
     let roots = verification_roots(&db)?;
     let runner = roots
         .iter()
@@ -123,6 +123,14 @@ fn stopping_fences_step_dispatch_but_keeps_revoked_descendant_evidence() -> Resu
         .ok_or(Error::Closed)?;
     assert!(runner.launch_id.is_empty());
     assert_eq!(runner.known_descendants, [root.managed()?.process]);
+    let mut save = |rev, next| steps::apply(&mut db, update(rev, true, next), 1003);
+    let mut dropped = execution.clone();
+    dropped.members.clear();
+    assert!(matches!(save(2, dropped), Err(Error::Refused)));
+    let mut proven = execution.clone();
+    proven.members[0].proven = true;
+    save(2, proven)?;
+    assert!(matches!(save(3, execution), Err(Error::Refused)));
     for phase in ["stopped", "closed"] {
         let release = Request::Transition {
             unit: unit.id.clone(),

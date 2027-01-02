@@ -374,11 +374,9 @@ impl Launcher {
         if super::move_hooks::reconciliation_held(&self.writer, &saved.id)? {
             return Err(storage::Error::InvalidRequest("unit_moving"));
         }
-        let known = self.stop_evidence(saved)?;
+        let (known, record) = self.stop_evidence(saved)?;
         self.server
-            .confirm_stopped_tree_recorded(&root.managed()?.process, &known, |members| {
-                self.record_stop(saved, members)
-            })
+            .confirm_stopped_tree_recorded(&root.managed()?.process, &known, record)
             .map_err(failure)?;
         self.server
             .close_stopped(

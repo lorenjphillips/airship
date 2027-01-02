@@ -455,24 +455,40 @@ fn confirm_tree(
     let deadline = started + grace.unwrap_or_default() + Duration::from_secs(2);
     let mut empty_passes = 0;
     let mut term_started = None::<Instant>;
-    let mut persist = |known: &[Member]| {
-        let evidence: Vec<_> = known
-            .iter()
-            .map(|member| StopMember {
-                proven: true,
-                process: member.identity.clone(),
-                parent: member.parent,
-                group: member.group.as_raw() as u32,
-                session: member.session.as_raw() as u32,
-            })
-            .collect();
+    let mut evidence = saved.to_vec();
+    let mut persist = |added: &[Member]| {
+        let additions = added.iter().map(|member| StopMember {
+            proven: true,
+            process: member.identity.clone(),
+            parent: member.parent,
+            group: member.group.as_raw() as u32,
+            session: member.session.as_raw() as u32,
+        });
+        for member in additions {
+            let mut found = false;
+            for entry in &mut evidence[..saved.len()] {
+                if entry.process == member.process
+                    && entry.group == member.group
+                    && entry.session == member.session
+                {
+                    entry.proven = true;
+                    found = true;
+                }
+            }
+            if !found {
+                if evidence.len() == 8192 {
+                    return Err(changed());
+                }
+                evidence.push(member);
+            }
+        }
         record(&evidence)
     };
     for _ in 0..256 {
         let previous = known.len();
         let members = scan(table, root, &mut known)?;
         if known.len() != previous {
-            persist(&known)?;
+            persist(&known[previous..])?;
         }
         if members.is_empty() {
             empty_passes += 1;
