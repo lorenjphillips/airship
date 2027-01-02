@@ -1,5 +1,3 @@
-#[cfg(test)]
-use roots::identity_reader;
 mod roots;
 #[cfg(test)]
 pub(crate) use roots::load_launch_roots;
@@ -17,7 +15,8 @@ use reader::{lookup_operation, read_status};
 mod database;
 #[cfg(test)]
 pub(crate) use database::SCHEMA;
-pub(crate) use database::initialize_schema;
+pub use database::repair_operation_totals;
+pub(crate) use database::{initialize_schema, operation_totals_match};
 mod decisions;
 mod dispatch;
 mod maintenance;

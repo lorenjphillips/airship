@@ -58,3 +58,9 @@ For issue 670, the `sqlite-open` lint requires production file opens under `crat
 The lint reads the source without expanding macros, so it misses calls inside macros. It reports an in-memory path stored in a variable. Write the literal `":memory:"` at the call site or use `open_in_memory`. It also reports matching calls on a type named `Connection` from another crate. Such a call would need a baseline entry.
 
 Hold admission runs with a 2,000-instruction budget both while a hold blocks dispatch and after release. With 4,096 historical holds, the second attempt must establish that no active hold remains. Dispatch succeeded within budget with the normal query. Temporarily forcing a table scan with `NOT INDEXED` caused SQLite to interrupt the test.
+
+## Checking operation totals for issue 673
+
+Doctor groups operations by generation once on a separate read-only connection. A full outer join in the same statement detects missing and extra generations, including a stray zero, while both sides share one SQLite snapshot. Admission and service startup do not run this comparison.
+
+With the host service stopped, a verified operator can run `airship repair operation-totals --operator`. The command takes the home owner lock and replaces the derived totals in one immediate transaction using the same grouped count as initialization. It reports the number of generations rebuilt. The existing online `doctor --repair` still handles unit recovery only.

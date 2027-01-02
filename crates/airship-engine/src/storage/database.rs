@@ -184,12 +184,54 @@ impl Database {
     }
 }
 
+fn fill_operation_totals(connection: &Connection) -> Result<usize> {
+    Ok(connection.execute(
+        "INSERT INTO operation_totals SELECT generation,count(*) FROM operations GROUP BY generation",
+        [],
+    )?)
+}
+
+pub(crate) fn operation_totals_match(home: &std::path::Path, uid: u32) -> Result<bool> {
+    let Some(database) = roots::existing_database(home, uid)? else {
+        return Ok(true);
+    };
+    let (connection, _idle) = roots::identity_reader(home, &database)?;
+    configure(&connection, false)?;
+    Ok(connection.query_row(
+        "WITH actual AS (SELECT generation,count(*) AS recorded FROM operations GROUP BY generation)
+         SELECT NOT EXISTS (
+             SELECT 1 FROM actual FULL OUTER JOIN operation_totals USING(generation)
+             WHERE recorded IS NOT total
+         )",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+pub fn repair_operation_totals(home: &std::path::Path, uid: u32) -> Result<usize> {
+    let paths = Paths::resolve(home, uid)?;
+    let owner = paths.acquire_owner()?;
+    if !paths.database().try_exists()? {
+        return Err(Error::SchemaMismatch);
+    }
+    paths.prepare_database()?;
+    let mut connection = open_connection(paths.database(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    configure(&connection, true)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    owner.validate()?;
+    transaction.execute("DELETE FROM operation_totals", [])?;
+    let generations = fill_operation_totals(&transaction)?;
+    owner.validate()?;
+    transaction.commit()?;
+    Ok(generations)
+}
+
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(SCHEMA)?;
     if !connection.query_row("SELECT EXISTS(SELECT 1 FROM operation_totals)", [], |row| {
         row.get::<_, bool>(0)
     })? {
-        connection.execute("INSERT INTO operation_totals SELECT generation,count(*) FROM operations GROUP BY generation", [])?;
+        fill_operation_totals(connection)?;
     }
     connection.execute_batch(canary::SCHEMA)?;
     crate::units::store::initialize(connection)?;

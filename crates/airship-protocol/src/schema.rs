@@ -10,6 +10,7 @@ pub const SCHEMAS: &[(&str, &str)] = schemas![
     "migrate-apply",
     "migrate-status",
     "migrate-abort",
+    "repair-operation-totals",
     "service-run",
     "service-status",
     "service-ensure",

@@ -126,6 +126,25 @@ pub fn version_at_least(value: &str, required: (u64, u64)) -> bool {
     matches!((major, minor), (Some(major), Some(minor)) if (major, minor) >= required)
 }
 
+pub fn operation_totals(home: &std::path::Path, uid: u32) -> Option<Check> {
+    let id = "storage.operation_totals";
+    match crate::storage::operation_totals_match(home, uid) {
+        Ok(true) => None,
+        Ok(false) => Some(
+            Check::new(
+                id,
+                Level::Fail,
+                "Stored operation totals differ from recorded operations",
+            )
+            .remedy("Stop the host service and run airship repair operation-totals --operator"),
+        ),
+        Err(failure) => Some(
+            Check::new(id, Level::Fail, "Operation totals could not be checked")
+                .detail(failure.to_string()),
+        ),
+    }
+}
+
 pub fn clock(lag: bool, floor: u64, now: u64) -> Check {
     Check::new(
         "clock.lag",

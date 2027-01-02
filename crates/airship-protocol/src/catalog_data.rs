@@ -56,6 +56,23 @@ macro_rules! command {
         }
     };
 }
+macro_rules! offline_write {
+    ($id:ident, [$group:literal, $action:literal], $summary:literal, $schema:literal,) => {
+        command! {
+            $id, [$group, $action], "setup", Write, Local,
+            $summary;
+            args: &[
+                arg!("operator", ["--operator"], Bool, "Confirm an operator action from a verified external caller"),
+            ],
+            host_flag: HostFlag::None,
+            agent_safe: false,
+            output_schema: Some($schema),
+            exits: &[0, 1, 2, 5, 6],
+            operator_only: true,
+            operator_flag: true,
+        }
+    };
+}
 
 #[path = "catalog_data/runtimes.rs"]
 mod runtimes;
@@ -190,19 +207,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         output_schema: Some("migrate-check"),
         exits: &[0, 1, 2, 6],
     },
-    command! {
-        MigrateApply, ["migrate", "apply"], "setup", Write, Local,
-        "Import an offline legacy home and accept the native generation";
-        args: &[
-            arg!("operator", ["--operator"], Bool, "Confirm an operator action from a verified external caller"),
-        ],
-        host_flag: HostFlag::None,
-        agent_safe: false,
-        output_schema: Some("migrate-apply"),
-        exits: &[0, 1, 2, 5, 6],
-        operator_only: true,
-        operator_flag: true,
-    },
+    offline_write!(
+        MigrateApply,
+        ["migrate", "apply"],
+        "Import an offline legacy home and accept the native generation",
+        "migrate-apply",
+    ),
     command! {
         MigrateStatus, ["migrate", "status"], "setup", Read, Local,
         "Read the offline migration phase and rollback boundary";
@@ -210,19 +220,18 @@ pub static COMMANDS: &[CommandSpec] = &[
         output_schema: Some("migrate-status"),
         exits: &[0, 1, 2],
     },
-    command! {
-        MigrateAbort, ["migrate", "abort"], "setup", Write, Local,
-        "Restore verified legacy selection before native acceptance";
-        args: &[
-            arg!("operator", ["--operator"], Bool, "Confirm an operator action from a verified external caller"),
-        ],
-        host_flag: HostFlag::None,
-        agent_safe: false,
-        output_schema: Some("migrate-abort"),
-        exits: &[0, 1, 2, 5, 6],
-        operator_only: true,
-        operator_flag: true,
-    },
+    offline_write!(
+        MigrateAbort,
+        ["migrate", "abort"],
+        "Restore verified legacy selection before native acceptance",
+        "migrate-abort",
+    ),
+    offline_write!(
+        RepairOperationTotals,
+        ["repair", "operation-totals"],
+        "Rebuild operation totals by generation while the host service is stopped",
+        "repair-operation-totals",
+    ),
     command! {
         ServiceRun, ["service", "run"], "setup", Write, Local,
         "Run the foreground host service in verified external operator context";
@@ -398,6 +407,7 @@ pub static COMMANDS: &[CommandSpec] = &[
                     "migrate-apply",
                     "migrate-status",
                     "migrate-abort",
+                    "repair-operation-totals",
                 ]),
                 nargs: Some("?"),
             ),

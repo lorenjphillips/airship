@@ -121,6 +121,46 @@ fn publication_recovery_skips_applied_history() -> TestResult {
 }
 
 #[test]
+fn doctor_detects_operation_total_drift_and_offline_repair_restores_counts() -> TestResult {
+    use crate::doctor::{Level, operation_totals};
+    let fixture = Fixture::new()?;
+    let home = fixture.paths.home();
+    let uid = std::fs::metadata(home)?.uid();
+    let database = fixture.database()?;
+    seed_operations(&database, "first", 3, "succeeded", "confirmed")?;
+    database.connection.execute(
+        "UPDATE operations SET generation='second' WHERE id='op-seed-3'",
+        [],
+    )?;
+    assert!(operation_totals(home, uid).is_none());
+    drop(database);
+    let db = open_connection(fixture.paths.database(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    for damage in [
+        "UPDATE operation_totals SET total=1 WHERE generation='first'",
+        "UPDATE operation_totals SET total=3 WHERE generation='first'",
+        "DELETE FROM operation_totals WHERE generation='second'",
+        "INSERT INTO operation_totals VALUES('stray',0)",
+    ] {
+        db.execute(damage, [])?;
+        let owner = fixture.paths.acquire_owner()?;
+        assert!(matches!(
+            repair_operation_totals(home, uid),
+            Err(Error::Paths(crate::paths::Error::OwnerBusy))
+        ));
+        let problem = operation_totals(home, uid).ok_or("missing storage problem")?;
+        assert_eq!(problem.area, "storage");
+        assert_eq!(problem.level, Level::Fail);
+        assert!(problem.remedy.is_some());
+        drop(owner);
+        assert_eq!(repair_operation_totals(home, uid)?, 2);
+        assert!(operation_totals(home, uid).is_none());
+        assert_eq!(generation_counts(&db, "first")?, (2, 0));
+        assert_eq!(generation_counts(&db, "second")?, (1, 0));
+    }
+    Ok(())
+}
+
+#[test]
 fn operation_counts_skip_completed_history() -> TestResult {
     let fixture = Fixture::new()?;
     let mut database = fixture.database()?;
