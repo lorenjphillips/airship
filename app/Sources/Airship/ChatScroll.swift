@@ -42,11 +42,15 @@ extension View {
     @MainActor func measureChatRows(in chat: ChatSession, scroll: ChatScroll, page: @escaping () -> Void) -> some View {
         backgroundPreferenceValue(ChatRows.self) { rows in
             GeometryReader { proxy in
-                let extent = ChatExtent(proxy, rows: rows)
+                let extent = ChatExtent(proxy, rows: rows, disjointPage: chat.history.disjointPage)
                 ChatMeasurement(value: extent, initial: true) { [history = chat.history] _, extent in
                     guard history === chat.history else { return }
                     scroll.extent = extent
                     scroll.moved(to: extent.region, history: history, page: page)
+                    if extent.disjointPage == history.disjointPage {
+                        scroll.pageLayout?.finish()
+                        scroll.pageLayout = nil
+                    }
                 }
             }
         }
@@ -59,10 +63,12 @@ struct ChatExtent: Equatable {
     let short: Bool
     let visibleRows: [String]
     let first: String?
+    var disjointPage = 0
 }
 
 extension ChatExtent {
-    init(_ proxy: GeometryProxy, rows: ChatRows.Value) {
+    init(_ proxy: GeometryProxy, rows: ChatRows.Value, disjointPage: Int) {
+        self.disjointPage = disjointPage
         let viewport = proxy.bounds(of: .scrollView(axis: .vertical)) ?? .zero
         let geometry = ScrollGeometry(contentOffset: viewport.origin, contentSize: proxy.size, contentInsets: EdgeInsets(), containerSize: viewport.size)
         region = ChatScrollRegion(geometry)
@@ -89,6 +95,7 @@ final class ChatScroll {
     private var top = Top.none
     private(set) var pageGeneration = 0
     private var aiming: Task<Void, Never>?
+    fileprivate var pageLayout: AsyncStream<Void>.Continuation?
     private static let corrections = 30, detours = [8, 2, 1, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
     var extent: ChatExtent?
     var visibleRows: [String] { extent?.visibleRows ?? [] }
@@ -98,7 +105,8 @@ final class ChatScroll {
         visibleRows.contains { chat.rowID($0) == $0 }
     }
 
-    @MainActor private func aim(in chat: ChatSession, row: String? = nil, revision: Bool = false, detour: @escaping @MainActor (Int) -> Void,
+    @MainActor private func aim(in chat: ChatSession, row: String? = nil, revision: Bool = false, layout: AsyncStream<Void>? = nil,
+                                detour: @escaping @MainActor (Int) -> Void,
                                 current: @escaping @MainActor () -> Bool,
                                 reveal: (@MainActor () -> Bool)? = nil, _ scroll: @escaping @MainActor (Bool) -> Void) {
         aiming?.cancel()
@@ -108,6 +116,10 @@ final class ChatScroll {
         let startAtRow = toBottom && (!continuing || pinned?.tail != target.tail)
         if !continuing { pinned = nil }
         aiming = Task { @MainActor [weak self] in
+            if let layout {
+                var placed = layout.makeAsyncIterator()
+                _ = await placed.next()
+            }
             guard !Task.isCancelled, current() else { return }
             var height = self?.extent?.height
             if !continuing || startAtRow || self?.extent?.short == true { scroll(startAtRow) }
@@ -145,11 +157,13 @@ final class ChatScroll {
         }
     }
 
-    @MainActor func show(_ id: String, in chat: ChatSession, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
+    @MainActor func show(_ id: String, in chat: ChatSession, _ proxy: ScrollViewProxy, find: ConversationFind? = nil, replaced: Bool = false) {
         cancelPageRestore()
         let match = find?.current, query = find?.query
         let searching = find?.open == true && match?.event == id
-        aim(in: chat, row: id, detour: { Self.detour($0, from: id, in: chat, proxy) }, current: {
+        let first = replaced && searching ? chat.rows.first?.id : nil
+        let placement = first.map { _ in AsyncStream<Void>.makeStream() }
+        aim(in: chat, row: id, layout: placement?.stream, detour: { Self.detour($0, from: id, in: chat, proxy) }, current: {
             !searching || (find?.open == true && find?.current == match && find?.query == query)
         }, reveal: {
             guard searching, let find, let match, let query, match.field != .message || match.range.location > 0,
@@ -157,6 +171,10 @@ final class ChatScroll {
             if text.visibleRect.contains(rect) { return true }
             return Self.reveal(rect, in: text)
         }) { _ in proxy.scrollTo(chat.rowID(id), anchor: .top) }
+        if let first, let placement {
+            pageLayout = placement.continuation
+            proxy.scrollTo(first, anchor: .center)
+        }
     }
 
     @MainActor func updateFind(in chat: ChatSession) -> String? {
