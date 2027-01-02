@@ -1,3 +1,4 @@
+mod answer_delivery;
 mod plans;
 use super::*;
 use crate::operations::{InspectionScope, RequestKey};
@@ -7,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 struct Fixture {
     root: PathBuf,
