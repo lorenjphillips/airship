@@ -474,10 +474,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             if mutation.dry_run {
                 return Ok(Reply::Validated);
             }
-            let count: u64 =
-                transaction.query_row("SELECT count(*) FROM operations", [], |row| {
-                    unsigned(row, 0)
-                })?;
+            let count = crate::storage::total_operation_count(&transaction)?;
             let nonterminal = crate::storage::active_operation_count(&transaction)?;
             if count >= 180000 || nonterminal >= 1024 {
                 return Err(Error::StoreBusy);

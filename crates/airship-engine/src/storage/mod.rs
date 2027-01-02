@@ -762,6 +762,11 @@ pub(crate) fn optional_unsigned(
         .transpose()
 }
 
+pub(crate) fn total_operation_count(connection: &Connection) -> Result<u64> {
+    let sql = "SELECT coalesce(sum(total),0) FROM operation_totals";
+    Ok(connection.query_row(sql, [], |row| unsigned(row, 0))?)
+}
+
 pub(crate) fn generation_counts(connection: &Connection, generation: &str) -> Result<(u64, u64)> {
     Ok(connection.query_row(
         "SELECT coalesce((SELECT total FROM operation_totals WHERE generation=?1),0),

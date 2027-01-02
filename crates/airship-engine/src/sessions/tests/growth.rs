@@ -304,6 +304,11 @@ fn index_open_skips_live_history() -> Result<()> {
     )?;
     drop(db);
     let upgraded = index::open(&fixture.paths, 1000)?;
+    assert!(upgraded.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='version_dead')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?);
     upgraded.execute(
         "INSERT INTO versions VALUES('old','old',1,2,0,1,0,'{}','','')",
         [],
@@ -321,5 +326,25 @@ fn index_open_skips_live_history() -> Result<()> {
             .get::<_, i64>(0))?,
         10001
     );
+    Ok(())
+}
+
+#[test]
+fn index_open_finishes_interrupted_initialization() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let db = index::open(&fixture.paths, 1000)?;
+    db.execute_batch("DELETE FROM index_meta; PRAGMA user_version=0;")?;
+    drop(db);
+    let reopened = index::open(&fixture.paths, 1000)?;
+    assert_eq!(
+        reopened.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
+        1
+    );
+    let generation: String = reopened.query_row(
+        "SELECT generation FROM index_meta WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(!generation.is_empty());
     Ok(())
 }

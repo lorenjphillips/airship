@@ -128,6 +128,7 @@ fn operation_counts_skip_completed_history() -> TestResult {
     seed_operations(&database, &generation, 10001, "succeeded", "confirmed")?;
     let db = &mut database.connection;
     db.progress_handler(1000, Some(|| true))?;
+    assert_eq!(total_operation_count(db)?, 10001);
     assert_eq!(active_operation_count(db)?, 0);
     assert_eq!(generation_counts(db, &generation)?, (10001, 0));
     Ok(())
@@ -175,14 +176,26 @@ fn operation_counts_follow_outcomes_and_generation_changes_atomically() -> TestR
 fn existing_store_gets_operation_totals_and_pending_titles_once() -> TestResult {
     let fixture = Fixture::new()?;
     let database = fixture.database()?;
-    seed_operations(&database, "first", 3, "failed", "unknown")?;
+    assert_eq!(total_operation_count(&database.connection)?, 0);
     let db = &database.connection;
     db.execute_batch("INSERT INTO retained_sessions VALUES('unit','launch','fixture','session','name','local','','{}','history',0,1,1,2);
         UPDATE retained_session_state SET seeded=1;
         DROP TABLE title_backfill;
+        DROP TRIGGER operation_added;
+        DROP TRIGGER operation_removed;
+        DROP TRIGGER operation_moved;
+        DROP INDEX operations_active;
         DROP TABLE operation_totals;")?;
+    seed_operations(&database, "first", 3, "failed", "unknown")?;
+    db.execute(
+        "UPDATE operations SET generation='second',outcome='confirmed' WHERE id='op-seed-3'",
+        [],
+    )?;
     initialize_schema(db)?;
-    assert_eq!(generation_counts(db, "first")?, (3, 3));
+    assert_eq!(generation_counts(db, "first")?, (2, 2));
+    assert_eq!(generation_counts(db, "second")?, (1, 0));
+    assert_eq!(total_operation_count(db)?, 3);
+    assert_eq!(active_operation_count(db)?, 2);
     assert_eq!(
         db.execute(
             "DELETE FROM title_backfill WHERE session='session' AND pending=1",
@@ -190,8 +203,23 @@ fn existing_store_gets_operation_totals_and_pending_titles_once() -> TestResult 
         )?,
         1
     );
+    for id in ["legacy-a", "legacy-b"] {
+        db.execute(
+            "INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision)
+             VALUES('second',?1,?1,0,'external:fixture','hash',x'7b7d','ask','succeeded','confirmed',1,'{}',0,0,0)",
+            [id],
+        )?;
+    }
+    db.execute("DELETE FROM operations WHERE id='op-seed-3'", [])?;
+    db.execute(
+        "UPDATE operations SET generation='second' WHERE id='op-seed-1'",
+        [],
+    )?;
     initialize_schema(db)?;
-    assert_eq!(generation_counts(db, "first")?, (3, 3));
+    assert_eq!(generation_counts(db, "first")?, (1, 1));
+    assert_eq!(generation_counts(db, "second")?, (3, 1));
+    assert_eq!(total_operation_count(db)?, 4);
+    assert_eq!(active_operation_count(db)?, 2);
     assert_eq!(
         db.execute("DELETE FROM title_backfill WHERE session='session'", [])?,
         0
