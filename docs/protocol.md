@@ -620,6 +620,10 @@ that controller remains in the inventory. A configured alias that fails is still
   returning `ESRCH` requires a fresh check of that PID. A validated boot change retires old process
   identities, including the launch client. Unreadable or conflicting identities keep that unit's
   reservation and diagnostic while other units continue to reconcile.
+- A stop accepts a process only if it matches the recorded root or a saved member by identity,
+  or a chain of live parent links leads to such a match (issue 705). If any other process shares
+  a tracked session or group number, that scan leaves the stop unconfirmed and the reservation
+  held. It records no new members and sends no signals.
 - When the terminal is missing, reconciliation checks for survivors without signalling them. A runner step
   keeps its root and descendant evidence under `launch_unknown` with launch authority revoked.
   Only a live unit can claim or dispatch a step. Releasing capacity checks the current execution

@@ -193,7 +193,6 @@ fn scan(
     table: &impl ProcessTable,
     root: &ProcessIdentity,
     known: &mut Vec<Member>,
-    groups: &mut Vec<Pid>,
 ) -> io::Result<Vec<Member>> {
     let root_pid = pid(root.pid)?;
     if let Some(current) = table.read(root.pid)?
@@ -240,42 +239,47 @@ fn scan(
             return Err(changed());
         }
     }
-    let mut members = Vec::<Member>::new();
-    loop {
-        let before = members.len();
-        for record in &records {
-            if members
-                .iter()
-                .any(|member| member.identity == record.identity)
-            {
+    let mut members: Vec<_> = records
+        .extract_if(.., |record| {
+            record.identity == *root || known.iter().any(|saved| saved.identity == record.identity)
+        })
+        .collect();
+    if known.len() + members.len() > 8192 {
+        return Err(changed());
+    }
+    let mut next = 0;
+    while let Some(parent) = members.get(next) {
+        let parent_pid = parent.identity.pid;
+        for child in records.extract_if(.., |record| record.parent == parent_pid) {
+            let Some(current) = table.read(child.identity.pid)? else {
                 continue;
-            }
-            let parent_owned = known.iter().chain(members.iter()).any(|parent| {
-                parent.identity.pid == record.parent
-                    && records
-                        .iter()
-                        .any(|current| current.identity == parent.identity)
-            });
-            if record.identity == *root
-                || record.session == root_pid
-                || groups.contains(&record.group)
-                || known.iter().chain(&members).any(|owned| {
-                    owned.identity == record.identity || owned.session == record.session
-                })
-                || parent_owned
+            };
+            if current.identity != child.identity
+                || current.parent_pid != parent_pid
+                || table
+                    .read(parent_pid)?
+                    .is_none_or(|current| current.identity != members[next].identity)
             {
-                if !groups.contains(&record.group) {
-                    groups.push(record.group);
-                }
-                members.push(record.clone());
-                if known.len() + members.len() > 8192 {
-                    return Err(changed());
-                }
+                return Err(changed());
             }
+            if known.len() + members.len() >= 8192 {
+                return Err(changed());
+            }
+            members.push(child);
         }
-        if before == members.len() {
-            break;
-        }
+        next += 1;
+    }
+    if records.iter().any(|record| {
+        record.session == root_pid
+            || record.group == root_pid
+            || known
+                .iter()
+                .chain(&members)
+                .any(|owned| owned.group == record.group || owned.session == record.session)
+    }) {
+        return Err(io::Error::other(
+            "process tree stop unconfirmed because a session or group member has no verified ancestry",
+        ));
     }
     for member in &members {
         if !known.iter().any(|known| {
@@ -430,12 +434,6 @@ fn confirm_tree(
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let mut groups = vec![pid(root.pid)?];
-    for member in &known {
-        if !groups.contains(&member.group) {
-            groups.push(member.group);
-        }
-    }
     let started = Instant::now();
     let deadline = started + grace.unwrap_or_default() + Duration::from_secs(2);
     let mut empty_passes = 0;
@@ -454,7 +452,7 @@ fn confirm_tree(
     };
     for _ in 0..256 {
         let previous = known.len();
-        let members = scan(table, root, &mut known, &mut groups)?;
+        let members = scan(table, root, &mut known)?;
         if known.len() != previous {
             persist(&known)?;
         }
@@ -492,11 +490,10 @@ pub(crate) fn helper_children(root: &ProcessIdentity) -> io::Result<()> {
         return Err(changed());
     }
     let mut known = Vec::new();
-    let mut groups = vec![pid(root.pid)?];
     let started = Instant::now();
     let mut empty = 0;
     for _ in 0..256 {
-        let members = scan(&NativeProcessInspector, root, &mut known, &mut groups)?
+        let members = scan(&NativeProcessInspector, root, &mut known)?
             .into_iter()
             .filter(|member| member.identity.pid != root.pid)
             .collect::<Vec<_>>();

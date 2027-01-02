@@ -504,6 +504,11 @@ fn interrupted_lane(
             })
     })?;
     if runner_lost {
+        use airship_engine::host::{
+            process::{NativeProcessInspector, ProcessInspector},
+            tmux::stop_process_tree,
+        };
+
         std::fs::write(unit.join("interrupted"), &launch)?;
         let panes = fixture
             .tmux(&["list-panes", "-a", "-F", "#{window_name} #{pane_pid}"])
@@ -515,7 +520,8 @@ fn interrupted_lane(
             .find(|(window, _)| !window.starts_with("step-"))
             .ok_or("runner pane")?
             .1;
-        assert!(Command::new("kill").arg(runner).status()?.success());
+        let root = NativeProcessInspector.inspect_metadata(runner.parse()?)?;
+        stop_process_tree(&root.identity, Duration::from_millis(500))?;
     }
     assert!(!unit.join("result.json").exists());
     fixture.serve()?;
