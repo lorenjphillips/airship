@@ -14,6 +14,7 @@ pub use reconciliation::poll;
 pub use reconciliation::reconcile;
 pub use reconciliation::reconcile_all;
 pub(super) use reconciliation::seal_clear;
+pub(super) use reconciliation::{poll_units, work_units};
 mod input;
 pub(in crate::service) use input::Inputs;
 pub(super) use input::input;

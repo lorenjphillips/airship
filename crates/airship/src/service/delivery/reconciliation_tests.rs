@@ -359,7 +359,8 @@ async fn an_idle_pending_message_reports_a_stall_at_sixty_seconds_then_recovers(
     let mut after = async |seconds| -> TestResult<Value> {
         tokio::time::advance(Duration::from_secs(seconds)).await;
         at += seconds;
-        poll_with_clock(&conversation.service, || at)
+        let pending = work_units(&conversation.service).await.map_err(failure)?;
+        poll_units(&conversation.service, &pending, || at)
             .await
             .map_err(failure)?;
         let mut shown = conversation.shown_at(at).await?;
@@ -424,4 +425,109 @@ async fn an_unchanged_dialog_bounds_retries_and_a_closed_dialog_releases_the_mes
     }
     conversation.observe("❯ \n", true).await?;
     conversation.delivered_once().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn closed_queue_allows_idle_ticks_without_rechecking_delivery() -> TestResult {
+    let conversation = Conversation::new().await?;
+    conversation.enqueue().await?;
+    let service = &conversation.service;
+    units::completion_tests::transition(service, &conversation.unit, "closed").await?;
+    let saved = queue(service, &conversation.unit.id)
+        .await
+        .map_err(failure)?;
+    assert_eq!(saved.messages[0].status, "pending");
+    let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let probe = reads.clone();
+    let start = tokio::time::Instant::now();
+    service.writer.on_submission(Box::new(move |request| {
+        if matches!(request, DbRequest::Delivery(_)) {
+            probe
+                .lock()
+                .map_err(|_| storage::Error::Closed)?
+                .push(start.elapsed());
+        }
+        Ok(())
+    }))?;
+    let mut passes = Vec::new();
+    let tick = Duration::from_millis(250);
+    lifecycle::background_loop(service, service.stop.subscribe(), tick, || {
+        passes.push(start.elapsed());
+        if passes.len() == 6 {
+            service.stop.send_replace(true);
+        }
+        std::future::ready(Ok(false))
+    })
+    .await;
+    service.jobs.drain().await;
+    assert!(
+        passes.windows(2).all(|pair| pair[1] - pair[0] == tick * 4),
+        "{passes:?}"
+    );
+    let reads = reads.lock().map_err(|_| "missing read log")?;
+    assert_eq!(*reads, [tick]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocked_delivery_cost_is_independent_of_closed_queues() -> TestResult {
+    let mut baseline = None;
+    for closed in [0, 300] {
+        let conversation = Conversation::new().await?;
+        let service = &conversation.service;
+        conversation.observe(DIALOG, true).await?;
+        conversation.enqueue().await?;
+        if closed > 0 {
+            let mut db = rusqlite::Connection::open(service.home.join("state/control.sqlite3"))?;
+            let tx = db.transaction()?;
+            tx.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+                 INSERT INTO units SELECT 'old-'||i,'old-'||i,host,spec,'launch-'||i,NULL,NULL,
+                 'closed',NULL,1,started,started,operation_id FROM n CROSS JOIN units WHERE id=?2",
+                (i64::try_from(closed)?, &conversation.unit.id),
+            )?;
+            let count = tx.execute(
+                "INSERT INTO delivery_queues SELECT u.id,q.revision,
+                 json_set(q.payload,'$.unit',u.id,'$.messages[0].text',?1)
+                 FROM units u CROSS JOIN delivery_queues q WHERE u.closed IS NOT NULL AND q.unit=?2",
+                ("x".repeat(16384), &conversation.unit.id),
+            )?;
+            assert_eq!(count, closed);
+            tx.commit()?;
+        }
+        let reads = Arc::new(std::sync::Mutex::new((0, 0, 0)));
+        let probe = reads.clone();
+        let live = conversation.unit.id.clone();
+        service.writer.on_submission(Box::new(move |request| {
+            let mut counts = probe.lock().map_err(|_| storage::Error::Closed)?;
+            counts.0 += 1;
+            match request {
+                DbRequest::Delivery(Request::WorkUnits) => counts.1 += 1,
+                DbRequest::Delivery(Request::Queue(id)) => {
+                    assert_eq!(id, &live);
+                    counts.2 += 1;
+                }
+                _ => {}
+            }
+            Ok(())
+        }))?;
+        let mut background = audit::Background::default();
+        let start = std::time::Instant::now();
+        for _ in 0..8 {
+            assert!(background.delivery(service).await.map_err(failure)?);
+            tokio::time::advance(Duration::from_millis(250)).await;
+        }
+        let counts = *reads.lock().map_err(|_| "missing read log")?;
+        eprintln!(
+            "closed={closed} elapsed={:?} requests={} lists={} queues={}",
+            start.elapsed(),
+            counts.0,
+            counts.1,
+            counts.2
+        );
+        assert_eq!(counts.1, 1);
+        assert!(counts.2 >= 2);
+        assert_eq!(*baseline.get_or_insert(counts), counts);
+    }
+    Ok(())
 }

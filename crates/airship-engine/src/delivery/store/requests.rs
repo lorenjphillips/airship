@@ -329,7 +329,14 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
         Request::Attempts(unit) => Ok(Reply::Attempts(attempts(db, &unit)?)),
         Request::PendingUnits | Request::WorkUnits => {
             let sql = if matches!(request, Request::WorkUnits) {
-                "SELECT unit FROM delivery_pending_attempts UNION SELECT q.unit FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE json_extract(m.value,'$.status')='pending' UNION SELECT json_extract(asker,'$.unit') FROM decisions WHERE asker_kind='unit' AND status='answered' AND delivered=0 ORDER BY unit LIMIT 10001"
+                "SELECT u.id FROM units u INDEXED BY units_active_name
+                 WHERE u.closed IS NULL AND u.phase='live' AND (
+                     EXISTS (SELECT 1 FROM delivery_pending_attempts a WHERE a.unit=u.id)
+                     OR EXISTS (SELECT 1 FROM delivery_queues q, json_each(q.payload,'$.messages') m
+                                WHERE q.unit=u.id AND json_extract(m.value,'$.status')='pending')
+                     OR u.id IN (SELECT json_extract(asker,'$.unit') FROM decisions
+                                 WHERE asker_kind='unit' AND status='answered' AND delivered=0)
+                 ) ORDER BY u.id LIMIT 10001"
             } else {
                 "SELECT DISTINCT unit FROM delivery_pending_attempts ORDER BY unit LIMIT 10001"
             };

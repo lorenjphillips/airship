@@ -23,3 +23,9 @@ Test harness elapsed times on an M4 Mac mini, excluding compilation. Each number
 Formatting, lint, Airship Clippy, and the focused delivery, mid-turn, and compaction tests passed. Checks used `CARGO_BUILD_JOBS=2`, `AIRSHIP_TEST_NO_SERVICES=1`, and closed stdin.
 
 The ignored dialog process check passed. The grouped ignored run passed all 12 suite cases and two soak cases. The idle soak failed there and on an isolated retry with `launch_ownership_changing` after starting a synthetic lane. The baseline passed three isolated runs, and the final patch passed an isolated rerun.
+
+## Background delivery (issue 665)
+
+The work list starts with open, live units and checks their attempts, queues and answered decisions. The background loop caches the resulting IDs until the writer's total change count advances. Launch receipts and recovery both update the unit row, so the next pass can pick up retained work even after an empty result. Receipt reconciliation still uses the separate pending-attempt list because stopped units can have receipts to reconcile.
+
+With one pending message on a closed unit, six paused-clock passes ran one second apart and made just one delivery request, on the first pass. With a live unit blocked by a dialog, eight 250 ms ticks made 24 writer requests, including one work list and four queue reads, all for the live unit. Counts were identical with zero and 300 closed queues holding 16 KiB messages. A separate engine check found the live unit with 500 closed queues holding 8 KiB messages before SQLite reached 1,000 virtual machine instructions.
