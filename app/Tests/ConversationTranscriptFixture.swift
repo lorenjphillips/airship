@@ -29,31 +29,36 @@ import Foundation
         try emit(["schema": "airship/v1", "ok": true, "data": first ?? missing])
         if !CommandLine.arguments.contains("--follow") { return }
         let ended = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async { _ = FileHandle.standardInput.readDataToEndOfFile(); ended.signal() }
+        DispatchQueue.global().async {
+            _ = FileHandle.standardInput.readDataToEndOfFile()
+            if CommandLine.arguments.contains("--record-eof") {
+                try? Data().write(to: directory.appendingPathComponent("stdin-eof"))
+            }
+            ended.signal()
+        }
         var seen: [String: Data] = [:]
         for event in first?["events"] as? [[String: Any]] ?? [] {
             if let id = event["id"] as? String { seen[id] = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]) }
         }
-        var bound = first != nil
         var ownership = first.map { data in ["unit_id", "launch_id", "conversation_revision", "session_id"].map { String(describing: data[$0] ?? "") } }
-        let deadline = Date().addingTimeInterval(25)
-        while Date() < deadline, ended.wait(timeout: .now() + 0.02) == .timedOut {
+        let expired = directory.appendingPathComponent("late-exit")
+        let deadline = DispatchTime.now() + 25
+        while DispatchTime.now() < deadline {
+            if ended.wait(timeout: .now() + 0.02) == .success { return }
             if let damaged = try? Data(contentsOf: directory.appendingPathComponent("stream-loss")) {
                 FileHandle.standardOutput.write(damaged)
-                _ = ended.wait(timeout: .now() + 5)
-                return
+                return try awaitShutdown()
             }
             guard let data = try page() else { continue }
             let currentOwnership = ["unit_id", "launch_id", "conversation_revision", "session_id"].map { String(describing: data[$0] ?? "") }
-            if !bound || ownership != currentOwnership {
-                bound = true
+            if ownership != currentOwnership {
+                let initial = ownership == nil && missing["reason"] as? String == "session_unknown" && data["session_id"] is String
                 ownership = currentOwnership
                 var identity: [String: Any] = [:]
                 for key in ["unit_id", "launch_id", "conversation_revision", "session_id"] { identity[key] = data[key] }
-                let initial = first == nil && missing["reason"] as? String == "session_unknown" && seen.isEmpty && data["session_id"] is String
                 if initial { identity["events"] = []; identity["before"] = data["before"] }
                 try emit(["schema": "airship/v1", "event": ["type": "transcript_reset", "data": identity]])
-                if !initial { return }
+                if !initial { return try awaitShutdown() }
             }
             for event in data["events"] as? [[String: Any]] ?? [] {
                 guard let id = event["id"] as? String else { continue }
@@ -62,6 +67,14 @@ import Foundation
                     try emit(["schema": "airship/v1", "event": ["type": "transcript", "data": event]])
                     seen[id] = encoded
                 }
+            }
+        }
+        try Data().write(to: expired)
+
+        func awaitShutdown() throws {
+            if ended.wait(timeout: .now() + 4) == .timedOut {
+                try Data().write(to: expired)
+                _ = ended.wait(timeout: .now() + 1)
             }
         }
     }

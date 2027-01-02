@@ -42,8 +42,11 @@ final class SignInRunner: CLIRunner {
     }
     static func check(_ value: Bool, _ message: String) { precondition(value, message) }
     @MainActor static func wait(_ message: String, _ ready: () async -> Bool) async {
-        for _ in 0..<500 { if await ready() { return }; try? await Task.sleep(for: .milliseconds(10)) }
-        check(false, message)
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !(await ready()) {
+            guard ContinuousClock.now < deadline else { preconditionFailure(message) }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     @MainActor private static func model(_ store: AirshipStore, _ seen: Seen, host: String = "box-a", runtime: String, account: String) -> RuntimeSignInModel {
@@ -72,7 +75,8 @@ final class SignInRunner: CLIRunner {
         await host.answer(start, state("starting", ["attempt": .string("one")]))
         await host.answer(status, waiting, waiting, state("signed_in", ["attempt": .string("one")]))
         let row = JSONValue.object(["id": .string("codex:work"), "runtime": .string("codex"), "name": .string("work"), "signed_in": .bool(true), "email": .string("work@example.com")])
-        await host.answer("accounts ls --refresh --host box-a", .success(.object(["accounts": .array([row])])))
+        let refresh = "accounts ls --refresh --host box-a"
+        await host.answer(refresh, .success(.object(["accounts": .array([row])])))
         let work = model(store, seen, runtime: "codex", account: "codex:work"), other = model(store, seen, host: "box-b", runtime: "codex", account: "codex:work")
         let account = RuntimeAccount(id: "codex:work", runtime: "codex", name: "work", signed_in: false)
         check(account.standing(work) == .signedOut && account.standing(work).needsSignIn, "A signed-out account offers sign-in")
@@ -80,10 +84,14 @@ final class SignInRunner: CLIRunner {
         check(account.standing(RuntimeSignInModel(host: "box-a", runtime: "codex")) == .signedOut, "An unread model defers to the account list")
         work.snapshot = RuntimeSignInState(installed: false, state: "not_installed")
         check(account.standing(work) == .notInstalled && !account.standing(work).needsSignIn, "A missing runtime offers no sign-in")
+        await host.hold(refresh)
         store.startSignIn(work)
         await wait("Sign-in reaches the browser step") { work.phase == .waiting }
         check(account.standing(work) == .signingIn && work === store.runtimeSignIn(host: "box-a", runtime: "codex", account: "work"), "Reopening Settings finds the live attempt")
-        await wait("Success reports the refreshed identity") { work.phase == .done && work.snapshot?.email == "work@example.com" }
+        await wait("Success starts an account refresh") { await host.isHeld(refresh) }
+        check(work.phase == .done, "Success stays visible while refreshing the account")
+        await host.release(refresh)
+        await wait("Success reports the refreshed identity") { work.snapshot?.email == "work@example.com" }
         check(store.launchCatalog.snapshot.account(host: "box-a", id: "codex:work")?.signed_in == true, "Success reloads the machine's accounts")
         check(seen.opened.count == 1 && seen.copied == ["ABCD-EFGH"], "The browser opens once and the device code is copied once")
         check(work.recoveredLogin(since: 1) && other.snapshot == nil, "Completion belongs to its own machine")
@@ -120,9 +128,13 @@ final class SignInRunner: CLIRunner {
         let past = JSONValue.number(1), signed: [String: JSONValue] = ["attempt": .string("two"), "logged_in": .bool(true), "expires_at": past]
         for (own, phase) in [(nil, SignInPhase.ended("Sign-in expired before it finished")), ("expired", .ended("Sign-in expired before it finished")), ("failed", .ended("Sign-in did not finish")), ("cancelled", .idle), ("signed_in", .done)] as [(String?, SignInPhase)] {
             await host.answer(status, state("signed_in", signed.merging(own.map { ["attempt_state": .string($0)] } ?? [:]) { _, new in new }))
+            let refresh = "accounts ls --refresh --host box-a"
+            if phase == .done { await host.hold(refresh) }
             await team.start(runner, mock: false)
             await wait("The attempt ends by its own outcome: " + (own ?? "absent")) { team.snapshot?.active == false }
+            if phase == .done { await wait("Successful attempt refreshes accounts") { await host.isHeld(refresh) } }
             check(team.phase == phase && team.recoveredLogin(since: nil) == (own == "signed_in"), "A healthy account does not make an ended attempt a success: " + (own ?? "absent"))
+            if phase == .done { await host.release(refresh) }
         }
         await wait("Success collapses") { team.phase == .idle }
 

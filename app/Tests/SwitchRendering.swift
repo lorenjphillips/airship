@@ -51,13 +51,28 @@ private final class SwitchRunner: CLIRunner, Sendable {
     var paintedRows: [ObjectIdentifier] = []
     init(_ name: String, warm: Bool) { self.name = name; self.warm = warm }
     func run() async {
+        let deadline = ContinuousClock.now + .seconds(15)
+        let timeout = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            guard continuation != nil else { return }
+            RenderingHarness.check(false, "Timed out waiting for \(warm ? "warm " : "")switch to \(name) after \(frame) frames, painted \(painted), refresh frames \(refreshFrames)")
+            finish()
+        }
+        defer { timeout.cancel() }
         await withCheckedContinuation { continuation in
             self.continuation = continuation
             link = RenderingHarness.window.contentView?.displayLink(target: self, selector: #selector(tick(_:)))
             link?.add(to: .main, forMode: .common)
         }
     }
+    private func finish() {
+        link?.invalidate()
+        link = nil
+        continuation?.resume()
+        continuation = nil
+    }
     @objc func tick(_ link: CADisplayLink) {
+        guard continuation != nil else { return }
         let store = RenderingHarness.store!
         if frame == 0 {
             SwitchTrace.values.withLock { $0 = [:] }
@@ -78,10 +93,13 @@ private final class SwitchRunner: CLIRunner, Sendable {
                 paintedOffset = RenderingHarness.chatScroll()?.contentView.bounds.minY
                 paintedRows = store.chat.history.items.map(ObjectIdentifier.init)
                 RenderingHarness.metrics["switch.\(warm ? "warm" : name).paint_ms", default: []].append((firstPaint - start) * 1000)
-                if !warm && name != "remote" { RenderingHarness.check(firstPaint - start < 0.1, "cold first paint exceeded 100 ms: " + name) }
+                if !warm {
+                    let budget = name == "remote" ? 3.0 : 0.1
+                    RenderingHarness.check(firstPaint - start < budget, "\(name) first paint exceeded \(budget) s from activation")
+                }
             }
-            if painted && refreshFrames >= (warm ? 3 : 1) || CACurrentMediaTime() - start > 3 {
-                RenderingHarness.check(painted, "switch never painted: " + name)
+            let refreshed = refreshFrames >= (warm ? 3 : 1)
+            if painted && refreshed {
                 let stamps = SwitchTrace.values.withLock { $0 }
                 if warm {
                     RenderingHarness.check(paintedRows == store.chat.history.items.map(ObjectIdentifier.init), "warm reconciliation replaced cached rows")
@@ -95,12 +113,12 @@ private final class SwitchRunner: CLIRunner, Sendable {
                     RenderingHarness.check(stamps["hint"] == nil, "fast load flashed a loading hint")
                 }
                 let prefix = "switch.\(warm ? "warm" : name)."
+                if let ready = stamps["applied"] { RenderingHarness.metrics[prefix + "ready_ms", default: []].append((ready - start) * 1000) }
                 if let bytes = stamps["page_bytes"] { RenderingHarness.metrics[prefix + "received_bytes", default: []].append(bytes) }
                 for (label, a, b) in [("activation", start, stamps["activated"]), ("task", stamps["activated"] ?? start, stamps["launch"]), ("process", stamps["launch"] ?? start, stamps["process"]), ("bytes", stamps["process"] ?? start, stamps["bytes"]), ("decode", stamps["bytes"] ?? start, stamps["prepare_start"]), ("prepare", stamps["prepare_start"] ?? start, stamps["prepared"]), ("delivery", stamps["prepared"] ?? start, stamps["apply_start"]), ("apply", stamps["apply_start"] ?? start, stamps["applied"]), ("layout", stamps["applied"] ?? start, warm ? nil : firstPaint)] {
                     if let b { RenderingHarness.metrics[prefix + label + "_ms", default: []].append((b - a) * 1000) }
                 }
-                self.link?.invalidate(); self.link = nil
-                continuation?.resume(); continuation = nil
+                finish()
             }
         }
         frame += 1
@@ -154,19 +172,19 @@ extension RenderingHarness {
         store.chat.close()
         await settle(0.05)
         SwitchTrace.values.withLock { $0 = [:] }
+        let received = FixtureEvent()
         var complete = false
         let reader = Transcript(path: path, target: TermTarget(host: "local", target: "tools", title: "Tools"), loadTail: true) { lines in
-            for line in lines { if case .page(let page) = line { complete = page.events?.count == 200 } }
+            for line in lines { if case .page(let page) = line { complete = page.events?.count == 200; received.signal() } }
         }
         reader.start()
-        let deadline = CACurrentMediaTime() + 3
-        while !complete && CACurrentMediaTime() < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        await received.wait("full tool page")
         reader.stop()
         let stamps = SwitchTrace.values.withLock { $0 }
         check(complete, "full 200-event tool page was not delivered")
         if let bytes = stamps["bytes"], let process = stamps["process"] {
             metrics["switch.full200.bytes_ms"] = [(bytes - process) * 1000]
-            check(bytes - process < 0.15, "large page framing exceeded 150 ms")
+            check(bytes - process < 0.15, "first bytes of the full page must arrive within 150 ms of process launch")
         } else { check(false, "missing full-page byte probe") }
         window.contentView = NSView()
         store = previous

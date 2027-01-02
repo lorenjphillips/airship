@@ -3,6 +3,24 @@ import Foundation
 struct FixtureEvent: Sendable {
     private let channel = AsyncStream<ContinuousClock.Instant>.makeStream(bufferingPolicy: .bufferingOldest(1))
 
+    @MainActor static func waitUntil(by deadline: ContinuousClock.Instant = .now + .seconds(15), _ ready: () -> Bool) async throws -> Bool {
+        while !ready() {
+            guard ContinuousClock.now < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return ContinuousClock.now <= deadline
+    }
+
+    @MainActor static func followersExited(in directory: URL, legacy: URL? = nil, _ children: () -> [Int32]) async throws -> Bool {
+        let exited = try await waitUntil(by: .now + .seconds(4)) {
+            let pids = children()
+            return !pids.isEmpty && pids.allSatisfy { $0 > 0 && kill($0, 0) == -1 && errno == ESRCH }
+        }
+        return exited && [directory, legacy].compactMap { $0 }.allSatisfy {
+            !FileManager.default.fileExists(atPath: $0.appendingPathComponent("late-exit").path)
+        }
+    }
+
     func signal() {
         channel.continuation.yield(.now)
         channel.continuation.finish()
