@@ -45,3 +45,4 @@ features = ["full", "visit"]
 
 [dependencies.proc-macro2]
 version = "=1.0.107"
+features = ["span-locations"]

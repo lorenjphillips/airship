@@ -1332,14 +1332,14 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
     )?
     .ok_or(Error::Closed)?;
     assert_eq!(released.session_id, held.session_id);
-    let recovered = steps::apply(
-        &mut connection,
-        steps::Request::Current { unit: unit.id },
-        1008,
-    )?
-    .ok_or(Error::Closed)?;
+    let dispatch = claim(claimed.revision, true);
+    let current = steps::Request::Current { unit: unit.id };
+    let recovered = steps::apply(&mut connection, current, 1010)?.ok_or(Error::Closed)?;
     assert_eq!(recovered.revision, claimed.revision);
     assert_eq!(recovered.execution.ok_or(Error::Closed)?.id, execution.id);
+    connection.progress_handler(2000, Some(|| true))?;
+    let admitted = steps::apply(&mut connection, dispatch, 1011)?.ok_or(Error::Closed)?;
+    assert!(admitted.execution.ok_or(Error::Closed)?.dispatching);
     Ok(())
 }
 
