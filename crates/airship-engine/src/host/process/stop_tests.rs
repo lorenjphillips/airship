@@ -20,10 +20,13 @@ fn process(value: u32, group: u32, session: u32) -> StopMember {
 struct Tree {
     passes: Vec<Vec<StopMember>>,
     pass: Cell<usize>,
+    remaining: Option<Vec<StopMember>>,
     vanish: Option<(usize, u32)>,
     vanished: Cell<Option<u32>>,
+    exit_after_listing: Option<u32>,
     denied: Option<u32>,
     signals: RefCell<Vec<u32>>,
+    evidence: RefCell<Vec<StopMember>>,
 }
 
 impl Tree {
@@ -34,11 +37,26 @@ impl Tree {
         }
     }
 
+    fn persistent(rows: Vec<StopMember>) -> Self {
+        Self {
+            remaining: Some(rows),
+            ..Self::default()
+        }
+    }
+
+    fn rows(&self) -> Option<&Vec<StopMember>> {
+        self.passes.get(self.pass.get()).or(self.remaining.as_ref())
+    }
+
     fn row(&self, value: u32) -> Option<&StopMember> {
-        self.passes
-            .get(self.pass.get())?
-            .iter()
-            .find(|row| row.process.pid == value)
+        self.rows()?.iter().find(|row| row.process.pid == value)
+    }
+
+    fn stop(&self, saved: &[StopMember]) -> io::Result<Vec<u32>> {
+        assert!(self.confirm(saved, true)?);
+        let mut signalled = self.signals.take();
+        signalled.sort_unstable();
+        Ok(signalled)
     }
 
     fn confirm(&self, saved: &[StopMember], stop: bool) -> io::Result<bool> {
@@ -47,7 +65,10 @@ impl Tree {
             &process(10, 10, 10).process,
             stop.then_some(Duration::ZERO),
             saved,
-            |_| Ok(()),
+            |members| {
+                *self.evidence.borrow_mut() = members.to_vec();
+                Ok(())
+            },
         )
     }
 }
@@ -57,7 +78,7 @@ impl ProcessTable for Tree {
         Ok(process(2, 2, 2).process)
     }
     fn list(&self, _uid: u32) -> io::Result<Vec<u32>> {
-        let rows = self.passes.get(self.pass.get()).ok_or(Errno::ESRCH)?;
+        let rows = self.rows().ok_or(Errno::ESRCH)?;
         Ok(rows.iter().map(|row| row.process.pid).collect())
     }
 
@@ -82,6 +103,9 @@ impl ProcessTable for Tree {
             return Err(Errno::ESRCH);
         }
         let row = self.row(value).ok_or(Errno::ESRCH)?;
+        if self.exit_after_listing == Some(value) {
+            self.vanished.set(Some(value));
+        }
         let pid = |value| Pid::from_raw(value as i32);
         Ok((pid(row.group), pid(row.session)))
     }
@@ -99,27 +123,134 @@ impl ProcessTable for Tree {
 }
 
 #[test]
-fn child_exits_during_lookup_and_a_late_survivor_restarts_confirmation() -> io::Result<()> {
-    let root = process(10, 10, 10);
-    let mut child = process(11, 11, 11);
-    child.parent = 10;
-    let first = vec![root.clone(), child.clone()];
-    let survivor = process(12, 12, 11);
+fn a_repeated_stop_ignores_children_of_a_departed_replacement_session_leader() -> io::Result<()> {
+    let tree = Tree::persistent(vec![process(20, 20, 10), process(21, 20, 10)]);
+    assert!(tree.stop(&[process(10, 10, 10)])?.is_empty());
+    assert!(tree.evidence.into_inner().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_lone_orphan_in_the_old_root_group_does_not_delay_confirmation() -> io::Result<()> {
+    let tree = Tree::persistent(vec![process(11, 10, 10)]);
+    assert!(tree.stop(&[])?.is_empty());
+    assert!(tree.evidence.into_inner().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_live_root_or_saved_member_proves_ownership_across_groups() -> io::Result<()> {
+    let survivor = process(14, 14, 10);
+    for (witness, saved, expected) in [
+        (process(10, 10, 10), vec![], [10, 11, 12]),
+        (survivor.clone(), vec![survivor], [11, 12, 14]),
+    ] {
+        let rows = vec![process(11, 10, 10), process(12, 12, 10), witness];
+        let tree = Tree::new(vec![rows, vec![], vec![]]);
+        assert_eq!(tree.stop(&saved)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_descendants_session_needs_a_live_member_on_each_pass() -> io::Result<()> {
+    let mut leader = process(11, 11, 11);
+    leader.parent = 10;
+    let child = process(12, 12, 11);
     let tree = Tree {
-        passes: vec![first, vec![child], vec![survivor], vec![], vec![]],
+        passes: vec![
+            vec![child.clone(), leader, process(10, 10, 10)],
+            vec![process(13, 13, 11), child],
+        ],
+        ..Tree::persistent(vec![process(14, 14, 11)])
+    };
+    assert_eq!(tree.stop(&[])?, [10, 11, 12, 12, 13]);
+    assert!(!tree.evidence.borrow().iter().any(|m| m.process.pid == 14));
+    Ok(())
+}
+
+#[test]
+fn a_member_in_an_inherited_session_cannot_claim_its_peers() -> io::Result<()> {
+    let member = process(11, 11, 50);
+    let sibling = process(12, 11, 50);
+    let tree = Tree {
+        passes: vec![vec![member.clone(), sibling.clone()]],
+        ..Tree::persistent(vec![sibling])
+    };
+    assert_eq!(tree.stop(&[member])?, [11]);
+    Ok(())
+}
+
+#[test]
+fn a_root_in_an_inherited_session_is_refused_before_signalling_its_group() {
+    let tree = Tree::new(vec![
+        vec![process(10, 10, 50), process(11, 10, 50)],
+        vec![],
+        vec![],
+    ]);
+    assert!(tree.confirm(&[], true).is_err());
+    assert!(tree.signals.into_inner().is_empty());
+    assert!(tree.evidence.into_inner().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_signals_each_owned_group_once_only_with_a_live_leader() -> io::Result<()> {
+    let root = process(10, 10, 10);
+    let tree = Tree::persistent(vec![
+        root.clone(),
+        process(11, 10, 10),
+        process(12, 12, 10),
+        process(13, 12, 10),
+        process(14, 14, 10),
+        process(15, 14, 10),
+        process(16, 17, 10),
+    ]);
+    let mut known = Vec::new();
+    let members = scan(&tree, &root.process, &mut known)?;
+    tree.vanished.set(Some(14));
+    let mut groups = Vec::new();
+    signal_groups(&tree, &members, &known, false, |group, _signal| {
+        groups.push(group.as_raw());
+        Ok(())
+    })?;
+    groups.sort_unstable();
+    assert_eq!(groups, [10, 12]);
+    Ok(())
+}
+
+#[test]
+fn a_witness_that_exits_during_listing_cannot_prove_the_session() -> io::Result<()> {
+    let tree = Tree {
+        passes: vec![vec![process(10, 10, 10), process(11, 11, 10)]],
+        exit_after_listing: Some(10),
+        ..Tree::persistent(vec![process(11, 11, 10)])
+    };
+    assert!(!tree.stop(&[])?.contains(&11));
+    assert!(!tree.evidence.borrow().iter().any(|m| m.process.pid == 11));
+    Ok(())
+}
+
+#[test]
+fn child_exits_during_lookup_and_a_late_survivor_restarts_confirmation() -> io::Result<()> {
+    let child = process(11, 10, 10);
+    let witness = process(14, 14, 10);
+    let survivor = process(12, 12, 10);
+    let tree = Tree {
+        passes: vec![
+            vec![process(10, 10, 10), child.clone(), witness.clone()],
+            vec![child],
+            vec![survivor.clone(), witness],
+            vec![],
+            vec![survivor, process(13, 13, 10)],
+            vec![],
+            vec![],
+        ],
         vanish: Some((1, 11)),
         ..Tree::default()
     };
-    let mut evidence = Vec::new();
-    let record = |members: &[StopMember]| {
-        evidence = members.to_vec();
-        Ok(())
-    };
-    let grace = Some(Duration::ZERO);
-    assert!(confirm_tree(&tree, &root.process, grace, &[], record)?);
-    let mut signalled = tree.signals.into_inner();
-    signalled.sort_unstable();
-    assert_eq!(signalled, [10, 11, 12]);
+    assert_eq!(tree.stop(&[])?, [10, 11, 12, 12, 13, 14, 14]);
+    let evidence = tree.evidence.into_inner();
     assert!(evidence.iter().any(|member| member.process.pid == 12));
     Ok(())
 }
@@ -137,18 +268,28 @@ fn two_complete_empty_passes_are_required_even_after_a_child_disappears() {
 }
 
 #[test]
-fn passive_confirmation_finds_orphans_without_signalling() -> io::Result<()> {
+fn passive_confirmation_finds_only_proven_orphans_without_signalling() -> io::Result<()> {
     let saved = [process(11, 11, 11), process(14, 10, 10)];
     for orphan in [
         process(12, 12, 10),
         process(13, 11, 11),
         process(12, 12, 11),
-        process(14, 14, 14),
     ] {
-        let tree = Tree::new(vec![vec![], vec![orphan]]);
+        let tree = Tree::persistent(vec![orphan.clone()]);
+        assert!(tree.confirm(&saved, false)?);
+        assert!(tree.evidence.into_inner().is_empty());
+        let tree = Tree::new(vec![
+            vec![],
+            vec![orphan.clone(), saved[0].clone(), saved[1].clone()],
+        ]);
         assert!(!tree.confirm(&saved, false)?);
+        let evidence = tree.evidence.into_inner();
+        assert!(evidence.iter().any(|m| m.process == orphan.process));
         assert!(tree.signals.into_inner().is_empty());
     }
+    let tree = Tree::new(vec![vec![], vec![process(14, 14, 14)]]);
+    assert!(!tree.confirm(&saved, false)?);
+    assert!(tree.signals.into_inner().is_empty());
     assert!(Tree::new(vec![vec![], vec![]]).confirm(&saved, false)?);
     Ok(())
 }
@@ -270,9 +411,18 @@ fn same_boot_reconciliation_isolates_a_dead_pane_and_keeps_orphans_reserved()
         server: server.managed(tmux::Hosting::Unregistered),
     };
     for (passes, phase, held) in [
-        (vec![vec![], vec![process(11, 11, 10)]], "launch_unknown", 2),
+        (
+            vec![vec![process(10, 10, 10), process(14, 14, 10)]],
+            "launch_unknown",
+            2,
+        ),
+        (
+            vec![vec![], vec![process(14, 14, 10), process(12, 12, 10)]],
+            "launch_unknown",
+            2,
+        ),
         (vec![vec![]], "launch_unknown", 2),
-        (vec![vec![], vec![]], "stopped", 1),
+        (vec![vec![], vec![process(11, 11, 10)]], "stopped", 1),
     ] {
         let tree = Tree::new(passes);
         launcher.reconcile_with_table(|_, _, _| Ok(()), &tree)?;

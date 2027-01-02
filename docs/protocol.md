@@ -646,11 +646,17 @@ that controller remains in the inventory. A configured alias that fails is still
   to the cause's message. Raw I/O diagnostics remain visible, and unconfirmed process-tree stops retain
   the reservation-held guidance.
 - A dead or missing terminal alone cannot release a managed launch's reservation. On the same boot,
-  two consecutive complete process scans must find no live root, saved descendant, session member
-  or member of a tracked process group, including new groups in a descendant's session. A lookup
-  returning `ESRCH` requires a fresh check of that PID. A validated boot change retires old process
-  identities, including the launch client. Unreadable or conflicting identities keep that unit's
-  reservation and diagnostic while other units continue to reconcile.
+  two consecutive complete scans must find no live members. A lookup returning `ESRCH` requires
+  a fresh check of that PID. A validated boot change retires old process identities, including the
+  launch client. Unreadable or conflicting identities keep that unit's reservation and diagnostic
+  while other units continue to reconcile.
+- A stop matches the root and saved members by boot, user, process ID and native start time.
+  It follows parent links and refuses a root that does not lead its session. A group number alone
+  proves nothing (issue 705).
+- The scan looks for orphans only in sessions established by the root or a saved or newly accepted
+  member. On each pass, after listing candidates, it must verify that an accepted process is still
+  alive with the same identity in that session. Without one, unrecorded orphans in that session
+  stay running and do not delay confirmation, even if the root is alive in another session.
 - When the terminal is missing, reconciliation checks for survivors without signalling them. A runner step
   keeps its root and descendant evidence under `launch_unknown` with launch authority revoked.
   Only a live unit can claim or dispatch a step. Releasing capacity checks the current execution

@@ -4,6 +4,7 @@ use super::super::process::{
 use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid, getsid};
 use std::{
+    collections::HashSet,
     io,
     time::{Duration, Instant},
 };
@@ -163,7 +164,7 @@ impl ProcessTable for NativeProcessInspector {
             signal_member(member, kill)?;
         }
         #[cfg(target_os = "macos")]
-        signal_members(members, _known, kill)?;
+        signal_groups(self, members, _known, kill, nix::sys::signal::killpg)?;
         Ok(())
     }
 
@@ -193,7 +194,6 @@ fn scan(
     table: &impl ProcessTable,
     root: &ProcessIdentity,
     known: &mut Vec<Member>,
-    groups: &mut Vec<Pid>,
 ) -> io::Result<Vec<Member>> {
     let root_pid = pid(root.pid)?;
     if let Some(current) = table.read(root.pid)?
@@ -241,6 +241,7 @@ fn scan(
         }
     }
     let mut members = Vec::<Member>::new();
+    let mut live_sessions = HashSet::new();
     loop {
         let before = members.len();
         for record in &records {
@@ -256,16 +257,23 @@ fn scan(
                         .iter()
                         .any(|current| current.identity == parent.identity)
             });
+            let session_owned = live_sessions.contains(&record.session)
+                && (record.session == root_pid
+                    || known.iter().chain(&members).any(|leader| {
+                        leader.session == record.session
+                            && leader.identity.pid == record.session.as_raw() as u32
+                    }));
             if record.identity == *root
-                || record.session == root_pid
-                || groups.contains(&record.group)
-                || known.iter().chain(&members).any(|owned| {
-                    owned.identity == record.identity || owned.session == record.session
-                })
+                || known.iter().any(|saved| saved.identity == record.identity)
                 || parent_owned
+                || session_owned
             {
-                if !groups.contains(&record.group) {
-                    groups.push(record.group);
+                if !live_sessions.contains(&record.session)
+                    && member(table, record.identity.pid, root.uid)?.is_some_and(|current| {
+                        current.identity == record.identity && current.session == record.session
+                    })
+                {
+                    live_sessions.insert(record.session);
                 }
                 members.push(record.clone());
                 if known.len() + members.len() > 8192 {
@@ -331,8 +339,19 @@ fn signal_member(member: &Member, kill: bool) -> io::Result<()> {
     Ok(())
 }
 #[cfg(target_os = "macos")]
-fn signal_members(members: &[Member], known: &[Member], kill: bool) -> io::Result<()> {
-    use nix::sys::signal::{Signal, killpg};
+fn signal_groups(
+    table: &impl ProcessTable,
+    members: &[Member],
+    known: &[Member],
+    kill: bool,
+    mut send: impl FnMut(Pid, nix::sys::signal::Signal) -> nix::Result<()>,
+) -> io::Result<()> {
+    use nix::sys::signal::Signal;
+    let live = |identity: &ProcessIdentity| -> io::Result<bool> {
+        Ok(table
+            .read(identity.pid)?
+            .is_some_and(|record| record.identity == *identity))
+    };
     let mut signalled = Vec::new();
     for member in members.iter().rev() {
         if signalled.contains(&member.group) {
@@ -348,16 +367,15 @@ fn signal_members(members: &[Member], known: &[Member], kill: bool) -> io::Resul
         if !live(&leader.identity)? {
             continue;
         }
-        if getpgid(Some(pid(member.identity.pid)?)).ok() != Some(member.group)
-            || getsid(Some(pid(member.identity.pid)?)).ok() != Some(member.session)
+        if table.location(pid(member.identity.pid)?).ok() != Some((member.group, member.session))
             || !live(&member.identity)?
-            || getpgid(Some(pid(leader.identity.pid)?)).ok() != Some(member.group)
-            || getsid(Some(pid(leader.identity.pid)?)).ok() != Some(leader.session)
+            || table.location(pid(leader.identity.pid)?).ok()
+                != Some((leader.group, leader.session))
             || !live(&leader.identity)?
         {
             continue;
         }
-        match killpg(
+        match send(
             member.group,
             if kill {
                 Signal::SIGKILL
@@ -430,12 +448,6 @@ fn confirm_tree(
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let mut groups = vec![pid(root.pid)?];
-    for member in &known {
-        if !groups.contains(&member.group) {
-            groups.push(member.group);
-        }
-    }
     let started = Instant::now();
     let deadline = started + grace.unwrap_or_default() + Duration::from_secs(2);
     let mut empty_passes = 0;
@@ -454,7 +466,7 @@ fn confirm_tree(
     };
     for _ in 0..256 {
         let previous = known.len();
-        let members = scan(table, root, &mut known, &mut groups)?;
+        let members = scan(table, root, &mut known)?;
         if known.len() != previous {
             persist(&known)?;
         }
@@ -492,11 +504,10 @@ pub(crate) fn helper_children(root: &ProcessIdentity) -> io::Result<()> {
         return Err(changed());
     }
     let mut known = Vec::new();
-    let mut groups = vec![pid(root.pid)?];
     let started = Instant::now();
     let mut empty = 0;
     for _ in 0..256 {
-        let members = scan(&NativeProcessInspector, root, &mut known, &mut groups)?
+        let members = scan(&NativeProcessInspector, root, &mut known)?
             .into_iter()
             .filter(|member| member.identity.pid != root.pid)
             .collect::<Vec<_>>();
