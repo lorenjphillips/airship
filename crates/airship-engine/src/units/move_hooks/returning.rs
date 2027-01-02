@@ -64,13 +64,49 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
         [id],
         |row| row.get(0),
     )?;
-    if !saved {
-        return Ok(());
-    }
     if binding.source == binding.destination || super::lease(tx, unit)?.as_ref() != Some(id) {
-        return Err(Error::RevisionChanged);
+        return if saved {
+            Err(Error::RevisionChanged)
+        } else {
+            Ok(())
+        };
     }
+    if tx.table_exists(None, "runner_step_holds")? {
+        tx.execute(
+            "DELETE FROM runner_step_holds WHERE unit=?1 AND move_id=?2",
+            params![unit, id],
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM unit_conversation_generations WHERE unit=?1",
+        [unit],
+    )?;
+    tx.execute("DELETE FROM unit_session_state WHERE unit=?1", [unit])?;
     let operation = super::import_operation(id);
+    if !saved {
+        let redirect = super::redirect(&binding.source);
+        let closed = tx.execute(
+            "UPDATE units SET phase='closed',closed=?1,diagnostic=?2,session_id=NULL,revision=revision+1
+             WHERE id=?3 AND operation_id=?4 AND closed IS NULL
+             AND (phase IN ('stopped','launch_intent') OR ?5 IS NULL OR EXISTS(
+                 SELECT 1 FROM unit_launches WHERE id=?5 AND unit_id=?3 AND operation_id=?4
+                 AND phase IN ('intent','not_attempted')
+             ))",
+            params![crate::storage::db(now)?, redirect, unit, operation, record.destination_launch],
+        )?;
+        if closed == 1 {
+            tx.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [unit])?;
+            store::event(tx, unit, "closed", now)?;
+        } else if tx.execute(
+            "UPDATE units SET diagnostic=?1,session_id=NULL,revision=revision+1
+             WHERE id=?2 AND operation_id=?3 AND closed IS NOT NULL AND diagnostic=?4",
+            params![redirect, unit, operation, super::DESTINATION_ABORTED],
+        )? != 1
+        {
+            return Err(Error::RevisionChanged);
+        }
+        return super::imports::undo(tx, id, unit);
+    }
     let restored = tx.execute(
         "UPDATE units SET (name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id)=
             (r.name,r.host,r.spec,r.launch_id,r.session_id,
@@ -113,17 +149,7 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
                 AND launch=?2 AND unit_conversation_facts.revision=r.incoming_revision",params![id,launch])?;
         }
     }
-    if tx.table_exists(None, "runner_step_holds")? {
-        tx.execute(
-            "DELETE FROM runner_step_holds WHERE unit=?1 AND move_id=?2",
-            params![unit, id],
-        )?;
-    }
-    tx.execute(
-        "DELETE FROM unit_conversation_generations WHERE unit=?1",
-        [unit],
-    )?;
-    tx.execute("DELETE FROM unit_session_state WHERE unit=?1", [unit])?;
+    super::imports::undo(tx, id, unit)?;
     for statement in [
         "INSERT INTO unit_conversation_generations SELECT unit,conversation_revision FROM move_returns
          WHERE move_id=?1 AND conversation_revision IS NOT NULL",

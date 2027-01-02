@@ -109,6 +109,7 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
     )
     .await?;
     transition(from, &owner, "stopped").await?;
+    imports::move_questions(from, &src, false).await?;
     let moves::Reply::Carry(carry) = request(
         &from.writer,
         moves::Request::Carry {
@@ -336,6 +337,7 @@ async fn transfer(from: &Service, to: &Service, id: &str) -> TestResult {
         attempt: "go".into(),
         receipt: "ok".into(),
     };
+    imports::move_questions(to, &src, true).await?;
     step(to, &mut dst, Phase::Go, State::Live, delivered).await?;
     request(&from.writer, moves::Request::Peer(Box::new(dst.clone()))).await?;
     let proof = Evidence::Destination(moves::DestinationProof {
@@ -550,6 +552,7 @@ async fn rollback(a: &Service, b: &Service, mut src: Record, dst: Record) -> Tes
         launch,
         receipt: "live".into(),
     };
+    imports::move_questions(b, &src, true).await?;
     step(b, &mut src, Phase::Finalize, State::RolledBack, restored).await
 }
 
@@ -779,3 +782,5 @@ async fn interrupted_abort(cut: Cut) -> TestResult {
     }
     Ok(())
 }
+
+mod imports;
