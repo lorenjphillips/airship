@@ -540,6 +540,7 @@ pub struct Writer {
     pending_bytes: Arc<AtomicUsize>,
     completed_revision: Arc<Mutex<Option<Revision>>>,
     changes: tokio::sync::watch::Sender<u64>,
+    title_changes: tokio::sync::watch::Sender<u64>,
     work_changes: tokio::sync::watch::Sender<u64>,
     launches: crate::framework::queue::Queue,
 }

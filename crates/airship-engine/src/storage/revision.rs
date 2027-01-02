@@ -50,6 +50,7 @@ pub(super) const OUTSIDE_UNITS: [&str; 24] = [
 ];
 
 pub(super) struct UnitChanges {
+    pub(super) titles: Arc<AtomicU64>,
     count: Arc<AtomicU64>,
     work: Arc<AtomicU64>,
     pub(super) completions: u64,
@@ -61,8 +62,13 @@ impl UnitChanges {
         let changes = count.clone();
         let work = Arc::new(AtomicU64::new(0));
         let touched = work.clone();
+        let titles = Arc::new(AtomicU64::new(0));
+        let title_changes = titles.clone();
         connection.update_hook(Some(
             move |action: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                if matches!(table, "title_backfill" | "title_settings") {
+                    title_changes.fetch_add(1, Ordering::Relaxed);
+                }
                 if !OUTSIDE_UNITS.contains(&table) {
                     changes.fetch_add(1, Ordering::Relaxed);
                 }
@@ -103,6 +109,7 @@ impl UnitChanges {
             connection,
         )?);
         Ok(Self {
+            titles,
             count,
             work,
             completions,

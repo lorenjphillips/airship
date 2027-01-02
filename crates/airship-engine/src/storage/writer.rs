@@ -25,12 +25,20 @@ impl Writer {
         let changed = changes.clone();
         let (work_changes, _) = tokio::sync::watch::channel(0);
         let work_changed = work_changes.clone();
+        let (title_changes, _) = tokio::sync::watch::channel(0);
+        let title_changed = title_changes.clone();
         let thread =
             thread::Builder::new().name("storage-writer".into()).spawn(
                 move || match Database::open(paths, host_identity, clock, owner, limits) {
                     Ok(mut database) => {
                         if ready_tx.send(Ok(())).is_ok() {
-                            database.run(receiver, published_revision, changed, work_changed);
+                            database.run(
+                                receiver,
+                                published_revision,
+                                changed,
+                                work_changed,
+                                title_changed,
+                            );
                         }
                     }
                     Err(error) => {
@@ -48,6 +56,7 @@ impl Writer {
                 completed_revision,
                 changes,
                 work_changes,
+                title_changes,
                 launches: Default::default(),
             }),
             Err(error) => {
@@ -63,6 +72,10 @@ impl Writer {
 
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    pub fn title_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.title_changes.subscribe()
     }
 
     pub fn work_changes(&self) -> tokio::sync::watch::Receiver<u64> {
