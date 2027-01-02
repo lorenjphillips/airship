@@ -1748,27 +1748,26 @@ never client times; wall-clock rollback cannot revalidate a pruned key. Results 
 tombstones 8 days; unknown/unresolved never prune. New ordinary mutations stop at 180,000 of
 200,000 operation rows, reserving 10% for lookup/cancel/recovery, with store_busy remedy.
 
-A service shares eight channel slots across inbound and outbound peer connections.
-The bridge listener bounds handshakes separately. An inbound connection takes a slot only
-after mutual TLS, enrollment and the hello binding have been verified. With
-`channel-liveness-v1`, the client echoes a per-service random session ID and the channel
-purpose in its hello. The server replies with `channel_ready` or `channel_capacity`.
-The latter reports `queue_full` with “service channel capacity exhausted”. An early stream
-close reports a closed handshake. Certificate refusals keep their existing trust checks and
-retry rules.
+A service shares eight slots across inbound and outbound peer channels. The listener
+reserves a slot before the handshake and closes the stream if all slots are taken.
+A close during TLS or either hello is reported as `unreachable`, with a hint that the
+peer may have no free channel slot. Certificate refusals retain their trust and retry
+rules. Opening a channel never displaces an existing one.
 
-A new session replaces all inbound channels for the same host, home and generation. It
-inherits one of their slots even at capacity. Within a session, a reconnect replaces only
-the corresponding control, bulk or direct upload channel so concurrent work can finish.
-The session ID conveys no authority. Replacement never replays a request.
+When both hosts negotiate `channel-liveness-v1`, the server probes multiplexed channels
+after 60 seconds without an inbound byte. It waits for any reply write to finish before
+writing one `ping`. The client's multiplexed reader answers with a `pong`. Any inbound
+byte, including part of a request, restarts the idle minute. If no byte arrives within
+10 seconds after the ping is written, the server closes the channel, releases its slot
+and ends the local bridge. Each idle multiplexed channel between updated hosts thus
+exchanges one ping and one pong per minute.
 
-After 60 seconds without an inbound message the server sends one authenticated `ping`.
-A `pong` or a request crossing the probe confirms liveness. A write failure or 10 seconds
-without a response closes the channel, releases its slot and ends the local SSH bridge.
-The deadline starts when the idle timer fires, including after wake. Older peers omit the
-capability during negotiation. They reject unknown frame kinds, so neither side sends new
-fields or frames to them. An older client has no session ID and its idle connection expires
-after 70 seconds.
+After a host wakes, dead channels left by a restarted peer can keep that peer out for
+up to about 70 seconds while the idle minute and probe finish. When all eight requests
+on a channel are in flight, the server pauses reading and probing until one finishes.
+Those requests have their own deadlines. Without the capability, multiplexed channels
+receive no probes and have no idle limit. Plain channels retain their 30-second request
+read limit.
 
 Bulk content has two active transfer slots per process, shared by local IPC and authenticated
 channels. Up to 16 callers may wait for a slot; excess callers receive a capacity error.

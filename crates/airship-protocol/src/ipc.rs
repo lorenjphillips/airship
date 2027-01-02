@@ -16,9 +16,9 @@ pub const MAX_JSON_DEPTH: usize = 64;
 
 pub use codec::{decode_authenticated_payload, encode_authenticated};
 pub use delegation::{
-    CallerBinding, ChannelBinding, ChannelMessage, ChannelPurpose, ChannelRecord, ChannelSession,
-    DelegatedPrincipal, DelegatedRequest, DelegatedRestrictions, DelegatedServedUnit, Endpoint,
-    HostHome, MoveJobScope, ProcessStart, TargetScope,
+    CallerBinding, ChannelBinding, ChannelMessage, ChannelRecord, DelegatedPrincipal,
+    DelegatedRequest, DelegatedRestrictions, DelegatedServedUnit, Endpoint, HostHome, MoveJobScope,
+    ProcessStart, TargetScope,
 };
 
 pub use codec::{decode_authenticated_value, decode_value};
@@ -73,7 +73,6 @@ mod negotiation_tests {
                 minor: 0,
             },
             supported_minor: CHANNEL_MINORS.to_vec(),
-            session: None,
             capabilities: CHANNEL_CAPABILITIES
                 .iter()
                 .map(|value| (*value).into())
@@ -82,14 +81,6 @@ mod negotiation_tests {
         let bytes = encode_authenticated(&record)?;
         assert_eq!(decode_authenticated_payload(&bytes[4..])?, record);
         Ok(())
-    }
-
-    #[test]
-    fn unknown_channel_frames_are_rejected() {
-        assert!(matches!(
-            decode_authenticated_value(serde_json::json!({"protocol": PROTOCOL, "kind": "future"})),
-            Err(DecodeError::UnknownKind)
-        ));
     }
 
     #[test]

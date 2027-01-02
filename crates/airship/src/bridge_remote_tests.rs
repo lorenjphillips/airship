@@ -540,11 +540,7 @@ async fn remote_status_refresh_overtakes_held_poll_and_discards_late_rows() -> T
         wire::send(&mut client, refresh).await?;
         let poll = requests.receive().await?;
         assert_eq!(poll.request().body.as_deref(), Some("null"));
-        let restarted = Context {
-            pool: Default::default(),
-            ..peer
-        };
-        let (new, mut incoming, reply) = bridge_pair(&local, &restarted, false).await?;
+        let (new, mut incoming, reply) = bridge_pair(&local, &peer, false).await?;
         replace.send_replace(new);
         answer(&responder, &poll, full(3)).await?;
         event(&mut client, "host").await?;

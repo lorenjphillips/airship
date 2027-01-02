@@ -149,26 +149,9 @@ impl std::fmt::Debug for DelegatedRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelPurpose {
-    Direct,
-    Control,
-    Bulk,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChannelSession {
-    pub id: [u8; 16],
-    pub purpose: ChannelPurpose,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ChannelMessage {
-    ChannelReady,
-    ChannelCapacity,
     Ping,
     Pong,
     UploadRequest {
@@ -186,8 +169,6 @@ pub enum ChannelMessage {
         binding: ChannelBinding,
         supported_minor: Vec<u32>,
         capabilities: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session: Option<ChannelSession>,
     },
     DelegatedRequest {
         request: Box<DelegatedRequest>,
