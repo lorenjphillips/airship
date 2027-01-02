@@ -141,6 +141,20 @@ Five subsequent runs under compiler load recorded these startup times with event
 | 4 | 9.24 ms | 9.47 ms | 150.00 ms |
 | 5 | 5.41 ms | 9.83 ms | 142.09 ms |
 
+### Fixture readiness and visible results
+
+Before timing cancellation, the harness waits for the child to report the operation ID and signal acceptance. It then allows two seconds for cancellation. The host isolation check waits for a stalled read to start before timing the healthy read and send together. Their one-second limit includes launch. Cold startup still has to show live rows in 0.7 seconds and finish its reads in 1.6 seconds. An established feed has three seconds to report a stop and eight seconds to reconnect.
+
+The lifecycle and recovery checks give fixtures 15 seconds to start. They allow four seconds for all recorded child processes to exit. After a damaged frame or a later ownership reset, the fixture waits for the client to close stdin. It records a failure if stdin stays open for four seconds or the ordinary 25-second lifetime expires. A separate lifecycle check reads the original page, changes ownership and waits for the reset. It holds stdin open for 250 ms to catch a follower that exits on its own, then closes it and checks that the follower exits.
+
+The transcript harness times shutdown from the stop request or the stream loss notification. One follower ignores termination to exercise the one-second forced exit. The 1.1-second budget includes reaping and observing the exit. A longer diagnostic wait distinguishes a late exit from a surviving child. The idle CPU sample begins after exit.
+
+The rendering harness records page application and first paint separately. Cold first paint from activation must take less than 100 ms locally and less than three seconds for the delayed remote page. A 15-second timer identifies the pending switch even if the display link never fires.
+
+The chat layout harness advances the correction clock once per observed run-loop turn. When loading a streaming history, it spaces pending corrections by the app’s 16 ms interval so the lazy stack can place rows between ticks. Each subsequent revision still gets six turns. An independent 15-second timeout names the stage if the loop never reaches `beforeWaiting`. Quiet append and streaming setup require visible rows, follow mode and a bottom gap within 13 points both on turn 36 and when the first correction sequence finishes. The harness reports the first pinned turn, elapsed time and missed observations. Earlier pages have 15 seconds to arrive. Interactive geometry has three seconds including 100 ms of stable observations.
+
+Issue 538 remains open. Find can still leave no rows mounted after a long note replaces a page. The note position and the space for Show More then cannot be measured. The tall reply can also miss the top after reconciliation. The layout harness reports these failures from issue 651 with the other layout checks.
+
 ### Earlier chat layout failures (issue 552)
 
 These runs of `ChatLayoutHarness` used in-memory rows and measured the 500 ms limit from the action to the last blank sample. A visible frame between blank samples did not reset the clock. In baseline run 3, a resize in shape 3 took 480 ms to the last blank sample, even though the longest continuous blank was 112 ms. The harness reports each failure immediately with scroll geometry and the mounted row count so earlier failures survive a later stall.

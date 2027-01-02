@@ -77,7 +77,7 @@ import Foundation
         precondition(large.ok && large.out.count > 200000 && large.err.count > 200000)
         let start = ProcessInfo.processInfo.systemUptime
         let timeout = await Shell.run("/bin/sh", ["-c", "trap '' TERM; while :; do :; done"], timeout: 0.1)
-        precondition(timeout.timedOut && ProcessInfo.processInfo.systemUptime - start < 3)
+        precondition(timeout.timedOut && ProcessInfo.processInfo.systemUptime - start < 3, "The shell deadline includes launch and forced termination of a child ignoring TERM")
         let inherited = await Shell.run("/bin/sh", ["-c", "/bin/sleep 1 & exit 0"], timeout: 0.1)
         precondition(inherited.timedOut)
         let missing = await Shell.run("/nonexistent/airship-test", [], timeout: 1)
@@ -88,12 +88,16 @@ import Foundation
         precondition(closedInput.ok, "Closed stdin must not terminate the app with SIGPIPE")
         let blockedInput = await Shell.run("/bin/sleep", ["2"], timeout: 0.1, input: String(repeating: "x", count: 262144))
         precondition(blockedInput.timedOut, "The deadline must include a child that never reads stdin")
-        let cancelled = Task { await Shell.run("/bin/sh", ["-c", "printf 'operation: synthetic-operation\\n' >&2; exec /bin/sleep 30"], timeout: 30) }
-        try await Task.sleep(for: .milliseconds(100))
-        let cancellationStart = Date()
+        let dir = try makeFeedDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let accepted = dir.appendingPathComponent("accepted")
+        let cancelled = Task { await Shell.run("/bin/sh", ["-c", "printf 'operation: synthetic-operation\\n' >&2; : > " + Shell.q(accepted.path) + "; exec /bin/sleep 30"], timeout: 30) }
+        let ready = try await FixtureEvent.waitUntil { FileManager.default.fileExists(atPath: accepted.path) }
+        let cancellationStart = ContinuousClock.now
         cancelled.cancel()
         let cancellation = await cancelled.value
-        precondition(Date().timeIntervalSince(cancellationStart) < 2 && !cancellation.ok, "Cancelled reads must release their owned process promptly")
+        precondition(ready, "The child must report acceptance before cancellation")
+        precondition(cancellationStart.duration(to: .now) < .seconds(2) && !cancellation.ok, "Cancelled reads must release their owned process promptly")
         let unknown = CLIArgs.missingResult(cancellation, args: ["send", "worker", "--queue"])
         precondition(unknown.code == "operation_outcome_unknown" && unknown.error?.details?["operation_id"]?.string == "synthetic-operation", "Cancellation preserves accepted operation identity")
         let gate = ActionGate(limit: 1)

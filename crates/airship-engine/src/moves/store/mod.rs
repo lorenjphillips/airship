@@ -1,6 +1,6 @@
 mod create;
 use create::create;
-mod transition;
+pub(crate) mod transition;
 use transition::transition;
 
 use super::*;
@@ -13,6 +13,17 @@ CREATE TABLE IF NOT EXISTS move_records(id TEXT NOT NULL,role TEXT NOT NULL,stat
 CREATE TABLE IF NOT EXISTS move_steps(move_id TEXT NOT NULL,role TEXT NOT NULL,phase TEXT NOT NULL,phase_epoch INTEGER NOT NULL,payload_hash TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(move_id,role,phase,phase_epoch),FOREIGN KEY(move_id,role) REFERENCES move_records(id,role));
 CREATE TABLE IF NOT EXISTS move_unit_leases(unit_id TEXT PRIMARY KEY REFERENCES units(id),move_id TEXT NOT NULL,launch_id TEXT NOT NULL,role TEXT NOT NULL,revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS move_reservations(move_id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS move_returns(
+    move_id TEXT PRIMARY KEY REFERENCES move_reservations(move_id) ON DELETE CASCADE,
+    unit TEXT NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL, spec TEXT NOT NULL,
+    launch_id TEXT NOT NULL, session_id TEXT, pane TEXT, phase TEXT NOT NULL, diagnostic TEXT,
+    revision INTEGER NOT NULL, started INTEGER NOT NULL, closed INTEGER NOT NULL,
+    operation_id TEXT NOT NULL, conversation_revision INTEGER, session_state TEXT,
+    incoming_revision INTEGER NOT NULL, had_spec INTEGER NOT NULL, input_seen INTEGER, history_seen INTEGER,
+    observed_launch TEXT, observed_session TEXT, runtime TEXT, unit_revision INTEGER,
+    observation_revision INTEGER, observation TEXT, title_key TEXT, manual TEXT, runtime_title TEXT,
+    generated TEXT, local TEXT, first_user TEXT, first_reply TEXT, attempts INTEGER, next_at INTEGER, epoch INTEGER
+);
 ";
 
 fn token(value: &str) -> bool {
@@ -971,19 +982,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                     renew(&transaction, &mut record, now)?;
                 }
                 if record.state.terminal() {
-                    if record.state == State::Released {
-                        crate::units::move_hooks::release_source(&transaction, &record, now)?;
-                    }
-                    transaction.execute(
-                        "DELETE FROM move_unit_leases WHERE move_id=?1 AND role=?2",
-                        params![key.move_id, key.role.key()],
-                    )?;
-                    if key.role == Role::Destination {
-                        transaction.execute(
-                            "DELETE FROM move_reservations WHERE move_id=?1",
-                            [&key.move_id],
-                        )?;
-                    }
+                    transition::finish(&transaction, &record, now)?;
                 }
                 persist(&transaction, &record, Some(key.phase), now)?;
                 attempt.record = record;
