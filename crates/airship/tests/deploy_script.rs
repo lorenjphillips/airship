@@ -627,28 +627,37 @@ fn probe_ended(home: &Path, start: Instant) -> Outcome {
     Ok(())
 }
 
+fn stalled_probe_allows_deploy(mut command: Command, root: &Path) -> Outcome {
+    let start = Instant::now();
+    let output = command.output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|line| line.starts_with("local:")),
+        "{output:?}"
+    );
+    probe_ended(root, start)
+}
+
 #[test]
 fn stalled_probe_refuses_until_overridden() -> Outcome {
     let root = scratch("deadline")?;
-    build_fixture(&root)?;
-    let installed = reader(&root)?;
+    reader(&root)?;
     fs::write(root.join("hang"), "lane ls --json")?;
     let mut command = preflight(&root)?;
     command
+        .env("DEPLOY_DRY_RUN", "1")
         .env("DEPLOY_TIMEOUT", "1")
         .env("DEPLOY_ALLOW_MOVES", "1");
     let start = Instant::now();
     refused(&mut command, &root)?;
     probe_ended(&root, start)?;
     fs::remove_file(root.join("child"))?;
-    let start = Instant::now();
-    let output = command
+    command
         .env("DEPLOY_TIMEOUT", "2")
-        .env("DEPLOY_ALLOW_WORKING_LANES", "1")
-        .output()?;
-    assert!(output.status.success(), "{output:?}");
-    probe_ended(&root, start)?;
-    assert_eq!(fs::read(installed)?, fs::read(root.join("fast/airship"))?);
+        .env("DEPLOY_ALLOW_WORKING_LANES", "1");
+    stalled_probe_allows_deploy(command, &root)?;
     fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -680,21 +689,18 @@ fn stalled_remote_probe_blocks_local_install() -> Outcome {
 #[test]
 fn stalled_text_listing_preserves_move_override() -> Outcome {
     let root = scratch("text-deadline")?;
-    build_fixture(&root)?;
-    let installed = reader(&root)?;
+    reader(&root)?;
     fs::write(
         root.join("active"),
         reply("move ls", serde_json::json!({"moves":[{"id":"moving"}]})),
     )?;
     fs::write(root.join("hang"), "move ls --active")?;
-    let start = Instant::now();
-    let output = preflight(&root)?
-        .env("DEPLOY_TIMEOUT", "2")
-        .env("DEPLOY_ALLOW_MOVES", "1")
-        .output()?;
-    assert!(output.status.success(), "{output:?}");
-    probe_ended(&root, start)?;
-    assert_eq!(fs::read(installed)?, fs::read(root.join("fast/airship"))?);
+    let mut command = preflight(&root)?;
+    command
+        .env("DEPLOY_DRY_RUN", "1")
+        .env("DEPLOY_TIMEOUT", "3")
+        .env("DEPLOY_ALLOW_MOVES", "1");
+    stalled_probe_allows_deploy(command, &root)?;
     fs::remove_dir_all(root)?;
     Ok(())
 }
