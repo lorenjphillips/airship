@@ -16,7 +16,7 @@ fn origin() -> Result<Connection> {
     Ok(db)
 }
 
-fn host(name: &str) -> Result<Connection> {
+pub(crate) fn host(name: &str) -> Result<Connection> {
     let db = move_database()?;
     db.execute("UPDATE meta SET host_identity=?1", [name])?;
     Ok(db)
@@ -59,7 +59,10 @@ fn stage(from: &mut Connection, to: &mut Connection) -> Result<(moves::Record, m
     create.driver.host = unit.host.clone();
     create.binding.destination =
         to.query_row("SELECT host_identity FROM meta", [], |row| row.get(0))?;
-    create.binding.destination_generation = "generation".into();
+    create.binding.source_generation =
+        from.query_row("SELECT generation FROM meta", [], |row| row.get(0))?;
+    create.binding.destination_generation =
+        to.query_row("SELECT generation FROM meta", [], |row| row.get(0))?;
     create.spec["strategy"] = json!("fresh");
     let moves::Reply::Record(src) =
         run(from, moves::Request::Create(Box::new(create.clone())), 1003)?
@@ -97,7 +100,11 @@ fn import(source: &moves::Record, carry: moves::Carry) -> moves::Request {
     }
 }
 
-fn transfer(from: &mut Connection, to: &mut Connection, outcome: State) -> Result<Vec<Value>> {
+pub(crate) fn transfer(
+    from: &mut Connection,
+    to: &mut Connection,
+    outcome: State,
+) -> Result<Vec<Value>> {
     let (mut src, mut dst) = stage(from, to)?;
     let carry = carry(from, &src)?;
     let request = import(&src, carry.clone());
@@ -141,7 +148,7 @@ fn answer_once(db: &mut Connection) -> Result<()> {
         answer(db, "q"),
         Err(Error::DeliveryCode("already_answered"))
     ));
-    deliver_once(db)
+    deliver_once(db, &["q".into()])
 }
 
 fn delivery_intent(db: &Connection) -> Result<delivery::Intent> {
@@ -169,15 +176,15 @@ fn delivery_intent(db: &Connection) -> Result<delivery::Intent> {
     })
 }
 
-fn deliver_once(db: &mut Connection) -> Result<()> {
+pub(crate) fn deliver_once(db: &mut Connection, ids: &[String]) -> Result<()> {
     let intent = delivery_intent(db)?;
     let fence = &intent.fence;
     let Reply::Attempt(Some(attempt)) = apply(db, Request::Intent(Box::new(intent.clone())), 1021)?
     else {
         return Err(Error::NotFound);
     };
-    assert_eq!(attempt.decisions, ["q"]);
-    assert!(!questions(db)?[0].delivered);
+    assert_eq!(attempt.decisions, ids);
+    assert!(questions(db)?.iter().all(|d| !d.delivered));
     assert!(matches!(
         move_hooks::require_settled_delivery(db, &fence.unit),
         Err(Error::DeliveryCode("busy"))
@@ -196,7 +203,7 @@ fn deliver_once(db: &mut Connection) -> Result<()> {
         apply(db, Request::Intent(Box::new(intent)), 1023)?,
         Reply::Attempt(None)
     ));
-    assert!(questions(db)?[0].delivered);
+    assert!(questions(db)?.iter().all(|d| d.delivered));
     Ok(())
 }
 
@@ -372,7 +379,7 @@ fn carried_answer_has_no_destination_job_and_returns_to_its_original_job() -> Re
         return Err(Error::NotFound);
     };
     assert_eq!(value["action"]["id"], "q");
-    deliver_once(&mut a)
+    deliver_once(&mut a, &["q".into()])
 }
 
 #[test]

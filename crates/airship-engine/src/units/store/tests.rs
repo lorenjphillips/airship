@@ -6,7 +6,7 @@ use crate::operations::InspectionScope;
 mod cascade;
 mod conversation_cost;
 mod location_cost;
-mod moving;
+pub(crate) mod moving;
 mod progress;
 mod trust;
 fn database() -> Result<Connection> {

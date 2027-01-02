@@ -244,14 +244,22 @@ impl Database {
                 transaction.execute("UPDATE meta SET oldest_retained_seq=coalesce((SELECT min(seq) FROM events),(SELECT seq FROM sqlite_sequence WHERE name='events'),0) WHERE singleton=1", [])?;
             }
             let compacted = transaction.execute(
-                "UPDATE operations SET result=NULL,payload=NULL WHERE id IN (
-                   SELECT id FROM operations WHERE phase IN ('succeeded','failed','cancelled')
-                   AND outcome!='unknown' AND updated_at<?1 AND result IS NOT NULL
+                "UPDATE operations SET result=NULL,payload=NULL WHERE rowid IN (
+                   SELECT rowid FROM operations WHERE updated_at<?1 AND result IS NOT NULL
+                   AND phase IN ('succeeded','failed','cancelled') AND outcome!='unknown'
                    AND NOT EXISTS (
-                     SELECT 1 FROM delivery_jobs j JOIN delivery_queues q ON q.unit=json_extract(j.action,'$.unit')
-                     JOIN json_each(q.payload,'$.messages') m
-                     WHERE j.operation=operations.id AND json_extract(m.value,'$.operation')=operations.id
-                     AND json_extract(m.value,'$.status') IN ('pending','delivering','delivery_unknown')
+                     SELECT 1 FROM delivery_jobs j WHERE j.operation=operations.id AND (
+                       EXISTS (
+                         SELECT 1 FROM delivery_queues q JOIN json_each(q.payload,'$.messages') m
+                         WHERE q.unit=json_extract(j.action,'$.unit') AND json_extract(m.value,'$.operation')=operations.id
+                         AND json_extract(m.value,'$.status') IN ('pending','delivering','delivery_unknown')
+                       ) OR (j.armed=1 AND json_extract(j.action,'$.action')='answer_batch' AND EXISTS (
+                         SELECT 1 FROM json_each(operations.result,'$.answered') a
+                         JOIN decisions d ON d.id=CASE a.type WHEN 'text' THEN a.value
+                              WHEN 'object' THEN json_extract(a.value,'$.decision.id') END
+                         WHERE d.delivered=0 AND d.status IN ('answered','moving','delivery_unknown')
+                       ))
+                     )
                    ) LIMIT 1000)",
                 [db(now.saturating_sub(7 * 86400))?],
             )?;

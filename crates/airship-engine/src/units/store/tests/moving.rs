@@ -1,5 +1,5 @@
 mod holds;
-mod questions;
+pub(crate) mod questions;
 use super::*;
 use crate::{
     moves,
