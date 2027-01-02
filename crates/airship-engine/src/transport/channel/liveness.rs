@@ -58,7 +58,12 @@ pub(super) async fn receive_idle(
             if before + IDLE > Instant::now() {
                 continue;
             }
-            send_frame(&mut *writer, ChannelMessage::Ping).await?;
+            tokio::time::timeout(
+                PROBE_DEADLINE,
+                send_frame(&mut *writer, ChannelMessage::Ping),
+            )
+            .await
+            .map_err(|_| Error::Deadline)??;
             drop(writer);
             if let Ok(result) = timeout_at(Instant::now() + PROBE_DEADLINE, &mut read).await {
                 break result?;

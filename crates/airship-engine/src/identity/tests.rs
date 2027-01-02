@@ -124,20 +124,20 @@ fn managed(roots: &[ManagedRoot]) -> ManagedRoots<'_> {
     }
 }
 
+pub(crate) fn external_caller(host: &str) -> Result<VerifiedCaller, CallerUnverified> {
+    let mut roots = managed(&[]);
+    roots.origin_host = host;
+    verify_local(peer(), &FakeInspector::normal(), &roots)
+}
+
 #[test]
 fn complete_external_and_absent_peer_pid() -> Result<(), CallerUnverified> {
-    let inspector = FakeInspector::normal();
-    let external = verify_local(peer(), &inspector, &managed(&[]))?;
+    let external = external_caller("test-host")?;
     assert!(matches!(external.principal(), Principal::External { .. }));
     assert!(external.verified());
-    let absent = verify_local(
-        PeerCredentials {
-            pid: None,
-            ..peer()
-        },
-        &inspector,
-        &managed(&[]),
-    )?;
+    let mut missing = peer();
+    missing.pid = None;
+    let absent = verify_local(missing, &FakeInspector::normal(), &managed(&[]))?;
     assert!(!absent.verified());
     assert!(absent.restrictions().read_only);
     assert!(absent.require_verified().is_err());

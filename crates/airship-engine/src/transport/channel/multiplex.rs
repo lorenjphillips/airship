@@ -1,4 +1,5 @@
 use super::*;
+use crate::transport::bulk_slot;
 use airship_protocol::catalog;
 use tokio::{sync::SemaphorePermit, time};
 
@@ -401,12 +402,41 @@ impl MultiplexedChannel {
         time::timeout_at(
             expires,
             guard(&self.0.authority, async {
-                let (tx, mut rx) = mpsc::channel(4);
-                let mut sending = self.0.sending.lock().await;
-                let sequence = sending.sequence.checked_add(1).ok_or(Error::Replay)?;
                 let mut request = request;
                 request.remaining = expires.saturating_duration_since(time::Instant::now());
-                let delegated = prepare_request(&self.0.binding, sequence, request, caller)?;
+                let (mut delegated, mut plan) =
+                    prepare_request(&self.0.binding, u64::MAX, request, caller)?;
+                let transfer = if plan.is_some() {
+                    let slot = time::timeout_at(expires, bulk_slot())
+                        .await
+                        .map_err(|_| Error::Capacity)?;
+                    Some(slot.map_err(|_| Error::Capacity)?)
+                } else {
+                    None
+                };
+                let mut sending = self.0.sending.lock().await;
+                let sequence = sending.sequence.checked_add(1).ok_or(Error::Replay)?;
+                delegated.sequence = sequence;
+                let remaining = expires.saturating_duration_since(time::Instant::now());
+                delegated.remaining_ms =
+                    u64::try_from(remaining.as_millis()).map_err(|_| Error::Deadline)?;
+                if delegated.remaining_ms == 0 {
+                    return Err(Error::Capacity);
+                }
+                if let Some(bulk) = &mut plan {
+                    let ipc::bulk::Frame::Begin { template, .. } = &mut bulk.begin else {
+                        return Err(Error::Codec);
+                    };
+                    if template.is_null() {
+                        plan = request_plan(&delegated)?;
+                    } else {
+                        let header = template.get_mut("request").ok_or(Error::Codec)?;
+                        header["sequence"] = sequence.to_string().into();
+                        header["remaining_ms"] = delegated.remaining_ms.into();
+                    }
+                }
+                let bulk = plan.zip(transfer);
+                let (tx, mut rx) = mpsc::channel(4);
                 self.0
                     .pending
                     .lock()
@@ -421,15 +451,15 @@ impl MultiplexedChannel {
                 self.0
                     .issued
                     .store(sequence, std::sync::atomic::Ordering::Release);
-                if send(
-                    &mut sending.writer,
-                    ChannelMessage::DelegatedRequest {
-                        request: Box::new(delegated),
-                    },
-                )
-                .await
-                .is_err()
-                {
+                let writer = &mut sending.writer;
+                let sent = if let Some((plan, slot)) = bulk {
+                    drop(delegated);
+                    send_bulk(writer, plan, slot).await
+                } else {
+                    let request = Box::new(delegated);
+                    send_frame(writer, ChannelMessage::DelegatedRequest { request }).await
+                };
+                if sent.is_err() {
                     self.0.authority.close();
                     return Err(Error::OutcomeUnknown);
                 }

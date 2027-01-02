@@ -127,6 +127,13 @@ fn stepped(failures: &mut u32) -> Duration {
     delay.min(Duration::from_secs(15))
 }
 
+pub(super) fn hello_error(error: Error) -> Error {
+    match error {
+        Error::Io(error) => handshake_error(&error),
+        _ => Error::Incompatible,
+    }
+}
+
 pub(super) fn handshake_error(error: &std::io::Error) -> Error {
     use rustls::AlertDescription as Alert;
     use std::io::ErrorKind;
