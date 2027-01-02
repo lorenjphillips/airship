@@ -52,7 +52,7 @@ pub(super) use framework_jobs::framework_hook;
 use framework_jobs::framework_pass;
 pub(super) use framework_jobs::notification_channels;
 #[cfg(test)]
-pub(super) use framework_jobs::{changed_at, gate_input, nudge_activity};
+pub(super) use framework_jobs::{changed_at, gate_input, nudge_activity, verified_gates};
 pub(super) use reparent::reparent_ready;
 mod maintenance;
 pub(super) use maintenance::FrameworkRows;
