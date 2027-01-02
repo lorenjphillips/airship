@@ -1,13 +1,13 @@
+mod activity;
 pub(crate) mod locations;
 mod read;
 pub(super) use read::open_units;
 pub use read::snapshot;
 pub(crate) use read::{history, select_units};
 mod import;
-pub(crate) use import::{Stopped, import_stopped};
-
 use super::*;
 use crate::operations::{hash, operation_payload, random_hex};
+pub(crate) use import::{Stopped, import_stopped};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use storage::{Error, Result, db, optional_unsigned, unsigned};
 
@@ -1140,7 +1140,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::PendingJobs
         | Request::Launch { .. }
         | Request::Read
-        | Request::ClosedLanes(_)
+        | Request::LaneActivity(_)
         | Request::Locations(_)
         | Request::Select(_)
         | Request::History(_)

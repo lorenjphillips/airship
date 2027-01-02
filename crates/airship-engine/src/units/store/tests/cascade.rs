@@ -387,21 +387,18 @@ fn closed_units() -> Result<Connection> {
 #[test]
 fn closed_units_leave_the_snapshot_and_remain_in_history() -> Result<()> {
     let mut db = closed_units()?;
+    initialize(&db)?;
     let saved = snapshot(&db)?;
     assert_eq!(saved.units.len(), 1);
     assert_eq!(saved.units[0].name, "planner");
     db.execute("INSERT OR IGNORE INTO unit_session_state SELECT id,'{\"alias_launches\":{}}' FROM units WHERE closed IS NOT NULL", [])?;
     db.progress_handler(10000, Some(|| true))?;
-    for selection in [
-        Selection::Fetches(1),
-        Selection::Worktree("/missing".into()),
-        Selection::Aliases,
-    ] {
+    for selection in [Selection::Worktree("/missing".into()), Selection::Aliases] {
         assert!(read::select(&db, &selection)?.is_empty());
     }
     assert!(matches!(
-        apply(&mut db, Request::ClosedLanes(saved.units[0].id.clone()), 1002)?,
-        Reply::ClosedLanes(ids) if ids.is_empty()
+        apply(&mut db, Request::LaneActivity(saved.units[0].id.clone()), 1002)?,
+        Reply::LaneActivity(token) if token == hash(b"[]")
     ));
     assert_eq!(snapshot(&db)?.units.len(), 1);
     db.execute("UPDATE units SET pane='%8' WHERE id='past-2'", [])?;
@@ -471,5 +468,101 @@ fn closed_units_allow_name_reuse_but_cannot_own_new_lanes() -> Result<()> {
         history(&db, 1, true, Some(&lane.launch_id))?[0].unit_id,
         lane.id
     );
+    Ok(())
+}
+
+#[test]
+fn framework_reads_skip_unrelated_fetches_branches_and_previous_launches() -> Result<()> {
+    let mut db = database()?;
+    initialize(&db)?;
+    let owner = launch(&mut db, "planner", "orchestrator", None)?;
+    db.execute_batch(r#"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+        INSERT INTO units SELECT 'past-'||i,'past-'||i,host,json_set(spec,'$.role','lane','$.parent',id,
+        '$.worktree',json('{"source":"/fixture","path":"/tree","base":"head","branch":"","detach":true,"git":"git","common":"/fixture","common_identity":[1,2],"default_fetch_started":1000}'),
+        '$.runner',json('{"argv":[],"directory":"/fixture","specification":{"framework":"other","base":"head","role":"gate"}}')),
+        'launch-'||i,NULL,NULL,'closed',NULL,1,1001,1002,operation_id FROM n CROSS JOIN units;
+        INSERT INTO units SELECT 'match','match',host,json_set(spec,'$.runner.specification.framework','wanted'),
+        'match',NULL,NULL,'closed',NULL,1,1001,1002,operation_id FROM units WHERE id='past-1';"#)?;
+    db.progress_handler(2000, Some(|| true))?;
+    let gates = read::select(
+        &db,
+        &Selection::Fetches {
+            owners: [(
+                owner.id.clone(),
+                FetchOwner {
+                    since: 1000,
+                    common_identity: (1, 2),
+                },
+            )]
+            .into(),
+            framework: "wanted".into(),
+            role: "gate".into(),
+            until: 1001,
+        },
+    );
+    assert_eq!(
+        gates?.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(),
+        ["match"]
+    );
+    let Reply::LaneActivity(before) =
+        apply(&mut db, Request::LaneActivity(owner.id.clone()), 1003)?
+    else {
+        return Err(Error::Closed);
+    };
+    db.progress_handler(0, None::<fn() -> bool>)?;
+    db.execute_batch("UPDATE units SET spec=json_set(spec,'$.worktree.detach',json('false'),'$.parent','gone') WHERE id LIKE 'past-%';
+        UPDATE units SET spec=json_set(spec,'$.worktree.detach',json('false')) WHERE id='match';")?;
+    db.progress_handler(2000, Some(|| true))?;
+    let branches = read::select(
+        &db,
+        &Selection::Branches {
+            since: 1000,
+            known: vec![],
+            limit: 64,
+        },
+    );
+    assert_eq!(
+        branches?
+            .iter()
+            .map(|u| u.name.as_str())
+            .collect::<Vec<_>>(),
+        ["match", "planner"]
+    );
+    assert!(
+        matches!(apply(&mut db, Request::LaneActivity(owner.id),1004)?, Reply::LaneActivity(after) if after!=before)
+    );
+    Ok(())
+}
+
+#[test]
+fn lane_activity_preserves_existing_backoff_and_tracks_finished_launches() -> Result<()> {
+    let mut db = database()?;
+    let owner = launch(&mut db, "planner", "orchestrator", None)?;
+    let lane = launch(&mut db, "build", "lane", Some(&owner.id))?;
+    db.execute(
+        "INSERT INTO units SELECT 'previous','previous',host,json_set(spec,'$.parent','peer:'||?1),
+        'previous',NULL,NULL,'closed',NULL,1,1,2,operation_id FROM units WHERE id=?2",
+        params![owner.id, lane.id],
+    )?;
+    initialize(&db)?;
+    let mut launches = [(lane.launch_id.as_str(), false), ("previous", true)];
+    launches.sort_unstable();
+    let token = || activity::read(&db, &owner.id);
+    let live = token()?;
+    assert_eq!(live, hash(&serde_json::to_vec(&launches)?));
+    db.execute("UPDATE units SET phase='stopped' WHERE id=?1", [&lane.id])?;
+    let stopped = token()?;
+    assert_ne!(stopped, live);
+    initialize(&db)?;
+    db.execute(
+        "UPDATE units SET phase='closed',closed=1002 WHERE id=?1",
+        [&lane.id],
+    )?;
+    assert_eq!(token()?, stopped);
+    db.execute(
+        "UPDATE units SET launch_id='replacement' WHERE id=?1",
+        [&lane.id],
+    )?;
+    assert_ne!(token()?, stopped);
     Ok(())
 }

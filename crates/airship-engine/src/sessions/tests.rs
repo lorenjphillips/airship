@@ -22,7 +22,7 @@ impl Fixture {
         fs::create_dir(&root)?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
         let paths = Paths::resolve(&root.join("home"), fs::metadata(&root)?.uid())?;
-        let database = Connection::open_in_memory()?;
+        let database = crate::storage::open_connection(":memory:", rusqlite::OpenFlags::default())?;
         database.execute_batch(crate::storage::SCHEMA)?;
         database.execute_batch(crate::units::store::SCHEMA)?;
         database.execute_batch(crate::observations::store::SCHEMA)?;
@@ -969,6 +969,27 @@ fn antigravity_first_row_drops_only_the_preamble_that_launch_sent() -> Result<()
             Some((&fixture.paths, "unit")),
         )?;
         assert_eq!(texts(&live.events), shown, "{prompt:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn transcript_finds_one_session_after_repeated_name_reuse() -> Result<()> {
+    for by_id in [false, true] {
+        let mut fixture = Fixture::new()?;
+        let target = if by_id { "unit" } else { "original" };
+        fixture.unit(target, "wanted")?;
+        fixture.database.execute(
+            "UPDATE retained_sessions SET name=?1",
+            [if by_id { "renamed" } else { "unit" }],
+        )?;
+        fixture.file("wanted", &[message("wanted", "event", 1, "retained")])?;
+        fixture.database.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+        INSERT INTO retained_sessions SELECT CASE WHEN ?1 THEN 'unit' ELSE 'past-'||i END,i,'claude',i,'unit','local','','{}',NULL,0,1,1,2 FROM n",[by_id])?;
+        fixture.database.progress_handler(3000, Some(|| true))?;
+        let result = fixture.transcript("wanted", 20, "", "", "")?;
+        assert_eq!(result["session_id"], "wanted");
+        assert_eq!(result["events"][0]["text"], "retained");
     }
     Ok(())
 }

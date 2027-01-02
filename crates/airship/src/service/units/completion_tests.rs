@@ -828,12 +828,10 @@ fn only_other_messages_and_owned_lanes_count_as_a_change_between_nudges() -> Tes
         let owner = launch(&service, "planner", None, 71).await?;
         let other = launch(&service, "other", None, 72).await?;
         let read = async || -> TestResult<Value> {
-            let saved = snapshot(&service).await.map_err(failure)?;
             let owners = [(&owner, None)];
-            let mut found =
-                session_cmds::nudge_activity(&service, &saved.units, &owners, &json!({}))
-                    .await
-                    .map_err(failure)?;
+            let mut found = session_cmds::nudge_activity(&service, &owners, &json!({}))
+                .await
+                .map_err(failure)?;
             Ok(found[&owner.id].take())
         };
         let quiet = read().await?;
@@ -848,7 +846,23 @@ fn only_other_messages_and_owned_lanes_count_as_a_change_between_nudges() -> Tes
         transition(&service, &lane, "stopped").await?;
         let finished = read().await?;
         assert_ne!(finished["lanes"], started["lanes"]);
+        let stale = snapshot(&service).await.map_err(failure)?;
+        assert!(
+            stale
+                .units
+                .iter()
+                .any(|unit| unit.id == lane.id && unit.closed.is_none())
+        );
+        let planner = stale
+            .units
+            .iter()
+            .find(|unit| unit.id == owner.id)
+            .ok_or("missing owner")?;
         transition(&service, &lane, "closed").await?;
+        let during = session_cmds::nudge_activity(&service, &[(planner, None)], &json!({}))
+            .await
+            .map_err(failure)?;
+        assert_eq!(during[&owner.id], finished);
         assert_eq!(read().await?, finished);
 
         let changed = |tick: Value, status: &str, asker: &str, submitted| -> TestResult<u64> {

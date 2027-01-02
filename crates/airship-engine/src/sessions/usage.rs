@@ -182,7 +182,7 @@ pub(super) fn history(
     let references = index::selected(
         connection,
         "(runtime,session) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?1))",
-        &serde_json::to_string(&sessions.keys().collect::<Vec<_>>())?,
+        [serde_json::to_string(&sessions.keys().collect::<Vec<_>>())?],
     )?;
     let mut warnings = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);

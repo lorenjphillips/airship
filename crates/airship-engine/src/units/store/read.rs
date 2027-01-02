@@ -7,23 +7,7 @@ pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<O
         Request::VerificationRoots(query) => {
             Reply::VerificationRoots(verification_roots(connection, query)?)
         }
-        Request::ClosedLanes(owner) => {
-            let mut statement = connection.prepare(
-                "SELECT launch_id FROM units WHERE closed IS NOT NULL AND json_valid(spec)
-                 AND json_extract(spec,'$.role')='lane' AND
-                 substr(json_extract(spec,'$.parent'),instr(json_extract(spec,'$.parent'),':')+1)=?1")?;
-            let mut launches = Vec::new();
-            let mut bytes = 0;
-            for launch in statement.query_map([owner], |row| row.get::<_, String>(0))? {
-                let launch = launch?;
-                bytes += launch.len() + 1;
-                if bytes > 8 * 1024 * 1024 {
-                    return Err(Error::StoreBusy);
-                }
-                launches.push(launch);
-            }
-            Reply::ClosedLanes(launches)
-        }
+        Request::LaneActivity(owner) => Reply::LaneActivity(activity::read(connection, owner)?),
         Request::Locations(query) => match query {
             LocationQuery::Projects => Reply::Projects(locations::projects(connection)?),
             LocationQuery::MoveFolders(first) => {
@@ -152,18 +136,30 @@ pub(super) fn select(connection: &Connection, query: &Selection) -> Result<Vec<U
             latest_by("cwd", ""),latest_by("launch.cwd", "")), []),
         Selection::Aliases => select_units(connection,
             "id IN (SELECT unit FROM unit_session_state WHERE json_valid(payload) AND json_extract(payload,'$.alias_launches') <> '{}')", []),
-        Selection::Fetches(since) => select_units(connection,
-            "closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.worktree.default_fetch_started')>=?1", [db(*since)?]),
+        Selection::Fetches { owners, framework, role, until } => select_units(connection,
+            "id IN (SELECT units.id FROM json_each(?1) AS owner CROSS JOIN units INDEXED BY units_owner_fetches
+             WHERE closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.role')='lane'
+             AND json_extract(spec,'$.worktree.detach')=1 AND json_extract(spec,'$.runner.failure') IS NULL
+             AND json_extract(spec,'$.runner.specification.base')=json_extract(spec,'$.worktree.base')
+             AND json_extract(spec,'$.worktree.default_fetch_started')<=started
+             AND json_extract(spec,'$.parent')=owner.key
+             AND json_extract(spec,'$.runner.specification.framework')=?2
+             AND json_extract(spec,'$.worktree.common_identity')=json_extract(owner.value,'$.common_identity')
+             AND json_extract(spec,'$.runner.specification.role')=?4
+             AND json_extract(spec,'$.worktree.default_fetch_started') BETWEEN json_extract(owner.value,'$.since') AND ?3)",
+             params![serde_json::to_string(owners)?,framework,db(*until)?,role]),
         Selection::Branches { since, known, limit } => select_units(connection,
             "id IN (SELECT id FROM units WHERE closed IS NULL
                UNION ALL SELECT value FROM json_each(?2)
                UNION ALL SELECT id FROM (
                  SELECT id FROM (
                    SELECT id,closed,name,row_number() OVER (PARTITION BY name ORDER BY closed DESC,id) AS rank
-                   FROM units WHERE closed>?1 AND json_valid(spec) AND json_extract(spec,'$.role')='lane'
+                   FROM (SELECT id AS parent FROM units INDEXED BY units_active_name WHERE closed IS NULL) owners
+                   CROSS JOIN units INDEXED BY units_owner_branches
+                   WHERE closed>?1 AND json_valid(spec) AND json_extract(spec,'$.role')='lane'
                    AND (json_extract(spec,'$.worktree') IS NOT NULL OR json_type(spec,'$.runner.specification.worktree.branch')='text')
                    AND coalesce(json_extract(spec,'$.worktree.detach'),0)=0
-                   AND json_extract(spec,'$.parent') IN (SELECT id FROM units WHERE closed IS NULL)
+                   AND json_extract(spec,'$.parent')=+owners.parent
                    AND name NOT IN (SELECT name FROM units INDEXED BY units_active_name WHERE closed IS NULL)
                  ) WHERE rank=1 ORDER BY closed DESC,name,id LIMIT ?3))",
              params![db(*since)?,serde_json::to_string(known)?,limit]),

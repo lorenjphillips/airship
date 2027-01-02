@@ -171,15 +171,14 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
         }
         drop(first);
         let service = service(&fixture.0).await?;
-        let saved = select(&service, Selection::Fetches(named_fetch))
-            .await
-            .map_err(failure)?;
+        let saved = snapshot(&service).await.map_err(failure)?;
         owner.started -= 3600;
         other.started -= 3600;
         let owners = [&owner, &other];
-        let input = session_cmds::gate_input(&service, &saved, &owners, &framework, &json!({}))
-            .await
-            .map_err(failure)?;
+        let input =
+            session_cmds::gate_input(&service, &saved.units, &owners, &framework, &json!({}))
+                .await
+                .map_err(failure)?;
         assert_eq!(input["main_gates"], json!({&owner.id:fetched}));
         let mut request = json!({"hook":"tick.check","id":"gate-due","now":green.started+60,
             "settings":{"gate.every_merges":1},"input":input});
@@ -231,20 +230,24 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             .map_err(failure)?;
             assert_eq!(live["main_gates"], input["main_gates"]);
         }
-        let named = saved
-            .iter()
-            .find(|unit| unit.id == named.id)
-            .ok_or("missing named gate")?;
-        let counted = session_cmds::gate_input(
+        let eligible = [(
+            owner.id.clone(),
+            units::FetchOwner {
+                since: owner.started,
+                common_identity: identity,
+            },
+        )]
+        .into();
+        let counted = session_cmds::verified_gates(
             &service,
-            std::slice::from_ref(named),
-            &[&owner],
+            std::iter::once(&named),
+            &eligible,
             &framework,
-            &json!({}),
+            now(),
         )
         .await
         .map_err(failure)?;
-        assert_eq!(counted["main_gates"], json!({&owner.id:named_fetch}));
+        assert_eq!(counted, json!({&owner.id:named_fetch}));
         let mut legacy = green.clone();
         let mut unverified = named.clone();
         for lane in [&mut legacy, &mut unverified] {
@@ -260,16 +263,16 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             .as_mut()
             .ok_or("intent")?
             .default_fetch_started = Some(green.started + 1);
-        let invalid = session_cmds::gate_input(
+        let invalid = session_cmds::verified_gates(
             &service,
-            &[stale, foreign, legacy, late, unverified],
-            &[&owner],
+            [stale, foreign, legacy, late, unverified].iter(),
+            &eligible,
             &framework,
-            &json!({}),
+            now(),
         )
         .await
         .map_err(failure)?;
-        assert_eq!(invalid["main_gates"], json!({}));
+        assert_eq!(invalid, json!({}));
         let mut nested = owner.clone();
         nested.spec.cwd = service.home.join("nested").display().to_string();
         let mut unrelated = owner.clone();
@@ -281,10 +284,15 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             .ok_or("intent")?
             .common_identity = (0, 0);
         for planner in [&nested, &unrelated, &worktree_owner] {
-            request["input"] =
-                session_cmds::gate_input(&service, &saved, &[planner], &framework, &json!({}))
-                    .await
-                    .map_err(failure)?;
+            request["input"] = session_cmds::gate_input(
+                &service,
+                &saved.units,
+                &[planner],
+                &framework,
+                &json!({}),
+            )
+            .await
+            .map_err(failure)?;
             assert_eq!(request["input"]["main_gates"], json!({}));
             assert_eq!(
                 tick(&request, fetched - 1)?["result"]["actions"][0]["unit"],

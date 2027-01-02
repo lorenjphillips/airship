@@ -18,10 +18,9 @@ No reader needed a parameter replaced with a literal. The other reads of these t
 | units_active_name | Snapshots, admission, completion, step verification, policy, permissions, providers, usage and uninstall specify closed IS NULL. |
 | units_closed_panes | Previous panes requires both closed and pane to be non-null. |
 | units_closed_lanes | Lane lookup repeats the closed, valid JSON, lane and moved-diagnostic conditions. |
-| units_fetches | The timestamp comparison implies a non-null fetch time. The closed and valid JSON conditions are explicit. |
-| units_closed_branches | The cutoff comparison implies a non-null close time. Role, JSON, worktree, branch type and detach checks are literal. |
+| units_owner_fetches | The read repeats the closed lane, valid JSON, detached worktree, matching base, absent failure and fetch before or at start checks. |
+| units_owner_branches | The cutoff comparison implies a non-null close time. Role, JSON, worktree, branch type and detach checks are literal. |
 | units_aliases | Alias selection checks valid JSON and excludes the literal empty object. |
-| units_closed_owner | Owner lookup binds the owner and specifies closed, valid JSON and lane. |
 | units_worktree | Path lookup requires valid JSON. |
 | units_project | Latest project requires valid JSON and absent worktree and runner. |
 | units_cwd | Directory and workspace lookups require valid JSON. |
@@ -89,3 +88,20 @@ SQLite progress callbacks counted instructions on a stable-plan store with one o
 When a source reaches Released, Cancelled or RolledBack, the same transaction marks its active hold released and emits one runner.release event if the row changed. Keeping the payload and receipt allows retries. Destination abort and expiry still discard the provisional hold.
 
 On open, the writer scans only unreleased holds. For each it looks up the local source record by move ID and role, and requires a terminal Released record for the same unit. Peer reports live in move_steps. In-flight, cancelled and rolled-back moves cannot qualify. This repair emits no historical events. Once repaired, a row leaves the partial index.
+
+## Gate, transcript and reminder costs for issue 659
+
+Gate checks seek separately for each applicable owner with a verified repository identity. The index narrows the fetch interval by owner start time and matches the framework, runner role and repository. The service still verifies the runner and completion in newest fetch order. Branch follow-up seeks recent branches for each open parent before ranking by name across those parents. Open names still take precedence and known open pull requests still bypass the time cutoff.
+
+Transcript lookup seeks the requested session by both unit name and ID before applying the reference limits. Without a unit filter it seeks by session alone. The existing runtime ambiguity check and observation order still apply.
+
+Timed reminders compare one token per owner. On installation the writer streams each owner's sorted launch IDs and finished flags into the previous fingerprint format to preserve backoff. Unit triggers change the token in the same transaction when membership, launch ID or finished status changes. A stopped or failed lane that closes stays finished. Removing the last lane restores the empty fingerprint. A change followed by its reversal between ticks can now register as activity.
+
+SQLite progress callbacks counted instructions on stable plans. The gate fixture had one match and 10,001 recent detached lanes of the same owner with a different framework. The reminder read used that same owner. For branch follow-up the 10,001 lanes had branches and an absent parent. The transcript fixture had one requested session and 10,001 other sessions with the same unit name. Transcript counts cover the authority connection. Counts exclude service sorting, serialization and one-time installation. The old gate and transcript reads returned StoreBusy.
+
+| Read | Before | After |
+| --- | ---: | ---: |
+| Closed gate candidates | 290,036 | 149 |
+| Branch follow-up | 210,341 | 254 |
+| Retained transcript | 530,100 | 1,100 |
+| Reminder lane activity | 50,018 | 12 |
