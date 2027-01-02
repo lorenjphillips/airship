@@ -452,15 +452,56 @@ fn aborted_return_keeps_the_previous_launch_and_its_conversation() -> Result<()>
     destination.role = moves::Role::Destination;
     source.spec["conversation"]["input_seen"] = json!(false);
     let mut db = former_host(&source, &destination)?;
+    db.execute("UPDATE units SET pane='%1' WHERE id=?1", [&unit.id])?;
     source.binding.id = "move-return".into();
     destination.binding = source.binding.clone();
     source.spec["conversation"]["input_seen"] = json!(true);
     let tx = db.transaction()?;
     move_hooks::import_move(&tx, &source, &destination, 1007)?;
     assert!(conversation::read(&tx, &unit.id, &unit.launch_id)?.input_seen);
-    move_hooks::abort_destination(&tx, &destination, 1008)?;
+    let imported = snapshot(&tx)?.units;
+    let mut aborted = source.clone();
+    aborted.state = moves::State::Aborted;
+    moves::store::transition::finish(&tx, &aborted, 1008)?;
+    assert_eq!(json!(snapshot(&tx)?.units), json!(imported));
+    assert!(conversation::read(&tx, &unit.id, &unit.launch_id)?.input_seen);
+    let launch = crate::units::new_launch_id()?;
+    let mut spec = unit.spec.clone();
+    spec.launch.session_id = unit.session_id.clone();
+    spec.launch.resume_id = unit.session_id.clone();
+    let (intent, _) =
+        move_hooks::move_launch(&tx, &source, &unit.name, &launch, &spec, false, 1009)?;
+    tx.commit()?;
+    apply(
+        &mut db,
+        Request::NotAttempted {
+            unit: unit.id.clone(),
+            launch: launch.clone(),
+            revision: intent.revision,
+            client: None,
+        },
+        1010,
+    )?;
+    apply(
+        &mut db,
+        Request::Transition {
+            unit: unit.id.clone(),
+            operation: intent.operation_id,
+            phase: "closed".into(),
+            diagnostic: None,
+        },
+        1011,
+    )?;
+    let tx = db.transaction()?;
+    destination.destination_launch = Some(launch);
+    destination.state = moves::State::Aborted;
+    moves::store::transition::finish(&tx, &destination, 1012)?;
     tx.commit()?;
     assert!(read::launch(&db, &unit.id, &unit.launch_id)?.is_some());
+    let former = select_units(&db, "id=?1", [&unit.id])?
+        .pop()
+        .ok_or(Error::NotFound)?;
+    assert_eq!(former.pane.as_deref(), Some("%1"));
     let original = conversation::read(&db, &unit.id, &unit.launch_id)?;
     assert!(!original.input_seen && original.history_seen);
     Ok(())

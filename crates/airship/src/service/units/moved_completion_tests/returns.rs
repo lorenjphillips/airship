@@ -65,7 +65,7 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
             binding: binding.clone(),
             role,
             driver: driver.clone(),
-            spec: json!({"unit":owner,"strategy":"fresh"}),
+            spec: json!({"unit":owner,"strategy":"fresh","session_id":owner.session_id,"destination_session_id":null}),
             report: json!({}),
             expected_unit_revision: Some(owner.revision),
             destination_name: owner.name.clone(),
@@ -160,19 +160,133 @@ async fn start(
         .destination_launch
         .clone()
         .ok_or("missing destination launch")?;
-    request(
+    unit_launch(to, src, launch, false).await
+}
+
+async fn unit_launch(
+    to: &Service,
+    src: &Record,
+    launch: String,
+    rollback: bool,
+) -> TestResult<String> {
+    let owner: Unit = serde_json::from_value(src.spec["unit"].clone())?;
+    let mut spec = owner.spec;
+    spec.launch.session_id = if rollback { owner.session_id } else { None };
+    spec.launch.resume_id = spec.launch.session_id.clone();
+    let moves::Reply::Launch {
+        unit,
+        launch: stored,
+    } = request(
         &to.writer,
         moves::Request::UnitLaunch {
             id: src.binding.id.clone(),
             driver: src.driver.clone(),
             launch: launch.clone(),
-            rollback: false,
-            spec: Box::new(serde_json::from_value::<Unit>(src.spec["unit"].clone())?.spec),
+            rollback,
+            spec: Box::new(spec),
         },
     )
-    .await?;
-    receipt(to, &src.binding.unit, &launch).await?;
+    .await?
+    else {
+        return Err("missing destination launch".into());
+    };
+    if to.home.join("terminal").exists() {
+        let launcher = to.units.as_ref().ok_or("missing context")?.launcher.clone();
+        tokio::task::spawn_blocking(move || spawn(launcher, *unit, *stored)).await??;
+    } else {
+        receipt(to, &src.binding.unit, &launch).await?;
+    }
     Ok(launch)
+}
+
+fn spawn(launcher: units::Launcher, unit: Unit, launch: units::Launch) -> TestResult {
+    use std::process::{Command, Stdio};
+    let home = launcher.paths.home();
+    let dir = home.join("units").join(&unit.name).join(&launch.id);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("release"), "")?;
+    let mut runtime = Command::new("/bin/cat").stdin(Stdio::piped()).spawn()?;
+    let pid = home.join(format!("pid-{}", launch.id));
+    std::fs::write(&pid, runtime.id().to_string())?;
+    let prepared = units::Prepared {
+        argv: vec!["fixture".into()],
+        provider: None,
+    };
+    let result = launcher.spawn(&unit, &launch, prepared);
+    runtime.wait()?;
+    std::fs::remove_file(pid)?;
+    result?;
+    assert_eq!(launcher.server.launch_receipt(&unit.name)?, launch.id);
+    Ok(())
+}
+
+async fn terminals(pair: &mut Pair, id: &str, prior: Option<&str>) -> TestResult {
+    let b = &mut pair.peer;
+    let owner = by_id(b, id)
+        .await
+        .map_err(failure)?
+        .ok_or("missing owner")?;
+    let saved = launch_record(b, id, &owner.launch_id)
+        .await
+        .map_err(failure)?;
+    let bind = Request::BindSession {
+        unit: owner.id,
+        launch: owner.launch_id.clone(),
+        revision: owner.revision,
+        expected: None,
+        session: "source-session".into(),
+        runtime: owner.spec.runtime,
+        pane: owner.pane.ok_or("missing pane")?,
+        root: saved.launch.and_then(|l| l.root).ok_or("missing root")?,
+        evidence: units::SessionEvidence::StartingTranscript {
+            path: "/fixture/session.jsonl".into(),
+            device: 1,
+            inode: 2,
+        },
+    };
+    units::request(&b.writer, bind).await?;
+    terminal(b, Some(&owner.launch_id))?;
+    terminal(&mut pair.origin, prior)
+}
+
+fn terminal(host: &mut Arc<Service>, prior: Option<&str>) -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let path = host.home.join("terminal");
+    if let Some(stamp) = prior {
+        std::fs::write(host.home.join("pane"), stamp)?;
+    }
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+cd "${0%/*}" || exit 1
+case " $* " in
+*" new-session "*) test ! -f pane || exit 1 ;;
+*" respawn-pane "*) test -f pane || exit 1 ;;
+*" kill-pane "*) test ! -f hold || exit 1; mv pane closed; exit $? ;;
+esac
+for arg do
+    case "$arg" in AIRSHIP_LAUNCH=*) echo "${arg#*=}" > pane ;; esac
+done
+test -f pane || exit 0
+stamp=$(cat pane)
+pid=73 dead=1
+if test -f "pid-$stamp"; then pid=$(cat "pid-$stamp"); dead=0; fi
+case " $* " in
+*" list-panes "*) echo "%73|$pid|fixture|$dead||planner|fixture|planner|$stamp||80|24" ;;
+esac
+case " $* " in
+*" show-environment "*) echo "AIRSHIP_LAUNCH=$stamp" ;;
+esac
+"#,
+    )?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+    let socket = Socket::Path(host.home.join("private.sock"));
+    let context = Arc::get_mut(host)
+        .and_then(|a| a.units.as_mut())
+        .ok_or("missing launcher")?;
+    context.launcher.server =
+        Client::new(path, socket, Default::default())?.managed(Hosting::Unregistered);
+    Ok(())
 }
 
 async fn receipt(to: &Service, id: &str, launch: &str) -> TestResult {
@@ -420,19 +534,12 @@ async fn rollback(a: &Service, b: &Service, mut src: Record, dst: Record) -> Tes
         Evidence::None
     };
     step(b, &mut src, Phase::Release, State::RollingBack, proof).await?;
-    let launch = src.binding.source_launch.clone();
-    receipt(b, &src.binding.unit, &launch).await?;
-    step(
-        b,
-        &mut src,
-        Phase::Finalize,
-        State::RolledBack,
-        Evidence::Restored {
-            launch,
-            receipt: "live".into(),
-        },
-    )
-    .await
+    let launch = unit_launch(b, &src, units::new_launch_id()?, true).await?;
+    let restored = Evidence::Restored {
+        launch,
+        receipt: "live".into(),
+    };
+    step(b, &mut src, Phase::Finalize, State::RolledBack, restored).await
 }
 
 #[tokio::test]
@@ -457,7 +564,10 @@ async fn aborted_return(started: bool) -> TestResult {
         let during = launch(a, "during", Some(id), 71).await?;
         let later = launch(a, "later", Some(id), 72).await?;
         boxed(|| transfer(a, b, id)).await?;
-        let former = launch_record(a, id, &owner.launch_id)
+        terminals(&mut hosts.pair, id, Some(&owner.launch_id)).await?;
+        let a = &hosts.pair.origin;
+        let b = &hosts.pair.peer;
+        let mut former = launch_record(a, id, &owner.launch_id)
             .await
             .map_err(failure)?;
         let (mut src, mut dst) = boxed(|| prepare(b, a, id)).await?;
@@ -468,30 +578,8 @@ async fn aborted_return(started: bool) -> TestResult {
         completions::pass(a, &mut hosts.forwarding).await;
         assert!(!hosts.reported(&during).await?);
         assert!(queue(a, &owner).await?.messages.is_empty());
-        if let Some(launch) = &dst.destination_launch {
-            use std::os::unix::fs::PermissionsExt;
-            let terminal = fixture.0.join("terminal");
-            std::fs::write(
-                &terminal,
-                format!(
-                    r#"#!/bin/sh
-case " $* " in
-*" list-panes "*) echo '%73|73|fixture|1|0|planner|fixture|planner|{launch}||80|24' ;;
-*" show-environment "*) echo 'AIRSHIP_LAUNCH={launch}' ;;
-esac
-"#
-                ),
-            )?;
-            std::fs::set_permissions(&terminal, std::fs::Permissions::from_mode(0o700))?;
-            let context = Arc::get_mut(&mut hosts.pair.origin)
-                .and_then(|a| a.units.as_mut())
-                .ok_or("missing launcher")?;
-            context.launcher.server = Client::new(
-                terminal,
-                Socket::Path(fixture.0.join("private.sock")),
-                Default::default(),
-            )?
-            .managed(Hosting::Unregistered);
+        if started {
+            former.unit.as_mut().ok_or("missing former unit")?.pane = None;
         } else {
             hosts.pair = boxed(|| hosts.pair.restart()).await?;
         }
@@ -505,13 +593,8 @@ esac
         assert_eq!(json!(restored.unit), json!(former.unit));
         assert_eq!(json!(restored.launch), json!(former.launch));
         for launch in [Some(imported), destination].into_iter().flatten() {
-            assert!(
-                launch_record(a, id, &launch)
-                    .await
-                    .map_err(failure)?
-                    .launch
-                    .is_none()
-            );
+            let discarded = launch_record(a, id, &launch).await.map_err(failure)?;
+            assert!(discarded.launch.is_none());
         }
         let other = launch(a, &owner.name, None, 74).await?;
         transition(a, &other, "closed").await?;
@@ -556,17 +639,144 @@ esac
         .await?;
         boxed(|| transfer(b, a, id)).await?;
         completions::pass(a, &mut hosts.forwarding).await;
-        assert_eq!(
-            by_id(a, id)
-                .await
-                .map_err(failure)?
-                .ok_or("missing owner")?
-                .phase,
-            "live"
-        );
+        let live = by_id(a, id)
+            .await
+            .map_err(failure)?
+            .ok_or("missing owner")?;
+        assert_eq!(live.phase, "live");
         assert!(queue(a, &owner).await?.messages.is_empty());
         hosts.stop().await;
         Ok(())
     }))
     .await?
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    Stopped,
+    Closed,
+    PaneGone,
+}
+
+#[tokio::test]
+async fn abort_recovers_after_stop() -> TestResult {
+    interrupted_abort(Cut::Stopped).await
+}
+
+#[tokio::test]
+async fn abort_recovers_after_record_close() -> TestResult {
+    interrupted_abort(Cut::Closed).await
+}
+
+#[tokio::test]
+async fn abort_recovers_after_pane_close() -> TestResult {
+    interrupted_abort(Cut::PaneGone).await
+}
+
+async fn interrupted_abort(cut: Cut) -> TestResult {
+    use super::super::completion_tests::rewrite;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for returning in [false, true] {
+        for restart in [true, false] {
+            let fixture = Fixture::new()?;
+            let mut pair = pair(&fixture.0).await?;
+            with_frozen_time(boxed(|| async {
+                let a = &pair.origin;
+                let b = &pair.peer;
+                let owner = launch(if returning { a } else { b }, "planner", None, 73).await?;
+                let id = &owner.id;
+                let receipt = format!("{id}:{}", owner.launch_id);
+                let mut former = None;
+                if returning {
+                    rewrite(a, id, |state| state.remote_reported.push(receipt.clone())).await?;
+                    boxed(|| transfer(a, b, id)).await?;
+                    former = launch_record(a, id, &owner.launch_id)
+                        .await
+                        .map_err(failure)?
+                        .unit;
+                    former.as_mut().ok_or("missing former owner")?.pane = None;
+                }
+                let incoming = format!("{id}:{}", units::new_launch_id()?);
+                rewrite(b, id, |state| state.remote_reported.push(incoming)).await?;
+                terminals(&mut pair, id, returning.then_some(&owner.launch_id)).await?;
+                let a = &pair.origin;
+                let b = &pair.peer;
+                let (mut src, mut dst) = boxed(|| prepare(b, a, id)).await?;
+                let launch = boxed(|| start(b, a, &mut src, &mut dst)).await?;
+                let hold = a.home.join("hold");
+                if cut == Cut::Closed {
+                    std::fs::write(&hold, "")?;
+                }
+                let refused = AtomicBool::new(false);
+                a.writer.on_submission(Box::new(move |request| {
+                    let interrupt = match request {
+                        storage::DbRequest::Units(Request::Transition { phase, .. }) => {
+                            cut == Cut::Stopped && phase == "closed"
+                        }
+                        storage::DbRequest::Moves(moves::Request::Inspect { .. }) => {
+                            cut != Cut::Stopped
+                        }
+                        _ => false,
+                    };
+                    if interrupt && !refused.swap(true, Ordering::Relaxed) {
+                        return Err(storage::Error::StoreBusy);
+                    }
+                    Ok(())
+                }))?;
+                assert!(
+                    boxed(|| crate::service::moves::abort_local(a, &dst))
+                        .await
+                        .is_err()
+                );
+                let saved = launch_record(a, id, &launch)
+                    .await
+                    .map_err(failure)?
+                    .unit
+                    .ok_or("missing import")?;
+                assert_eq!(saved.closed.is_some(), cut != Cut::Stopped);
+                assert_eq!(a.home.join("pane").exists(), cut != Cut::PaneGone);
+                if cut == Cut::Closed {
+                    std::fs::remove_file(hold)?;
+                }
+                if restart {
+                    pair = boxed(|| pair.restart()).await?;
+                }
+                let a = &pair.origin;
+                let b = &pair.peer;
+                boxed(|| rollback(a, b, src, dst)).await?;
+                assert!(!a.home.join("pane").exists());
+                let db = rusqlite::Connection::open(a.home.join("state/control.sqlite3"))?;
+                units::move_hooks::require_available(&db, id)?;
+                let capacity = units::request(&a.writer, Request::Capacity).await?;
+                assert!(matches!(
+                    capacity,
+                    Reply::Capacity {
+                        used: 0,
+                        reserved: 0
+                    }
+                ));
+                let saved = launch_record(a, id, &launch).await.map_err(failure)?;
+                let archived = history(a, Some(&launch)).await.map_err(failure)?;
+                assert_eq!(archived.len(), usize::from(!returning));
+                if returning {
+                    assert_eq!(json!(saved.unit), json!(former));
+                    assert!(saved.launch.is_none());
+                    let state = session_cmds::state(a, id).await.map_err(failure)?;
+                    assert_eq!(state.remote_reported, [receipt]);
+                } else {
+                    assert!(saved.unit.is_some_and(|unit| unit.closed.is_some()));
+                    assert!(saved.launch.is_some());
+                }
+                let resumed = by_id(b, id)
+                    .await
+                    .map_err(failure)?
+                    .ok_or("missing source")?;
+                assert_eq!(resumed.phase, "live");
+                assert_eq!(resumed.session_id.as_deref(), Some("source-session"));
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            }))
+            .await??;
+        }
+    }
+    Ok(())
 }

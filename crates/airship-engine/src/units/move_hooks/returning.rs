@@ -59,36 +59,33 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
     let binding = &record.binding;
     let unit = &binding.unit;
     let id = &binding.id;
-    if binding.source == binding.destination || super::lease(tx, unit)?.as_ref() != Some(id) {
+    let saved: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM move_returns WHERE move_id=?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    if !saved {
         return Ok(());
     }
+    if binding.source == binding.destination || super::lease(tx, unit)?.as_ref() != Some(id) {
+        return Err(Error::RevisionChanged);
+    }
+    let operation = super::import_operation(id);
     let restored = tx.execute(
         "UPDATE units SET (name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id)=
-            (r.name,r.host,r.spec,r.launch_id,r.session_id,r.pane,r.phase,r.diagnostic,r.revision,r.started,r.closed,r.operation_id)
+            (r.name,r.host,r.spec,r.launch_id,r.session_id,
+             CASE WHEN units.name=r.name AND EXISTS(
+                SELECT 1 FROM unit_launches WHERE id=?3 AND unit_id=r.unit AND operation_id=?4
+                AND phase NOT IN ('intent','not_attempted')
+             ) THEN NULL ELSE r.pane END,
+             r.phase,r.diagnostic,r.revision,r.started,r.closed,r.operation_id)
          FROM move_returns r WHERE r.move_id=?1 AND r.unit=?2 AND units.id=r.unit",
-        params![id, unit],
+        params![id, unit, record.destination_launch, operation],
     )?;
-    if restored == 0 {
-        if let Some(launch) = &record.destination_launch
-            && let Some(saved) = store::select_units(
-                tx,
-                "id=?1 AND launch_id=?2 AND closed IS NULL",
-                [unit, launch],
-            )?
-            .pop()
-        {
-            store::transition(
-                tx,
-                &saved,
-                "closed",
-                Some("Move destination aborted; source recovery owns the unit"),
-                now,
-            )?;
-        }
-        return Ok(());
+    if restored != 1 {
+        return Err(Error::RevisionChanged);
     }
 
-    let operation = super::import_operation(id);
     for launch in [
         Some(&binding.source_launch),
         record.destination_launch.as_ref(),
@@ -121,7 +118,6 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
             params![unit, id],
         )?;
     }
-    tx.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [unit])?;
     tx.execute(
         "DELETE FROM unit_conversation_generations WHERE unit=?1",
         [unit],

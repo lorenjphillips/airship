@@ -461,11 +461,17 @@ that controller remains in the inventory. A configured alias that fails is still
   redirect and session state, including the ordered receipts, in one local SQLite row per
   move reservation. This row survives service restarts. It stays out of the move record
   sent to peers because a full receipt history can exceed that record's 256 KiB limit.
-  A repeated import keeps the original copy. If the move aborts or the reservation expires,
-  the same transaction restores the former record and receipts, removes only the launches
-  added by this move and releases the name. Pending lane results can then follow the old
-  redirect again. Completing the move keeps the imported state. Either outcome removes
-  the saved copy with the reservation.
+  A repeated import keeps the original copy. After launch, an abort stops the destination
+  and records the unit as closed before trying to close its pane. Finalizing an abort or
+  expiry restores the former record and receipts, removes the launches added by the move
+  and releases the name in one transaction. The restored record keeps its pane only if
+  the return never launched into it. Pending lane results can follow the old redirect again.
+  Completing the move keeps the imported state. Either outcome removes the saved copy
+  with the reservation.
+
+  A return imported by an earlier build has no saved copy, so as before, aborting it
+  after an upgrade does not restore the former record. A downgrade can discard an unused
+  copy, so wait for moves to finish before deploying (issue 680).
 
   There is a one-time upgrade exception. A snapshot taken by a build that did not carry
   receipts arrives without them. If the former host admitted a result but its acknowledgment

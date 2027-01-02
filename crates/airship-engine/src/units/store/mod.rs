@@ -23,36 +23,6 @@ pub(super) fn event(tx: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> 
     Ok(())
 }
 
-pub(super) fn transition(
-    transaction: &Transaction<'_>,
-    saved: &Unit,
-    phase: &str,
-    diagnostic: Option<&str>,
-    now: u64,
-) -> Result<()> {
-    if matches!(phase, "stopped" | "closed") {
-        if steps::current(transaction, &saved.id)?
-            .and_then(|step| step.execution)
-            .is_some_and(|execution| !execution.stopped)
-        {
-            return Err(Error::RevisionChanged);
-        }
-        archive(transaction, saved, now)?;
-        transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1 AND NOT EXISTS(SELECT 1 FROM unit_jobs WHERE operation=?2 AND command='restart' AND phase<>'finished')",params![saved.id,saved.operation_id])?;
-    }
-    let closed = if phase == "closed" {
-        Some(db(now)?)
-    } else {
-        None
-    };
-    transaction.execute(
-        "UPDATE units SET phase=?1,diagnostic=?2,revision=revision+1,closed=?3 WHERE id=?4",
-        params![phase, diagnostic, closed, saved.id],
-    )?;
-    crate::notifications::ended(transaction, saved, phase, now)?;
-    event(transaction, &saved.id, phase, now)
-}
-
 fn archive(transaction: &Transaction<'_>, unit: &Unit, now: u64) -> Result<()> {
     if let Some(payload) = transaction
         .query_row(
@@ -1099,7 +1069,23 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             if saved.phase == phase && saved.diagnostic == diagnostic {
                 return Ok(Reply::Updated);
             }
-            transition(&transaction, &saved, &phase, diagnostic.as_deref(), now)?;
+            if matches!(phase.as_str(), "stopped" | "closed") {
+                if steps::current(&transaction, &unit)?
+                    .and_then(|step| step.execution)
+                    .is_some_and(|execution| !execution.stopped)
+                {
+                    return Err(Error::RevisionChanged);
+                }
+                archive(&transaction, &saved, now)?;
+                transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1 AND NOT EXISTS(SELECT 1 FROM unit_jobs WHERE operation=?2 AND command='restart' AND phase<>'finished')",params![unit,operation])?;
+            }
+            let closed = (phase == "closed").then(|| db(now)).transpose()?;
+            transaction.execute(
+                "UPDATE units SET phase=?1,diagnostic=?2,revision=revision+1,closed=?3 WHERE id=?4",
+                params![phase, diagnostic, closed, unit],
+            )?;
+            crate::notifications::ended(&transaction, &saved, &phase, now)?;
+            event(&transaction, &unit, &phase, now)?;
         }
         Request::Complete {
             unit,
