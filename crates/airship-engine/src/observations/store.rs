@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(crate) struct CommitCache {
+    pub(crate) session_changes: u64,
     revision: Option<u64>,
     entries: std::collections::BTreeMap<String, (String, u64)>,
     #[cfg(test)]
@@ -100,7 +101,7 @@ impl CommitCache {
             return Ok(reply);
         }
         let proof = Self::proof(&request)?;
-        let result = apply(connection, request, now);
+        let result = apply_counted(connection, request, now, &mut self.session_changes);
         let after = connection.total_changes();
         if before != after {
             self.entries.clear();
@@ -120,6 +121,10 @@ impl CommitCache {
         result
     }
 }
+
+pub(crate) const UPSERT_EVENT: &str = "INSERT INTO runtime_transcript_events(unit,launch,id,payload,position)
+    VALUES(?1,?2,?3,?4,(SELECT coalesce(max(position)+1,0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2))
+    ON CONFLICT(unit,launch,id) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload";
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS runtime_pending_policy(unit TEXT PRIMARY KEY REFERENCES units(id),payload TEXT NOT NULL);
@@ -184,7 +189,44 @@ fn keep(connection: &Connection, fence: &Fence, retain: &[String]) -> Result<boo
     Ok(true)
 }
 
-pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+#[cfg(test)]
+pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    apply_counted(connection, request, now, &mut 0)
+}
+
+fn session_changed(before: &Value, after: &Value) -> bool {
+    [
+        "complete",
+        "first_input_ready",
+        "continuation",
+        "reconciliation",
+        "state",
+        "moving",
+        "move",
+        "move_id",
+        "refreshing",
+        "phase",
+    ]
+    .into_iter()
+    .any(|key| before[key] != after[key])
+        || [
+            "activity",
+            "blocked",
+            "draft",
+            "turn_active",
+            "session_id",
+            "transcript",
+        ]
+        .into_iter()
+        .any(|key| before["observation"][key] != after["observation"][key])
+}
+
+fn apply_counted(
+    connection: &mut Connection,
+    request: Request,
+    now: u64,
+    session_changes: &mut u64,
+) -> Result<Reply> {
     match request {
         Request::Policy(request) => {
             super::policy::apply(connection, request, now).map(Reply::Policy)
@@ -299,6 +341,11 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                     projection.data["first_input_ready"] = json!(false);
                 }
             }
+            if let Some(saved) = current
+                && let Some(observation) = projection.data.get_mut("observation")
+            {
+                super::keep_dialog_start(&saved.data["observation"], observation);
+            }
             if let Some(user) = events.iter().rev().find(|event| event.kind == "user") {
                 projection.data["last_user_id"] = json!(user.id);
             }
@@ -329,7 +376,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             stored |= current.is_none();
             for event in events {
                 let payload = serde_json::to_string(&event)?;
-                stored |= transaction.prepare_cached("INSERT INTO runtime_transcript_events(unit,launch,id,payload,position) VALUES(?1,?2,?3,?4,(SELECT coalesce(max(position)+1,0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2)) ON CONFLICT(unit,launch,id) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload")?.execute(params![fence.unit,fence.launch,event.id,payload])? > 0;
+                stored |= transaction.prepare_cached(UPSERT_EVENT)?.execute(params![
+                    fence.unit,
+                    fence.launch,
+                    event.id,
+                    payload
+                ])? > 0;
             }
             if let Some(retain) = retain {
                 stored |= keep(&transaction, fence, &retain)?;
@@ -359,6 +411,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 )?;
             }
             transaction.commit()?;
+            if changed
+                && saved.is_some()
+                && current.is_none_or(|old| session_changed(&old.data, &projection.data))
+            {
+                *session_changes += 1;
+            }
             Ok(Reply::Committed { revision, changed })
         }
     }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::identity::{ManagedRoot, NativeStartIdentity, ProcessIdentity, Restrictions};
 fn database() -> Result<Connection> {
-    let connection = Connection::open_in_memory()?;
+    let connection = crate::storage::open_connection(":memory:", rusqlite::OpenFlags::default())?;
     connection.execute_batch(storage::SCHEMA)?;
     connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(crate::units::store::SCHEMA)?;
@@ -574,11 +574,18 @@ fn a_running_hook_admits_no_second_run_until_it_completes() -> Result<()> {
     let begin = |connection: &mut Connection, id: &str| {
         apply(connection, Request::Begin(intent(id, "role.resolve")), 1000)
     };
+    connection.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<512)
+         INSERT INTO framework_jobs SELECT 'past-'||i,'fixture','hook',i,'{}','finished',NULL,7,1,1,1 FROM n;",
+    )?;
+    connection.progress_handler(1500, Some(|| true))?;
     begin(&mut connection, "first")?;
     assert!(matches!(
         begin(&mut connection, "second"),
         Err(Error::StoreBusy)
     ));
+    assert_eq!(active_jobs(&connection)?, ["first"]);
+    connection.progress_handler(0, None::<fn() -> bool>)?;
     apply(
         &mut connection,
         Request::Complete {

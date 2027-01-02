@@ -46,6 +46,7 @@ mod local {
             },
             &NativeProcessInspector,
             &ManagedRoots {
+                lookup: None,
                 origin_host: "fixture",
                 owner_uid: own.identity.uid,
                 roots: &[],

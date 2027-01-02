@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const LIMIT: usize = 2000;
+pub(crate) const CANDIDATES: usize = 2 * LIMIT;
 const RECENTS: u64 = 500;
 const REQUEST_SECONDS: u64 = 7 * 86400;
 const PATH_BYTES: usize = 400;
@@ -233,7 +234,7 @@ pub fn index(home: &Path, used: &[(String, u64)], limits: Limits) -> Vec<Project
     let mut ranked: Vec<_> = latest.iter().map(|(path, at)| (*path, *at)).collect();
     ranked.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(right.0)));
     let mut projects: Vec<Project> = Vec::new();
-    for (path, at) in ranked.into_iter().take(2 * LIMIT) {
+    for (path, at) in ranked.into_iter().take(CANDIDATES) {
         if projects.len() >= LIMIT {
             break;
         }

@@ -324,3 +324,97 @@ fn mesh_keeps_answered_hosts_and_versions_when_one_host_stalls() -> io::Result<(
     assert_eq!(level("mesh.runtime.synthetic.box-b"), Some(&Level::Warn));
     Ok(())
 }
+
+#[tokio::test]
+async fn doctor_reports_automatic_exec_fallback_locally_and_on_mesh() -> Result<(), ErrorRecord> {
+    use super::super::doctor;
+    use airship_engine::runtimes::ReadAdapter;
+    use std::process::{Command, Stdio};
+
+    let adapter = ReadAdapter::Codex;
+    for (version, transport, reason) in [
+        ("9.9.9", "stdio", Some("unsupported_version")),
+        ("0.177.3", "ws", Some("help_changed")),
+        ("0.177.3", "stdio", None),
+    ] {
+        let probe = |kind| async move {
+            let output = Command::new("/bin/sh")
+                .env_clear()
+                .env("AIRSHIP_TEST_NO_SERVICES", "1")
+                .env("VERSION", version)
+                .env("TRANSPORT", transport)
+                .args(["-c", r#"case "$0 $*" in
+                    "codex --version") echo "codex-cli $VERSION" ;;
+                    "codex app-server --help") printf '%s\n' '--listen <URL>' 'Transport endpoint URL. Supported values: `stdio://` (default),' "[default: $TRANSPORT://]" ;;
+                    *) exit 1 ;;
+                esac"#])
+                .args(roster::native_argv(adapter, kind))
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| error("internal", e.to_string()))?;
+            Ok(airship_engine::host::probe::Output {
+                exit: output.status.code(),
+                stdout: output.stdout,
+                stderr: output.stderr,
+            })
+        };
+        let (rows, _) = doctor::installation_rows("box-b", "codex", adapter, probe).await;
+        let local = doctor::envelope("box-b", Report::new(rows, false).value()?);
+        assert_eq!(local.host, "box-b");
+        let Some(reason) = reason else {
+            assert_eq!(local.data["verdict"], "ok");
+            continue;
+        };
+        assert_eq!(local.data["verdict"], "warn");
+        let mut mesh = Vec::new();
+        let checks = append_report(&mut mesh, "mesh.box-a.box-b", local.data)?;
+        let id = format!("runtime.codex.exec.{reason}");
+        assert!(
+            checks
+                .iter()
+                .any(|row| row.id == id && row.detail == version && row.level == Level::Warn)
+        );
+        assert!(
+            mesh.iter()
+                .any(|row| row.id == format!("mesh.box-a.box-b.{id}")
+                    && row.detail == version
+                    && row.level == Level::Warn)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mesh_doctor_points_operation_totals_repair_at_the_peer()
+-> crate::service::units::start_tests::TestResult {
+    use crate::service::units::start_tests::{Fixture, failure};
+    let fixture = Fixture::new()?;
+    let uid = std::fs::metadata(&fixture.0)?.uid();
+    let paths = Paths::resolve(&fixture.0.join("home"), uid)?;
+    let peer = "box-b";
+    let _writer = Writer::open(
+        paths.clone(),
+        peer.into(),
+        Arc::new(SystemClock),
+        DecisionLimits::default(),
+    )?;
+    rusqlite::Connection::open(paths.database())?
+        .execute("INSERT INTO operation_totals VALUES('stray',1)", [])?;
+    let check = airship_engine::doctor::operation_totals(paths.home(), peer, uid)
+        .ok_or("missing peer finding")?;
+    let report = Report::new(vec![check], false).value().map_err(failure)?;
+    let mut rows = Vec::new();
+    append_report(&mut rows, "mesh.box-a.box-b", report).map_err(failure)?;
+    let mesh = Report::new(rows, false).value().map_err(failure)?;
+    assert!(
+        mesh["checks"][0]["remedy"]
+            .as_str()
+            .is_some_and(|s| s.contains(peer))
+    );
+    assert!(
+        Report::failure(&mesh)
+            .and_then(|error| error.hint)
+            .is_some_and(|s| s.contains(peer))
+    );
+    Ok(())
+}

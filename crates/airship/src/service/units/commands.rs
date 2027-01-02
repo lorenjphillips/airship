@@ -79,13 +79,14 @@ pub(in crate::service) async fn dispatch_settled(
             }
             CommandId::Show => {
                 let name = target(service, text(invocation, "target"))?;
-                let unit = units::resolve_target(&snapshot.units, name)
+                let Some(unit) = units::resolve_target(&snapshot.units, name)
                     .filter(|unit| unit.closed.is_none())
-                    .ok_or_else(|| {
-                        let mut missing = error("unit_not_found", "unit was not found");
-                        missing.details = units::lineage::closed_record(&snapshot.units, name);
-                        missing
-                    })?;
+                else {
+                    let mut missing = error("unit_not_found", "unit was not found");
+                    let retained = select(service, Selection::ClosedOwner(name.into())).await?;
+                    missing.details = units::lineage::closed_record(retained.as_slice(), name);
+                    return Err(missing);
+                };
                 let mut observed = super::super::observations::public_unit(service, unit).await?;
                 if observed["process_kind"] == "runner"
                     && let Some(result) = super::super::runners::completion(service, unit).await?
@@ -171,12 +172,8 @@ pub(in crate::service) async fn dispatch_settled(
                         && (owner.is_empty() || owned == Some(owner))
                         && !open.contains(&row.launch_id)
                 });
-                let mut records = Vec::new();
-                for row in shown.take(limit) {
-                    let mut record = row.record.clone();
-                    super::super::lane_run::decorate_history(service, &snapshot.units, &mut record);
-                    records.push(record);
-                }
+                let mut records: Vec<_> = shown.take(limit).map(|row| row.record.clone()).collect();
+                super::super::lane_run::decorate_history(service, &mut records).await?;
                 json!({"records":records})
             }
             _ => return Err(error("bad_args", "unknown unit read")),
@@ -364,13 +361,7 @@ pub(in crate::service) async fn dispatch_settled(
         workspace = Some(super::super::worktrees::fetch(service, name, spec, request).await?);
     }
     let _guard = context.gate.lock().await;
-    caller
-        .revalidate_with_helpers(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-            &super::super::framework::roots(service).await?,
-        )
-        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    service.revalidate(caller, CallerCheck::Helpers).await?;
     if super::super::framework::policy(service).await? != policy_revision {
         return Err(error(
             "busy",
@@ -542,12 +533,7 @@ pub(in crate::service) async fn dispatch_settled(
             .unwrap_or_default();
         spec = Some(saved);
     }
-    caller
-        .revalidate(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-        )
-        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    service.revalidate(caller, CallerCheck::Local).await?;
     let authorization = Authorization::for_caller(caller, false, None)
         .map_err(unit_error)?
         .at_policy(policy_revision);

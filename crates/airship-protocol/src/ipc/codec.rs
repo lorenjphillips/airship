@@ -350,6 +350,7 @@ pub fn decode_authenticated_value(
     }
     let fields = value.as_object().ok_or(DecodeError::UnknownKind)?;
     let allowed: &[&str] = match value.get("kind").and_then(|value| value.as_str()) {
+        Some("ping" | "pong") => &["protocol", "kind"],
         Some("upload_request") => &["protocol", "kind", "request", "content"],
         Some("upload_ready") => &["protocol", "kind", "sequence"],
         Some("bulk") => &["protocol", "kind", "frame"],

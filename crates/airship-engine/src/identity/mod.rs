@@ -143,6 +143,66 @@ pub struct ManagedRoots<'a> {
     pub origin_host: &'a str,
     pub owner_uid: u32,
     pub roots: &'a [ManagedRoot],
+    pub lookup: Option<&'a PeerLookup>,
+}
+
+impl ManagedRoots<'_> {
+    fn retrying(&self) -> bool {
+        self.lookup
+            .is_some_and(|lookup| lookup.more.get().is_some())
+    }
+}
+
+pub struct PeerLookup {
+    original: Option<ProcessIdentity>,
+    pub pids: Vec<u32>,
+    more: std::sync::OnceLock<Vec<u32>>,
+    remaining: u8,
+}
+
+impl PeerEvidence {
+    fn pids(&self) -> Vec<u32> {
+        let boundaries = self.other_accounts.iter().chain(&self.boundary);
+        let ancestry = self.ancestry.iter().map(|p| p.identity.pid);
+        ancestry.chain(boundaries.map(|p| p.identity.pid)).collect()
+    }
+    fn process(&self) -> Option<&ProcessIdentity> {
+        self.ancestry.first().map(|p| &p.identity)
+    }
+}
+
+impl PeerLookup {
+    pub fn new(sample: Option<&PeerEvidence>) -> Self {
+        Self {
+            original: sample.and_then(PeerEvidence::process).cloned(),
+            pids: sample.map(PeerEvidence::pids).unwrap_or_default(),
+            more: Default::default(),
+            remaining: 2,
+        }
+    }
+    fn check(&self, fresh: &PeerEvidence) -> Result<(), Refusal> {
+        if self.original.is_none() || fresh.process() != self.original.as_ref() {
+            return Err(Refusal::PeerUnavailable);
+        }
+        let pids = fresh.pids();
+        if pids.iter().any(|pid| !self.pids.contains(pid)) {
+            if self.remaining > 0 {
+                self.more.get_or_init(|| pids);
+            }
+            return Err(Refusal::Changed);
+        }
+        Ok(())
+    }
+    pub fn retry(&mut self) -> bool {
+        let Some(more) = self.more.take() else {
+            return false;
+        };
+        self.remaining -= 1;
+        self.pids.extend(more);
+        self.pids.sort_unstable();
+        self.pids.dedup();
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -422,7 +482,11 @@ pub fn verify_local(
         return Err(CallerUnverified);
     }
     let evidence = inspect_ancestry(peer, inspector);
-    let outcome = classify(&evidence, inspector, managed);
+    let outcome = match managed.lookup.map(|lookup| lookup.check(&evidence)) {
+        Some(Err(_)) if managed.retrying() => return Err(CallerUnverified),
+        Some(Err(refusal)) => Err(refusal),
+        _ => classify(&evidence, inspector, managed),
+    };
     let mut caller = VerifiedCaller {
         origin_host: managed.origin_host.into(),
         principal: Principal::Unverified {
@@ -638,6 +702,7 @@ impl VerifiedCaller {
         }
         let current = verify_local(self.evidence()?.peer, inspector, managed);
         match current {
+            _ if managed.retrying() => Err(CallerUnverified),
             Ok(current)
                 if current.verified()
                     && self.principal == current.principal
@@ -667,10 +732,13 @@ impl VerifiedCaller {
             self.invalidate(Refusal::Spent);
             return Err(CallerUnverified);
         }
-        self.privileged_used = true;
-        self.revalidate(inspector, managed)
+        let result = self.revalidate(inspector, managed);
+        self.privileged_used = !managed.retrying();
+        result
     }
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::external_caller;

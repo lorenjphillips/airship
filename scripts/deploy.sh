@@ -12,10 +12,11 @@ sha256() {
   fi
   printf '%s\n' "${digest%% *}"
 }
-remote() {
-  /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 \
-    -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$@" </dev/null
+ssh_command() {
+  "$ssh" -o BatchMode=yes -o ConnectTimeout=10 \
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$@"
 }
+remote() { ssh_command "$@" </dev/null; }
 
 resolve_home() {
   AIRSHIP_HOME=${1:-"$HOME/.airship"}
@@ -25,6 +26,135 @@ resolve_home() {
   esac
   case "$AIRSHIP_HOME" in /*) ;; *) fail 'AIRSHIP_HOME must be absolute.' ;; esac
 }
+
+service_manager() {
+  system=$(uname -s)
+  launchctl=/bin/launchctl
+  systemctl=/usr/bin/systemctl
+  if [ "$AIRSHIP_TEST_NO_SERVICES" = 1 ]; then
+    if [ -n "${DEPLOY_TEST_LAUNCHCTL:-}" ]; then
+      launchctl=$DEPLOY_TEST_LAUNCHCTL
+      system=Darwin
+    elif [ -n "${DEPLOY_TEST_SYSTEMCTL:-}" ]; then
+      systemctl=$DEPLOY_TEST_SYSTEMCTL
+      system=Linux
+    else
+      system=Disabled
+      skip_restart=1
+    fi
+  fi
+  domain=gui/$(id -u)
+  service=$domain/party.airship.service
+  plist=$HOME/Library/LaunchAgents/party.airship.service.plist
+}
+
+no_service() {
+  service_manager
+  case "$system" in
+    Disabled) return 0 ;;
+    Darwin)
+      job=0
+      "$launchctl" print "$service" >/dev/null 2>&1 || job=$?
+      [ "$job" = 113 ] ;;
+    Linux)
+      state=$("$systemctl" --user show --property=LoadState airship.service 2>/dev/null) || return 1
+      [ "$state" = LoadState=not-found ] ;;
+    *) return 1 ;;
+  esac
+}
+
+end_tree() {
+  kill -STOP "$1" 2>/dev/null || return 0
+  for child in $(ps -A -o pid= -o ppid= | awk -v parent="$1" '$2 == parent {print $1}'); do
+    end_tree "$child"
+  done
+  kill -KILL "$1" 2>/dev/null || :
+}
+
+wait_bounded() {
+  worker=$1
+  (
+    sleep "$timeout" &
+    clock=$!
+    trap 'kill "$clock" 2>/dev/null || :; wait "$clock" || :; exit 0' TERM
+    wait "$clock"
+    end_tree "$worker"
+  ) </dev/null >/dev/null 2>&1 &
+  watchdog=$!
+  status=0
+  wait "$worker" 2>/dev/null || status=$?
+  kill "$watchdog" 2>/dev/null || :
+  wait "$watchdog" 2>/dev/null || :
+  return "$status"
+}
+
+show() {
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s: %s\n' "$host" "$line" >&2
+  done
+}
+
+check_list() {
+  if ! answer=$("$installed" "$@" --json </dev/null 2>/dev/null); then
+    printf '%s failed: %s\n' "$*" "$answer" | show
+    return 1
+  fi
+  if ! findings=$(printf '%s\n' "$answer" | LC_ALL=C awk -v kind="$1" "$parser"); then
+    printf '%s: invalid %s JSON envelope\n' "$host" "$*" >&2
+    return 1
+  fi
+  if [ -z "$findings" ]; then
+    printf '%s: %s clear\n' "$host" "$*" >&2
+    return 0
+  fi
+  if [ "$1" = lane ]; then
+    printf 'working lanes (restart ends service-run lanes):\n%s\n' "$findings" | show
+    [ "$skip_restart" = 1 ]
+  else
+    printf '%s:\n%s\n' "$*" "$findings" | show
+    listings="$listings $3"
+    return 1
+  fi
+}
+
+preflight() {
+  resolve_home "$1"
+  host="$2 ($AIRSHIP_HOME)" skip_restart=$3 parser=$4 AIRSHIP_TEST_NO_SERVICES=$5
+  printf '%s\n' "$host"
+  export AIRSHIP_HOME AIRSHIP_TEST_NO_SERVICES
+  unset AIRSHIP_UNIT AIRSHIP_UNIT_ID AIRSHIP_UNIT_DIR AIRSHIP_LAUNCH AIRSHIP_SPEC \
+    AIRSHIP_CALLER AIRSHIP_FORWARDED AIRSHIP_ORIGIN_HOST AIRSHIP_DELEGATED AIRSHIP_JSON TMUX TMUX_PANE
+  installed=$AIRSHIP_HOME/bin/airship
+  if [ ! -f "$installed" ] || [ ! -x "$installed" ]; then
+    if error=$(LC_ALL=C ls -d "$installed" 2>&1); then
+      fail "$host: installed binary is not executable"
+    fi
+    case "$error" in
+      *': No such file or directory') ;;
+      *) fail "$host: cannot examine installed binary" ;;
+    esac
+    no_service || fail "$host: cannot rule out a registered service"
+    printf '%s: first install, nothing in flight\n' "$host" >&2
+    printf 'checked\n'
+    return 0
+  fi
+  issues=checked listings=
+  check_list move ls --active || issues="checked moves"
+  check_list move ls --attention || issues="checked moves"
+  check_list lane ls || issues="$issues lanes"
+  printf '%s\n' "$issues"
+  for flag in $listings; do
+    ("$installed" move ls "$flag" </dev/null || printf 'text listing failed\n') 2>&1 | show
+  done
+}
+
+if [ "${1:-}" = --preflight ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  timeout=$7
+  preflight "$2" "$3" "$4" "$5" "$6" </dev/null &
+  wait_bounded "$!"
+  exit 0
+fi
 
 if [ "${1:-}" = --digest ]; then
   PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -103,23 +233,7 @@ if [ "${1:-}" = --install ]; then
   skip_restart=$5 timeout=$6
   AIRSHIP_TEST_NO_SERVICES=$7
   export AIRSHIP_HOME AIRSHIP_TEST_NO_SERVICES
-  system=$(uname -s)
-  launchctl=/bin/launchctl
-  systemctl=/usr/bin/systemctl
-  if [ "$AIRSHIP_TEST_NO_SERVICES" = 1 ]; then
-    if [ -n "${DEPLOY_TEST_LAUNCHCTL:-}" ]; then
-      launchctl=$DEPLOY_TEST_LAUNCHCTL
-      system=Darwin
-    elif [ -n "${DEPLOY_TEST_SYSTEMCTL:-}" ]; then
-      systemctl=$DEPLOY_TEST_SYSTEMCTL
-      system=Linux
-    else
-      skip_restart=1
-    fi
-  fi
-  domain=gui/$(id -u)
-  service=$domain/party.airship.service
-  plist=$HOME/Library/LaunchAgents/party.airship.service.plist
+  service_manager
   [ ! -f "$source" ] || [ "$(sha256 "$source")" = "$expected" ] || fail 'Uploaded SHA256 mismatch.'
   mkdir -p "$AIRSHIP_HOME/bin"
   stage=$(mktemp -d "$AIRSHIP_HOME/bin/.deploy.XXXXXXXX")
@@ -204,7 +318,62 @@ done
 cd "$(dirname "$0")/.."
 script=$PWD/scripts/deploy.sh
 binary=${CARGO_TARGET_DIR:-target}/fast/airship
+parser=$(cat scripts/deploy-list.awk)
+ssh=/usr/bin/ssh
+if [ "$no_services" = 1 ]; then ssh=${DEPLOY_TEST_SSH:-$ssh}; fi
+refused=0
+review() {
+  case "$1" in
+    checked) return ;;
+    "checked moves"|"checked lanes"|"checked moves lanes") ;;
+    *) printf '%s: preflight failed, moves and lanes unchecked\n' "$host" >&2; set -- "unchecked moves lanes" ;;
+  esac
+  case "$1" in
+    *moves*) override DEPLOY_ALLOW_MOVES "${DEPLOY_ALLOW_MOVES:-0}" ;;
+  esac
+  case "$1" in
+    *lanes*) override DEPLOY_ALLOW_WORKING_LANES "${DEPLOY_ALLOW_WORKING_LANES:-0}" ;;
+  esac
+}
+override() {
+  if [ "$2" = 1 ]; then
+    printf '%s: continuing with %s=1\n' "$host" "$1" >&2
+  else
+    printf '%s: set %s=1 to override\n' "$host" "$1" >&2
+    refused=1
+  fi
+}
+check_host() {
+  host="$1 (${AIRSHIP_HOME:-~/.airship})"
+  status=0
+  if [ "$2" = local ]; then
+    result=$(/bin/sh "$script" --preflight "${AIRSHIP_HOME:-}" "$1" "$skip_restart" "$parser" "$no_services" "$timeout") || status=$?
+  else
+    result=$(
+      ssh_command "$1" "/bin/sh -s -- --preflight $(quote "${AIRSHIP_HOME:-}") $(quote "$1") $(quote "$skip_restart") $(quote "$parser") $(quote "$no_services") $timeout" <"$script" &
+      wait_bounded "$!"
+    ) || status=$?
+  fi
+  newline='
+'
+  case "$result" in
+    *"$newline"*) host=${result%%"$newline"*} result=${result#*"$newline"} ;;
+    *) [ -z "$result" ] || host=$result; result=failed ;;
+  esac
+  case "$status:$result" in
+    0:*) ;;
+    137:"checked moves"*) printf '%s: text listing timed out\n' "$host" >&2 ;;
+    *) result=failed ;;
+  esac
+  review "$result"
+}
+check_host local local
+for destination in ${DEPLOY_HOSTS:-}; do
+  check_host "$destination" remote
+done
+[ "$refused" = 0 ] || fail 'Deploy refused by preflight.'
 if [ "${DEPLOY_DRY_RUN:-0}" = 1 ]; then
+  printf 'Preflight passed, deploy would proceed.\n' >&2
   printf '%s build --locked --profile fast -p airship --bin airship\n' "${CARGO:-cargo}"
   for host in local ${DEPLOY_HOSTS:-}; do
     printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, /usr/bin/codesign --verify --strict the staged copy (macOS arm64), save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): require ~/Library/LaunchAgents/party.airship.service.plist before the mv, then /bin/launchctl enable and /bin/launchctl bootout gui/<uid>/party.airship.service, bootstrap gui/<uid> with that plist, which also starts it (macOS; a job loaded meanwhile with a new pid counts as registered once bootout succeeded or the job was seen absent; a fresh registration drops the launch constraint pinned to the previous binary; an exit in between attempts bootstrap once more, and an unchanged binary whose job is not loaded is registered again) or /usr/bin/systemctl --user restart airship.service (Linux); airship.restart-pending is kept beside the binary from before the mv, also when the restart is disabled, until the new process is registered, and while it exists an unchanged binary is restarted, even if the service was restarted by hand; verify SHA256 and service status --json ready within %ss\n' \

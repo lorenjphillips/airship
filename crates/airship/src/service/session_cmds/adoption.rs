@@ -10,12 +10,7 @@ pub(super) async fn admit_adoption(
         return adopt(service, caller, invocation, key).await;
     }
     let key = key.ok_or_else(|| error("idempotency_conflict", "request key required"))?;
-    caller
-        .revalidate(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-        )
-        .map_err(|e| error(e.code(), e.to_string()))?;
+    service.revalidate(caller, CallerCheck::Local).await?;
     let authorization = Authorization::for_caller(caller, false, None)
         .map_err(storage_error)?
         .at_policy(super::super::framework::policy(service).await?);
@@ -261,12 +256,7 @@ pub(super) async fn adopt(
         .at_policy(super::super::framework::policy(service).await?);
     let _guard = context.gate.lock().await;
     super::super::runtime_cmds::launchable(service, &spec)?;
-    caller
-        .revalidate(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-        )
-        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    service.revalidate(caller, CallerCheck::Local).await?;
     let launch = engine_units::new_launch_id().map_err(storage_error)?;
     spec.launch.session_id = None;
     let reply = engine_units::request(

@@ -2,12 +2,13 @@ use super::*;
 use crate::runtimes::TranscriptEvent;
 use crate::storage;
 fn database() -> Result<Connection> {
-    let db = Connection::open_in_memory()?;
+    let db = storage::open_connection(":memory:", rusqlite::OpenFlags::default())?;
     db.execute_batch(storage::SCHEMA)?;
     db.execute_batch(crate::units::store::SCHEMA)?;
     db.execute_batch(crate::units::move_hooks::SCHEMA)?;
     db.execute_batch(crate::delivery::store::SCHEMA)?;
     db.execute_batch(SCHEMA)?;
+    db.execute_batch(crate::sessions::SCHEMA)?;
     db.execute_batch(crate::notifications::SCHEMA)?;
     db.execute(
         "INSERT INTO meta VALUES(1,2,'local','generation',0,0,0,1000,0)",
@@ -36,6 +37,53 @@ fn hook_updates_keep_the_turn_until_a_new_submission_or_idle() -> Result<()> {
     assert_ne!(second, first);
     assert!(observe(3, "idle", 2)?.is_null());
     assert_ne!(observe(4, "working", 2)?, second);
+    Ok(())
+}
+#[test]
+fn an_open_dialog_keeps_its_start_until_it_changes_or_closes() -> Result<()> {
+    let mut db = database()?;
+    let mut revision = 0;
+    let mut observe = |now: u64, blocked: Value| -> Result<(bool, Value)> {
+        let mut request = commit(revision, "tool");
+        if let Request::Commit { projection, .. } = &mut request {
+            projection.data =
+                json!({"complete":true,"observation":{"activity":"needs_you","blocked":blocked}});
+        }
+        let Reply::Committed {
+            revision: next,
+            changed,
+        } = apply(&mut db, request, now)?
+        else {
+            return Err(Error::NotFound);
+        };
+        revision = next;
+        let saved = read(&db, "unit")?.ok_or(Error::NotFound)?;
+        Ok((
+            changed,
+            saved.data["observation"]["blocked"]["since"].clone(),
+        ))
+    };
+    let dialog = |kind: &str, fingerprint: &str, text: &str, since: u64| json!({"kind":kind,"fingerprint":fingerprint,"text":text,"options":[],"since":since,"source":"screen"});
+    assert_eq!(
+        observe(1000, dialog("trust", "a", "one", 1000))?,
+        (true, json!(1000))
+    );
+    for (now, blocked, expected) in [
+        (1001, dialog("trust", "a", "one", 1001), (false, 1000)),
+        (1002, dialog("trust", "a", "one cut", 1002), (true, 1000)),
+        (1003, dialog("trust", "b", "one", 1003), (true, 1003)),
+        (1004, dialog("question", "b", "one", 1004), (true, 1004)),
+        (1005, dialog("question", "", "one", 1005), (true, 1005)),
+        (1006, dialog("question", "", "one", 1006), (false, 1005)),
+        (1007, dialog("question", "", "two", 1007), (true, 1007)),
+    ] {
+        assert_eq!(observe(now, blocked)?, (expected.0, json!(expected.1)));
+    }
+    assert_eq!(observe(1008, Value::Null)?, (true, Value::Null));
+    assert_eq!(
+        observe(1009, dialog("question", "", "two", 1009))?,
+        (true, json!(1009))
+    );
     Ok(())
 }
 #[test]
@@ -562,5 +610,38 @@ fn launch_session_and_both_revisions_fence_every_write() -> Result<()> {
         return Err(Error::Closed);
     };
     assert_eq!(events[0]["text"], "original");
+    Ok(())
+}
+
+#[test]
+fn observation_commit_skips_retained_history() -> Result<()> {
+    let mut db = database()?;
+    db.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10001)
+        INSERT INTO retained_sessions SELECT i,i,'fixture',i,i,'local','','{}','history',0,1,1,2 FROM n;")?;
+    db.execute(
+        "UPDATE units SET spec=?1 WHERE id='unit'",
+        [json!({"runtime":"fixture","cwd":"/fixture"}).to_string()],
+    )?;
+    db.progress_handler(4000, Some(|| true))?;
+    for revision in 0..2 {
+        let mut request = commit(revision, "first");
+        if let Request::Commit { projection, .. } = &mut request {
+            projection.data["transcript"] = json!("current");
+            projection.data["offset"] = json!(revision + 1);
+        }
+        assert!(matches!(
+            apply(&mut db, request, 1000 + revision)?,
+            Reply::Committed { changed: true, .. }
+        ));
+    }
+    db.progress_handler(0, None::<fn() -> bool>)?;
+    assert_eq!(
+        db.query_row(
+            "SELECT offset FROM retained_sessions WHERE unit='unit' AND path='current'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        2
+    );
     Ok(())
 }

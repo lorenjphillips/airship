@@ -1,19 +1,20 @@
-#[cfg(test)]
-use roots::identity_reader;
 mod roots;
+#[cfg(test)]
+pub(crate) use self::{database::SCHEMA, roots::load_launch_roots};
 use roots::register_launch_root;
 pub use roots::{LaunchRoot, read_helper_roots, read_launch_roots};
-pub(crate) use roots::{launch_root, load_launch_roots};
+pub(crate) use roots::{PID_LAUNCHES, candidate_roots, launch_root, load_launch_root};
 mod reader;
 mod revision;
 pub use revision::Revision;
 mod writer;
 use reader::cursor;
-pub(crate) use reader::read_decisions;
 #[cfg(test)]
 use reader::{lookup_operation, read_status};
+pub(crate) use reader::{moving_decisions, read_decisions};
 mod database;
-pub(crate) use database::initialize_schema;
+pub use database::repair_operation_totals;
+pub(crate) use database::{initialize_schema, operation_totals_match};
 mod decisions;
 mod dispatch;
 mod maintenance;
@@ -26,6 +27,7 @@ use crate::decisions::{Asker, CreateDecision, Decision, DecisionInput, DecisionL
 use crate::events::{Cursor, Event, Frame, Subscriber, Subscription};
 use crate::operations::{Authorization, Operation, hash, random_hex};
 use crate::paths::{OwnerLock, Paths};
+use crate::units::RootQuery;
 use deadline::{Deadline, Watchdog};
 pub(crate) use migration::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -61,6 +63,7 @@ pub enum Error {
     RevisionChanged,
     StoreBusy,
     SchemaMismatch,
+    OperationTotalsPending,
     MigrationRequired,
     NotFound,
     Refused,
@@ -101,6 +104,7 @@ impl fmt::Display for Error {
             }
             Self::RevisionChanged => formatter.write_str("This changed before the update applied"),
             Self::StoreBusy => formatter.write_str("Airship is busy; try again in a moment"),
+            Self::OperationTotalsPending => formatter.write_str("Operation totals are not set up yet. Start the host service once to initialize them."),
             Self::SchemaMismatch => formatter.write_str("Stored data has an unexpected format"),
             Self::MigrationRequired => formatter.write_str("Stored data needs a migration"),
             Self::NotFound => formatter.write_str("Not found"),
@@ -301,7 +305,6 @@ pub enum DbRequest {
         unit: Option<String>,
     },
     RegisterLaunchRoot(LaunchRoot),
-    LoadLaunchRoots,
     ServiceStop(ServiceStop),
     CreateDecision(CreateDecision),
     ValidateDecision(CreateDecision),
@@ -355,7 +358,6 @@ pub enum DbReply {
     Sessions(serde_json::Value),
     Status(Status),
     Operations(Vec<Operation>),
-    LaunchRoots(Vec<LaunchRoot>),
     LaunchRootRegistered,
     Committed(Box<CommitReceipt>),
     DecisionValidated,
@@ -501,7 +503,6 @@ impl RequestCharge {
                     ..
                 } => authorization_bytes(authorization) + unit.as_ref().map_or(0, String::len),
                 DbRequest::RegisterLaunchRoot(root) => serde_json::to_vec(root)?.len(),
-                DbRequest::LoadLaunchRoots => 0,
                 DbRequest::ReadStatus
                 | DbRequest::UnitsRevision
                 | DbRequest::UnitsAudit
@@ -539,6 +540,8 @@ pub struct Writer {
     pending_bytes: Arc<AtomicUsize>,
     completed_revision: Arc<Mutex<Option<Revision>>>,
     changes: tokio::sync::watch::Sender<u64>,
+    title_changes: tokio::sync::watch::Sender<u64>,
+    work_changes: tokio::sync::watch::Sender<u64>,
     launches: crate::framework::queue::Queue,
 }
 
@@ -635,7 +638,7 @@ struct Database {
     uncertain_commit: Option<(String, String)>,
     unit_changes: revision::UnitChanges,
     unit_snapshot: Option<(u64, revision::SnapshotRead)>,
-    unit_roots: Option<(u64, Vec<crate::identity::ManagedRoot>)>,
+    unit_roots: Option<(u64, RootQuery, Vec<crate::identity::ManagedRoot>)>,
     observation_commits: crate::observations::store::CommitCache,
     helper_roots: crate::framework::jobs::RootCache,
     read_memo: ReadMemo,
@@ -653,6 +656,18 @@ struct ReadMemo {
     delivery: [Option<(u64, Vec<String>)>; 2],
     #[cfg(test)]
     hits: usize,
+}
+
+pub(crate) fn open_connection(
+    path: impl AsRef<std::path::Path>,
+    flags: OpenFlags,
+) -> rusqlite::Result<Connection> {
+    let connection = Connection::open_with_flags(path, flags)?;
+    connection.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG,
+        true,
+    )?;
+    Ok(connection)
 }
 
 fn configure(connection: &Connection, writable: bool) -> Result<()> {
@@ -748,6 +763,20 @@ pub(crate) fn optional_unsigned(
         .transpose()
 }
 
+pub(crate) fn total_operation_count(connection: &Connection) -> Result<u64> {
+    let sql = "SELECT coalesce(sum(total),0) FROM operation_totals";
+    Ok(connection.query_row(sql, [], |row| unsigned(row, 0))?)
+}
+
+pub(crate) fn generation_counts(connection: &Connection, generation: &str) -> Result<(u64, u64)> {
+    Ok(connection.query_row(
+        "SELECT coalesce((SELECT total FROM operation_totals WHERE generation=?1),0),
+                (SELECT count(*) FROM active_operations WHERE generation=?1)",
+        [generation],
+        |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
+    )?)
+}
+
 pub(crate) fn active_operation_count(connection: &Connection) -> Result<u64> {
     Ok(
         connection.query_row("SELECT count(*) FROM active_operations", [], |row| {
@@ -755,20 +784,6 @@ pub(crate) fn active_operation_count(connection: &Connection) -> Result<u64> {
         })?,
     )
 }
-
-pub(crate) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL,host_identity TEXT NOT NULL,generation TEXT NOT NULL,migration_epoch INTEGER NOT NULL,oldest_retained_seq INTEGER NOT NULL,rust_accepted INTEGER NOT NULL,clock_floor INTEGER NOT NULL,policy_revision INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS launch_roots(launch_id TEXT PRIMARY KEY,unit_id TEXT NOT NULL,pid INTEGER NOT NULL,native_start TEXT NOT NULL,boot_id TEXT NOT NULL,uid INTEGER NOT NULL,gid INTEGER NOT NULL,restrictions TEXT NOT NULL,created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,host TEXT NOT NULL,asker_key TEXT NOT NULL,asker_kind TEXT NOT NULL,asker TEXT NOT NULL,question TEXT NOT NULL,recommendation TEXT NOT NULL,options TEXT NOT NULL,context TEXT NOT NULL,status TEXT NOT NULL,revision INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,answer TEXT,answered_at INTEGER,answered_by TEXT,delivery TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,delivered_at INTEGER,delivered_via TEXT,moving_from_status TEXT,moving_to TEXT);
-CREATE TABLE IF NOT EXISTS decision_actions(decision TEXT PRIMARY KEY REFERENCES decisions(id) ON DELETE CASCADE,content TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS decisions_order ON decisions(created_at,id);
-CREATE INDEX IF NOT EXISTS decisions_asker ON decisions(asker_key,status);
-CREATE TABLE IF NOT EXISTS operations(generation TEXT NOT NULL,id TEXT PRIMARY KEY,request_key TEXT NOT NULL,issued_at INTEGER NOT NULL,principal_key TEXT NOT NULL,payload_hash TEXT NOT NULL,payload BLOB,kind TEXT NOT NULL,phase TEXT NOT NULL,outcome TEXT NOT NULL,revision INTEGER NOT NULL,result TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,deadline INTEGER,policy_revision INTEGER NOT NULL,UNIQUE(generation,request_key));
-CREATE VIEW IF NOT EXISTS active_operations AS SELECT * FROM operations WHERE (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown') AND NOT(kind='send' AND phase IN ('delivery_unknown','cancelled'));
-CREATE INDEX IF NOT EXISTS operations_retention ON operations(updated_at);
-CREATE INDEX IF NOT EXISTS operations_cascade ON operations(payload_hash) WHERE kind IN ('stop','close');
-CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,transaction_id TEXT NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,revision INTEGER NOT NULL,visibility TEXT NOT NULL,payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB))<=16384),created_at INTEGER NOT NULL);
-";
 
 #[cfg(test)]
 #[derive(PartialEq, Eq)]

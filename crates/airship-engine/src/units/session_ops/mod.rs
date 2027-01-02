@@ -9,33 +9,19 @@ CREATE TABLE IF NOT EXISTS unit_session_state(unit TEXT PRIMARY KEY REFERENCES u
 CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL);
 ";
 
+mod candidates;
+pub use candidates::CompletionUnits;
+pub(crate) use candidates::initialize_completions;
 mod refresh;
 mod types;
-pub use types::{Action, Cycle, Mutation, Reply, Request, State, Transition};
+pub(crate) use types::MAX_REMOTE_RECEIPTS;
+pub use types::{Action, Cycle, Mutation, Reply, Request, State, Transition, valid_completion};
 
 pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply> {
     match super::request(writer, super::Request::Session(Box::new(request))).await? {
         super::Reply::Session(reply) => Ok(reply),
         _ => Err(Error::Closed),
     }
-}
-
-pub(crate) fn pending_completions(connection: &Connection) -> Result<bool> {
-    connection
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM units u LEFT JOIN unit_session_state st ON st.unit=u.id
-                WHERE json_extract(u.spec,'$.role')='lane'
-                  AND json_extract(u.spec,'$.parent') IS NOT NULL
-                  AND json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
-                  AND (u.phase='stopped' OR json_extract(u.spec,'$.runner.failure') IS NOT NULL
-                    OR json_extract(u.spec,'$.runner.specification.kind')='command'
-                    OR EXISTS(SELECT 1 FROM runner_steps s WHERE s.unit=u.id AND s.key='_finish'
-                              AND s.launch=u.launch_id AND s.unfinished=0)))",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(Error::from)
 }
 
 pub(crate) fn state(connection: &Connection, unit: &str) -> Result<State> {
@@ -49,6 +35,15 @@ pub(crate) fn state(connection: &Connection, unit: &str) -> Result<State> {
         .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
         .transpose()
         .map(Option::unwrap_or_default)
+}
+
+pub(crate) fn save(
+    transaction: &rusqlite::Transaction<'_>,
+    unit: &str,
+    state: &State,
+) -> Result<()> {
+    transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload", params![unit,serde_json::to_string(state)?])?;
+    Ok(())
 }
 
 fn changed(transaction: &rusqlite::Transaction<'_>, unit: &str, now: u64) -> Result<()> {
@@ -151,8 +146,11 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
         Request::ClaimAtPolicy { policy, .. } => Some(*policy),
         _ => None,
     };
+    if let Request::CompletionUnits = request {
+        return candidates::read(connection).map(Reply::CompletionUnits);
+    }
     if let Request::Completions { units, forwarded } = request {
-        let mut query = connection.prepare(
+        let mut query = connection.prepare(&format!(
             "SELECT u.launch_id, coalesce(json_extract(s.payload,'$.result.result'),
                     json_extract(u.spec,'$.runner.failure'),'null')
              FROM json_each(?1) i CROSS JOIN units u ON u.id=i.value
@@ -161,8 +159,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                AND s.unfinished=0 AND json_extract(s.payload,'$.result.finished')=1
                AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=u.id AND key='_finish')
              WHERE json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
-               AND NOT (?2 AND u.closed IS NOT NULL
-                 AND u.closed <= (SELECT since FROM completion_forwarding)) LIMIT 8")?;
+               AND NOT (?2 AND {}) LIMIT 8", candidates::BEFORE_FORWARDING))?;
         let mut rows = query.query(params![serde_json::to_string(&units)?, forwarded])?;
         let mut results = BTreeMap::new();
         while let Some(row) = rows.next()? {
@@ -199,7 +196,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     continue;
                 }
                 saved.reported_launch = Some(launch);
-                transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload", params![unit, serde_json::to_string(&saved)?])?;
+                save(&transaction, &unit, &saved)?;
                 changed(&transaction, &unit, now)?;
             }
             Reply::Validated
@@ -477,10 +474,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             if mutation.dry_run {
                 return Ok(Reply::Validated);
             }
-            let count: u64 =
-                transaction.query_row("SELECT count(*) FROM operations", [], |row| {
-                    unsigned(row, 0)
-                })?;
+            let count = crate::storage::total_operation_count(&transaction)?;
             let nonterminal = crate::storage::active_operation_count(&transaction)?;
             if count >= 180000 || nonterminal >= 1024 {
                 return Err(Error::StoreBusy);
@@ -587,7 +581,10 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2,revision=revision+1 WHERE id=?3", params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
             Reply::Complete { operation, result }
         }
-        Request::Read(_) | Request::Submitted(_) | Request::Completions { .. } => {
+        Request::CompletionUnits
+        | Request::Read(_)
+        | Request::Submitted(_)
+        | Request::Completions { .. } => {
             return Err(Error::Closed);
         }
     };

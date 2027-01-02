@@ -22,7 +22,7 @@ impl Fixture {
         fs::create_dir(&root)?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
         let paths = Paths::resolve(&root.join("home"), fs::metadata(&root)?.uid())?;
-        let database = Connection::open_in_memory()?;
+        let database = crate::storage::open_connection(":memory:", rusqlite::OpenFlags::default())?;
         database.execute_batch(crate::storage::SCHEMA)?;
         database.execute_batch(crate::units::store::SCHEMA)?;
         database.execute_batch(crate::observations::store::SCHEMA)?;
@@ -308,6 +308,12 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
             1000,
         )
     };
+    fixture.database.execute_batch(
+        "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10001)
+         INSERT INTO units SELECT 'past-'||i,'past',host,spec,'l-'||i,'s-'||i,NULL,'closed',NULL,
+         1,1,2,operation_id FROM ids CROSS JOIN units WHERE id='finished';",
+    )?;
+    seed(&fixture.database)?;
     let history = read(&mut fixture, None)?;
     let rows = history.as_array().ok_or(Error::Closed)?;
     assert_eq!(rows.len(), 2);
@@ -334,7 +340,10 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
     let mut later = message("session", "later", 2, "more work");
     later["message"]["usage"] = json!({"input_tokens":1,"output_tokens":1});
     fixture.append(&path, later)?;
+    fixture.database.progress_handler(30000, Some(|| true))?;
+    seed(&fixture.database)?;
     let shown = read(&mut fixture, Some("h-finished"))?;
+    fixture.database.progress_handler(0, None::<fn() -> bool>)?;
     assert_eq!(shown.as_array().map(Vec::len), Some(1));
     assert_eq!(shown[0]["record"]["tokens"], 25);
     assert_eq!(shown[0]["record"]["requests"], 2);
@@ -347,19 +356,21 @@ fn finished_history_reads_current_session_usage_and_missing_transcripts_are_unkn
         read(&mut fixture, Some("h-finished"))?[0]["record"]["tokens"],
         25
     );
-    let index = index::open(&fixture.paths, 1000)?;
-    let counts = || -> Result<(i64, i64, i64)> {
-        Ok(index.query_row(
-            "SELECT (SELECT count(*) FROM sources),(SELECT count(*) FROM versions),(SELECT count(*) FROM usage_totals)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?)
-    };
-    let (sources, events, totals) = counts()?;
+    let (sources, events, totals) = retention::index_counts(&fixture)?;
     assert!(sources > 0 && events > 0 && totals > 0);
+    fixture.unit("shared", "session")?;
     fixture.database.execute("DELETE FROM unit_history", [])?;
     assert_eq!(read(&mut fixture, None)?, json!([]));
-    assert_eq!(counts()?, (0, 0, 0));
+    assert_eq!(
+        retention::index_counts(&fixture)?,
+        (sources, events, totals)
+    );
+    fixture.database.execute(
+        "UPDATE retained_sessions SET session='new' WHERE unit='shared'",
+        [],
+    )?;
+    assert_eq!(read(&mut fixture, None)?, json!([]));
+    assert_eq!(retention::index_counts(&fixture)?, (0, 0, 0));
     Ok(())
 }
 
@@ -806,6 +817,7 @@ fn a_reading_stays_with_the_account_that_reported_it() -> Result<()> {
 mod attachments;
 mod growth;
 mod priority;
+mod retention;
 
 #[test]
 fn retained_search_pairs_messages_across_index_passes() -> Result<()> {
@@ -957,6 +969,34 @@ fn antigravity_first_row_drops_only_the_preamble_that_launch_sent() -> Result<()
             Some((&fixture.paths, "unit")),
         )?;
         assert_eq!(texts(&live.events), shown, "{prompt:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn transcript_finds_one_session_after_repeated_name_reuse() -> Result<()> {
+    for by_id in [false, true] {
+        let mut fixture = Fixture::new()?;
+        let target = if by_id { "unit" } else { "original" };
+        fixture.unit(target, "wanted")?;
+        fixture.database.execute(
+            "UPDATE retained_sessions SET name=?1",
+            [if by_id { "renamed" } else { "unit" }],
+        )?;
+        fixture.file("wanted", &[message("wanted", "event", 1, "retained")])?;
+        fixture.database.execute_batch(
+            "UPDATE retained_sessions SET launch='f',observed=1;
+             INSERT INTO retained_sessions SELECT unit,'b',runtime,session,name,host,cwd,env,NULL,0,2,2,NULL
+                FROM retained_sessions WHERE launch='f';
+             INSERT INTO retained_sessions SELECT unit,'a',runtime,session,name,host,cwd,env,path,0,3,3,NULL
+                FROM retained_sessions WHERE launch='f';",
+        )?;
+        fixture.database.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+        INSERT INTO retained_sessions SELECT CASE WHEN ?1 THEN 'unit' ELSE 'past-'||i END,i,'claude',i,'unit','local','','{}',NULL,0,1,1,2 FROM n",[by_id])?;
+        fixture.database.progress_handler(3000, Some(|| true))?;
+        let result = fixture.transcript("wanted", 20, "", "", "")?;
+        assert_eq!(result["session_id"], "wanted");
+        assert_eq!(result["events"][0]["text"], "retained");
     }
     Ok(())
 }

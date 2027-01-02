@@ -1,5 +1,8 @@
+mod holds;
 use super::*;
 use crate::{operations::RunnerStep, runtimes::RunnerLaunch};
+use holds::move_event;
+pub(crate) use holds::{release_hold, repair_holds};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use storage::{Error, Result, db, unsigned};
 
@@ -267,7 +270,7 @@ pub(super) fn verification_roots(
     connection: &Connection,
 ) -> Result<Vec<crate::identity::ManagedRoot>> {
     let mut statement = connection.prepare(
-        "SELECT s.payload,u.phase='launch_unknown' FROM runner_steps s JOIN units u ON u.id=s.unit AND u.launch_id=s.launch WHERE u.closed IS NULL AND u.phase IN ('live','launch_unknown','stop_intent','restart_intent') AND s.unfinished=1 AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 10001",
+        "SELECT s.payload,u.phase='launch_unknown' FROM units u INDEXED BY units_active_name CROSS JOIN runner_steps s ON u.id=s.unit AND u.launch_id=s.launch WHERE u.closed IS NULL AND u.phase IN ('live','launch_unknown','stop_intent','restart_intent') AND s.unfinished=1 AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 10001",
     )?;
     let mut roots = Vec::new();
     let mut bytes = 0;
@@ -403,25 +406,17 @@ fn move_request(connection: &mut Connection, request: Request, now: u64) -> Resu
             }
         }
         Request::MoveRelease { .. } => {
-            let (_, released, payload, receipt) = saved.ok_or(Error::NotFound)?;
-            transaction.execute(
-                "UPDATE runner_step_holds SET released=1 WHERE unit=?1 AND move_id=?2",
-                params![unit, move_id],
-            )?;
+            let (_, _, payload, receipt) = saved.ok_or(Error::NotFound)?;
+            release_hold(&transaction, unit, move_id, now)?;
             (
                 serde_json::from_str::<Option<Step>>(receipt.as_deref().unwrap_or(&payload))?,
-                (!released).then_some("runner.release"),
+                None,
             )
         }
         _ => return Err(Error::InvalidRequest("runner_move")),
     };
     if let Some(event) = event {
-        transaction.execute("UPDATE units SET revision=revision+1 WHERE id=?1", [unit])?;
-        transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,?2,id,revision,'public',?3,?4 FROM units WHERE id=?5",params![crate::operations::random_hex(16)?,event,serde_json::json!({"move":move_id}).to_string(),db(now)?,unit])?;
-        transaction.execute(
-            "UPDATE meta SET clock_floor=?1 WHERE singleton=1",
-            [db(now)?],
-        )?;
+        move_event(&transaction, unit, move_id, event, now)?;
     }
     transaction.commit()?;
     Ok(result)

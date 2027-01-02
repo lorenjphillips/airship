@@ -213,9 +213,7 @@ pub(crate) fn apply(
             };
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             blocked(&tx, "")?;
-            let count: u64 = tx.query_row("SELECT count(*) FROM operations", [], |row| {
-                crate::storage::unsigned(row, 0)
-            })?;
+            let count = crate::storage::total_operation_count(&tx)?;
             if count >= 180000 {
                 return Err(storage::Error::StoreBusy);
             }
@@ -336,13 +334,13 @@ fn map<T>(result: impl Into<Result<T, storage::Error>>) -> Result<T, ErrorRecord
     result.into().map_err(|_| failure())
 }
 fn ro(paths: &Paths) -> storage::Result<Connection> {
-    Ok(Connection::open_with_flags(
+    Ok(crate::storage::open_connection(
         paths.database(),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?)
 }
 fn rw(paths: &Paths) -> storage::Result<Connection> {
-    let connection = Connection::open_with_flags(
+    let connection = crate::storage::open_connection(
         paths.database(),
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
@@ -727,7 +725,7 @@ pub fn invoke(
 }
 
 pub fn pending(home: &Path) -> storage::Result<bool> {
-    let connection = Connection::open_with_flags(
+    let connection = crate::storage::open_connection(
         home.join("state/control.sqlite3"),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;

@@ -81,13 +81,8 @@ pub(in crate::service) async fn mesh(
                 PEER_DEADLINE
             };
             let answer = Box::pin(async {
-                let mut caller = identity::verify_local_with_helpers(
-                    peer.clone()?,
-                    &NativeProcessInspector,
-                    &scope(&service.host, service.uid, &service.current_roots().await?),
-                    &framework::roots(service).await?,
-                )
-                .map_err(|e| error(e.code(), e.to_string()))?;
+                let peer = peer.clone()?;
+                let mut caller = service.verify(peer, &service.host, true).await?;
                 if caller.principal() != principal {
                     return Err(error("caller_unverified", "mesh caller changed"));
                 }
@@ -262,13 +257,7 @@ pub(in crate::service) async fn revalidate_mutation(
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
     } else {
-        caller
-            .revalidate_with_helpers(
-                &NativeProcessInspector,
-                &scope(&service.host, service.uid, &service.current_roots().await?),
-                &framework::roots(service).await?,
-            )
-            .map_err(|e| error(e.code(), e.to_string()))?;
+        service.revalidate(caller, CallerCheck::Helpers).await?;
     }
     if caller.restrictions().read_only {
         return Err(error(

@@ -399,9 +399,7 @@ fn move_control(db: &Connection, id: &str) -> Result<Option<Step>> {
 
 fn same_root(db: &Connection, step: &Step, before_effect: bool) -> Result<bool> {
     let valid: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM units u JOIN unit_launches l ON l.id=u.launch_id AND l.root_launch=l.id JOIN operations o ON o.id=u.operation_id WHERE u.id=?1 AND u.launch_id=?2 AND u.pane=?3 AND u.session_id IS ?4 AND u.phase='live' AND u.closed IS NULL AND o.id=?5 AND (u.revision=?6 OR ?7=0))", params![step.fence.unit,step.fence.launch,step.pane,step.fence.session,step.operation,integer(step.fence.unit_revision)?,before_effect], |row| row.get(0))?;
-    let root = storage::load_launch_roots(db)?
-        .into_iter()
-        .find(|root| root.unit_id == step.fence.unit && root.launch_id == step.fence.launch);
+    let root = storage::load_launch_root(db, &step.fence.unit, &step.fence.launch)?;
     Ok(valid
         && root
             .as_ref()

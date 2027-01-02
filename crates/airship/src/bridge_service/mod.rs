@@ -314,17 +314,11 @@ pub(super) async fn forward_with_context(
         ));
     }
     let rotated_caller = if let Some(origin) = alternate_origin {
-        let roots = service.current_roots().await?;
-        let mut verified = identity::verify_local_with_helpers(
-            caller
-                .evidence()
-                .map_err(|e| error(e.code(), e.to_string()))?
-                .peer,
-            &NativeProcessInspector,
-            &scope(&origin, service.uid, &roots),
-            &framework::roots(service).await?,
-        )
-        .map_err(|e| error(e.code(), e.to_string()))?;
+        let peer = caller
+            .evidence()
+            .map_err(|e| error(e.code(), e.to_string()))?
+            .peer;
+        let mut verified = service.verify(peer, &origin, true).await?;
         external(&verified)?;
         verified.narrow(&identity::CallerHints {
             restrictions: caller.restrictions().clone(),
@@ -634,13 +628,7 @@ async fn fanout(
                     .acquire_owned()
                     .await
                     .map_err(|e| error("internal", e.to_string()))?;
-                let mut caller = identity::verify_local_with_helpers(
-                    peer,
-                    &NativeProcessInspector,
-                    &scope(&service.host, service.uid, &service.current_roots().await?),
-                    &framework::roots(&service).await?,
-                )
-                .map_err(|e| error(e.code(), e.to_string()))?;
+                let mut caller = service.verify(peer, &service.host, true).await?;
                 if caller.principal() != &principal {
                     return Err(error("caller_unverified", "fan-out caller changed"));
                 }

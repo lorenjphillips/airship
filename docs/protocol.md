@@ -275,6 +275,37 @@ rejection also includes `host`. Dry-run slot preflight `detail` includes `host` 
 - Text matching `(?i)\[\s*answer\b` is refused (6 `answer_forgery`) everywhere except core's
   own answer relay, which writes `[answer <id>] Q: … — A: …` byte-exact.
 
+The service checks local callers against the following evidence. A refused match anywhere
+in the ancestry prevents fallback to external authority. Unit matches at one depth must
+agree on the unit and launch. The nearest unit match identifies the unit. A verified
+framework helper takes precedence, and all matching restrictions apply.
+
+| Evidence | When it applies | Refusal or exclusion |
+|---|---|---|
+| Launch root | `launch_roots` with the current `units.launch_id` of an open unit in `live`, `stop_intent` or `restart_intent`. A standalone registration with no unit row keeps its restrictions. | A matching closed, replaced, stopped or otherwise inactive launch refuses the caller. A change of account also refuses the caller. |
+| Stop evidence | Members in `unit_stop_evidence.payload` for that root's launch can identify a detached descendant. The root process must still verify. Unindexable payloads are always read. | Members inherit the same refusals. Evidence without a root grants nothing. |
+| Step root | The latest `runner_steps` revision per unit and key must be unfinished, on the current open launch and have an execution with a root and `stopped=false`. Its members count too. | The same three active phases qualify. A match in `launch_unknown` refuses. Other phases, closed units, replaced launches and stopped executions contribute no step evidence. |
+| Launch receipt | A matching receipt records the process in `launch_roots` and links `unit_launches.root_launch`. It makes the owner's current open launch live even from `stopped`. | A closed or replaced launch cannot regain authority from a receipt. Neither a launch identifier nor a client PID alone grants authority. |
+| Adopted root | An adopted process follows the launch root rules until release. | Release closes the unit, clears `root_launch` and deletes the root. That process no longer matches through the adoption. |
+| Framework helper | A running `framework_jobs` root with a verified process, current policy, valid scope and unexpired deadline identifies a helper for that job. | An exact inactive match, a conflicting active identity or matches for different jobs refuse the caller. Inactive roots with a reused PID are ignored. |
+
+An initial sample supplies PIDs from ancestry and account boundaries. The service loads
+launches whose root or stop members share a PID. Rust parses start times numerically.
+On insert or update, a trigger marks the launch in `unit_stop_pids` with PID `-1`,
+which matches every lookup. Rust replaces that marker with the decoded member PIDs
+in the same transaction. At startup Rust indexes marked launches, including writes by
+older binaries. Undecodable payloads keep their marker. Every lookup includes NULL
+launch keys and root PIDs that SQLite did not store as integers in the `u32` range.
+At an account boundary, a matching boot and PID suffice for refusal if the start is unreadable.
+Offline admission checks direct launch roots and framework helpers. Later local install and
+uninstall checks fetch direct roots again. Every classification uses fresh ancestry after
+the reads. A missing or replaced peer immediately gives `PeerUnavailable`.
+
+The 10,000-row and byte limits apply to one caller's candidates. Damaged records fail
+verification only when selected by PID or unindexable. A new PID triggers another lookup
+for the union of PIDs. A third lookup that still misses a PID refuses the caller.
+Snapshots and launch admission still read all units (issue 591).
+
 ## 7. Shared objects
 
 All fields are optional to readers; clients must tolerate missing and unknown fields. Times are
@@ -319,6 +350,12 @@ that controller remains in the inventory. A configured alias that fails is still
   `codex-cli 0.177.3` and document stdio as the default for `--listen <URL>`.
   Otherwise Airship uses `codex exec` with the same read-only sandbox and
   approval policy `never`. There is no fallback after an App Server launch.
+  For an installed runtime, `doctor` reports this automatic fallback as a warning
+  with the host in the title and the detected version in `detail`. The check ID
+  is `runtime.codex.exec.unsupported_version`, `runtime.codex.exec.help_changed`
+  or `runtime.codex.exec.help_unavailable`. Mesh reports prefix remote checks
+  with the route. A new version requires fresh, recovery and continuation
+  evidence before it joins the adapter's accepted list.
 - The runner step retains its mode across host moves. For App Server recovery,
   the first two acknowledgements within 4 KiB of stdout must identify the bound
   thread and a valid turn. Moves and subsequent readers keep that pair without
@@ -381,27 +418,147 @@ that controller remains in the inventory. A configured alias that fails is still
   admission. The owner records each remote lane launch atomically with that admission; a lost reply or
   service restart therefore repeats only the acknowledgment. Unconfirmed input remains attached to the
   original delivery operation. An owner host that is still inside the gap answers with `retry_after_s`, and
-  the lane host waits for that owner's deadline even when another owner is due sooner. An unreachable host
+  the lane host waits for that owner's deadline even when another owner is due sooner. If the reply
+  omits `completions` or the list cannot be decoded, the lane host honors `retry_after_s` but accepts
+  no receipts or redirect from that reply. An unreachable host
   is retried after one minute. A backlog alone schedules another attempt only after the owner acknowledges
-  progress. A reply that leaves rows unacknowledged without `retry_after_s` holds that destination: its owner
-  is closed or missing there or is paused, the check is disabled or does not apply to that owner, or its host
-  runs an earlier version. Held rows stay unreported. A change-driven pass skips the destination while
-  the set of lane and launch IDs it reads is unchanged. The pass reads in groups of eight and stops
-  selecting lanes for a parent once it has more than 12 results, so it can see up to 20 per parent.
+  progress. A reply that leaves rows unacknowledged without `retry_after_s` or `moved_to` holds that
+  destination. This can happen if the owner is closed, missing or paused, the check is disabled or does
+  not apply to that owner, or the host runs an earlier version. Held rows stay unreported. A change-driven
+  pass skips the destination while the set of lane and launch IDs it reads is unchanged. The pass
+  reads in groups of eight and stops selecting lanes for a parent once it has more than 12 results,
+  so it can see up to 20 per parent.
   A stopped lane still settling schedules another pass in one minute even for a held destination.
   An interrupted result can then change the set and trigger a new offer. The lane host keeps deadlines
   and holds in memory for current routes. The full tick clears them when it runs the check. After a
   service restart the lane host rechecks unacknowledged results.
-  Move-source records are not forwarded, and lanes with local owners keep the local path. If an owner
-  moves twice to different hosts, lanes left on the first host still send to the second. The second
-  host treats the owner as closed and does not redirect the report.
+  Move-source records are not forwarded, and lanes with local owners keep the local path. Each
+  pass starts at the host recorded for the owner. If the owner has moved again, that host answers
+  `_lane-done` with `moved_to` naming the next host. Its `completions` list acknowledges only
+  the offered lane and launch IDs for which it holds receipts. Queue admission and the move lease
+  exclude each other.
+  The lane host accepts a redirect only from the peer it asked about this owner. The destination
+  must be another host in the lane host's own inventory. The lane host first sends `_lane-done`
+  for the same owner ID with an empty list. It sends the remaining results only when the destination
+  confirms the owner is open by returning an empty `completions` list without `moved_to`.
+  Other fields may be present.
+  If the probe returns another move, the lane host checks receipts there
+  using only owner, lane and launch IDs, then probes the next host for any outstanding results.
+  Any other response or failure ends the attempt and leaves unacknowledged rows unreported.
+  Each batch follows at most four redirects within its share of the five-second deadline.
+  A cycle, an invalid redirect, a longer chain or an unreachable host schedules a retry after one minute.
+  The move snapshot copies the owner's receipts into the optional `remote_reported` array in
+  `carry.json`, alongside runner steps and decisions. Each entry is a `lane_id:launch_id` pair.
+  With no receipts, the file and import request keep their earlier byte order. When resuming
+  an interrupted snapshot, the source adds receipts only if the file matches the earlier
+  snapshot byte for byte. It leaves conflicting files untouched and refuses the snapshot.
+  The source keeps its receipts after release and can still acknowledge retries. The destination
+  merges the array into that unit's session state in the same transaction as the import. An absent
+  array leaves existing receipts intact. Older receivers ignore the new field.
+  With the receipt, the returning owner acknowledges a retry without another wake.
+
+  Before reopening a former host's closed unit, the destination saves the closed record,
+  redirect and session state, including the ordered receipts, in one local SQLite row per
+  move reservation. This row survives service restarts. It stays out of the move record
+  sent to peers because a full receipt history can exceed that record's 256 KiB limit.
+  A repeated import keeps the original copy.
+
+  After launch on another host, an abort confirms shutdown and records the closed unit,
+  abort diagnostic and close event together before removing the pane. A missing terminal
+  alone cannot prove shutdown. If the service exits before recording closure, a retry
+  must confirm shutdown again. Once closure is recorded the destination can restart,
+  skip the stop and finish removing the pane. It keeps the lease until the pane is gone.
+
+  For issue 678, if the service exits after recording its intent to finalize an abort
+  or expiry, the destination resolves the original intent with its saved evidence.
+  A failed finalization stays failed. The final transaction releases the lease, name
+  and capacity and undoes the imports. On a first import it redirects the closed unit
+  to the source and clears the removed pane. On a return it restores the former record
+  and receipts and removes the launches added by the move. The restored record
+  keeps its pane only if the return never launched into it. Pending lane results can follow
+  the old redirect again. Completing the move keeps the imported state. Either outcome
+  removes the saved copy with the reservation.
+
+  At freeze the source records the IDs of the unit's open and answered questions
+  that are undelivered and have no delivery link (issue 689). In the same transaction
+  it saves their status, marks them moving to the destination and increments their
+  revisions. Only questions this move froze that are still moving to this destination
+  travel with the unit. Release leaves the source copies marked moving. Source
+  rollback restores only this move's exports.
+
+  The destination records inserted questions, actions and retained session references
+  under its reservation. When a question returns to a host that still holds an
+  undelivered copy moving elsewhere for the same unit, the destination saves that
+  copy and replaces it with the newer revision. An equal or older revision fails
+  the whole import. Repeating the import leaves the first saved copy intact.
+  Delivered answers and resolved questions stay final.
+
+  Go restores the imported questions to open or answered and increments their
+  revisions. Commit resolves only outbound copies omitted from the carry. Abort
+  or expiry removes inserts and restores each replaced copy with its original
+  status, target, revision, answer, author and times.
+
+  An undelivered answer travels with its author and time. The move creates no
+  delivery job on the destination, so the service there does not deliver the
+  answer (issue 710). If the unit returns with the answer still pending, the
+  original job can deliver it on the host where it was given.
+
+  Only a forced deploy during a move can leave an upgrade to recover a previous
+  build's freeze. When it first creates the export table, the upgrade adopts a
+  source lease's undelivered moving questions if the target matches and the last
+  update time matches a source freeze event for that move. If retention removed
+  the events, the upgrade cannot recover those exports. If the clock stayed at
+  its floor across two moves to the same host, an older copy can match the new
+  freeze time. Later opens preserve even an empty export. Update hosts together.
+  An older destination can still leave returning questions stuck.
+
+  When retention changes an existing reference, the destination saves its original name
+  and end time once. Aborting or expiring the move removes the inserts and restores
+  those values after the last unit update. If another
+  reference to the same session remains, title backfill starts again at offset zero on
+  the most recently observed remaining transcript. Rollback also releases the runner
+  hold for this move. Completion keeps the imported data. Deleting the reservation
+  discards the bookkeeping in every case.
+
+  After a first import aborts or expires, the destination keeps a closed record pointing
+  back to the source. Lane results follow this redirect, and the sweep checks the source
+  before treating a lane as abandoned. If the service already closed the unit, the abort
+  diagnostic lets a retry finish pane cleanup. The final transaction replaces that
+  diagnostic with the redirect without a second close event. If the unit is still open
+  when finalization begins, the transaction closes it, releases capacity and emits one
+  close event. It can close any open phase if the move has no destination launch or the
+  matching launch is still in `intent` or `not_attempted`, but otherwise requires the
+  unit to be `stopped` or in `launch_intent`.
+  Both paths clear the session ID, imported receipts and conversation
+  generation. Later updates cannot retain the discarded session again, and a new move
+  can use the source's conversation revision.
+
+  The schema additions allow either build to open the store. After an upgrade, the destination
+  can close a first import using its lease and import operation. It can only undo inserts and
+  retention changes recorded by the new build, and it can only restore a former record if the
+  importing build saved a copy. After a downgrade the older build can discard unused rollback
+  data when it releases the reservation. Wait for moves to finish before deploying
+  (issue 680).
+
+  There is a one-time upgrade exception. A snapshot taken by a build that did not carry
+  receipts arrives without them. If the former host admitted a result but its acknowledgment
+  was lost, a retry can wake the owner once more after a move to the lane's host.
+  This exception cannot occur for snapshots taken once every host runs a build that carries receipts.
+  On the lane's own host, the completion pass marks the matching launch reported before sending
+  any remaining results. If the owner moved here, the lane's original host prefix on the parent
+  does not prevent local delivery. The hook receives the owner's bare unit ID.
+  Each owner retains up to 4,096 distinct remote launch receipts in admission order. On import,
+  the source's order takes precedence for shared entries. Destination-only entries come first,
+  oldest first, and the merge drops the oldest entries beyond the limit. Receipts saved by older
+  builds use their stored order because their admission times are unknown. Admission accepts the
+  whole batch and drops the oldest receipts to make room. If a result's acknowledgment was lost
+  and the lane retries only after its owner admitted 4,096 later results, that result can wake
+  the owner a second time.
   Forwarding starts one hour before a host first runs a version that keeps this start time. A lane that closed
   before the start is never sent to an owner on another host, because no mark shows whether that owner already
   knows. This is a one-time exception at that upgrade, and it also drops a result that was still waiting then if
   its lane had closed before the start. The start time is saved once and never moves, so later results
   remain eligible after the lane closes or the host restarts.
-  Each owner retains at most 4096 remote launch receipts. Capacity exhaustion refuses admission and
-  leaves the source result eligible; receipts are never evicted to make room for a duplicate wake.
 - Lane completions wait for `ticks.completion_gap_seconds` (default 60, at least 60) after the last framework
   message to that owner, not for `ticks.min_gap_minutes`. The check, the receiving host and queue admission use the
   same value. When the gap defers a result, the retry is due at the end of the gap. Time spent on
@@ -544,7 +701,8 @@ that controller remains in the inventory. A configured alias that fails is still
   report any still outstanding.
 - An unsaved lane whose owner is already gone is held for one hour, then closed the same way. An owner on another
   host counts as gone only when that host answers that it closed there and did not move. An unreachable host, or an
-  owner with no record, does not.
+  owner with no record, does not. A move lease makes a closure provisional. The local sweep checks the lease
+  together with the closed record, and a remote host withholds the closure while the lease remains.
 - `lane reap` skips a lane with unsaved work and gives the reason in `skipped`. Without a name it also skips
   interrupted lanes.
 - `lane.status` is computed when read, never stored: the first match of `needs_input`, `ci_failed`,
@@ -590,7 +748,9 @@ message is pending or the latest one is unconfirmed; `text` gives the cause and 
 Native sign-in-required and expired-authentication screens use `kind: "login"` with
 `activity: "needs_you"`, even if an input composer remains visible. These use the same blocked
 notifications and sign-in recovery UI as other login blocks; authentication words in ordinary
-assistant output do not imply a block.
+assistant output do not imply a block. `since` is when the dialog was first seen: it stays the same while
+the `kind` and `fingerprint` do, so a dialog left open is not saved again on each poll. A block without a
+fingerprint must also keep its `text`.
 
 `setup` means agy's first-run setup covers an Antigravity session and takes its typed input. The
 unit reads `activity: "needs_you"`, `options` is empty, `dialog --choose` and `interrupt` send no key,
@@ -601,6 +761,8 @@ together as `onboardingComplete` and `consumerOnboardingComplete` in
 account home. No launch flag or environment variable skips it: `--settings` rejects the key, and neither
 `colorScheme` nor `AGY_CLI_THEME` has an effect. Airship never writes that file, not even in an account
 home it creates, because doing so would skip the terms and the data choice on the operator's behalf.
+In a short terminal part of a page is enough: its button and key hints under any recognized part of the
+page, or its heading at the top of the screen with a recognized part below and no input box.
 
 **other** (schema `other`): a pane airship doesn't manage —
 `{id:"default:%7", server, socket, target, session, window, pane_id, pane_pid, command, cwd,
@@ -1653,6 +1815,32 @@ never client times; wall-clock rollback cannot revalidate a pruned key. Results 
 tombstones 8 days; unknown/unresolved never prune. New ordinary mutations stop at 180,000 of
 200,000 operation rows, reserving 10% for lookup/cancel/recovery, with store_busy remedy.
 
+A service shares eight slots across inbound and outbound peer channels. The listener
+reserves a slot before the handshake and closes the stream if all slots are taken.
+A close during TLS or either hello is reported as `unreachable`, with a hint that the
+peer may have no free channel slot. Certificate refusals retain their trust and retry
+rules. Opening a channel never displaces an existing one.
+
+When both hosts negotiate `channel-liveness-v1`, the server probes multiplexed channels
+after 60 seconds without an inbound byte. A reply being written delays the probe until
+the writer is free. The server then allows 10 seconds to write and flush one `ping`.
+After the flush, the server waits 45 seconds for an inbound byte. This covers the
+30 seconds a sender can spend waiting for a transfer slot while holding the sending
+lock, plus 15 seconds for an answer. The client keeps reading and dispatching replies
+while it waits for the lock, then has 10 seconds to write and flush a `pong`. Any
+inbound byte, including part of a request, restarts the idle minute. A failed probe
+closes the channel and releases its slot without waiting for the local relay process
+to notice the end of its stream. If transfer admission itself times out during a
+multiplexed request send, the client closes the channel and reports
+`operation_outcome_unknown`.
+
+After a host wakes, dead channels left by a restarted peer can keep that peer out for
+up to about 105 seconds when the server is reading, reply writes are unblocked and the
+ping flushes promptly. When all eight requests on a channel are in flight, the server
+pauses reading and probing until one finishes. Those requests have their own deadlines.
+Without the capability, multiplexed channels receive no probes and have no idle limit.
+Plain channels retain their 30-second request read limit.
+
 Bulk content has two active transfer slots per process, shared by local IPC and authenticated
 channels. Up to 16 callers may wait for a slot; excess callers receive a capacity error.
 Waiting uses semaphore notification, lasts at most 30 seconds, and counts toward the caller's
@@ -1808,9 +1996,18 @@ as one ending in a date, is treated the same way; set a manual title to show it.
 Claude launches with its unit name only when that name was chosen, because a named
 session stops generating its own title; a generated name reported as a title is ignored.
 
-Historical backfill uses an indexed, durable progress queue with bounded reads, five-second
-spacing, and hourly retries for unavailable files. Transcript updates requeue work immediately;
-completed entries do not require periodic history scans. Unusable input does not finalize a
+Historical backfill uses an indexed, durable queue. Each step reads at most 64 KiB and
+256 lines with a 10 ms time budget. The first record must fit in one step and identify
+the retained session. Otherwise the scan ends without importing a title. Later oversized
+lines are skipped through their newline in bounded steps. The queue saves the offset and
+whether the scan is skipping a line. A missing transcript, a nonregular file or a runtime
+without a reader ends the scan. Other I/O failures retry after one hour. Both outcomes
+preserve the saved title and position. A retained offset change requeues the scan at its
+saved position. A new path starts a new scan.
+The service retries a failed startup configuration read or mode update every five seconds,
+even with titles off or the queue empty. After success, configuration changes apply through
+explicit refreshes. The worker waits for queue or mode changes or the next due time, with
+at least five seconds between passes (issue 687). Unusable input does not finalize a
 generic title. All candidates survive moves. Provisional title state binds transactionally and
 is pruned when its launch or conversation ends.
 

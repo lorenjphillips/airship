@@ -17,16 +17,18 @@ impl Database {
                 &request,
                 DbRequest::ReadStatus
                     | DbRequest::UnitsRevision
-                    | DbRequest::LoadLaunchRoots
                     | DbRequest::Maintain
                     | DbRequest::Install(_)
                     | DbRequest::Units(
                         crate::units::Request::Read
                             | crate::units::Request::PendingJobs
                             | crate::units::Request::Launch { .. }
+                            | crate::units::Request::LaneActivity(_)
+                            | crate::units::Request::Locations(_)
+                            | crate::units::Request::Select(_)
                             | crate::units::Request::History(_)
                             | crate::units::Request::View
-                            | crate::units::Request::VerificationRoots
+                            | crate::units::Request::VerificationRoots(_)
                     )
                     | DbRequest::Framework(
                         crate::framework::jobs::Request::Policy
@@ -61,7 +63,6 @@ impl Database {
                 &request,
                 DbRequest::ReadStatus
                     | DbRequest::UnitsRevision
-                    | DbRequest::LoadLaunchRoots
                     | DbRequest::Maintain
                     | DbRequest::Install(_)
                     | DbRequest::UninstallHandoff
@@ -69,9 +70,12 @@ impl Database {
                         crate::units::Request::Read
                             | crate::units::Request::PendingJobs
                             | crate::units::Request::Launch { .. }
+                            | crate::units::Request::LaneActivity(_)
+                            | crate::units::Request::Locations(_)
+                            | crate::units::Request::Select(_)
                             | crate::units::Request::History(_)
                             | crate::units::Request::View
-                            | crate::units::Request::VerificationRoots
+                            | crate::units::Request::VerificationRoots(_)
                     )
                     | DbRequest::Framework(
                         crate::framework::jobs::Request::Policy
@@ -603,9 +607,6 @@ impl Database {
                     register_launch_root(&mut self.connection, root, self.clock.now())
                         .map(|()| DbReply::LaunchRootRegistered),
                 );
-            }
-            DbRequest::LoadLaunchRoots => {
-                reply.send(load_launch_roots(&self.connection).map(DbReply::LaunchRoots));
             }
             DbRequest::ReadStatus => reader.submit(ReadJob::Status {
                 now: self.clock.now(),

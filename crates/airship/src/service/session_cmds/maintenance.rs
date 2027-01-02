@@ -4,11 +4,25 @@ use std::collections::{BTreeSet, HashMap};
 const FOLLOWED: usize = 64;
 const FOLLOW: u64 = 3600;
 
-pub(in crate::service) fn followed(
-    units: &[engine_units::Unit],
+pub(in crate::service) async fn followed(
+    service: &Service,
     known: &Value,
     at: u64,
-) -> Vec<Value> {
+) -> Result<Vec<Value>, ErrorRecord> {
+    let ids = known
+        .as_object()
+        .into_iter()
+        .flat_map(|rows| rows.values())
+        .map(|row| &row["data"])
+        .filter(|data| data["pr"]["state"] == "OPEN")
+        .filter_map(|data| data["unit_id"].as_str().map(String::from))
+        .collect();
+    let query = units::Selection::Branches {
+        since: at.saturating_sub(FOLLOW),
+        known: ids,
+        limit: FOLLOWED as u32,
+    };
+    let units = units::select(service, query).await?;
     let mut names: BTreeSet<&str> = BTreeSet::new();
     let mut open: BTreeSet<&str> = BTreeSet::new();
     for unit in units.iter().filter(|unit| unit.closed.is_none()) {
@@ -36,7 +50,8 @@ pub(in crate::service) fn followed(
     closed.retain(|unit| names.insert(&unit.name));
     closed.truncate(FOLLOWED);
     let open = units.iter().filter(|unit| unit.closed.is_none());
-    open.chain(closed)
+    Ok(open
+        .chain(closed)
         .map(|unit| {
             let mut value = engine_units::public_unit(unit);
             value["branch"] = json!(engine_units::worktree::branch(&unit.spec));
@@ -51,7 +66,7 @@ pub(in crate::service) fn followed(
             }
             value
         })
-        .collect()
+        .collect())
 }
 
 pub(in crate::service) async fn collect_status(service: &Service) -> Result<(), ErrorRecord> {
@@ -64,9 +79,8 @@ pub(in crate::service) async fn collect_status(service: &Service) -> Result<(), 
     if !framework_due(service, &framework, "status.collect", "status", ttl).await? {
         return Ok(());
     }
-    let snapshot = units::snapshot(service).await?;
     let known = framework_snapshot(service, &framework).await?;
-    let units = followed(&snapshot.units, &known["units"], now());
+    let units = followed(service, &known["units"], now()).await?;
     let timeout = status["timeout_s"].as_u64().unwrap_or(60);
     let input = json!({"units":units});
     let _ = framework_hook(
@@ -83,8 +97,7 @@ pub(in crate::service) async fn collect_status(service: &Service) -> Result<(), 
 }
 
 pub(super) async fn retire_aliases(service: &Service) -> Result<(), ErrorRecord> {
-    let snapshot = units::snapshot(service).await?;
-    for unit in &snapshot.units {
+    for unit in units::select(service, units::Selection::Aliases).await? {
         let saved = state(service, &unit.id).await?;
         for (alias, launch) in &saved.alias_launches {
             let Some(root) = units::launch_record(service, &unit.id, launch)

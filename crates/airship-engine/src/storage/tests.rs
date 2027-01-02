@@ -1,3 +1,4 @@
+mod plans;
 use super::*;
 use crate::operations::{InspectionScope, RequestKey};
 use std::future::Future;
@@ -1252,9 +1253,7 @@ fn substituted_lock_inode_fences_owner() -> TestResult {
 fn cached_observation_replay_cannot_bypass_owner_admission() -> TestResult {
     let fixture = Fixture::new()?;
     let mut database = fixture.database()?;
-    database.connection.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation','cache-operation','cache-request',1000,'external:fixture','hash',x'7b7d','start','succeeded','confirmed',1,1000,1000,0)", [])?;
-    database.connection.execute("INSERT INTO units VALUES('cache-unit','fixture','local','{}','cache-launch','session','%1','live',NULL,2,1000,NULL,'cache-operation')", [])?;
-    database.connection.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('cache-launch','cache-operation','cache-unit','released',1000)", [])?;
+    plans::seed_observation(&database)?;
     let commit = |revision| crate::observations::Request::Commit {
         projection: Box::new(crate::observations::Projection {
             fence: crate::observations::Fence {
@@ -1837,7 +1836,7 @@ fn launch_roots_read_only_preserves_old_schema_and_clock() -> TestResult {
     let entries = std::fs::read_dir(fixture.paths.home().join("state"))?.count();
     fixture.clock.set(fixture.clock.now() + 1000);
     assert_eq!(
-        read_launch_roots(fixture.paths.home(), root.uid)?,
+        read_launch_roots(fixture.paths.home(), root.uid, &[root.pid])?,
         vec![root]
     );
     assert_eq!(std::fs::read(fixture.paths.database())?, before);
@@ -1873,7 +1872,7 @@ fn identity_reads_checkpointed_database_without_shared_memory() -> TestResult {
     let before = std::fs::read(fixture.paths.database())?;
     let entries = std::fs::read_dir(fixture.paths.home().join("state"))?.count();
     let uid = std::fs::metadata(fixture.paths.home())?.uid();
-    assert!(read_launch_roots(fixture.paths.home(), uid)?.is_empty());
+    assert!(read_launch_roots(fixture.paths.home(), uid, &[42])?.is_empty());
     assert!(read_helper_roots(fixture.paths.home(), uid)?.is_empty());
     assert_eq!(std::fs::read(fixture.paths.database())?, before);
     assert!(!shm.exists());
@@ -1916,7 +1915,7 @@ fn identity_reads_preserve_offline_wal_and_exclude_a_writer() -> TestResult {
         ],
     )?;
     assert_eq!(
-        read_launch_roots(source.paths.home(), root.uid)?,
+        read_launch_roots(source.paths.home(), root.uid, &[root.pid])?,
         vec![root.clone()]
     );
     let target = Fixture::new()?;
@@ -1925,7 +1924,7 @@ fn identity_reads_preserve_offline_wal_and_exclude_a_writer() -> TestResult {
     let before = std::fs::read(target.paths.database())?;
     let wal = std::fs::read(target.paths.wal())?;
     assert!(!wal.is_empty());
-    assert!(read_launch_roots(target.paths.home(), root.uid).is_err());
+    assert!(read_launch_roots(target.paths.home(), root.uid, &[root.pid]).is_err());
     assert_eq!(std::fs::read(target.paths.database())?, before);
     assert_eq!(std::fs::read(target.paths.wal())?, wal);
     assert!(
@@ -1940,10 +1939,10 @@ fn identity_reads_preserve_offline_wal_and_exclude_a_writer() -> TestResult {
         target.paths.home().join("state/control.sqlite3-shm"),
     )?;
     assert_eq!(
-        read_launch_roots(target.paths.home(), root.uid)?,
+        read_launch_roots(target.paths.home(), root.uid, &[root.pid])?,
         vec![root]
     );
-    let (_reader, _idle) = identity_reader(target.paths.home(), &target.paths.database())?;
+    let (_reader, _idle) = roots::identity_reader(target.paths.home(), &target.paths.database())?;
     assert!(matches!(
         target.paths.acquire_owner(),
         Err(crate::paths::Error::OwnerBusy)

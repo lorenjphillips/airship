@@ -179,12 +179,11 @@ pub(super) fn history(
             ))
         })
         .collect();
-    let references: Vec<_> = index::references(connection, "")?
-        .into_iter()
-        .filter(|reference| {
-            sessions.contains_key(&(reference.runtime.as_str(), reference.session.as_str()))
-        })
-        .collect();
+    let references = index::selected(
+        connection,
+        "(runtime,session) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?1))",
+        [serde_json::to_string(&sessions.keys().collect::<Vec<_>>())?],
+    )?;
     let mut warnings = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut priority = references.clone();

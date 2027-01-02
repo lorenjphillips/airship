@@ -41,9 +41,7 @@ pub(super) fn input_attempt(db: &Connection, id: &str) -> Result<Reply> {
     {
         return Ok(Reply::Attempt(None));
     }
-    let root = storage::load_launch_roots(db)?
-        .into_iter()
-        .find(|root| root.unit_id == attempt.fence.unit && root.launch_id == attempt.fence.launch);
+    let root = storage::load_launch_root(db, &attempt.fence.unit, &attempt.fence.launch)?;
     if root
         .as_ref()
         .map(|root| root.managed())
@@ -331,7 +329,15 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
         Request::Attempts(unit) => Ok(Reply::Attempts(attempts(db, &unit)?)),
         Request::PendingUnits | Request::WorkUnits => {
             let sql = if matches!(request, Request::WorkUnits) {
-                "SELECT unit FROM delivery_pending_attempts UNION SELECT q.unit FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE json_extract(m.value,'$.status')='pending' UNION SELECT json_extract(asker,'$.unit') FROM decisions WHERE asker_kind='unit' AND status='answered' AND delivered=0 ORDER BY unit LIMIT 10001"
+                "SELECT u.id FROM units u INDEXED BY units_active_name
+                 WHERE u.closed IS NULL AND u.phase='live' AND (
+                     EXISTS (SELECT 1 FROM delivery_pending_attempts a WHERE a.unit=u.id)
+                     OR EXISTS (SELECT 1 FROM delivery_queues q, json_each(q.payload,'$.messages') m
+                                WHERE q.unit=u.id AND json_extract(m.value,'$.status')='pending')
+                     OR EXISTS (SELECT 1 FROM decisions d INDEXED BY decisions_asker
+                                WHERE d.asker_key='unit:'||u.id AND d.asker_kind='unit'
+                                  AND d.status='answered' AND d.delivered=0)
+                 ) ORDER BY u.id LIMIT 10001"
             } else {
                 "SELECT DISTINCT unit FROM delivery_pending_attempts ORDER BY unit LIMIT 10001"
             };

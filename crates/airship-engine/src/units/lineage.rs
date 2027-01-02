@@ -2,10 +2,19 @@ use super::{Snapshot, Unit};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-pub fn reportable<'a>(units: &'a [Unit], owners: &BTreeSet<&str>) -> Vec<&'a Unit> {
+pub fn completion_parent(lane: &Unit, forwarded: bool) -> Option<&str> {
+    let parent = lane.spec.parent.as_deref()?;
+    Some(if forwarded { parent } else { unit_id(parent) })
+}
+
+pub fn reportable<'a>(
+    units: &'a [Unit],
+    owners: &BTreeSet<&str>,
+    forwarded: bool,
+) -> Vec<&'a Unit> {
     let mut lanes: Vec<_> = units.iter().collect();
     lanes.retain(|unit| {
-        let owner = unit.spec.parent.as_deref();
+        let owner = completion_parent(unit, forwarded);
         unit.spec.role == "lane"
             && unit.spec.runner.is_some()
             && unit.phase != "stop_intent"
@@ -19,7 +28,7 @@ pub fn reportable<'a>(units: &'a [Unit], owners: &BTreeSet<&str>) -> Vec<&'a Uni
 pub enum Owner<'a> {
     Kept,
     Elsewhere { host: &'a str, unit: &'a str },
-    Gone(u64),
+    Gone { unit: &'a str, closed: u64 },
 }
 
 pub fn unit_id(owner: &str) -> &str {
@@ -39,7 +48,7 @@ pub fn owner<'a>(units: &'a [Unit], lane: &'a Unit) -> Owner<'a> {
     };
     match (owner.closed, super::move_hooks::moved_to(owner)) {
         (Some(_), Some(host)) => Owner::Elsewhere { host, unit: id },
-        (Some(closed), None) => Owner::Gone(closed),
+        (Some(closed), None) => Owner::Gone { unit: id, closed },
         (None, _) => Owner::Kept,
     }
 }

@@ -24,7 +24,6 @@ pub(in crate::service) async fn gate_input(
 ) -> Result<Value, ErrorRecord> {
     let at = now();
     let since = native::gate_since(at, &framework.values);
-    let role = &framework.document["roles"]["gate"];
     let mut owners = BTreeMap::new();
     let mut recipients = Vec::new();
     let mut repositories = BTreeMap::new();
@@ -48,7 +47,13 @@ pub(in crate::service) async fn gate_input(
                 .is_none_or(|w| w.common_identity == *identity)
         });
         if let Some(identity) = identity {
-            owners.insert(owner.id.as_str(), (owner.started, identity));
+            owners.insert(
+                owner.id.clone(),
+                engine_units::FetchOwner {
+                    since: since.max(owner.started),
+                    common_identity: identity,
+                },
+            );
         }
         let state = state(service, &owner.id).await?;
         let former_names = state
@@ -64,17 +69,41 @@ pub(in crate::service) async fn gate_input(
             "dir":cwd,"started":owner.started,"common_identity":identity
         }));
     }
-    let mut candidates = units
+    let closed = units::select(
+        service,
+        units::Selection::Fetches {
+            owners: owners.clone(),
+            role: "gate".into(),
+            framework: framework.identity.clone(),
+            until: at,
+        },
+    )
+    .await?;
+    let lanes = closed
         .iter()
+        .chain(units.iter().filter(|lane| lane.closed.is_none()));
+    let verified = verified_gates(service, lanes, &owners, framework, at).await?;
+    Ok(json!({"units":recipients,"main_gates":verified,"last_sent":last_sent}))
+}
+
+pub(in crate::service) async fn verified_gates<'a>(
+    service: &Service,
+    lanes: impl Iterator<Item = &'a Unit>,
+    owners: &BTreeMap<String, engine_units::FetchOwner>,
+    framework: &airship_engine::framework::Framework,
+    at: u64,
+) -> Result<Value, ErrorRecord> {
+    let role = &framework.document["roles"]["gate"];
+    let mut candidates = lanes
         .filter_map(|lane| {
             let owner = lane.spec.parent.as_deref()?;
-            let &(started, identity) = owners.get(owner)?;
+            let eligible = owners.get(owner)?;
             let runner = lane.spec.runner.as_ref()?;
             let intent = lane.spec.worktree.as_ref()?;
             let fetch_started = intent.default_fetch_started?;
             (lane.spec.role == "lane"
-                && (since.max(started)..=at.min(lane.started)).contains(&fetch_started)
-                && intent.common_identity == identity
+                && (eligible.since..=at.min(lane.started)).contains(&fetch_started)
+                && intent.common_identity == eligible.common_identity
                 && intent.detach
                 && runner.specification["base"] == intent.base
                 && runner.failure.is_none()
@@ -101,35 +130,18 @@ pub(in crate::service) async fn gate_input(
             verified[owner] = json!(fetch_started);
         }
     }
-    Ok(json!({"units":recipients,"main_gates":verified,"last_sent":last_sent}))
+    Ok(verified)
 }
 
-fn lanes_fingerprint(units: &[Unit], owner: &str) -> Result<String, ErrorRecord> {
-    let mut lanes = units
-        .iter()
-        .filter(|unit| {
-            unit.spec.role == "lane"
-                && unit
-                    .spec
-                    .parent
-                    .as_deref()
-                    .is_some_and(|parent| engine_units::lineage::unit_id(parent) == owner)
-        })
-        .map(|lane| {
-            let failed = lane
-                .spec
-                .runner
-                .as_ref()
-                .is_some_and(|runner| runner.failure.is_some());
-            let finished = failed
-                || lane.closed.is_some()
-                || matches!(lane.phase.as_str(), "stopped" | "closed");
-            (lane.launch_id.as_str(), finished)
-        })
-        .collect::<Vec<_>>();
-    lanes.sort_unstable();
-    let lanes = serde_json::to_vec(&lanes).map_err(|e| error("internal", e.to_string()))?;
-    Ok(airship_engine::operations::hash(&lanes))
+async fn lanes_fingerprint(service: &Service, owner: &str) -> Result<String, ErrorRecord> {
+    let request = engine_units::Request::LaneActivity(owner.into());
+    let engine_units::Reply::LaneActivity(token) = engine_units::request(&service.writer, request)
+        .await
+        .map_err(storage_error)?
+    else {
+        return Err(error("internal", "missing lane activity"));
+    };
+    Ok(token)
 }
 
 pub(in crate::service) fn changed_at(
@@ -167,7 +179,6 @@ pub(in crate::service) fn changed_at(
 
 pub(in crate::service) async fn nudge_activity(
     service: &Service,
-    units: &[Unit],
     owners: &[(&Unit, Option<u64>)],
     last_sent: &Value,
 ) -> Result<Value, ErrorRecord> {
@@ -181,7 +192,7 @@ pub(in crate::service) async fn nudge_activity(
         let sent = last_sent[&owner.name].as_u64().unwrap_or(0);
         activity[&owner.id] = json!({
             "changed_at":changed_at(owner, &queue, &decisions, submitted, sent),
-            "lanes":lanes_fingerprint(units, &owner.id)?
+            "lanes":lanes_fingerprint(service, &owner.id).await?
         });
     }
     Ok(activity)
@@ -309,7 +320,6 @@ pub(super) async fn framework_pass(
     use tokio::time::Instant;
     let dry_run = scope == Scope::Plan;
     let prompt = scope == Scope::Completions;
-    let snapshot = units::snapshot(service).await?;
     let framework = match load_framework(service, None) {
         Ok(framework) => framework,
         Err(failure) => {
@@ -325,6 +335,25 @@ pub(super) async fn framework_pass(
         .filter(|(_, check)| {
             check["enabled"] != false && (!prompt || native::completion_check(check))
         });
+    if prompt && checks.clone().next().is_none() {
+        return Ok(());
+    }
+    let completion_source = if !dry_run
+        && checks
+            .clone()
+            .any(|(_, check)| native::completion_check(check))
+    {
+        Some(super::completions::candidates(service).await?)
+    } else {
+        None
+    };
+    let snapshot;
+    let all_units = if prompt && let Some(source) = &completion_source {
+        &source.units
+    } else {
+        snapshot = units::snapshot(service).await?;
+        &snapshot.units
+    };
     let applies = |check: &Value, unit: &Unit| {
         airship_engine::tick::framework::applies(
             &check["applies_to"],
@@ -346,8 +375,7 @@ pub(super) async fn framework_pass(
     let mut last_sent = json!({});
     let mut submitted = Vec::new();
     let mut activity = None;
-    for unit in snapshot
-        .units
+    for unit in all_units
         .iter()
         .filter(|unit| unit.closed.is_none() && unit.phase == "live")
     {
@@ -355,6 +383,13 @@ pub(super) async fn framework_pass(
             continue;
         }
         let state = state(service, &unit.id).await?;
+        if let Some(source) = &completion_source {
+            for chunk in state.local_receipts(&unit.id, source).chunks(128) {
+                session_ops::request(&service.writer, Request::Reported(chunk.to_vec()))
+                    .await
+                    .map_err(failure)?;
+            }
+        }
         if state.disabled
             || state.refresh.is_some()
             || engine_units::move_hooks::moving(&service.writer, &unit.id)
@@ -393,12 +428,13 @@ pub(super) async fn framework_pass(
         if !completion && !framework_due(service, &framework, "tick.check", id, interval).await? {
             continue;
         }
-        if completion && !dry_run {
+        let source = completion_source.as_ref().filter(|_| completion);
+        if let Some(source) = source {
             if !prompt {
                 forwarding.recheck();
             }
             let forwarded =
-                super::completions::forward(service, &snapshot.units, forwarding, actions).await?;
+                super::completions::forward(service, source, forwarding, actions).await?;
             schedule(service, forwarded);
         }
         let feedback = native::feedback_check(check);
@@ -423,36 +459,26 @@ pub(super) async fn framework_pass(
             actions.push(json!({"step":"framework","check":id,"result":"planned","units":applicable.iter().map(|unit|&unit.name).collect::<Vec<_>>()}));
             continue;
         }
-        let inputs = if completion {
+        let inputs = if let Some(source) = source {
             let (inputs, wait) =
-                super::completions::local(service, &snapshot.units, &eligible, &framework).await?;
+                super::completions::local(service, source, &eligible, &framework).await?;
             schedule(service, wait.and_then(|seconds| deadline(checked, seconds)));
             inputs
         } else if native::gate_check(check) {
-            vec![
-                gate_input(
-                    service,
-                    &snapshot.units,
-                    &applicable,
-                    &framework,
-                    &last_sent,
-                )
-                .await?,
-            ]
+            vec![gate_input(service, all_units, &applicable, &framework, &last_sent).await?]
         } else {
             let public = applicable
                 .iter()
                 .map(|unit| &ready[&unit.id])
                 .collect::<Vec<_>>();
-            let mut all = snapshot
-                .units
+            let mut all = all_units
                 .iter()
                 .filter(|unit| unit.closed.is_none())
                 .map(engine_units::public_unit)
                 .collect::<Vec<_>>();
             if feedback {
                 let known = framework_snapshot(service, &framework).await?;
-                all = followed(&snapshot.units, &known["units"], now());
+                all = followed(service, &known["units"], now()).await?;
             }
             vec![
                 json!({"units":public,"all":{"hosts":[{"id":service.host,"units":all}]},"last_sent":last_sent}),
@@ -470,7 +496,7 @@ pub(super) async fn framework_pass(
             }
             if native::timed_check(id) {
                 if activity.is_none() {
-                    let found = nudge_activity(service, &snapshot.units, &submitted, &last_sent);
+                    let found = nudge_activity(service, &submitted, &last_sent);
                     activity = Some(found.await?);
                 }
                 input["activity"] = json!(activity);

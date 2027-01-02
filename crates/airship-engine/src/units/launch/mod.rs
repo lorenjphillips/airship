@@ -86,7 +86,7 @@ pub struct Launcher {
     pub roots: Arc<RwLock<Vec<ManagedRoot>>>,
 }
 fn closed_pane_owner<'a>(
-    snapshot: &'a Snapshot,
+    units: &'a [Unit],
     unit: &Unit,
     panes: &[tmux::Pane],
     lookup: impl FnOnce(&Unit) -> storage::Result<Box<LaunchRecord>>,
@@ -106,8 +106,7 @@ fn closed_pane_owner<'a>(
             && saved.pane.as_ref() == Some(&pane.id)
             && saved.launch_id == pane.launch
     };
-    let saved = snapshot
-        .units
+    let saved = units
         .iter()
         .find(|saved| owns_pane(saved))
         .ok_or(storage::Error::RevisionChanged)?;
@@ -185,13 +184,13 @@ impl Launcher {
             other => self.probe_unavailable(unit, &other.to_string()),
         }
     }
-    pub fn verification_roots(&self) -> storage::Result<Vec<ManagedRoot>> {
-        let mut roots = self.roots.write().map_err(|_| storage::Error::Closed)?;
-        let Reply::VerificationRoots(current) = self.request(Request::VerificationRoots)? else {
+    pub fn verification_roots(&self, query: RootQuery) -> storage::Result<Vec<ManagedRoot>> {
+        let _guard = self.roots.read().map_err(|_| storage::Error::Closed)?;
+        let Reply::VerificationRoots(current) = self.request(Request::VerificationRoots(query))?
+        else {
             return Err(storage::Error::Closed);
         };
-        *roots = current;
-        Ok(roots.clone())
+        Ok(current)
     }
     fn adoption(&self, unit: &Unit) -> storage::Result<Option<tmux::Adoption>> {
         match self.request(Request::Session(Box::new(
@@ -274,7 +273,7 @@ impl Launcher {
                 .verify_process(pane, &root.managed()?.process)
                 .map_err(terminal_failure)?;
             self.recover(unit, root)?;
-            self.verification_roots()?;
+            self.verification_roots(RootQuery::Launch(unit.launch_id.clone()))?;
             return Ok(());
         }
         let process = NativeProcessInspector.inspect(pane.pid)?;
@@ -314,7 +313,7 @@ impl Launcher {
                     root,
                 })?;
             }
-            roots.retain(|root| root.process != managed.process);
+            roots.clear();
             roots.push(managed);
         }
         if release {
@@ -342,14 +341,11 @@ impl Launcher {
         Ok(stamp)
     }
     fn retire_closed_session(&self, unit: &Unit) -> storage::Result<()> {
-        let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
+        let request = Request::Select(Selection::PreviousPanes(unit.name.clone()));
+        let Reply::Selected(previous) = self.request(request)? else {
             return Err(storage::Error::Closed);
         };
-        if !snapshot
-            .units
-            .iter()
-            .any(|saved| saved.id != unit.id && saved.name == unit.name && saved.closed.is_some())
-        {
+        if previous.is_empty() {
             return Ok(());
         }
         let panes = self.server.read().panes().map_err(failure)?;
@@ -360,8 +356,8 @@ impl Launcher {
             Reply::Launch(record) => Ok(record),
             _ => Err(storage::Error::Closed),
         };
-        let Some((saved, root)) = closed_pane_owner(&snapshot, unit, &panes, lookup)? else {
-            for saved in snapshot.units.iter().filter(|saved| {
+        let Some((saved, root)) = closed_pane_owner(&previous, unit, &panes, lookup)? else {
+            for saved in previous.iter().filter(|saved| {
                 saved.id != unit.id
                     && saved.name == unit.name
                     && saved.closed.is_some()

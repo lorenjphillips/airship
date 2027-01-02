@@ -190,6 +190,19 @@ impl ManagedServer {
             .map(|_| ())
     }
 
+    pub fn close_aborted(&self, pane: &str, unit: &str, launch: &str) -> Result<()> {
+        if let Err(error) = self.close_stopped(pane, unit, launch)
+            && self
+                .read()
+                .panes()?
+                .iter()
+                .any(|row| row.id == pane && (row.launch.is_empty() || row.launch == launch))
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn kill(&self, owned: &OwnedPane) -> Result<()> {
         if self.4.is_some() {
             return Err(Error::Invalid("adopted pane cannot be killed"));

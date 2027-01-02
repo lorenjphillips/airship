@@ -23,6 +23,9 @@ pub fn native_argv(adapter: super::super::ReadAdapter, kind: &str) -> Vec<String
     let args: &[&str] = match kind {
         "version" => &["--version"],
         "help" => &["--help"],
+        "runner-help" if matches!(adapter, super::super::ReadAdapter::Codex) => {
+            &["app-server", "--help"]
+        }
         "login-help" => &["login", "--help"],
         "roster" => &["debug", "models"],
         "update" => &["update"],

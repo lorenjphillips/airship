@@ -31,7 +31,7 @@ fn connection(path: &Path, uid: u32, writable: bool) -> Result<Option<Connection
     for suffix in ["-wal", "-shm"] {
         validate_file(&PathBuf::from(format!("{}{suffix}", path.display())), uid)?;
     }
-    let connection = Connection::open_with_flags(
+    let connection = open_connection(
         fs::canonicalize(path)?,
         if writable {
             OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -126,7 +126,7 @@ pub(crate) fn migration_create(
         .mode(0o600)
         .open(&path)?
         .sync_all()?;
-    let mut connection = Connection::open_with_flags(
+    let mut connection = open_connection(
         &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
@@ -218,19 +218,19 @@ pub(crate) fn migration_import(
     )?;
     tx.commit()?;
     validate(&connection)?;
-    let snapshot = crate::units::store::snapshot(&connection)?;
+    let count: i64 = connection.query_row("SELECT count(*) FROM units", [], |row| row.get(0))?;
     let history = crate::units::store::history(&connection, 1000, true, None)?;
     let decisions = read_decisions(&connection, Instant::now(), 8 * 1024 * 1024)?;
-    if snapshot.units.len() != imported.units.len() || decisions.len() != imported.decisions.len() {
+    if usize::try_from(count).ok() != Some(imported.units.len())
+        || decisions.len() != imported.decisions.len()
+    {
         return Err(Error::MigrationRequired);
     }
     for expected in &imported.units {
-        let saved = snapshot
-            .units
-            .iter()
-            .find(|unit| unit.id == expected.unit.id)
+        let saved = crate::units::store::select_units(&connection, "id=?1", [&expected.unit.id])?
+            .pop()
             .ok_or(Error::MigrationRequired)?;
-        if serde_json::to_value(saved)? != serde_json::to_value(&expected.unit)? {
+        if serde_json::to_value(&saved)? != serde_json::to_value(&expected.unit)? {
             return Err(Error::MigrationRequired);
         }
         if let Some(expected) = &expected.history

@@ -13,7 +13,7 @@ pub(in crate::service) const FLOOR: u64 = 60;
 #[derive(Default)]
 pub(in crate::service) struct Schedule {
     seen: u64,
-    due: Option<Instant>,
+    pub(in crate::service) due: Option<Instant>,
 }
 
 impl Schedule {
@@ -96,14 +96,26 @@ fn bytes(value: &impl serde::Serialize) -> Result<usize, ErrorRecord> {
         .map_err(|e| error("internal", e.to_string()))
 }
 
+pub(in crate::service) async fn candidates(
+    service: &Service,
+) -> Result<session_ops::CompletionUnits, ErrorRecord> {
+    match session_ops::request(&service.writer, Request::CompletionUnits)
+        .await
+        .map_err(failure)?
+    {
+        Reply::CompletionUnits(source) => Ok(source),
+        _ => Err(error("internal", "missing completion units")),
+    }
+}
+
 pub(super) async fn local(
     service: &Service,
-    units: &[Unit],
+    source: &session_ops::CompletionUnits,
     eligible: &[(&Unit, u64)],
     framework: &airship_engine::framework::Framework,
 ) -> Result<(Vec<Value>, Option<u64>), ErrorRecord> {
     let owners = eligible.iter().map(|(unit, _)| unit.id.as_str()).collect();
-    let Results { mut rows, settling } = completion_rows(service, units, &owners, false).await?;
+    let Results { mut rows, settling } = completion_rows(service, source, &owners, false).await?;
     let mut retry = settling.then_some(FLOOR);
     let input = |recipients: Vec<Value>, lanes: Vec<Value>| {
         let mut input = json!({"all":{"hosts":[{"id":service.host}]}});
@@ -170,7 +182,9 @@ pub(in crate::service) async fn completion_input(
 ) -> Result<Value, ErrorRecord> {
     let eligible = owners.iter().map(|&owner| (owner, 0)).collect::<Vec<_>>();
     let framework = load_framework(service, Some("default"))?;
-    let (inputs, _) = local(service, units, &eligible, &framework).await?;
+    let mut source = candidates(service).await?;
+    source.units = units.to_vec();
+    let (inputs, _) = local(service, &source, &eligible, &framework).await?;
     let [input] = <[_; 1]>::try_from(inputs)
         .map_err(|_| error("internal", "expected one completion input"))?;
     Ok(input)
@@ -178,7 +192,7 @@ pub(in crate::service) async fn completion_input(
 
 async fn completion_rows<'a>(
     service: &Service,
-    units: &'a [Unit],
+    source: &'a session_ops::CompletionUnits,
     owners: &BTreeSet<&str>,
     forwarded: bool,
 ) -> Result<Results<'a>, ErrorRecord> {
@@ -186,7 +200,8 @@ async fn completion_rows<'a>(
     if owners.is_empty() {
         return Ok(results);
     }
-    let lanes = lineage::reportable(units, owners);
+    let mut lanes = lineage::reportable(&source.units, owners, forwarded);
+    lanes.retain(|lane| source.pending.contains(&lane.id));
     if let Some(checked) = units::settle::checked(service)? {
         results.settling = lanes
             .iter()
@@ -197,9 +212,7 @@ async fn completion_rows<'a>(
         let chunk = lanes
             .by_ref()
             .filter(|lane| {
-                lane.spec
-                    .parent
-                    .as_deref()
+                lineage::completion_parent(lane, forwarded)
                     .and_then(|parent| results.rows.get(parent))
                     .is_none_or(|batch| batch.len() <= native::COMPLETION_BATCH)
             })
@@ -263,12 +276,12 @@ async fn completion_rows<'a>(
                         .collect::<String>()
                 })
                 .unwrap_or_default();
-            let Some(parent) = lane.spec.parent.as_deref() else {
+            let Some(parent) = lineage::completion_parent(lane, forwarded) else {
                 continue;
             };
             results.rows.entry(parent).or_default().push(json!({
                 "task":task,"unit_id":lane.id,"launch_id":lane.launch_id,"name":lane.name,
-                "parent":lane.spec.parent,"role":lane.spec.role,"result":result
+                "parent":parent,"role":lane.spec.role,"result":result
             }));
         }
     }
@@ -278,6 +291,132 @@ async fn completion_rows<'a>(
 pub(in crate::service) struct Forwarding {
     cursor: usize,
     deferred: BTreeMap<(String, String), Deferral>,
+}
+
+type LaunchKey = (String, String);
+
+fn matches_launch(row: &Value, launches: &[LaunchKey]) -> bool {
+    launches
+        .iter()
+        .any(|(id, launch)| row["unit_id"] == *id && row["launch_id"] == *launch)
+}
+
+fn launch_key(row: &Value) -> Option<LaunchKey> {
+    Some((
+        row["unit_id"].as_str()?.into(),
+        row["launch_id"].as_str()?.into(),
+    ))
+}
+
+fn acknowledged(reply: &Value) -> Option<Vec<LaunchKey>> {
+    serde_json::from_value(reply["completions"].clone()).ok()
+}
+
+fn retry_only(reply: &Value) -> bool {
+    reply["retry_after_s"].is_u64() && acknowledged(reply).is_none()
+}
+
+struct Batch<'a> {
+    host: String,
+    remaining: Vec<&'a Value>,
+    receipts: Vec<LaunchKey>,
+}
+
+impl Batch<'_> {
+    async fn request(
+        &self,
+        service: &Service,
+        owner: &str,
+        rows: Value,
+    ) -> Result<Value, ErrorRecord> {
+        let mut caller = service_caller(service)?;
+        super::super::config::remote(
+            service,
+            &mut caller,
+            units::lanes::targeting(CommandId::InternalLaneDone, owner),
+            &self.host,
+            Some(rows.to_string()),
+        )
+        .await
+    }
+
+    async fn redirected(&self, service: &Service, owner: &str) -> Result<Value, ErrorRecord> {
+        let probe = self.request(service, owner, json!([])).await?;
+        if retry_only(&probe) {
+            return Ok(probe);
+        }
+        if probe["completions"] == json!([]) && probe.get("moved_to").is_none() {
+            return self.request(service, owner, json!(self.remaining)).await;
+        }
+        let Some(next) = probe["moved_to"].as_str() else {
+            return Err(error("unreachable", "completion owner not confirmed"));
+        };
+        if probe["completions"] != json!([]) || probe.get("retry_after_s").is_some() {
+            return Err(error("unreachable", "invalid completion redirect reply"));
+        }
+        let identities = self
+            .remaining
+            .iter()
+            .map(|row| {
+                json!({
+                    "unit_id":row["unit_id"], "launch_id":row["launch_id"], "parent":owner
+                })
+            })
+            .collect();
+        let reply = self
+            .request(service, owner, Value::Array(identities))
+            .await?;
+        if reply["moved_to"] != next && !retry_only(&reply) {
+            return Err(error(
+                "unreachable",
+                "completion owner moved during receipt lookup",
+            ));
+        }
+        Ok(reply)
+    }
+
+    async fn send(&mut self, service: &Service, owner: &str) -> Result<Option<u64>, ErrorRecord> {
+        const MAX_REDIRECTS: usize = 4;
+        let mut visited = BTreeSet::from([service.host.clone()]);
+        for hop in 0..=MAX_REDIRECTS {
+            if !visited.insert(self.host.clone()) {
+                return Err(error("unreachable", "lane completion redirect cycle"));
+            }
+            let reply = if hop == 0 {
+                self.request(service, owner, json!(self.remaining)).await?
+            } else {
+                self.redirected(service, owner).await?
+            };
+            let Some(acknowledged) = acknowledged(&reply) else {
+                return Ok(reply["retry_after_s"].as_u64());
+            };
+            self.remaining.retain(|row| {
+                if matches_launch(row, &acknowledged)
+                    && let Some(key) = launch_key(row)
+                {
+                    self.receipts.push(key);
+                    return false;
+                }
+                true
+            });
+            let Some(next) = reply["moved_to"].as_str() else {
+                return Ok(reply["retry_after_s"].as_u64());
+            };
+            if self.remaining.is_empty() {
+                return Ok(None);
+            }
+            if next == service.host
+                || !Config::load(&service.home)?
+                    .hosts
+                    .iter()
+                    .any(|host| host == next)
+            {
+                return Err(error("unreachable", "invalid lane completion redirect"));
+            }
+            self.host = next.to_owned();
+        }
+        Err(error("unreachable", "too many lane completion redirects"))
+    }
 }
 
 enum Deferral {
@@ -307,14 +446,15 @@ fn offered<'a>(rows: impl Iterator<Item = &'a Value>) -> u64 {
 
 pub(in crate::service) async fn forward(
     service: &Service,
-    units: &[Unit],
+    source: &session_ops::CompletionUnits,
     forwarding: &mut Forwarding,
     actions: &mut Vec<Value>,
 ) -> Result<Option<Instant>, ErrorRecord> {
     let mut routes = BTreeMap::new();
-    for lane in units {
-        if let Some(parent) = lane.spec.parent.as_deref()
-            && let lineage::Owner::Elsewhere { host, unit } = lineage::owner(units, lane)
+    for lane in &source.units {
+        if source.pending.contains(&lane.id)
+            && let Some(parent) = lane.spec.parent.as_deref()
+            && let lineage::Owner::Elsewhere { host, unit } = lineage::owner(&source.units, lane)
         {
             routes.insert(parent, (host, unit));
         }
@@ -340,7 +480,7 @@ pub(in crate::service) async fn forward(
             (!matches!(forwarding.deferral(route), Some(Deferral::Wait(..)))).then_some(parent)
         })
         .collect::<BTreeSet<_>>();
-    let Results { rows, settling } = completion_rows(service, units, &owners, true).await?;
+    let Results { rows, settling } = completion_rows(service, source, &owners, true).await?;
     if settling {
         retry = sooner(retry, deadline(Instant::now(), FLOOR));
     }
@@ -367,26 +507,19 @@ pub(in crate::service) async fn forward(
     for chunk in batches.chunks(8) {
         let mut pending = Vec::new();
         for ((host, owner), rows) in chunk {
+            let mut batch = Batch {
+                host: (*host).to_owned(),
+                remaining: rows.iter().collect(),
+                receipts: Vec::new(),
+            };
             pending.push(Box::pin(async move {
-                let request = async {
-                    let mut caller = service_caller(service)?;
-                    let invocation = units::lanes::targeting(CommandId::InternalLaneDone, owner);
-                    super::super::config::remote(
-                        service,
-                        &mut caller,
-                        invocation,
-                        host,
-                        Some(json!(rows).to_string()),
-                    )
-                    .await
-                };
                 let until = cutoff.min(tokio::time::Instant::now() + attempt);
-                let response = tokio::time::timeout_at(until, request).await;
-                ((*host, *owner), *rows, response)
+                let response = tokio::time::timeout_at(until, batch.send(service, owner)).await;
+                ((*host, *owner), batch, response)
             }));
         }
         while !pending.is_empty() {
-            let (index, (route, rows, response)) = std::future::poll_fn(|context| {
+            let (index, (route, batch, response)) = std::future::poll_fn(|context| {
                 for (index, request) in pending.iter_mut().enumerate() {
                     if let std::task::Poll::Ready(result) = request.as_mut().poll(context) {
                         return std::task::Poll::Ready((index, result));
@@ -396,59 +529,48 @@ pub(in crate::service) async fn forward(
             })
             .await;
             drop(pending.swap_remove(index));
-            let (host, owner) = route;
-            let destination = (host.to_owned(), owner.to_owned());
+            let (via, owner) = route;
+            let destination = (via.to_owned(), owner.to_owned());
             forwarding.deferred.remove(&destination);
+            let Batch {
+                host,
+                remaining,
+                receipts,
+            } = batch;
             let all = &waiting[&route];
-            let accepted = match response {
-                Ok(Ok(value)) => value,
+            let held = || {
+                let refused = all.iter().filter(|row| !matches_launch(row, &receipts));
+                Deferral::Held(offered(refused))
+            };
+            let received = Instant::now();
+            let delay = match response {
+                Ok(Ok(Some(wait))) => Some(Deferral::Wait(received, wait)),
+                Ok(Ok(None)) if !receipts.is_empty() && all.len() > native::COMPLETION_BATCH => {
+                    Some(Deferral::Wait(received, FLOOR))
+                }
+                Ok(Ok(None)) => (!remaining.is_empty()).then(held),
                 response => {
                     let failure = response.ok().and_then(Result::err);
+                    actions.push(json!({"step":"framework","check":"lane-done","host":host,
+                    "result":"deferred","error":failure}));
                     if failure
                         .as_ref()
                         .is_some_and(|failure| failure.code == "unit_not_found")
                     {
-                        let refused = Deferral::Held(offered(all.iter()));
-                        forwarding.deferred.insert(destination, refused);
+                        Some(held())
                     } else {
-                        retry = sooner(retry, deadline(Instant::now(), FLOOR));
+                        retry = sooner(retry, deadline(received, FLOOR));
+                        None
                     }
-                    actions.push(json!({"step":"framework","check":"lane-done","host":host,
-                    "result":"deferred","error":failure}));
-                    continue;
                 }
             };
-            let receipts: Vec<(String, String)> =
-                serde_json::from_value(accepted["completions"].clone()).unwrap_or_default();
-            let taken = |row: &Value| {
-                receipts
-                    .iter()
-                    .any(|(id, launch)| row["unit_id"] == *id && row["launch_id"] == *launch)
-            };
-            let receipts = rows
-                .iter()
-                .filter(|row| taken(row))
-                .filter_map(|row| Some((row["unit_id"].as_str()?, row["launch_id"].as_str()?)))
-                .map(|(id, launch)| (id.to_owned(), launch.to_owned()))
-                .collect::<Vec<_>>();
-            let progressed = !receipts.is_empty();
-            let received = Instant::now();
-            let delay = if let Some(wait) = accepted["retry_after_s"].as_u64() {
-                retry = sooner(retry, deadline(received, wait));
-                Some(Deferral::Wait(received, wait))
-            } else if progressed && all.len() > rows.len() {
-                retry = sooner(retry, deadline(received, FLOOR));
-                Some(Deferral::Wait(received, FLOOR))
-            } else if receipts.len() < rows.len() {
-                let refused = all.iter().filter(|row| !taken(row));
-                Some(Deferral::Held(offered(refused)))
-            } else {
-                None
-            };
+            if let Some(Deferral::Wait(_, seconds)) = delay {
+                retry = sooner(retry, deadline(received, seconds));
+            }
             if let Some(delay) = delay {
                 forwarding.deferred.insert(destination, delay);
             }
-            if progressed {
+            if !receipts.is_empty() {
                 session_ops::request(&service.writer, Request::Reported(receipts))
                     .await
                     .map_err(failure)?;
@@ -487,30 +609,30 @@ pub(in crate::service) async fn receive(
     if rows.len() > 128 {
         return Err(error("bad_args", "completion batch exceeds 128 lanes"));
     }
-    let saved = units::snapshot(service).await?;
     let target = text(invocation, "target");
-    let owner = saved
-        .units
-        .iter()
-        .find(|unit| unit.id == target && unit.closed.is_none())
-        .ok_or_else(|| error("unit_not_found", "completion owner is not open here"))?;
+    let missing = || error("unit_not_found", "completion owner is not open here");
+    let owner = units::by_id(service, target).await?.ok_or_else(missing)?;
+    let moved_to = if owner.closed.is_some() {
+        Some(engine_units::move_hooks::moved_to(&owner).ok_or_else(missing)?)
+    } else {
+        None
+    };
     let state = state(service, &owner.id).await?;
     let mut acknowledged = Vec::<(String, String)>::new();
     let mut pending = Vec::new();
     for row in rows {
         let id = row["unit_id"].as_str().unwrap_or_default();
         let launch = row["launch_id"].as_str().unwrap_or_default();
-        if id.is_empty()
-            || id.len() > 128
-            || id.contains(':')
-            || launch.len() != 32
-            || !launch.bytes().all(|c| c.is_ascii_hexdigit())
+        if !session_ops::valid_completion(id, launch)
             || row["parent"].as_str().map(lineage::unit_id) != Some(&owner.id)
         {
             return Err(error("bad_args", "invalid completion identity"));
         }
-        if state.remote_reported.contains(&format!("{id}:{launch}")) {
+        if state.has_receipt(id, launch) {
             acknowledged.push((id.into(), launch.into()));
+            continue;
+        }
+        if moved_to.is_some() {
             continue;
         }
         let result = if row["result"]["status"] == "interrupted" {
@@ -525,6 +647,9 @@ pub(in crate::service) async fn receive(
             json!({"unit_id":format!("{origin_host}:{id}"),"launch_id":launch,
             "parent":owner.id,"role":"lane","task":row["task"],"name":name,"result":result}),
         );
+    }
+    if let Some(host) = moved_to {
+        return Ok((json!({"completions":acknowledged,"moved_to":host}), None));
     }
     if pending.is_empty() {
         return Ok((json!({"completions":acknowledged}), None));
@@ -571,7 +696,7 @@ pub(in crate::service) async fn receive(
         nudge: None,
         finding: None,
     };
-    let admitted = super::framework_jobs::send_framework(service, owner, &message, send)
+    let admitted = super::framework_jobs::send_framework(service, &owner, &message, send)
         .await
         .ok()
         .and_then(|(_, receipt)| receipt);

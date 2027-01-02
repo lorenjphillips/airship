@@ -91,12 +91,7 @@ pub(super) async fn reparent_existing(
     let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
     let _guard = context.gate.lock().await;
     super::super::runtime_cmds::launchable(service, &spec)?;
-    caller
-        .revalidate(
-            &NativeProcessInspector,
-            &scope(&service.host, service.uid, &service.current_roots().await?),
-        )
-        .map_err(|e| error(e.code(), e.to_string()))?;
+    service.revalidate(caller, CallerCheck::Local).await?;
     let reply = session_ops::request(
         &service.writer,
         Request::Mutate(Box::new(Mutation {

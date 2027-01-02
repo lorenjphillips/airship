@@ -195,6 +195,7 @@ final class NativeChecks {
         let launcher = sources.appendingPathComponent("AirshipApp.swift")
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.copyItem(at: app.appendingPathComponent("Tests/FixtureEvent.swift"), to: sources.appendingPathComponent("FixtureEvent.swift"))
         if rendering {
             let viewerText = sources.appendingPathComponent("ViewerText.swift")
             try String(contentsOf: viewerText, encoding: .utf8).replacingOccurrences(of: "final class ViewerTextView: NSTextView {", with: "final class ViewerTextView: NSTextView {\n    override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); ViewerDrawProbe.record(self) }").write(to: viewerText, atomically: true, encoding: .utf8)
@@ -206,7 +207,7 @@ final class NativeChecks {
                     ("let gen = generation", "SwitchTrace.mark(\"launch\"); let gen = generation"),
                     ("try p.run(); process = p", "try p.run(); SwitchTrace.mark(\"process\"); process = p"),
                     ("if let parsed = TranscriptParser.parse(line)", "SwitchTrace.mark(\"bytes\"); SwitchTrace.record(\"page_bytes\", Double(line.count)); if let parsed = TranscriptParser.parse(line)"),
-                    ("prepare(page.events ?? [])", "SwitchTrace.mark(\"prepare_start\"); prepare(page.events ?? []); SwitchTrace.mark(\"prepared\")")
+                    ("page.events = page.events.map(prepareEvents)", "SwitchTrace.mark(\"prepare_start\"); page.events = page.events.map(prepareEvents); SwitchTrace.mark(\"prepared\")")
                 ],
                 "ChatSession.swift": [("history.reconcile(page)", "SwitchTrace.mark(\"apply_start\"); history.reconcile(page); SwitchTrace.mark(\"applied\")")],
                 "ChatWaiting.swift": [("delayed = true", "delayed = true; SwitchTrace.mark(\"hint\")")],
@@ -235,6 +236,7 @@ final class NativeChecks {
                     ("static let limit = 400", "static var limit = 400")
                 ],
                 "ChatScroll.swift": [
+                    ("aiming = Task { @MainActor [weak self] in", "ChatLayoutHarness.aims += 1; aiming = Task { @MainActor [weak self] in defer { ChatLayoutHarness.aims -= 1 }"),
                     ("Task.sleep(for: .milliseconds(16))", "ChatLayoutHarness.correctionTick()"),
                     ("scroll.extent = extent", #"ChatLayoutHarness.record(\.geometry); scroll.extent = extent"#),
                     ("init(_ geometry: ScrollGeometry) {", "init(_ geometry: ScrollGeometry) { ChatLayoutHarness.sample(geometry)"),
@@ -243,6 +245,7 @@ final class NativeChecks {
                     ("let revised = previous.revision", #"if previous.viewport != next.viewport { ChatLayoutHarness.record(\.sizes) }; let revised = previous.revision"#)
                 ],
                 "ChatView.swift": [
+                    (".focused($toolFocused)", #".focused($toolFocused).onReceive(NotificationCenter.default.publisher(for: ChatLayoutHarness.focusTool)) { if $0.object as? String == item.id { toolFocused = true } }"#),
                     ("input: input, queue: queue).padding(.bottom, Space.x16)", "input: input, queue: queue).padding(.bottom, Space.x16).modifier(ChatLayoutHarness.MeasureRow())"),
                     ("scroll.follow(", #"ChatLayoutHarness.record(\.follows); scroll.follow("#),
                     ("viewportHeight = height", #"ChatLayoutHarness.record(\.heights); viewportHeight = height"#)
@@ -269,7 +272,7 @@ final class NativeChecks {
                 try source.write(to: url, atomically: true, encoding: .utf8)
             }
             let names = Self.regressions + Self.shared
-            for name in names + ["ChatScrollHarness", "TierHarness", "FixtureEvent"] {
+            for name in names + ["ChatScrollHarness", "TierHarness"] {
                 let source = try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").replacingOccurrences(of: "@main\nstruct", with: "struct")
                 try source.write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
             }

@@ -640,7 +640,7 @@ fn uninstall_maintenance_keeps_authority_reads_available_after_restart() -> Test
         return Err("missing authority revision".into());
     };
     assert!(matches!(
-        maintenance.submit_blocking(DbRequest::Units(crate::units::Request::VerificationRoots))?,
+        maintenance.submit_blocking(DbRequest::Units(crate::units::Request::VerificationRoots(crate::units::RootQuery::Pids(vec![42]))))?,
         DbReply::Units(crate::units::Reply::VerificationRoots(roots)) if roots.is_empty()
     ));
     assert!(matches!(

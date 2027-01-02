@@ -15,14 +15,19 @@ pub(crate) fn run(home: &Path, host: &str, invocation: Invocation) -> Result<Val
         CommandId::MigrateCheck => serde_json::to_value(migrate::check(home, uid))
             .map_err(|failure| error("internal", failure.to_string())),
         CommandId::MigrateStatus => migrate::status(home, uid).map_err(storage_error),
-        CommandId::MigrateApply | CommandId::MigrateAbort => {
+        CommandId::MigrateApply | CommandId::MigrateAbort | CommandId::RepairOperationTotals => {
             if invocation.arguments.get("operator") != Some(&Value::Bool(true)) {
                 return Err(error(
                     "operator_flag_required",
-                    "migration writes require --operator",
+                    "offline writes require --operator",
                 ));
             }
-            let (own, _) = admit_run(home, host, &NativeProcessInspector)?;
+            let own = admit_run(home, host, &NativeProcessInspector)?;
+            if invocation.command == CommandId::RepairOperationTotals {
+                return airship_engine::storage::repair_operation_totals(home, own.identity.uid)
+                    .map(|generations| json!({"generations": generations}))
+                    .map_err(storage_error);
+            }
             if invocation.command == CommandId::MigrateAbort {
                 return migrate::abort(home, own.identity.uid).map_err(storage_error);
             }

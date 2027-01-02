@@ -18,7 +18,7 @@ pub(super) async fn pure_transition(
         expected_revision: record.revision,
         to,
         launch_id: None,
-        evidence: evidence.clone(),
+        evidence,
     };
     if record.role == Role::Destination && record.binding.destination != service.host {
         let source = self::record(service, &record.binding.id, Role::Source).await?;
@@ -35,19 +35,122 @@ pub(super) async fn pure_transition(
     moves::request(&service.writer, Request::Intent(Box::new(step.clone())))
         .await
         .map_err(failure)?;
+    resolve_pure(service, record, &step).await
+}
+
+async fn resolve_pure(
+    service: &Service,
+    record: &Record,
+    step: &moves::Step,
+) -> Result<(), ErrorRecord> {
     moves::request(
         &service.writer,
         Request::Resolve {
-            key: step.key,
-            driver: step.driver,
+            key: step.key.clone(),
+            driver: record.driver.clone(),
             outcome: moves::Outcome::Completed,
             failure: None,
-            evidence: Box::new(evidence),
+            evidence: Box::new(step.evidence.clone()),
         },
     )
     .await
     .map_err(failure)?;
     Ok(())
+}
+
+pub(super) async fn recover_finalization(
+    service: &Service,
+    destination: &Record,
+    attempts: &[moves::Attempt],
+) -> Result<bool, ErrorRecord> {
+    let Some(attempt) = attempts.iter().find(|attempt| {
+        attempt.step.key.role == Role::Destination
+            && attempt.step.key.phase == moves::Phase::Finalize
+            && matches!(attempt.step.to, State::Aborted | State::Expired)
+    }) else {
+        return Ok(false);
+    };
+    match attempt.outcome {
+        moves::Outcome::Intended => resolve_pure(service, destination, &attempt.step).await?,
+        moves::Outcome::Completed => {}
+        moves::Outcome::Unknown | moves::Outcome::Failed => {
+            return Err(error(
+                "move_frozen",
+                "destination finalization was not confirmed",
+            ));
+        }
+    }
+    Ok(true)
+}
+
+pub(super) async fn recover_destination(
+    service: &Service,
+    view: &View,
+) -> Result<bool, ErrorRecord> {
+    use airship_engine::units::move_hooks::DESTINATION_ABORTED;
+    let Some(destination) = view.destination.as_ref().filter(|d| {
+        d.binding.destination == service.host
+            && !d.state.terminal()
+            && !moves::rollback::quarantined(d)
+    }) else {
+        return Ok(false);
+    };
+    if recover_finalization(service, destination, &view.attempts).await? {
+        return Ok(true);
+    }
+    if let Some(launch) = &destination.destination_launch
+        && matches!(destination.state, State::Prepared | State::Starting)
+        && destination.binding.source != service.host
+        && let Some(unit) = units::by_id(service, &destination.binding.unit).await?
+        && unit.launch_id == *launch
+        && unit.closed.is_some()
+        && unit.diagnostic.as_deref() == Some(DESTINATION_ABORTED)
+    {
+        Box::pin(abort_local(service, destination)).await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(super) fn expiry_due(destination: &Record) -> bool {
+    destination.role == Role::Destination
+        && !moves::rollback::quarantined(destination)
+        && matches!(
+            destination.state,
+            State::Reserved | State::Staged | State::Prepared
+        )
+        && destination
+            .expires
+            .is_some_and(|expires| expires <= SystemClock.now())
+}
+
+pub(super) async fn expire(service: &Service, id: &str) -> Result<(), ErrorRecord> {
+    let view = view(service, id).await?;
+    let Some(destination) = view.destination.as_ref().filter(|d| expiry_due(d)) else {
+        return Ok(());
+    };
+    if recover_destination(service, &view).await? {
+        return Ok(());
+    }
+    if view.attempts.iter().any(|attempt| {
+        attempt.step.key.role == Role::Destination
+            && matches!(
+                attempt.outcome,
+                moves::Outcome::Intended | moves::Outcome::Unknown
+            )
+    }) {
+        return abort_local(service, destination).await;
+    }
+    Box::pin(trust::cleanup(service, destination)).await?;
+    let _ = conversation::withdraw(service, destination).await;
+    pure_transition(
+        service,
+        destination,
+        moves::Phase::Finalize,
+        State::Expired,
+        moves::Evidence::None,
+    )
+    .await
 }
 
 pub(super) async fn refuse_stop(
@@ -136,18 +239,7 @@ pub(super) async fn recover_rollback_transition(
                 ) | (State::RolledBack, moves::Evidence::Restored { .. })
             )
     }) {
-        moves::request(
-            &service.writer,
-            Request::Resolve {
-                key: attempt.step.key.clone(),
-                driver: source.driver.clone(),
-                outcome: moves::Outcome::Completed,
-                failure: None,
-                evidence: Box::new(attempt.step.evidence.clone()),
-            },
-        )
-        .await
-        .map_err(failure)?;
+        resolve_pure(service, &source, &attempt.step).await?;
         source = record(service, &source.binding.id, Role::Source).await?;
     }
     Ok(source)
@@ -425,15 +517,6 @@ pub(super) async fn rollback_launch(service: &Service, source: &Record) -> Resul
     launch_unit(service, source, &launch, true).await?;
     if source.spec["runner"] != true && source.spec["command"] != true {
         native(service, &unit(service, &source.binding.unit).await?, true).await?;
-    }
-    if source.spec["runner"] == true {
-        airship_engine::units::steps::release(
-            &service.writer,
-            &source.binding.unit,
-            &source.binding.id,
-        )
-        .await
-        .map_err(storage_error)?;
     }
     moves::request(
         &service.writer,

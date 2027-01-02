@@ -141,6 +141,20 @@ Five subsequent runs under compiler load recorded these startup times with event
 | 4 | 9.24 ms | 9.47 ms | 150.00 ms |
 | 5 | 5.41 ms | 9.83 ms | 142.09 ms |
 
+### Fixture readiness and visible results
+
+Before timing cancellation, the harness waits for the child to report the operation ID and signal acceptance. It then allows two seconds for cancellation. The host isolation check waits for a stalled read to start before timing the healthy read and send together. Their one-second limit includes launch. Cold startup still has to show live rows in 0.7 seconds and finish its reads in 1.6 seconds. An established feed has three seconds to report a stop and eight seconds to reconnect.
+
+The lifecycle and recovery checks give fixtures 15 seconds to start. They allow four seconds for all recorded child processes to exit. After a damaged frame or a later ownership reset, the fixture waits for the client to close stdin. It records a failure if stdin stays open for four seconds or the ordinary 25-second lifetime expires. A separate lifecycle check reads the original page, changes ownership and waits for the reset. It holds stdin open for 250 ms to catch a follower that exits on its own, then closes it and checks that the follower exits.
+
+The transcript harness times shutdown from the stop request or the stream loss notification. One follower ignores termination to exercise the one-second forced exit. The 1.1-second budget includes reaping and observing the exit. A longer diagnostic wait distinguishes a late exit from a surviving child. The idle CPU sample begins after exit.
+
+The rendering harness records page application and first paint separately. Cold first paint from activation must take less than 100 ms locally and less than three seconds for the delayed remote page. A 15-second timer identifies the pending switch even if the display link never fires.
+
+The chat layout harness advances the correction clock once per observed run-loop turn. When loading a streaming history, it spaces pending corrections by the app’s 16 ms interval so the lazy stack can place rows between ticks. Each subsequent revision still gets six turns. An independent 15-second timeout names the stage if the loop never reaches `beforeWaiting`. Quiet append and streaming setup require visible rows, follow mode and a bottom gap within 13 points both on turn 36 and when the first correction sequence finishes. The harness reports the first pinned turn, elapsed time and missed observations. Earlier pages have 15 seconds to arrive. Interactive geometry has three seconds including 100 ms of stable observations.
+
+The long note and tall reply checks also cover Find during a full replacement (issue 651). They enter from a pinned transcript and keep the same 36 turns for dispatch, layout and corrections followed by eight observations.
+
 ### Earlier chat layout failures (issue 552)
 
 These runs of `ChatLayoutHarness` used in-memory rows and measured the 500 ms limit from the action to the last blank sample. A visible frame between blank samples did not reset the clock. In baseline run 3, a resize in shape 3 took 480 ms to the last blank sample, even though the longest continuous blank was 112 ms. The harness reports each failure immediately with scroll geometry and the mounted row count so earlier failures survive a later stall.
@@ -364,6 +378,18 @@ Find counts up to 1,000 occurrences per event. Tool matches follow the displayed
 A Find command uses the same bounded scroll attempt as a row jump. Once the lazy stack places the target, the selected text view supplies the line fragments for the highlighted glyphs. Chat reveals those lines inside a scrolling detail first and then in the transcript. A code language match uses the fence header line. The attempt shares the row jump's correction limit and cancellation on interaction. Layout callbacks never start a new attempt.
 
 Each mounted message view reuses its assembled Markdown while the prepared document identity, tone, theme revision and zoom level are unchanged. Stepping through matches changes temporary marks and preserves text storage, measurement and code views. The assembled message lives with the view and adds no entries to the retained history.
+
+### Find during a full replacement (issue 651)
+
+On macOS 27.2.1 the layout harness failed the long note check in 4 of 12 runs on `c5e16ca0`. Calling `browse()` just before replacement still failed it in 3 of 12 runs and missed the tall reply after reconciliation in another 3. Both paths call `resume()` inside `replace`, so the comparison changes the state on entry only.
+
+In a failing trace, Find entered browsing with five old rows mounted. When the revision arrived, only the new reply following the note was mounted and the follow guard skipped the bottom scroll. Aiming at the note's top dropped the reply and left no rows at offset 28. A detour brought the reply back for one turn. Waiting for the end of the turn alone also failed with only that reply placed.
+
+For two nonempty pages that share no event IDs, mark the replacement in the history and in the stack's row measurement. If a Find command selects a match before that measurement arrives, start the jump by centering the first displayed row while the old rows are still mounted. This gives the stack a starting position even when the match is inside a very tall reply. Waiting until the first layout to request that position could still leave the top of a tall reply outside the document.
+
+The jump waits once for the background geometry reader to report the new page, then checks cancellation and the selection before aiming at the match. In traces of both cases, the old rows had unmounted and the first row and target were mounted when Find aimed at the match. The scroll view and lazy stack keep their identities. A passive Find refresh or an empty result leaves following alone. Jump to Latest or a gesture back to the bottom resumes following as usual.
+
+The final harness passed 12 consecutive standalone runs, five more alongside four-job Cargo builds and one full app check. The tall reply after reconciliation stayed at zero in all 144 samples. The long note check also verifies that the reader enters from following and ends browsing with the note as the reading anchor.
 
 ## Fenced code in chat (issue 17)
 

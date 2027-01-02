@@ -399,7 +399,12 @@ pub(super) async fn reap(
     }
     let mut local = cascade(service, &job.operation, Some(finished), attempted).await?;
     let mut asking = Vec::new();
-    for lane in &saved.units {
+    let reaped = select(
+        service,
+        Selection::Ids(local.reaped.keys().cloned().collect()),
+    )
+    .await?;
+    for lane in &reaped {
         let question = match local.reaped.remove(&lane.id) {
             None => continue,
             Some(Some(notes)) => notes.asking,

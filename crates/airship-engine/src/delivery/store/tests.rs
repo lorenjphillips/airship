@@ -261,7 +261,7 @@ fn insert_decision(db: &Connection, id: &str) -> Result<()> {
     db.execute("INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,context,status,revision,created_at,updated_at,delivery) VALUES(?1,'fixture','unit:unit','unit','{\"kind\":\"unit\",\"unit\":\"unit\"}','Which?','verbatim\nanswer','[\"one\",\"two\"]','','open',1,1000,1000,'pane')",[id])?;
     Ok(())
 }
-fn answer(db: &mut Connection, id: &str) -> Result<()> {
+pub(crate) fn answer(db: &mut Connection, id: &str) -> Result<String> {
     let Reply::Accepted { operation, .. } = mutate(
         db,
         Action::Answer {
@@ -275,10 +275,10 @@ fn answer(db: &mut Connection, id: &str) -> Result<()> {
     else {
         return Err(Error::NotFound);
     };
-    apply(db, Request::Arm(operation), 1000)?;
-    Ok(())
+    apply(db, Request::Arm(operation.clone()), 1000)?;
+    Ok(operation)
 }
-fn intent_request(message: Option<String>, channel: &str) -> Intent {
+pub(crate) fn intent_request(message: Option<String>, channel: &str) -> Intent {
     Intent {
         turn: None,
         control: None,
@@ -383,7 +383,7 @@ fn expire_receipt(db: &mut Connection, attempt: &Attempt) -> Result<()> {
     )?;
     Ok(())
 }
-fn evidence(attempt: &Attempt) -> Evidence {
+pub(crate) fn evidence(attempt: &Attempt) -> Evidence {
     Evidence {
         attempt: attempt.id.clone(),
         unit: "unit".into(),
@@ -1922,6 +1922,31 @@ fn queue_cas_unknown_edit_and_capacity_are_atomic() -> Result<()> {
     Ok(())
 }
 #[test]
+fn work_units_skip_closed_queue_and_decision_history_within_a_fixed_query_budget() -> Result<()> {
+    let mut db = database()?;
+    enqueue(&mut db, "waiting")?;
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500)
+         INSERT INTO units SELECT 'old-'||i,'old-'||i,'fixture','{}','past-'||i,
+         NULL,NULL,'closed',NULL,1,1000,1001,'start' FROM n;
+         INSERT INTO delivery_queues SELECT id,1,json_set(payload,'$.unit',id,
+         '$.messages[0].text',printf('%.*c',8192,'x'))
+         FROM units CROSS JOIN delivery_queues WHERE closed IS NOT NULL AND unit='unit';
+         INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,
+                               context,status,revision,created_at,updated_at,answer,answered_at,delivery)
+         SELECT 'decision-'||id,host,'unit:'||id,'unit',json_object('kind','unit','unit',id),
+                'Which?','one','[]','','answered',2,1000,1001,'one',1001,'pane'
+         FROM units WHERE closed IS NOT NULL;
+         INSERT INTO units VALUES('idle','idle','fixture','{}','idle-launch','idle-session',
+                                  '%2','live',NULL,1,1000,NULL,'start');",
+    )?;
+    db.progress_handler(1000, Some(|| true))?;
+    assert!(matches!(apply(&mut db, Request::WorkUnits, 1000)?,
+        Reply::PendingUnits(units) if units == ["unit"]));
+    Ok(())
+}
+
+#[test]
 fn work_units_include_queued_answers_and_uncertain_deliveries() -> Result<()> {
     let mut db = database()?;
     let work = |db: &mut Connection| -> Result<Vec<String>> {
@@ -1930,20 +1955,30 @@ fn work_units_include_queued_answers_and_uncertain_deliveries() -> Result<()> {
             _ => Err(Error::NotFound),
         }
     };
+    let check = |db: &mut Connection| -> Result<()> {
+        assert_eq!(work(db)?, ["unit"]);
+        db.execute("UPDATE units SET closed=1001", [])?;
+        assert!(work(db)?.is_empty());
+        db.execute("UPDATE units SET closed=NULL,phase='stopped'", [])?;
+        assert!(work(db)?.is_empty());
+        db.execute("UPDATE units SET phase='live'", [])?;
+        assert_eq!(work(db)?, ["unit"]);
+        Ok(())
+    };
     assert!(work(&mut db)?.is_empty());
     let id = enqueue(&mut db, "queued")?;
-    assert_eq!(work(&mut db)?, ["unit"]);
+    check(&mut db)?;
     let attempt = begin(&mut db, Some(id), "tick")?.ok_or(Error::NotFound)?;
-    assert_eq!(work(&mut db)?, ["unit"]);
+    check(&mut db)?;
     submit(&mut db, &attempt)?;
     assert!(confirmed(&mut db, evidence(&attempt))?);
     assert!(work(&mut db)?.is_empty());
     insert_decision(&db, "decision")?;
     assert!(work(&mut db)?.is_empty());
     answer(&mut db, "decision")?;
-    assert_eq!(work(&mut db)?, ["unit"]);
+    check(&mut db)?;
     let attempt = begin(&mut db, None, "tick")?.ok_or(Error::NotFound)?;
-    assert_eq!(work(&mut db)?, ["unit"]);
+    check(&mut db)?;
     submit(&mut db, &attempt)?;
     assert!(confirmed(&mut db, evidence(&attempt))?);
     assert!(work(&mut db)?.is_empty());

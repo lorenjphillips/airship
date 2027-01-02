@@ -1,3 +1,5 @@
+mod installation;
+pub(super) use installation::installation_rows;
 mod worktrees;
 use super::*;
 use airship_engine::{
@@ -123,6 +125,7 @@ fn local_files(home: &Path, host: &str, uid: u32, runner: &dyn Runner) -> Vec<Ch
             .remedy("restore owner-only state directory access after inspecting ownership"),
         );
     }
+    rows.extend(airship_engine::doctor::operation_totals(home, host, uid));
     let version = probe::text(runner, "tmux", &["-V"]);
     let tmux_ok = version
         .as_deref()
@@ -181,6 +184,11 @@ async fn shell_probe(
     kind: &str,
 ) -> Result<airship_engine::host::probe::Output, ErrorRecord> {
     let argv = roster::native_argv(adapter, kind);
+    let command = if adapter.runner_probe_stdout_only(kind) {
+        r#"PATH=$1; export PATH; shift; exec "$@""#
+    } else {
+        r#"PATH=$1; export PATH; shift; exec "$@" 2>&1"#
+    };
     let path = airship_engine::config::command_path(
         &service.home,
         &std::env::var_os("PATH").unwrap_or_default(),
@@ -188,7 +196,7 @@ async fn shell_probe(
     tokio::task::spawn_blocking(move || {
         let mut arguments = vec![
             "-c".into(),
-            "PATH=$1; export PATH; shift; exec \"$@\" 2>&1".into(),
+            command.into(),
             "airship-probe".into(),
             path.to_string_lossy().into_owned(),
         ];
@@ -212,41 +220,17 @@ async fn runtime_rows(
     adapter: ReadAdapter,
     managed: Option<bool>,
 ) -> Vec<Check> {
-    let mut rows = Vec::new();
-    let version = match managed {
-        Some(true) => super::runtime_cmds::native_probe(service, adapter, "version", None).await,
-        Some(false) => shell_probe(service, adapter, "version").await,
-        None => Err(error(
-            "not_ready",
-            "managed tmux context could not be inspected",
-        )),
+    let probe = |kind: &'static str| async move {
+        match managed {
+            Some(true) => super::runtime_cmds::native_probe(service, adapter, kind, None).await,
+            Some(false) => shell_probe(service, adapter, kind).await,
+            None => Err(error(
+                "not_ready",
+                "managed tmux context could not be inspected",
+            )),
+        }
     };
-    let installed = version.as_ref().is_ok_and(|output| output.exit == Some(0));
-    rows.push(
-        Check::new(
-            &format!("runtime.{name}"),
-            if installed { Level::Pass } else { Level::Warn },
-            if installed {
-                format!("{name} is installed")
-            } else {
-                format!("{name} is unavailable in the selected context")
-            },
-        )
-        .detail(
-            version
-                .as_ref()
-                .ok()
-                .and_then(|output| roster::native_version(&output.stdout, &output.stderr))
-                .unwrap_or_else(|| {
-                    version
-                        .as_ref()
-                        .err()
-                        .map(|failure| failure.message.clone())
-                        .unwrap_or_default()
-                }),
-        )
-        .remedy(format!("install {name} and check the runtime PATH")),
-    );
+    let (mut rows, installed) = installation_rows(&service.host, name, adapter, probe).await;
     let supported = match (managed, adapter.status_flag()) {
         (Some(false), Some(flag)) if installed => shell_probe(service, adapter, "login-help")
             .await
@@ -254,13 +238,7 @@ async fn runtime_rows(
         _ => true,
     };
     let status = if installed && supported {
-        match managed {
-            Some(true) => super::runtime_cmds::native_probe(service, adapter, "status", None).await,
-            Some(false) => shell_probe(service, adapter, "status").await,
-            None => Err(error("not_ready", "managed context unavailable")),
-        }
-        .ok()
-        .and_then(|output| {
+        probe("status").await.ok().and_then(|output| {
             signin::health_status(adapter, output.exit, &output.stdout, &output.stderr)
         })
     } else {
@@ -564,12 +542,21 @@ async fn canary_command(
         if let Some(data) = canary_completion(operation)? {
             return Ok(data);
         }
-        return canary_job(
-            service,
-            &operation.id,
-            invocation.command == CommandId::Send,
-        )
-        .await;
+    }
+    if matches!(invocation.command, CommandId::Stop | CommandId::Close) {
+        let name = text(invocation, "target");
+        let snapshot = units::snapshot(service).await?;
+        if !snapshot.units.iter().any(|unit| {
+            unit.name == name && unit.spec.tags.get("tour").is_some_and(|tag| tag == name)
+        }) {
+            return Err(error(
+                "not_ready",
+                "canary cleanup ownership could not be verified",
+            ));
+        }
+    }
+    if let Some(operation) = &step.operation {
+        return canary_job(service, &operation.id, false).await;
     }
     let key = airship_protocol::ipc::RequestKey {
         random: step.key.random.clone(),
@@ -683,19 +670,6 @@ async fn canary_run(
             let outcome = async {
                 if failed && position < 7 {
                     return Err(error("not_ready", "earlier canary step failed"));
-                }
-                if position >= 7 {
-                    let snapshot = units::snapshot(service).await?;
-                    let owned = snapshot
-                        .units
-                        .iter()
-                        .any(|unit| unit.name == name && unit.spec.tags.get("tour") == Some(&name));
-                    if !owned {
-                        return Err(error(
-                            "not_ready",
-                            "canary cleanup ownership could not be verified",
-                        ));
-                    }
                 }
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
                 loop {

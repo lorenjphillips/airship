@@ -2,6 +2,15 @@ use super::*;
 
 const MAX_FORMER_NAMES: usize = 4;
 const FORMER_NAME_SECONDS: u64 = 7 * 24 * 60 * 60;
+pub(crate) const MAX_REMOTE_RECEIPTS: usize = 4096;
+
+pub fn valid_completion(id: &str, launch: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.contains(':')
+        && launch.len() == 32
+        && launch.bytes().all(|c| c.is_ascii_hexdigit())
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Cycle {
@@ -45,8 +54,8 @@ pub struct State {
     pub framework_sent_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_launch: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub remote_reported: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_reported: Vec<String>,
     pub disabled: bool,
     pub in_place: bool,
     pub origin: Option<String>,
@@ -68,6 +77,49 @@ pub struct State {
 }
 
 impl State {
+    pub fn has_receipt(&self, lane: &str, launch: &str) -> bool {
+        !self.remote_reported.is_empty()
+            && self.remote_reported.contains(&format!("{lane}:{launch}"))
+    }
+
+    pub fn local_receipts(&self, owner: &str, source: &CompletionUnits) -> Vec<(String, String)> {
+        if source.pending.is_empty() {
+            return Vec::new();
+        }
+        let pending: BTreeSet<_> = self
+            .remote_reported
+            .iter()
+            .filter_map(|receipt| receipt.split_once(':'))
+            .filter(|(lane, _)| source.pending.contains(*lane))
+            .collect();
+        if pending.is_empty() {
+            return Vec::new();
+        }
+        source
+            .units
+            .iter()
+            .filter(|lane| {
+                lane.spec.parent.as_deref().map(lineage::unit_id) == Some(owner)
+                    && pending.contains(&(lane.id.as_str(), lane.launch_id.as_str()))
+            })
+            .map(|lane| (lane.id.clone(), lane.launch_id.clone()))
+            .collect()
+    }
+
+    pub(crate) fn merge_receipts(&mut self, incoming: &[String]) {
+        let mut seen = BTreeSet::new();
+        let mut receipts: Vec<_> = incoming
+            .iter()
+            .rev()
+            .chain(self.remote_reported.iter().rev())
+            .filter(|key| seen.insert(key.as_str()))
+            .take(MAX_REMOTE_RECEIPTS)
+            .cloned()
+            .collect();
+        receipts.reverse();
+        self.remote_reported = receipts;
+    }
+
     pub(super) fn remember_name(&mut self, prior: &str, current: &str, now: u64) {
         self.former_names.insert(prior.into(), now);
         self.former_names.remove(current);
@@ -139,6 +191,7 @@ pub enum Request {
         launch: String,
         adoption: crate::host::tmux::Adoption,
     },
+    CompletionUnits,
     Completions {
         units: Vec<String>,
         forwarded: bool,
@@ -172,6 +225,7 @@ pub enum Request {
 #[derive(Clone, Debug)]
 pub enum Reply {
     Titles(Value),
+    CompletionUnits(CompletionUnits),
     Completions(BTreeMap<String, Value>),
     State(Box<State>),
     Submitted(Option<String>),
@@ -184,9 +238,14 @@ pub enum Reply {
 impl Request {
     pub(in crate::units) fn changes_state(&self) -> bool {
         match self {
-            Self::Read(_) | Self::Submitted(_) | Self::Completions { .. } => false,
+            Self::CompletionUnits
+            | Self::Read(_)
+            | Self::Submitted(_)
+            | Self::Completions { .. } => false,
             Self::Titles(
-                crate::titles::Request::Read(_) | crate::titles::Request::Valid { .. },
+                crate::titles::Request::Read(_)
+                | crate::titles::Request::NextBackfill
+                | crate::titles::Request::Valid { .. },
             ) => false,
             Self::Titles(_) => true,
             Self::Mutate(mutation) => !mutation.dry_run,
@@ -210,6 +269,7 @@ impl Request {
             | Self::RetireAlias { .. }
             | Self::Reported(_)
             | Self::Health { .. }
+            | Self::CompletionUnits
             | Self::Completions { .. }
             | Self::Read(_)
             | Self::Submitted(_) => false,
@@ -237,6 +297,7 @@ impl Request {
             } => unit.len() + alias.len() + launch.len(),
             Self::AdoptionComplete { result, .. } => serde_json::to_vec(result)?.len() + 4096,
             Self::Adopted { adoption, .. } => serde_json::to_vec(adoption)?.len() + 4096,
+            Self::CompletionUnits => 0,
             Self::Completions { units, .. } => serde_json::to_vec(units)?.len(),
             Self::Reported(ids) => serde_json::to_vec(ids)?.len(),
             Self::Read(value) | Self::Submitted(value) | Self::Claim(value) => value.len(),

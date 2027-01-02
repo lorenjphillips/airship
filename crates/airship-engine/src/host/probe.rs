@@ -694,8 +694,26 @@ mod tests {
         let mut byte = [0];
         assert!(matches!(reader.read(&mut byte), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
         replies.observe(b"or\":{\"code\":-1}}\n");
-        assert_eq!(reader.read(&mut byte)?, 0);
-        Ok(())
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match reader.read(&mut byte) {
+                Ok(count) => {
+                    assert_eq!(
+                        count, 0,
+                        "expected EOF on discovery stdin after the last reply"
+                    );
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "expected EOF on discovery stdin within 3 seconds of the last reply"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     #[test]

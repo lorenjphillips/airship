@@ -35,8 +35,8 @@
     "crates/airship-engine/src/install/manager.rs": 893,
     "crates/airship-engine/src/moves/options/mod.rs": 974,
     "crates/airship-engine/src/moves/preflight/mod.rs": 947,
-    "crates/airship-engine/src/moves/store/mod.rs": 1016,
-    "crates/airship-engine/src/moves/tests.rs": 2555,
+    "crates/airship-engine/src/moves/store/mod.rs": 1006,
+    "crates/airship-engine/src/moves/tests.rs": 2545,
     "crates/airship-engine/src/moves/workspace/mod.rs": 829,
     "crates/airship-engine/src/runtimes/claude/screen.rs": 872,
     "crates/airship-engine/src/runtimes/codex/transcript.rs": 1126,
@@ -44,8 +44,8 @@
     "crates/airship-engine/src/runtimes/move_trust.rs": 1063,
     "crates/airship-engine/src/runtimes/signin.rs": 823,
     "crates/airship-engine/src/storage/tests.rs": 2105,
-    "crates/airship-engine/src/transport/channel/mod.rs": 909,
-    "crates/airship-engine/src/units/store/mod.rs": 1174,
+    "crates/airship-engine/src/transport/channel/mod.rs": 874,
+    "crates/airship-engine/src/units/store/mod.rs": 1158,
     "crates/airship-engine/src/units/store/tests.rs": 2003,
     "crates/airship-protocol/src/catalog_data.rs": 2331,
     "crates/airship/src/bridge_service/mod.rs": 976,
@@ -53,7 +53,7 @@
     "crates/airship/src/service/dispatch.rs": 801,
     "crates/airship/src/service/doctor/mod.rs": 894,
     "crates/airship/src/service/framework_cmds.rs": 1183,
-    "crates/airship/src/service/moves/progress.rs": 840,
+    "crates/airship/src/service/moves/progress.rs": 814,
     "crates/airship/src/service/placement.rs": 838,
     "xtask/src/scrub.rs": 951
   },
@@ -62,6 +62,7 @@
   "rust-unbounded": {
     "crates/airship-engine/src/sessions/search.rs": 1
   },
+  "sqlite-open": {},
   "swift-force": {
     "app/Sources/Airship/AirshipApp.swift": 3,
     "app/Sources/Airship/CLI.swift": 1,

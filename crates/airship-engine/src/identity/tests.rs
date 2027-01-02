@@ -1,14 +1,15 @@
 use std::{cell::RefCell, collections::BTreeMap};
 
 use super::*;
-
 mod reliability;
 
+#[derive(Default)]
 struct FakeInspector {
     processes: BTreeMap<u32, ProcessSnapshot>,
     reads: RefCell<BTreeMap<u32, usize>>,
     change: Option<(u32, ProcessSnapshot)>,
     change_after: usize,
+    missing: Option<(u32, usize)>,
     denied: Option<u32>,
     full_denied: Option<u32>,
     commands: BTreeMap<u32, String>,
@@ -25,13 +26,8 @@ impl FakeInspector {
                 (30, snapshot(30, 20)),
             ]
             .into(),
-            reads: RefCell::new(BTreeMap::new()),
-            change: None,
             change_after: 2,
-            denied: None,
-            full_denied: None,
-            commands: BTreeMap::new(),
-            command_change: None,
+            ..Default::default()
         }
     }
 }
@@ -44,6 +40,9 @@ impl FakeInspector {
         let mut reads = self.reads.borrow_mut();
         let count = reads.entry(pid).or_default();
         *count += 1;
+        if self.missing == Some((pid, *count)) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         if let Some((changed_pid, changed)) = &self.change
             && *changed_pid == pid
             && *count > self.change_after
@@ -118,26 +117,27 @@ fn root(pid: u32, unit: &str) -> ManagedRoot {
 
 fn managed(roots: &[ManagedRoot]) -> ManagedRoots<'_> {
     ManagedRoots {
+        lookup: None,
         origin_host: "test-host",
         owner_uid: 501,
         roots,
     }
 }
 
+pub(crate) fn external_caller(host: &str) -> Result<VerifiedCaller, CallerUnverified> {
+    let mut roots = managed(&[]);
+    roots.origin_host = host;
+    verify_local(peer(), &FakeInspector::normal(), &roots)
+}
+
 #[test]
 fn complete_external_and_absent_peer_pid() -> Result<(), CallerUnverified> {
-    let inspector = FakeInspector::normal();
-    let external = verify_local(peer(), &inspector, &managed(&[]))?;
+    let external = external_caller("test-host")?;
     assert!(matches!(external.principal(), Principal::External { .. }));
     assert!(external.verified());
-    let absent = verify_local(
-        PeerCredentials {
-            pid: None,
-            ..peer()
-        },
-        &inspector,
-        &managed(&[]),
-    )?;
+    let mut missing = peer();
+    missing.pid = None;
+    let absent = verify_local(missing, &FakeInspector::normal(), &managed(&[]))?;
     assert!(!absent.verified());
     assert!(absent.restrictions().read_only);
     assert!(absent.require_verified().is_err());

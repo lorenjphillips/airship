@@ -189,13 +189,11 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         finish(&service, &foreign, blocked).await?;
         let mut stale = failed.clone();
         stale.launch_id = units::new_launch_id()?;
-        let snapshot = snapshot(&service).await.map_err(failure)?;
-        let closed = snapshot
-            .units
-            .iter()
-            .find(|unit| unit.id == build.id && unit.closed.is_some())
-            .ok_or("missing closed lane")?
-            .clone();
+        let closed = by_id(&service, &build.id)
+            .await
+            .map_err(failure)?
+            .filter(|unit| unit.closed.is_some())
+            .ok_or("missing closed lane")?;
         let mut lanes = vec![stale; 128];
         lanes.extend([closed, failed, foreign, resolve, review]);
         let owners = [&owner, &other];
@@ -268,6 +266,15 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let writer = &service.writer;
         assert!(outbox::request(writer, send(&other, 0)?).await.is_err());
         assert!(outbox::request(writer, send(&owner, 1)?).await.is_err());
+        for index in [0, 1] {
+            let mut repeated = send(&owner, 0)?;
+            if let outbox::Request::FrameworkSend(_, message) = &mut repeated {
+                let (id, launch) = &message.completions[0];
+                let qualified = (format!("peer:{id}"), launch.clone());
+                message.completions.insert(index, qualified);
+            }
+            assert!(outbox::request(writer, repeated).await.is_err());
+        }
         outbox::request(writer, send(&owner, 0)?).await?;
         let mut throttled = send(&owner, 0)?;
         if let outbox::Request::FrameworkSend(_, message) = &mut throttled {
@@ -550,7 +557,7 @@ async fn completion_backlog_larger_than_one_hook_reaches_every_owner_after_resta
     Ok(())
 }
 
-async fn rewrite(
+pub(super) async fn rewrite(
     service: &Service,
     unit: &str,
     change: impl FnOnce(&mut units::session_ops::State),
@@ -817,16 +824,14 @@ async fn completions_reach_a_recently_ticked_owner_within_the_completion_gap() -
 fn only_other_messages_and_owned_lanes_count_as_a_change_between_nudges() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;
-        let service = service(&fixture.0).await?;
+        let service = quiet(&fixture.0).await?;
         let owner = launch(&service, "planner", None, 71).await?;
         let other = launch(&service, "other", None, 72).await?;
         let read = async || -> TestResult<Value> {
-            let saved = snapshot(&service).await.map_err(failure)?;
             let owners = [(&owner, None)];
-            let mut found =
-                session_cmds::nudge_activity(&service, &saved.units, &owners, &json!({}))
-                    .await
-                    .map_err(failure)?;
+            let mut found = session_cmds::nudge_activity(&service, &owners, &json!({}))
+                .await
+                .map_err(failure)?;
             Ok(found[&owner.id].take())
         };
         let quiet = read().await?;
@@ -838,11 +843,52 @@ fn only_other_messages_and_owned_lanes_count_as_a_change_between_nudges() -> Tes
         assert_ne!(started["lanes"], quiet["lanes"]);
         assert_eq!(read().await?, started);
         finish(&service, &lane, json!({"status":"done","summary":"done"})).await?;
-        transition(&service, &lane, "stopped").await?;
+        super::lanes_tests::complete_start(&service, &lane).await?;
+        let stop = super::lanes_tests::accept(&service, &lane.name, false).await?;
+        let stopping = read().await?;
+        assert_ne!(stopping["lanes"], started["lanes"]);
+        run_job(&service, &stop).await.map_err(failure)?;
         let finished = read().await?;
-        assert_ne!(finished["lanes"], started["lanes"]);
-        transition(&service, &lane, "closed").await?;
+        assert_eq!(finished, stopping);
+        let mut forge = super::gate_due_tests::Forge::default();
+        let mut tick = json!({"hook":"tick.check","id":"idle","now":60000,"settings":{},"state":{},
+            "input":{"units":[{"unit_id":owner.id,"name":owner.name,"role":"orchestrator",
+                "activity":"idle","since":0,"started":0}],"activity":{&owner.id:finished}}});
+        let sent = native::hook("default.ticks", &tick, &mut forge)?;
+        assert_eq!(sent["result"]["actions"][0]["unit"], owner.name);
+        tick["state"][&owner.id] = sent["result"]["actions"][0]["seen"].clone();
+        tick["input"]["last_sent"][&owner.name] = tick["now"].clone();
+        let stale = snapshot(&service).await.map_err(failure)?;
+        assert!(
+            stale
+                .units
+                .iter()
+                .any(|unit| unit.id == lane.id && unit.closed.is_none())
+        );
+        let planner = stale
+            .units
+            .iter()
+            .find(|unit| unit.id == owner.id)
+            .ok_or("missing owner")?;
+        let close =
+            super::lanes_tests::accept_command(&service, CommandId::Close, &lane.name, false)
+                .await?;
         assert_eq!(read().await?, finished);
+        run_job(&service, &close).await.map_err(failure)?;
+        let during = session_cmds::nudge_activity(&service, &[(planner, None)], &json!({}))
+            .await
+            .map_err(failure)?;
+        assert_eq!(during[&owner.id], finished);
+        assert_eq!(read().await?, finished);
+        tick["input"]["activity"] = during;
+        for (minutes, count) in [(61, 0), (119, 0), (120, 1)] {
+            tick["now"] = json!(60000 + minutes * 60);
+            let reply = native::hook("default.ticks", &tick, &mut forge)?;
+            assert_eq!(
+                reply["result"]["actions"].as_array().map(Vec::len),
+                Some(count)
+            );
+        }
 
         let changed = |tick: Value, status: &str, asker: &str, submitted| -> TestResult<u64> {
             let queue = serde_json::from_value(json!({"unit":owner.id,"revision":1,"messages":[
@@ -956,8 +1002,9 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
                 .any(|u| u.id == owner.id && u.closed.is_none())
         );
         assert!(
-            saved
-                .units
+            select(&service, Selection::ClosedLane(selected.into()))
+                .await
+                .map_err(failure)?
                 .iter()
                 .any(|u| u.name == selected && u.closed.is_some())
         );
@@ -965,7 +1012,7 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
     })
 }
 
-pub(super) async fn quiet(root: &Path) -> TestResult<Service> {
+pub(in crate::service) async fn quiet(root: &Path) -> TestResult<Service> {
     quieted(service(root).await?, root)
 }
 
@@ -1103,9 +1150,14 @@ fn an_interrupted_lane_keeps_its_published_result_and_resumes_only_without_one()
             );
         }
         assert_eq!(resumed, [json!(["destination:unreported", "restart"])]);
-        let current = snapshot(&service).await.map_err(failure)?;
+        let current = select(
+            &service,
+            Selection::Ids(saved.iter().map(|lane| lane.id.clone()).collect()),
+        )
+        .await
+        .map_err(failure)?;
         for lane in &saved {
-            let unit = current.units.iter().find(|unit| unit.id == lane.id);
+            let unit = current.iter().find(|unit| unit.id == lane.id);
             let unit = unit.ok_or("missing lane")?;
             assert_eq!(unit.launch_id != lane.launch_id, lane.name == "unreported");
             let completion = super::super::runners::completion(&service, unit).await;

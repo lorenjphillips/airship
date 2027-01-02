@@ -172,7 +172,7 @@ struct ChatPane: View {
                 .onChange(of: chat.find.revision) { _, _ in
                     if let match = chat.find.current {
                         chat.history.browse()
-                        scroll.show(match.event, in: chat, proxy, find: chat.find)
+                        scroll.show(match.event, in: chat, proxy, find: chat.find, replaced: scroll.extent.map { $0.disjointPage != chat.history.disjointPage } == true)
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in

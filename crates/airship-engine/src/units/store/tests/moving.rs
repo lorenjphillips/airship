@@ -1,17 +1,37 @@
+mod holds;
+mod questions;
 use super::*;
 use crate::{
     moves,
     units::{conversation, move_hooks},
 };
+use holds::{active_holds, runner_home};
 use serde_json::json;
 
 fn established() -> Result<(Connection, Unit)> {
     bound(true)
 }
 
-fn bound(history: bool) -> Result<(Connection, Unit)> {
-    let mut db = database()?;
+fn move_database() -> Result<Connection> {
+    let db = database()?;
+    db.execute_batch("PRAGMA foreign_keys=ON")?;
     db.execute_batch(moves::store::SCHEMA)?;
+    db.execute_batch(crate::sessions::SCHEMA)?;
+    db.execute_batch(move_hooks::imports::SCHEMA)?;
+    Ok(db)
+}
+
+fn reserved(destination: &moves::Record) -> Result<Connection> {
+    let db = move_database()?;
+    db.execute(
+        "INSERT INTO move_reservations VALUES(?1,?2,9000)",
+        params![destination.binding.id, destination.name],
+    )?;
+    Ok(db)
+}
+
+fn bound(history: bool) -> Result<(Connection, Unit)> {
+    let mut db = move_database()?;
     let mut unit = live(&mut db, "moving-conversation")?;
     let root = snapshot(&db)?
         .launches
@@ -51,8 +71,8 @@ fn bound(history: bool) -> Result<(Connection, Unit)> {
     Ok((db, unit))
 }
 
-fn create_source(db: &mut Connection, unit: &Unit) -> Result<moves::Record> {
-    let request = moves::Request::Create(Box::new(moves::Create {
+fn move_request(unit: &Unit) -> moves::Create {
+    moves::Create {
         binding: moves::Binding {
             id: "move-fixture".into(),
             unit: unit.id.clone(),
@@ -75,7 +95,11 @@ fn create_source(db: &mut Connection, unit: &Unit) -> Result<moves::Record> {
         expected_unit_revision: Some(unit.revision),
         destination_name: "moved-conversation".into(),
         slots: 10,
-    }));
+    }
+}
+
+fn create_source(db: &mut Connection, unit: &Unit) -> Result<moves::Record> {
+    let request = moves::Request::Create(Box::new(move_request(unit)));
     let moves::Reply::Record(record) = moves::store::apply(db, request.clone(), 1003)? else {
         return Err(Error::NotFound);
     };
@@ -107,7 +131,7 @@ fn move_import_preserves_revision_and_consumption_without_local_binding() -> Res
     destination.role = moves::Role::Destination;
     destination.state = moves::State::Prepared;
     destination.name = "moved-conversation".into();
-    let mut db = database()?;
+    let mut db = reserved(&destination)?;
     let tx = db.transaction()?;
     move_hooks::import_move(&tx, &source, &destination, 1005)?;
     tx.commit()?;
@@ -129,7 +153,7 @@ fn returning_runner_cannot_retry_a_failed_server_turn_as_exec() -> Result<()> {
     let source = create_source(&mut source_db, &unit)?;
     let mut destination = source.clone();
     destination.role = moves::Role::Destination;
-    let mut db = database()?;
+    let mut db = reserved(&destination)?;
     let tx = db.transaction()?;
     move_hooks::import_move(&tx, &source, &destination, 1005)?;
     let mut step: steps::Step = serde_json::from_value(json!({
@@ -137,7 +161,12 @@ fn returning_runner_cannot_retry_a_failed_server_turn_as_exec() -> Result<()> {
         "session_id":"11111111-2222-4333-8444-555555555555", "revision":1,
         "phase":"finished", "result":{"exit":0}, "runner":{"mode":"exec"}
     }))?;
-    move_hooks::import_carry(&tx, &source, &[step.clone()], &[], 1005)?;
+    let mut carry = moves::Carry {
+        steps: vec![step.clone()],
+        decisions: vec![],
+        remote_reported: vec![],
+    };
+    move_hooks::import_carry(&tx, &source, &carry, 1005)?;
     step.revision += 1;
     step.result = Some(json!({"exit":1}));
     step.runner = Some(RunnerLaunch::AppServer {
@@ -145,7 +174,8 @@ fn returning_runner_cannot_retry_a_failed_server_turn_as_exec() -> Result<()> {
         recovery_turn: Some("failed".into()),
     });
     step.prepare_move();
-    move_hooks::import_carry(&tx, &source, &[step], &[], 1006)?;
+    carry.steps = vec![step];
+    move_hooks::import_carry(&tx, &source, &carry, 1006)?;
     tx.commit()?;
     let saved = steps::apply(
         &mut db,
@@ -197,6 +227,39 @@ fn exact_move_launch_preserves_conversation_facts() -> Result<()> {
     Ok(())
 }
 
+fn intent(
+    db: &mut Connection,
+    record: &moves::Record,
+    phase: moves::Phase,
+    to: moves::State,
+    evidence: moves::Evidence,
+) -> Result<(moves::Step, u64)> {
+    let now = if to == moves::State::Expired {
+        record.expires.ok_or(Error::NotFound)?
+    } else if to == moves::State::Aborted {
+        1015
+    } else {
+        1006
+    };
+    let step = moves::Step {
+        key: moves::StepKey {
+            move_id: record.binding.id.clone(),
+            role: record.role,
+            phase,
+            phase_epoch: 1,
+        },
+        driver: record.driver.clone(),
+        expected_revision: record.revision,
+        to,
+        launch_id: (to == moves::State::Starting)
+            .then(crate::units::new_launch_id)
+            .transpose()?,
+        evidence,
+    };
+    moves::store::apply(db, moves::Request::Intent(Box::new(step.clone())), now)?;
+    Ok((step, now))
+}
+
 fn advance(
     db: &mut Connection,
     record: &moves::Record,
@@ -204,20 +267,7 @@ fn advance(
     to: moves::State,
     evidence: moves::Evidence,
 ) -> Result<moves::Record> {
-    let step = moves::Step {
-        key: moves::StepKey {
-            move_id: record.binding.id.clone(),
-            role: moves::Role::Source,
-            phase,
-            phase_epoch: 1,
-        },
-        driver: record.driver.clone(),
-        expected_revision: record.revision,
-        to,
-        launch_id: None,
-        evidence: evidence.clone(),
-    };
-    moves::store::apply(db, moves::Request::Intent(Box::new(step.clone())), 1006)?;
+    let (step, now) = intent(db, record, phase, to, evidence.clone())?;
     moves::store::apply(
         db,
         moves::Request::Resolve {
@@ -227,15 +277,15 @@ fn advance(
             failure: None,
             evidence: Box::new(evidence),
         },
-        1007,
+        now + 1,
     )?;
     let moves::Reply::Record(record) = moves::store::apply(
         db,
         moves::Request::Read {
             id: record.binding.id.clone(),
-            role: moves::Role::Source,
+            role: record.role,
         },
-        1008,
+        now + 2,
     )?
     else {
         return Err(Error::NotFound);
@@ -350,6 +400,25 @@ fn fresh_move_advances_revision_and_rollback_restores_original_facts() -> Result
     Ok(())
 }
 
+fn former_host(source: &moves::Record, destination: &moves::Record) -> Result<Connection> {
+    let mut db = reserved(destination)?;
+    let tx = db.transaction()?;
+    move_hooks::import_move(&tx, source, destination, 1005)?;
+    let mut committed = destination.clone();
+    committed.state = moves::State::Committed;
+    moves::store::transition::finish(&tx, &committed, 1005)?;
+    tx.commit()?;
+    db.execute(
+        "UPDATE units SET phase='closed',closed=1006 WHERE id=?1",
+        [&source.binding.unit],
+    )?;
+    db.execute(
+        "INSERT INTO move_reservations VALUES('move-return',?1,9000)",
+        [&destination.name],
+    )?;
+    Ok(db)
+}
+
 #[test]
 fn returning_move_refuses_older_or_missing_conversation_snapshot() -> Result<()> {
     for missing in [false, true] {
@@ -358,15 +427,7 @@ fn returning_move_refuses_older_or_missing_conversation_snapshot() -> Result<()>
         let mut destination = source.clone();
         destination.role = moves::Role::Destination;
         destination.name = "moved-conversation".into();
-        let mut db = database()?;
-        let tx = db.transaction()?;
-        move_hooks::import_move(&tx, &source, &destination, 1005)?;
-        tx.commit()?;
-        db.execute(
-            "UPDATE units SET phase='closed',closed=1006 WHERE id=?1",
-            [&unit.id],
-        )?;
-        db.execute("DELETE FROM move_unit_leases WHERE unit_id=?1", [&unit.id])?;
+        let mut db = former_host(&source, &destination)?;
         db.execute(
             "UPDATE unit_conversation_generations SET revision=4 WHERE unit=?1",
             [&unit.id],
@@ -392,7 +453,7 @@ fn returning_move_refuses_older_or_missing_conversation_snapshot() -> Result<()>
         });
         tx.rollback()?;
         assert_eq!(conversation::revision(&db, &unit.id)?, 4);
-        assert!(snapshot(&db)?.units[0].closed.is_some());
+        assert!(select_units(&db, "id=?1", [&unit.id])?[0].closed.is_some());
         let retained:(bool,bool)=db.query_row("SELECT input_seen,history_seen FROM unit_conversation_facts WHERE launch=?1 AND revision=1",[&unit.launch_id],|row|Ok((row.get(0)?,row.get(1)?)))?;
         assert_eq!(retained, (true, true));
     }
@@ -406,15 +467,7 @@ fn returning_same_revision_preserves_retained_input_and_history() -> Result<()> 
     let mut destination = source.clone();
     destination.role = moves::Role::Destination;
     destination.name = "moved-conversation".into();
-    let mut db = database()?;
-    let tx = db.transaction()?;
-    move_hooks::import_move(&tx, &source, &destination, 1005)?;
-    tx.commit()?;
-    db.execute(
-        "UPDATE units SET phase='closed',closed=1006 WHERE id=?1",
-        [&unit.id],
-    )?;
-    db.execute("DELETE FROM move_unit_leases WHERE unit_id=?1", [&unit.id])?;
+    let mut db = former_host(&source, &destination)?;
     source.binding.id = "move-return".into();
     destination.binding = source.binding.clone();
     source.spec["conversation"]["input_seen"] = json!(false);
@@ -425,6 +478,59 @@ fn returning_same_revision_preserves_retained_input_and_history() -> Result<()> 
     let state = conversation::read(&db, &unit.id, &unit.launch_id)?;
     assert!(state.input_seen && state.history_seen);
     assert!(!state.first_input() && !state.transcript_bound);
+    Ok(())
+}
+
+#[test]
+fn aborted_return_keeps_the_previous_launch_and_its_conversation() -> Result<()> {
+    let (mut source_db, unit) = established()?;
+    let mut source = create_source(&mut source_db, &unit)?;
+    let mut destination = source.clone();
+    destination.role = moves::Role::Destination;
+    source.spec["conversation"]["input_seen"] = json!(false);
+    let mut db = former_host(&source, &destination)?;
+    let sessions = retained(&db, &unit.id)?;
+    db.execute("UPDATE units SET pane='%1' WHERE id=?1", [&unit.id])?;
+    source.binding.id = "move-return".into();
+    destination.binding = source.binding.clone();
+    source.spec["conversation"]["input_seen"] = json!(true);
+    let tx = db.transaction()?;
+    move_hooks::import_move(&tx, &source, &destination, 1007)?;
+    assert!(conversation::read(&tx, &unit.id, &unit.launch_id)?.input_seen);
+    let imported = snapshot(&tx)?.units;
+    let mut aborted = source.clone();
+    aborted.state = moves::State::Aborted;
+    moves::store::transition::finish(&tx, &aborted, 1008)?;
+    assert_eq!(json!(snapshot(&tx)?.units), json!(imported));
+    assert!(conversation::read(&tx, &unit.id, &unit.launch_id)?.input_seen);
+    let launch = crate::units::new_launch_id()?;
+    let mut spec = unit.spec.clone();
+    spec.launch.session_id = unit.session_id.clone();
+    spec.launch.resume_id = unit.session_id.clone();
+    let (intent, _) =
+        move_hooks::move_launch(&tx, &source, &unit.name, &launch, &spec, false, 1009)?;
+    tx.commit()?;
+    let rejected = Request::NotAttempted {
+        unit: unit.id.clone(),
+        launch: launch.clone(),
+        revision: intent.revision,
+        client: None,
+    };
+    apply(&mut db, rejected, 1010)?;
+    close(&mut db, &intent, None, 1011)?;
+    let tx = db.transaction()?;
+    destination.destination_launch = Some(launch);
+    destination.state = moves::State::Aborted;
+    moves::store::transition::finish(&tx, &destination, 1012)?;
+    tx.commit()?;
+    assert!(read::launch(&db, &unit.id, &unit.launch_id)?.is_some());
+    let former = select_units(&db, "id=?1", [&unit.id])?
+        .pop()
+        .ok_or(Error::NotFound)?;
+    assert_eq!(former.pane.as_deref(), Some("%1"));
+    assert_eq!(retained(&db, &unit.id)?, sessions);
+    let original = conversation::read(&db, &unit.id, &unit.launch_id)?;
+    assert!(!original.input_seen && original.history_seen);
     Ok(())
 }
 
@@ -614,4 +720,611 @@ fn stored_weight_neither_limits_nor_blocks_launches() -> Result<()> {
         assert!(serde_json::to_value(unit.spec)?.get("weight").is_none());
     }
     Ok(())
+}
+
+fn close(db: &mut Connection, unit: &Unit, diagnostic: Option<String>, now: u64) -> Result<()> {
+    let close = Request::Transition {
+        unit: unit.id.clone(),
+        operation: unit.operation_id.clone(),
+        phase: "closed".into(),
+        diagnostic,
+    };
+    apply(db, close, now)?;
+    Ok(())
+}
+
+#[test]
+fn expiry_restores_receipts_and_capacity_before_and_after_rejected_start() -> Result<()> {
+    expired_return(false)?;
+    expired_return(true)
+}
+
+fn expired_return(rejected: bool) -> Result<()> {
+    use moves::{Evidence, Phase::Finalize, State};
+    let (mut db, mut unit) = established()?;
+    let id = &unit.id;
+    let old = session_ops::State {
+        remote_reported: (0..4096).map(|i| format!("u-{i:032x}:{i:032x}")).collect(),
+        ..Default::default()
+    };
+    let tx = db.transaction()?;
+    session_ops::save(&tx, id, &old)?;
+    crate::titles::rename(&tx, id, Some("Original".into()), 1003)?;
+    tx.commit()?;
+    close(&mut db, &unit, Some("moved to remote".into()), 1003)?;
+    db.execute(
+        "UPDATE retained_sessions SET ended=observed WHERE unit=?1",
+        [id],
+    )?;
+    let sessions = retained(&db, id)?;
+    assert!(!sessions.is_empty());
+    let before = select_units(&db, "id=?1", [id])?
+        .pop()
+        .ok_or(Error::NotFound)?;
+    assert_eq!(move_hooks::moved_to(&before), Some("remote"));
+    let capacity = move_hooks::capacity(&db, 1003)?;
+    assert_eq!(capacity, 0);
+    unit.launch_id = crate::units::new_launch_id()?;
+    unit.session_id = Some("incoming".into());
+    let (mut db, dst) = prepare_import(db, &unit, rejected.then_some("resume"))?;
+    let expired = advance(&mut db, &dst, Finalize, State::Expired, Evidence::None)?;
+    assert_eq!(move_hooks::capacity(&db, expired.updated)?, capacity);
+    assert_eq!(retained(&db, id)?, sessions);
+    no_pending_imports(&db)?;
+    assert_eq!(json!(select_units(&db, "id=?1", [id])?), json!([before]));
+    assert_eq!(
+        session_ops::state(&db, id)?.remote_reported,
+        old.remote_reported
+    );
+    assert_eq!(crate::titles::export(&db, id)?["manual"], "Original");
+    assert!(read::launch(&db, id, &unit.launch_id)?.is_none());
+    let release = steps::Request::MoveRelease {
+        unit: id.clone(),
+        move_id: expired.binding.id,
+    };
+    assert!(matches!(
+        steps::apply(&mut db, release, 9000),
+        Err(Error::NotFound)
+    ));
+    Ok(())
+}
+
+fn failed_stop(db: &mut Connection, now: u64) -> Result<()> {
+    let unit = open_units(db)?.pop().ok_or(Error::NotFound)?;
+    let request = Request::Transition {
+        unit: unit.id,
+        operation: unit.operation_id,
+        phase: "launch_unknown".into(),
+        diagnostic: Some("Stop evidence is incomplete".into()),
+    };
+    apply(db, request, now)?;
+    Ok(())
+}
+
+#[test]
+fn first_import_after_failed_stop_allows_abort_or_expiry_and_reimport() -> Result<()> {
+    use moves::{Evidence, Phase, State};
+    let (mut home, unit) = established()?;
+    let source = create_source(&mut home, &unit)?;
+    let id = &unit.id;
+    for (state, rejected) in [
+        (State::Aborted, None),
+        (State::Expired, None),
+        (State::Expired, Some("handoff")),
+    ] {
+        let (mut db, dst) = prepare_import(move_database()?, &unit, rejected)?;
+        failed_stop(&mut db, 1014)?;
+        let done = advance(&mut db, &dst, Phase::Finalize, state, Evidence::None)?;
+        assert_eq!(done.state, state);
+        assert!(move_hooks::lease(&db, id)?.is_none());
+        assert_eq!(move_hooks::capacity(&db, done.updated)?, 0);
+        no_pending_imports(&db)?;
+        let closed = select_units(&db, "id=?1", [id])?
+            .pop()
+            .ok_or(Error::NotFound)?;
+        assert!(closed.closed.is_some());
+        assert_eq!(
+            move_hooks::moved_to(&closed),
+            Some(dst.binding.source.as_str())
+        );
+        one_close(&db, id)?;
+        assert!(session_ops::state(&db, id)?.remote_reported.is_empty());
+        assert!(retained(&db, id)?.is_empty());
+        let mut source = source.clone();
+        source.binding = done.binding;
+        next_session(&mut source)?;
+        commit_again(&mut db, &source)?;
+    }
+    Ok(())
+}
+
+fn prepare_import(
+    mut db: Connection,
+    unit: &Unit,
+    rejected: Option<&str>,
+) -> Result<(Connection, moves::Record)> {
+    use moves::{Evidence, Phase, Role, State};
+    let id = &unit.id;
+    let sessions = retained(&db, id)?;
+    let capacity = move_hooks::capacity(&db, 1003)?;
+    let mut create = move_request(unit);
+    let mut spec = unit.spec.clone();
+    if rejected == Some("handoff") {
+        create.spec["strategy"] = json!("handoff");
+        create.spec["destination_session_id"] = Value::Null;
+        spec.launch.session_id = None;
+        spec.launch.resume_id = None;
+    } else {
+        spec.launch.session_id = unit.session_id.clone();
+        spec.launch.resume_id = unit.session_id.clone();
+    }
+    let binding = &mut create.binding;
+    std::mem::swap(&mut binding.source, &mut binding.destination);
+    std::mem::swap(
+        &mut binding.source_generation,
+        &mut binding.destination_generation,
+    );
+    create.driver.host = binding.source.clone();
+    create.role = Role::Destination;
+    create.spec["conversation"] = json!({"revision":1,"session_id":unit.session_id,"input_seen":true,"history_seen":true,"transcript_bound":true});
+    create.spec["display_title"] = json!({"manual":"Incoming","attempts":2});
+    let moves::Reply::Record(mut source) =
+        moves::store::apply(&mut db, moves::Request::Create(Box::new(create)), 1004)?
+    else {
+        return Err(Error::NotFound);
+    };
+    let digest = "a".repeat(64);
+    let manifest = Evidence::Manifest {
+        sha256: digest.clone(),
+        freeze: moves::FreezeProof {
+            launch: unit.launch_id.clone(),
+            process_identity: "fixture".into(),
+            source_stopped_at: 1000,
+            session_quiescent_at: 1001,
+            stopped_processes: vec![],
+        },
+    };
+    let staged = advance(&mut db, &source, Phase::Transfer, State::Staged, manifest)?;
+    source.role = Role::Source;
+    source.state = State::Snapshotted;
+    source.manifest_sha256 = Some(digest.clone());
+    moves::store::apply(&mut db, moves::Request::Peer(source.clone()), 1007)?;
+    let import = moves::Request::ImportCarry {
+        id: staged.binding.id.clone(),
+        driver: staged.driver.clone(),
+        carry: moves::Carry {
+            steps: vec![],
+            decisions: vec![],
+            remote_reported: vec![format!("u-new:{:032x}", 4096)],
+        },
+    };
+    moves::store::apply(&mut db, import.clone(), 1008)?;
+    moves::store::apply(&mut db, import, 1009)?;
+    assert_eq!(retained(&db, id)?.len(), sessions.len() + 1);
+    let move_id = staged.binding.id.clone();
+    hold_runner(&mut db, &staged, 1010)?;
+    assert!(session_ops::state(&db, id)?.has_receipt("u-new", &format!("{:032x}", 4096)));
+    let dst = if rejected.is_some() {
+        use moves::{
+            Request::{Peer, Resolve, UnitLaunch},
+            store::apply,
+        };
+        use std::os::unix::fs::MetadataExt;
+        let prepared = Evidence::Prepared {
+            workspace_digest: digest.clone(),
+            created: vec![],
+        };
+        let dst = advance(&mut db, &staged, Phase::Prepare, State::Prepared, prepared)?;
+        source.state = State::Committing;
+        source.revision += 1;
+        let fence = moves::FenceProof {
+            binding: source.binding.clone(),
+            manifest_sha256: digest,
+            source_revision: source.revision,
+            driver_epoch: source.driver.epoch,
+        };
+        source.fence = Some(fence.clone());
+        apply(&mut db, Peer(source), 1011)?;
+        let proof = Evidence::Fence(fence);
+        let (step, _) = intent(&mut db, &dst, Phase::Start, State::Starting, proof)?;
+        let launch = UnitLaunch {
+            id: dst.binding.id.clone(),
+            driver: dst.driver,
+            rollback: false,
+            launch: step.launch_id.ok_or(Error::NotFound)?,
+            spec: Box::new(spec),
+        };
+        let moves::Reply::Launch { unit, .. } = apply(&mut db, launch, 1012)? else {
+            return Err(Error::NotFound);
+        };
+        let home = std::env::temp_dir().join(&unit.launch_id);
+        std::fs::create_dir(&home)?;
+        let paths = crate::paths::Paths::resolve(&home, home.metadata()?.uid())?;
+        std::fs::write(home.join("units"), "")?;
+        let stub = crate::runtimes::stub::Stub {
+            executable: home.join("stub"),
+        };
+        let launch = &unit.launch_id;
+        let result = Prepared::build(&paths, &unit.name, id, launch, &unit.spec, &stub, true);
+        std::fs::remove_dir_all(home)?;
+        let Err(Error::InvalidRequest(reason)) = result else {
+            return Err(Error::Refused);
+        };
+        assert_eq!(reason, "launch_directory");
+        let failure = Resolve {
+            key: step.key,
+            driver: step.driver,
+            outcome: moves::Outcome::Failed,
+            failure: Some(reason.into()),
+            evidence: Box::new(Evidence::None),
+        };
+        apply(&mut db, failure, 1013)?;
+        let failed = moves::store::read(&db, &move_id, Role::Destination)?;
+        assert_eq!(failed.state, State::Prepared);
+        let expiry = failed.expires.ok_or(Error::NotFound)?;
+        assert_eq!(move_hooks::capacity(&db, expiry)?, capacity + 1);
+        failed
+    } else {
+        staged
+    };
+    Ok((db, dst))
+}
+
+fn retained(db: &Connection, unit: &str) -> Result<Vec<(String, String)>> {
+    let mut rows = db.prepare(
+        "SELECT launch,json_array(runtime,session,name,started,observed,ended)
+         FROM retained_sessions WHERE unit=?1 ORDER BY launch,runtime,session",
+    )?;
+    Ok(rows
+        .query_map([unit], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn no_pending_imports(db: &Connection) -> Result<()> {
+    let pending: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM move_imports) OR EXISTS(SELECT 1 FROM move_decision_inserts)
+         OR EXISTS(SELECT 1 FROM move_session_changes)",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(!pending);
+    Ok(())
+}
+
+fn question(unit: &str, id: &str) -> Value {
+    json!({
+        "id":id,"host":"local","status":"moving","revision":2,"created_at":1001,
+        "updated_at":1003,"delivery":"pane","delivered":false,"moving_from_status":"open",
+        "moving_to":"remote","input":{"asker":{"kind":"unit","unit":unit},
+        "question":"Which port?","recommendation":"8080","options":[],"context":"",
+        "action":{"kind":"fixture","port":8080}}
+    })
+}
+
+fn next_session(src: &mut moves::Record) -> Result<()> {
+    src.binding.id = "move-return".into();
+    src.binding.source_launch = crate::units::new_launch_id()?;
+    src.spec["unit"]["launch_id"] = json!(src.binding.source_launch);
+    src.spec["unit"]["session_id"] = json!("new-session");
+    src.spec["conversation"]["session_id"] = json!("new-session");
+    src.spec["session_id"] = json!("new-session");
+    src.spec["destination_session_id"] = json!("new-session");
+    Ok(())
+}
+
+fn receive(db: &mut Connection, home: &Connection, intent: &Unit) -> Result<()> {
+    let current = open_units(home)?.remove(0);
+    let mut root = read::launch(home, &current.id, &current.launch_id)?
+        .and_then(|launch| launch.root)
+        .ok_or(Error::NotFound)?;
+    root.launch_id = intent.launch_id.clone();
+    let receipt = Request::Receipt {
+        launch: intent.launch_id.clone(),
+        pane: "%2".into(),
+        root,
+    };
+    apply(db, receipt, 1007)?;
+    Ok(())
+}
+
+#[test]
+fn aborted_return_requeues_title_from_the_retained_workspace() -> Result<()> {
+    use crate::observations::{Fence, Projection};
+    let (mut home, unit) = established()?;
+    let mut source = create_source(&mut home, &unit)?;
+    let mut dst = source.clone();
+    dst.role = moves::Role::Destination;
+    let mut db = former_host(&source, &dst)?;
+    let observe = |db: &Connection, current: &Unit, path: &str, now| {
+        let projection = Projection {
+            fence: Fence {
+                unit: current.id.clone(),
+                launch: current.launch_id.clone(),
+                session: current.session_id.clone(),
+                unit_revision: current.revision,
+                revision: 0,
+            },
+            runtime: current.spec.runtime.clone(),
+            data: json!({"transcript":path,"offset":80}),
+        };
+        crate::sessions::observe(db, &projection, now)
+    };
+    let original = "/fixture/session.jsonl";
+    observe(&db, &unit, original, 1006)?;
+    source.binding.id = "move-return".into();
+    dst.binding = source.binding.clone();
+    let launch = crate::units::new_launch_id()?;
+    let mut spec = unit.spec.clone();
+    spec.cwd = "/other".into();
+    spec.launch.cwd.clone_from(&spec.cwd);
+    spec.launch.session_id = unit.session_id.clone();
+    spec.launch.resume_id = unit.session_id.clone();
+    let tx = db.transaction()?;
+    move_hooks::import_move(&tx, &source, &dst, 1007)?;
+    let (intent, _) =
+        move_hooks::move_launch(&tx, &source, &dst.name, &launch, &spec, false, 1007)?;
+    tx.commit()?;
+    receive(&mut db, &home, &intent)?;
+    let resumed = open_units(&db)?.remove(0);
+    observe(&db, &resumed, "/other/session.jsonl", 1008)?;
+    assert_eq!(
+        db.execute(
+            "UPDATE title_backfill SET offset=80,pending=0,next_at=9999
+         WHERE unit=?1 AND session=?2 AND path='/other/session.jsonl'",
+            params![unit.id, unit.session_id],
+        )?,
+        1
+    );
+    close(
+        &mut db,
+        &resumed,
+        Some(move_hooks::DESTINATION_ABORTED.into()),
+        1009,
+    )?;
+    dst.destination_launch = Some(launch);
+    dst.state = moves::State::Aborted;
+    let tx = db.transaction()?;
+    moves::store::transition::finish(&tx, &dst, 1010)?;
+    tx.commit()?;
+    let path: String = db.query_row(
+        "SELECT path FROM title_backfill WHERE unit=?1 AND session=?2 AND pending=1 AND offset=0 AND next_at<=1010",
+        params![unit.id,unit.session_id], |row| row.get(0),
+    )?;
+    assert_eq!(path, original);
+    Ok(())
+}
+
+#[test]
+fn first_import_keeps_questions_and_references_only_on_commit() -> Result<()> {
+    use moves::State;
+    let (mut home, unit) = established()?;
+    let source = create_source(&mut home, &unit)?;
+    let carry = moves::Carry {
+        decisions: vec![question(&unit.id, "new")],
+        steps: vec![],
+        remote_reported: vec![],
+    };
+    for (state, launch) in [
+        (State::Committed, false),
+        (State::Aborted, true),
+        (State::Aborted, false),
+        (State::Expired, false),
+        (State::Expired, true),
+    ] {
+        let mut dst = source.clone();
+        dst.role = moves::Role::Destination;
+        dst.state = state;
+        let mut db = reserved(&dst)?;
+        for now in [1005, 1006] {
+            let tx = db.transaction()?;
+            move_hooks::import_move(&tx, &source, &dst, now)?;
+            move_hooks::import_carry(&tx, &source, &carry, now)?;
+            tx.commit()?;
+        }
+        let sessions = retained(&db, &unit.id)?;
+        assert_eq!(sessions.len(), 1);
+        if launch {
+            let launch = crate::units::new_launch_id()?;
+            let mut spec = unit.spec.clone();
+            spec.launch.session_id = unit.session_id.clone();
+            spec.launch.resume_id = unit.session_id.clone();
+            let tx = db.transaction()?;
+            let (intent, _) =
+                move_hooks::move_launch(&tx, &source, &dst.name, &launch, &spec, false, 1007)?;
+            tx.commit()?;
+            dst.destination_launch = Some(launch);
+            assert_eq!(move_hooks::capacity(&db, 9000)?, 1);
+            if state == State::Aborted {
+                receive(&mut db, &home, &intent)?;
+                failed_stop(&mut db, 1008)?;
+                assert!(matches!(
+                    moves::store::transition::finish(&db.transaction()?, &dst, 1009),
+                    Err(Error::RevisionChanged)
+                ));
+                assert_eq!(open_units(&db)?[0].phase, "launch_unknown");
+                assert!(move_hooks::lease(&db, &unit.id)?.is_some());
+                assert_eq!(move_hooks::capacity(&db, 9000)?, 1);
+                close(
+                    &mut db,
+                    &intent,
+                    Some(move_hooks::DESTINATION_ABORTED.into()),
+                    1010,
+                )?;
+                let pending = select_units(&db, "id=?1", [&unit.id])?
+                    .pop()
+                    .ok_or(Error::NotFound)?;
+                assert_eq!(pending.pane.as_deref(), Some("%2"));
+                assert!(move_hooks::lease(&db, &unit.id)?.is_some());
+            } else {
+                let rejected = Request::NotAttempted {
+                    unit: intent.id,
+                    launch: intent.launch_id,
+                    revision: intent.revision,
+                    client: None,
+                };
+                apply(&mut db, rejected, 1008)?;
+                failed_stop(&mut db, 1009)?;
+            }
+        }
+        let tx = db.transaction()?;
+        moves::store::transition::finish(&tx, &dst, 9000)?;
+        tx.commit()?;
+        no_pending_imports(&db)?;
+        let questions = storage::read_decisions(&db, std::time::Instant::now(), 4096)?;
+        if state == State::Committed {
+            let committed = open_units(&db)?.remove(0);
+            assert_eq!(committed.session_id, unit.session_id);
+            assert_eq!(committed.conversation_revision, unit.conversation_revision);
+            assert!(move_hooks::moved_to(&committed).is_none());
+            assert_eq!(retained(&db, &unit.id)?, sessions);
+            assert_eq!(questions.len(), 1);
+            assert!(questions[0].input.action.is_some());
+        } else {
+            assert!(questions.is_empty());
+            assert!(retained(&db, &unit.id)?.is_empty());
+            assert_eq!(open_units(&home)?.len(), 1);
+            assert!(open_units(&db)?.is_empty());
+            assert_eq!(move_hooks::capacity(&db, 9000)?, 0);
+            let closed = select_units(&db, "id=?1", [&unit.id])?
+                .pop()
+                .ok_or(Error::NotFound)?;
+            one_close(&db, &unit.id)?;
+            assert!(closed.pane.is_none());
+            let mut next = source.clone();
+            next_session(&mut next)?;
+            commit_again(&mut db, &next)?;
+            assert!(closed.session_id.is_none());
+            assert_eq!(
+                move_hooks::moved_to(&closed),
+                Some(source.binding.source.as_str())
+            );
+        }
+    }
+    Ok(())
+}
+
+fn one_close(db: &Connection, id: &str) -> Result<()> {
+    let events: i64 = db.query_row(
+        "SELECT count(*) FROM events WHERE kind='unit.changed' AND entity_id=?1 AND json_extract(payload,'$.phase')='closed'",
+        [id], |row| row.get(0),
+    )?;
+    assert_eq!(events, 1);
+    Ok(())
+}
+
+fn import_again(db: &mut Connection, source: &moves::Record) -> Result<moves::Record> {
+    let mut dst = source.clone();
+    dst.role = moves::Role::Destination;
+    dst.name = "renamed".into();
+    dst.state = moves::State::Committed;
+    let tx = db.transaction()?;
+    tx.execute(
+        "INSERT INTO move_reservations VALUES(?1,?2,18000)",
+        params![dst.binding.id, dst.name],
+    )?;
+    move_hooks::import_move(&tx, source, &dst, 9010)?;
+    tx.commit()?;
+    Ok(dst)
+}
+
+fn commit_again(db: &mut Connection, source: &moves::Record) -> Result<()> {
+    let dst = import_again(db, source)?;
+    let tx = db.transaction()?;
+    moves::store::transition::finish(&tx, &dst, 9011)?;
+    tx.commit()?;
+    let references = retained(db, &source.binding.unit)?;
+    assert_eq!(references.len(), 1);
+    assert_eq!(references[0].0, source.binding.source_launch);
+    no_pending_imports(db)
+}
+
+fn hold_runner(db: &mut Connection, source: &moves::Record, now: u64) -> Result<()> {
+    let hold = steps::Request::MoveHold {
+        unit: source.binding.unit.clone(),
+        launch: source.binding.source_launch.clone(),
+        move_id: source.binding.id.clone(),
+    };
+    steps::apply(db, hold, now)?;
+    Ok(())
+}
+
+#[test]
+fn first_runner_import_can_repeat_after_abort_or_expiry() -> Result<()> {
+    let (mut home, unit) = runner_home()?;
+    let source = create_source(&mut home, &unit)?;
+    for state in [moves::State::Aborted, moves::State::Expired] {
+        let mut dst = source.clone();
+        dst.role = moves::Role::Destination;
+        dst.state = state;
+        let mut db = reserved(&dst)?;
+        let tx = db.transaction()?;
+        move_hooks::import_move(&tx, &source, &dst, 1005)?;
+        tx.commit()?;
+        hold_runner(&mut db, &source, 1006)?;
+        let tx = db.transaction()?;
+        moves::store::transition::finish(&tx, &dst, 9000)?;
+        tx.commit()?;
+        one_close(&db, &unit.id)?;
+        assert!(active_holds(&db)?.is_empty());
+        let mut next = source.clone();
+        next_session(&mut next)?;
+        let dst = import_again(&mut db, &next)?;
+        hold_runner(&mut db, &dst, 9011)?;
+        let tx = db.transaction()?;
+        moves::store::transition::finish(&tx, &dst, 9012)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn aborted_return_removes_only_new_actions_on_existing_questions() -> Result<()> {
+    let (mut home, unit) = established()?;
+    let mut src = create_source(&mut home, &unit)?;
+    let mut dst = src.clone();
+    dst.role = moves::Role::Destination;
+    let mut db = former_host(&src, &dst)?;
+    let sessions = retained(&db, &unit.id)?;
+    next_session(&mut src)?;
+    dst.binding = src.binding.clone();
+    dst.state = moves::State::Aborted;
+    for id in ["plain", "prior"] {
+        db.execute(
+            "INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,context,status,revision,created_at,updated_at,delivery)
+             VALUES(?1,'remote',?2,'unit',?3,'Which port?','9090','[]','','open',1,1000,1000,'pane')",
+            params![id, format!("unit:{}",unit.id), question(&unit.id,id)["input"]["asker"].to_string()],
+        )?;
+    }
+    db.execute(
+        "INSERT INTO decision_actions VALUES('prior',?1)",
+        [json!({"port":9090}).to_string()],
+    )?;
+    let read = |db: &Connection| storage::read_decisions(db, std::time::Instant::now(), 4096);
+    let original = read(&db)?;
+    let carry = moves::Carry {
+        decisions: ["plain", "prior", "new"]
+            .map(|id| question(&unit.id, id))
+            .into(),
+        steps: vec![],
+        remote_reported: vec![],
+    };
+    let tx = db.transaction()?;
+    move_hooks::import_move(&tx, &src, &dst, 1007)?;
+    for now in [1007, 1008] {
+        move_hooks::import_carry(&tx, &src, &carry, now)?;
+    }
+    tx.execute("INSERT INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed)
+        VALUES(?1,'unrelated','fixture','earlier',?2,'remote','/fixture','{}',990,991)", params![unit.id, unit.name])?;
+
+    let imported = read(&tx)?;
+    assert_eq!(imported.len(), 3);
+    assert!(imported.iter().all(|q| q.input.action.is_some()));
+    moves::store::transition::finish(&tx, &dst, 1009)?;
+    tx.commit()?;
+    assert_eq!(read(&db)?, original);
+    let mut after = retained(&db, &unit.id)?;
+    assert!(after.iter().any(|(launch, _)| launch == "unrelated"));
+    after.retain(|(launch, _)| launch != "unrelated");
+    assert_eq!(after, sessions);
+    no_pending_imports(&db)
 }

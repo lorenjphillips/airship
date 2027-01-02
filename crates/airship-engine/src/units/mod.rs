@@ -200,8 +200,55 @@ pub enum SessionEvidence {
     ClearingHook,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RootQuery {
+    Pids(Vec<u32>),
+    Launch(String),
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FetchOwner {
+    pub since: u64,
+    pub common_identity: (u64, u64),
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub enum Selection {
+    Ids(Vec<String>),
+    ClosedLane(String),
+    ClosedOwner(String),
+    PreviousPanes(String),
+    Worktree(String),
+    Workspaces,
+    Aliases,
+    Branches {
+        since: u64,
+        known: Vec<String>,
+        limit: u32,
+    },
+    Fetches {
+        owners: BTreeMap<String, FetchOwner>,
+        role: String,
+        framework: String,
+        until: u64,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum LocationQuery {
+    Projects,
+    MoveFolders(String),
+    CheckpointHomes {
+        adapters: Vec<crate::runtimes::ReadAdapter>,
+        home: Option<String>,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub enum Request {
+    Select(Selection),
+    Locations(LocationQuery),
+    LaneActivity(String),
     Conversation {
         unit: String,
         launch: String,
@@ -272,7 +319,7 @@ pub enum Request {
         launch: String,
         evidence: Value,
     },
-    VerificationRoots,
+    VerificationRoots(RootQuery),
     History(Option<String>),
     Begin(Box<Begin>),
     Read,
@@ -338,6 +385,11 @@ pub struct History {
 
 #[derive(Clone, Debug)]
 pub enum Reply {
+    Selected(Vec<Unit>),
+    Projects(Vec<(String, u64)>),
+    MoveFolders(Vec<std::path::PathBuf>),
+    CheckpointHomes(Vec<std::path::PathBuf>),
+    LaneActivity(String),
     Conversation(conversation::State),
     Capacity {
         used: u64,
@@ -500,10 +552,13 @@ impl Request {
             | Self::Capacity
             | Self::Conversation { .. }
             | Self::Read
+            | Self::LaneActivity(_)
+            | Self::Locations(_)
+            | Self::Select(_)
             | Self::History(_)
             | Self::View
             | Self::ReadStopEvidence { .. }
-            | Self::VerificationRoots
+            | Self::VerificationRoots(_)
             | Self::Replay { .. }
             | Self::Requested { .. }
             | Self::Recents
@@ -537,10 +592,13 @@ impl Request {
             Self::Capacity
             | Self::Conversation { .. }
             | Self::Read
+            | Self::LaneActivity(_)
+            | Self::Locations(_)
+            | Self::Select(_)
             | Self::History(_)
             | Self::View
             | Self::ReadStopEvidence { .. }
-            | Self::VerificationRoots
+            | Self::VerificationRoots(_)
             | Self::Replay { .. }
             | Self::Requested { .. }
             | Self::Recents
@@ -567,12 +625,22 @@ impl Request {
             Self::Capacity
             | Self::Read
             | Self::View
-            | Self::VerificationRoots
             | Self::Recents
             | Self::PendingJobs
             | Self::ExpireAccepted
             | Self::RetireJobs => 0,
+            Self::VerificationRoots(RootQuery::Pids(pids)) => pids.len() * 4,
+            Self::VerificationRoots(RootQuery::Launch(id)) => id.len(),
             Self::Requested { request } => request.len(),
+            Self::LaneActivity(owner) => owner.len(),
+            Self::Locations(query) => match query {
+                LocationQuery::Projects => 0,
+                LocationQuery::MoveFolders(id) => id.len(),
+                LocationQuery::CheckpointHomes { adapters, home } => {
+                    adapters.len() + home.as_ref().map_or(0, String::len)
+                }
+            },
+            Self::Select(selection) => serde_json::to_vec(selection)?.len(),
             Self::History(key) => key.as_ref().map_or(0, String::len),
             Self::Cascade { operation, reap } => operation.len() + serde_json::to_vec(reap)?.len(),
             Self::ReadStopEvidence { launch } => launch.len(),

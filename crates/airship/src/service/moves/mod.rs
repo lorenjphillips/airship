@@ -77,7 +77,7 @@ use transfer::precopy;
 use transfer::transfer;
 mod continuation;
 mod conversation;
-use continuation::abort_local;
+pub(super) use continuation::abort_local;
 use continuation::deliver;
 use continuation::empty_session;
 use continuation::handoff_stamp;
@@ -218,8 +218,6 @@ async fn move_root(
             && current.closed.is_none()
             && current.phase == "live"
             && current.launch_id == saved.launch_id
-            && current.revision == saved.revision
-            && current.conversation_revision == saved.conversation_revision
     }) {
         return Err(error(
             "preflight_failed",
@@ -359,7 +357,7 @@ impl PreflightInspection {
 
 #[cfg(test)]
 #[path = "../move_reservation_tests.rs"]
-mod reservation_tests;
+pub(super) mod reservation_tests;
 
 #[cfg(test)]
 mod tests;

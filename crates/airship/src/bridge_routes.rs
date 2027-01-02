@@ -122,6 +122,7 @@ pub(super) async fn resolve(
     } else {
         airship_engine::units::resolve_target(&units::snapshot(service).await?.units, argument)
             .is_some()
+            || units::by_id(service, argument).await?.is_some()
     };
     if present {
         return Ok(service.host.clone());
@@ -163,13 +164,7 @@ pub(super) async fn resolve(
                     .acquire_owned()
                     .await
                     .map_err(|failure| error("internal", failure.to_string()))?;
-                let mut caller = identity::verify_local_with_helpers(
-                    peer,
-                    &NativeProcessInspector,
-                    &scope(&service.host, service.uid, &service.current_roots().await?),
-                    &framework::roots(&service).await?,
-                )
-                .map_err(|failure| error(failure.code(), failure.to_string()))?;
+                let mut caller = service.verify(peer, &service.host, true).await?;
                 if caller.principal() != &principal {
                     return Err(error("caller_unverified", "discovery caller changed"));
                 }

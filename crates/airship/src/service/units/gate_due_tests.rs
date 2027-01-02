@@ -3,7 +3,8 @@ use super::start_tests::{Fixture, TestResult, failure, local, run, service};
 use super::*;
 use airship_framework_default::native;
 
-struct Forge {
+#[derive(Default)]
+pub(super) struct Forge {
     merged_at: u64,
     build_label: Option<String>,
 }
@@ -146,12 +147,7 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             runner["vars"] = json!({"default_branch":"main"});
         })
         .await?;
-        for (lane, status) in [
-            (&red, "failed"),
-            (&green, "done"),
-            (&prefix, "done"),
-            (&named, "done"),
-        ] {
+        for (lane, status) in [(&red, "failed"), (&prefix, "done"), (&named, "done")] {
             finish(
                 &first,
                 lane,
@@ -169,15 +165,28 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             )
             .await?;
         }
+        finish(
+            &first,
+            &green,
+            json!({"launch_id":green.launch_id,"status":"done","summary":"passed"}),
+        )
+        .await?;
+        let paths = &first
+            .units
+            .as_ref()
+            .ok_or("missing context")?
+            .launcher
+            .paths;
+        paths.test_connection()?.execute(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<256)
+             INSERT INTO units SELECT 'pr-'||i,'pr-'||i,host,json_set(spec,'$.parent',?1),
+                'pr-'||i,NULL,NULL,phase,NULL,1,started,closed,operation_id
+             FROM units CROSS JOIN n WHERE id=?2",
+            [&owner.id, &prefix.id],
+        )?;
         drop(first);
         let service = service(&fixture.0).await?;
         let saved = snapshot(&service).await.map_err(failure)?;
-        assert!(
-            saved
-                .units
-                .iter()
-                .any(|u| u.id == green.id && u.closed.is_some())
-        );
         owner.started -= 3600;
         other.started -= 3600;
         let owners = [&owner, &other];
@@ -236,21 +245,18 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             .map_err(failure)?;
             assert_eq!(live["main_gates"], input["main_gates"]);
         }
-        let named = saved
-            .units
-            .iter()
-            .find(|unit| unit.id == named.id)
-            .ok_or("missing named gate")?;
-        let counted = session_cmds::gate_input(
-            &service,
-            std::slice::from_ref(named),
-            &[&owner],
-            &framework,
-            &json!({}),
-        )
-        .await
-        .map_err(failure)?;
-        assert_eq!(counted["main_gates"], json!({&owner.id:named_fetch}));
+        let eligible = [(
+            owner.id.clone(),
+            units::FetchOwner {
+                since: owner.started,
+                common_identity: identity,
+            },
+        )]
+        .into();
+        let closed = session_cmds::gate_input(&service, &[], &[&owner], &framework, &json!({}))
+            .await
+            .map_err(failure)?;
+        assert_eq!(closed["main_gates"], json!({&owner.id:named_fetch}));
         let mut legacy = green.clone();
         let mut unverified = named.clone();
         for lane in [&mut legacy, &mut unverified] {
@@ -266,16 +272,16 @@ fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() ->
             .as_mut()
             .ok_or("intent")?
             .default_fetch_started = Some(green.started + 1);
-        let invalid = session_cmds::gate_input(
+        let invalid = session_cmds::verified_gates(
             &service,
-            &[stale, foreign, legacy, late, unverified],
-            &[&owner],
+            [stale, foreign, legacy, late, unverified].iter(),
+            &eligible,
             &framework,
-            &json!({}),
+            now(),
         )
         .await
         .map_err(failure)?;
-        assert_eq!(invalid["main_gates"], json!({}));
+        assert_eq!(invalid, json!({}));
         let mut nested = owner.clone();
         nested.spec.cwd = service.home.join("nested").display().to_string();
         let mut unrelated = owner.clone();

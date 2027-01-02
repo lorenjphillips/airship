@@ -1,5 +1,5 @@
 use super::*;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 
 pub(super) fn run(db: &Connection, now: u64) -> Result<Option<String>> {
@@ -11,16 +11,43 @@ pub(super) fn run(db: &Connection, now: u64) -> Result<Option<String>> {
     if !exists || mode(db)? == "off" {
         return Ok(None);
     }
-    let row: Option<(String,String,String,String,u64,bool)> = db.query_row("SELECT unit,session,runtime,path,offset,custom_seen FROM title_backfill WHERE pending=1 AND next_at<=?1 ORDER BY next_at,unit,session LIMIT 1", [storage::db(now)?], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,storage::unsigned(row,4)?,row.get(5)?))).optional()?;
-    let Some((unit, session, runtime, path, offset, custom_seen)) = row else {
+    let mut statement = db.prepare(
+        "SELECT unit,session,runtime,path,offset,custom_seen,skipping FROM title_backfill
+         WHERE pending=1 AND next_at<=?1 ORDER BY next_at,unit,session LIMIT 1",
+    )?;
+    let mut rows = statement.query([storage::db(now)?])?;
+    let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    let Some(mut scan) = scan(&runtime, &session, &path, offset, custom_seen) else {
-        db.execute(
-            "UPDATE title_backfill SET next_at=?3 WHERE unit=?1 AND session=?2",
-            params![unit, session, storage::db(now.saturating_add(3600))?],
-        )?;
-        return Ok(None);
+    let unit: String = row.get(0)?;
+    let session: String = row.get(1)?;
+    let runtime: String = row.get(2)?;
+    let offset = storage::unsigned(row, 4)?;
+    let scan = scan(
+        &runtime,
+        &session,
+        &row.get::<_, String>(3)?,
+        offset,
+        row.get(5)?,
+        offset != 0 && row.get(6)?,
+    );
+    drop(rows);
+    let mut scan = match scan {
+        Ok(Some(scan)) => scan,
+        Ok(None) => {
+            db.execute(
+                "UPDATE title_backfill SET pending=0 WHERE unit=?1 AND session=?2",
+                params![unit, session],
+            )?;
+            return Ok(None);
+        }
+        Err(_) => {
+            db.execute(
+                "UPDATE title_backfill SET next_at=?3 WHERE unit=?1 AND session=?2",
+                params![unit, session, storage::db(now.saturating_add(3600))?],
+            )?;
+            return Ok(None);
+        }
     };
     if let Some(adapter) = crate::runtimes::ReadAdapter::retained(&runtime) {
         let env: Option<String> = db
@@ -36,7 +63,7 @@ pub(super) fn run(db: &Connection, now: u64) -> Result<Option<String>> {
             scan.native = Some(candidate(&title));
         }
     }
-    db.execute("UPDATE title_backfill SET offset=?3,pending=?4,next_at=?5,custom_seen=?6 WHERE unit=?1 AND session=?2", params![unit,session,storage::db(scan.offset)?,!scan.done,storage::db(now.saturating_add(5))?,scan.custom_seen])?;
+    db.execute("UPDATE title_backfill SET offset=?3,pending=?4,next_at=?5,custom_seen=?6,skipping=?7 WHERE unit=?1 AND session=?2", params![unit,session,storage::db(scan.offset)?,!scan.done,storage::db(now.saturating_add(5))?,scan.custom_seen,scan.skipping])?;
     let key = format!("session:{session}");
     let local = scan
         .text
@@ -66,21 +93,40 @@ struct Scan {
     offset: u64,
     done: bool,
     custom_seen: bool,
+    skipping: bool,
 }
 
-fn scan(runtime: &str, session: &str, path: &str, offset: u64, custom_seen: bool) -> Option<Scan> {
-    let adapter = crate::runtimes::ReadAdapter::retained(runtime)?;
-    let mut file = std::fs::OpenOptions::new()
+fn scan(
+    runtime: &str,
+    session: &str,
+    path: &str,
+    offset: u64,
+    custom_seen: bool,
+    skipping: bool,
+) -> io::Result<Option<Scan>> {
+    let Some(adapter) = crate::runtimes::ReadAdapter::retained(runtime) else {
+        return Ok(None);
+    };
+    let mut file = match std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW)
         .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+    };
+    let meta = file.metadata()?;
     if !meta.is_file() {
-        return None;
+        return Ok(None);
     }
-    let offset = if offset > meta.len() { 0 } else { offset };
-    file.seek(SeekFrom::Start(offset)).ok()?;
+
+    file.seek(SeekFrom::Start(offset))?;
     let mut reader = BufReader::new(file.take(64 * 1024));
     let mut parser = adapter.index_parser(session, Vec::new());
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(10);
@@ -89,30 +135,46 @@ fn scan(runtime: &str, session: &str, path: &str, offset: u64, custom_seen: bool
         native: None,
         offset,
         done: false,
-        custom_seen: offset != 0 && custom_seen,
+        custom_seen,
+        skipping,
     };
+    let mut line = Vec::new();
     for _ in 0..256 {
-        if std::time::Instant::now() >= deadline {
+        if result.offset >= meta.len()
+            || (result.offset > offset && std::time::Instant::now() >= deadline)
+        {
             break;
         }
-        let mut line = String::new();
-        let bytes = reader.read_line(&mut line).ok()?;
+        line.clear();
+        let bytes = reader.read_until(b'\n', &mut line)? as u64;
         if bytes == 0 {
-            result.done = result.offset >= meta.len();
             break;
         }
-        if !line.ends_with('\n') && result.offset + (bytes as u64) < meta.len() {
-            break;
+        let terminated = line.ends_with(b"\n");
+        if result.skipping {
+            result.offset += bytes;
+            result.skipping = !terminated;
+            continue;
         }
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => {
-                result.offset += bytes as u64;
-                continue;
+        if !terminated && result.offset + bytes < meta.len() {
+            if result.offset == 0 {
+                return Ok(None);
             }
+            if result.offset == offset {
+                result.offset += bytes;
+                result.skipping = true;
+            }
+            break;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+            if result.offset == 0 {
+                return Ok(None);
+            }
+            result.offset += bytes;
+            continue;
         };
         if result.offset == 0 && !adapter.retained_header(&value, session) {
-            return None;
+            return Ok(None);
         }
         if adapter.retained_record(&value, session) {
             if let Some(title) = adapter.record_title(&value, &mut result.custom_seen) {
@@ -126,10 +188,8 @@ fn scan(runtime: &str, session: &str, path: &str, offset: u64, custom_seen: bool
                     .map(|event| event.text);
             }
         }
-        result.offset += bytes as u64;
+        result.offset += bytes;
     }
-    if result.offset == offset && !result.done {
-        return None;
-    }
-    Some(result)
+    result.done = result.offset >= meta.len() || result.offset == offset;
+    Ok(Some(result))
 }

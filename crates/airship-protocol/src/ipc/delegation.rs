@@ -152,6 +152,8 @@ impl std::fmt::Debug for DelegatedRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ChannelMessage {
+    Ping,
+    Pong,
     UploadRequest {
         request: Box<DelegatedRequest>,
         content: super::bulk::Content,

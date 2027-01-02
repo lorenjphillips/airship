@@ -65,16 +65,7 @@ impl Database {
             &request.input.asker,
             now,
         )?;
-        let operations: u64 = transaction.query_row(
-            "SELECT count(*) FROM operations WHERE generation=?1",
-            [&request.generation],
-            |row| unsigned(row, 0),
-        )?;
-        let nonterminal: u64 = transaction.query_row(
-            "SELECT count(*) FROM active_operations WHERE generation=?1",
-            [&request.generation],
-            |row| unsigned(row, 0),
-        )?;
+        let (operations, nonterminal) = generation_counts(&transaction, &request.generation)?;
         if operations >= 180000 || nonterminal >= 1024 {
             return Err(Error::StoreBusy);
         }
@@ -264,16 +255,7 @@ impl Database {
         if request.authorization.policy_revision != policy {
             return Err(Error::RevisionChanged);
         }
-        let operations: u64 = transaction.query_row(
-            "SELECT count(*) FROM operations WHERE generation=?1",
-            [&generation],
-            |row| unsigned(row, 0),
-        )?;
-        let nonterminal: u64 = transaction.query_row(
-            "SELECT count(*) FROM active_operations WHERE generation=?1",
-            [&generation],
-            |row| unsigned(row, 0),
-        )?;
+        let (operations, nonterminal) = generation_counts(&transaction, &generation)?;
         if operations >= 180000 || nonterminal >= 1024 {
             return Err(Error::StoreBusy);
         }

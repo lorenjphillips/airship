@@ -216,6 +216,7 @@ mod tests {
         };
         let roots = [root];
         let managed = ManagedRoots {
+            lookup: None,
             origin_host: "box-a",
             owner_uid: 1000,
             roots: &roots,

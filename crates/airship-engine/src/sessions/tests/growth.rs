@@ -291,3 +291,60 @@ fn passes_repeat_unfinished_work_only_until_the_deadline() {
     assert!(matches!(expired, Err(Error::DeliveryCode("timeout"))));
     assert_eq!(attempts, 1);
 }
+
+#[test]
+fn index_open_skips_live_history() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let db = index::open(&fixture.paths, 1000)?;
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10001)
+        INSERT INTO versions SELECT i,i,1,NULL,0,1,0,'{}','','' FROM n;
+        DROP INDEX version_dead;
+        PRAGMA user_version=0;",
+    )?;
+    drop(db);
+    let upgraded = index::open(&fixture.paths, 1000)?;
+    assert!(upgraded.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='version_dead')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?);
+    upgraded.execute(
+        "INSERT INTO versions VALUES('old','old',1,2,0,1,0,'{}','','')",
+        [],
+    )?;
+    drop(upgraded);
+    let mut db = crate::storage::open_connection(
+        fixture.paths.session_index(),
+        rusqlite::OpenFlags::default(),
+    )?;
+    db.progress_handler(1000, Some(|| true))?;
+    index::configure(&db, 1001)?;
+    db.progress_handler(0, None::<fn() -> bool>)?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM versions", [], |row| row
+            .get::<_, i64>(0))?,
+        10001
+    );
+    Ok(())
+}
+
+#[test]
+fn index_open_finishes_interrupted_initialization() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let db = index::open(&fixture.paths, 1000)?;
+    db.execute_batch("DELETE FROM index_meta; PRAGMA user_version=0;")?;
+    drop(db);
+    let reopened = index::open(&fixture.paths, 1000)?;
+    assert_eq!(
+        reopened.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
+        1
+    );
+    let generation: String = reopened.query_row(
+        "SELECT generation FROM index_meta WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(!generation.is_empty());
+    Ok(())
+}

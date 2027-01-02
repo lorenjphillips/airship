@@ -1,23 +1,24 @@
+mod activity;
+pub(crate) mod locations;
 mod read;
-pub(crate) use read::history;
 pub(super) use read::open_units;
 pub use read::snapshot;
-use read::units;
-
+pub(crate) use read::{history, select_units};
 mod import;
-pub(crate) use import::{Stopped, import_stopped};
-
 use super::*;
 use crate::operations::{hash, operation_payload, random_hex};
+pub(crate) use import::{Stopped, import_stopped};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use storage::{Error, Result, db, optional_unsigned, unsigned};
 
 mod cascade;
 mod schema;
+#[cfg(test)]
 pub use schema::SCHEMA;
+pub(crate) use schema::initialize;
 
-fn event(transaction: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Result<()> {
-    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'unit.changed',id,revision,'public',?2,?3 FROM units WHERE id=?4", params![random_hex(16)?,serde_json::json!({"phase":phase}).to_string(),db(now)?,unit])?;
+pub(super) fn event(tx: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Result<()> {
+    tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'unit.changed',id,revision,'public',?2,?3 FROM units WHERE id=?4", params![random_hex(16)?,serde_json::json!({"phase":phase}).to_string(),db(now)?,unit])?;
     Ok(())
 }
 
@@ -83,17 +84,7 @@ fn accepted(
     if let Some(result) = result.filter(|_| phase == "succeeded") {
         return read::complete(id, &result);
     }
-    let job_unit: Option<String> = connection
-        .query_row(
-            "SELECT unit FROM unit_jobs WHERE operation=?1",
-            [&id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let mut unit = units(connection)?
-        .into_iter()
-        .find(|unit| unit.operation_id == id || job_unit.as_ref() == Some(&unit.id))
-        .ok_or(Error::NotFound)?;
+    let mut unit = read::accepted_unit(connection, &id)?.ok_or(Error::NotFound)?;
     unit.operation_id = id.clone();
     let launch = read::launch(connection, &unit.id, &unit.launch_id)?.ok_or(Error::NotFound)?;
     Ok(Reply::Accepted {
@@ -150,14 +141,20 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
     {
         return Err(Error::StoreBusy);
     }
-    let count: u64 = transaction.query_row("SELECT count(*) FROM operations", [], |row| {
-        unsigned(row, 0)
-    })?;
+    let count = crate::storage::total_operation_count(&transaction)?;
     let pending = crate::storage::active_operation_count(&transaction)?;
     if count >= 180000 || pending >= 1024 {
         return Err(Error::StoreBusy);
     }
-    let mut rows = units(&transaction)?;
+    let parent = request
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.parent.as_deref());
+    let mut rows = select_units(
+        &transaction,
+        "id IN (SELECT id FROM units WHERE closed IS NULL UNION ALL SELECT ?1)",
+        [parent],
+    )?;
     cascade::admit(&rows, &request)?;
     let prior = rows
         .iter()
@@ -484,7 +481,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             revision,
             client,
         } => {
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| {
                     row.id == unit
@@ -618,7 +615,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             root,
             evidence,
         } => {
-            let saved = units(&transaction)?
+            let saved = read::select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| {
                     row.id == unit
@@ -675,9 +672,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             {
                 return Err(Error::InvalidRequest("session_binding"));
             }
-            let current = storage::load_launch_roots(&transaction)?
-                .into_iter()
-                .find(|current| current.launch_id == launch && current.unit_id == unit)
+            let current = storage::load_launch_root(&transaction, &unit, &launch)?
                 .ok_or(Error::RevisionChanged)?;
             if current.managed()?.process != root.managed()?.process
                 || root.launch_id != launch
@@ -774,7 +769,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             revision,
             spec,
         } => {
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| {
                     row.id == unit
@@ -830,6 +825,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             )?;
             let changed=transaction.execute("INSERT INTO unit_stop_evidence VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload",params![launch,payload])?;
             if changed != 0 {
+                schema::index_stop(&transaction, &launch, &payload)?;
                 transaction.execute("UPDATE units SET revision=revision+1 WHERE id=?1", [&unit])?;
                 event(&transaction, &unit, "stop_evidence", now)?;
             }
@@ -880,7 +876,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             launch,
             permissions,
         } => {
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| {
                     row.id == unit
@@ -958,7 +954,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             root,
         } => {
             root.managed()?;
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|saved| {
                     saved.id == unit
@@ -1034,7 +1030,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         }
         Request::RetirePane { unit, launch, pane } => {
             super::move_hooks::require_available(&transaction, &unit)?;
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|saved| {
                     saved.id == unit
@@ -1060,7 +1056,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             phase,
             diagnostic,
         } => {
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| row.id == unit && row.operation_id == operation && row.closed.is_none())
                 .ok_or(Error::RevisionChanged)?;
@@ -1082,18 +1078,10 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 archive(&transaction, &saved, now)?;
                 transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1 AND NOT EXISTS(SELECT 1 FROM unit_jobs WHERE operation=?2 AND command='restart' AND phase<>'finished')",params![unit,operation])?;
             }
+            let closed = (phase == "closed").then(|| db(now)).transpose()?;
             transaction.execute(
                 "UPDATE units SET phase=?1,diagnostic=?2,revision=revision+1,closed=?3 WHERE id=?4",
-                params![
-                    phase,
-                    diagnostic,
-                    if phase == "closed" {
-                        Some(db(now)?)
-                    } else {
-                        None
-                    },
-                    unit
-                ],
+                params![phase, diagnostic, closed, unit],
             )?;
             crate::notifications::ended(&transaction, &saved, &phase, now)?;
             event(&transaction, &unit, &phase, now)?;
@@ -1104,7 +1092,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             command,
             result,
         } => {
-            let saved = units(&transaction)?
+            let saved = select_units(&transaction, "id=?1", [&unit])?
                 .into_iter()
                 .find(|row| row.id == unit && row.operation_id == operation)
                 .ok_or(Error::RevisionChanged)?;
@@ -1142,7 +1130,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::Session(_)
         | Request::Runner(_)
         | Request::Begin(_)
-        | Request::VerificationRoots
+        | Request::VerificationRoots(_)
         | Request::ReadStopEvidence { .. }
         | Request::Replay { .. }
         | Request::Requested { .. }
@@ -1152,6 +1140,9 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::PendingJobs
         | Request::Launch { .. }
         | Request::Read
+        | Request::LaneActivity(_)
+        | Request::Locations(_)
+        | Request::Select(_)
         | Request::History(_)
         | Request::View => return Err(Error::InvalidRequest("request")),
     }

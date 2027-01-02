@@ -182,7 +182,7 @@ pub(super) async fn runner_verified(
     })
 }
 
-pub(super) async fn abort_local(
+pub(in crate::service) async fn abort_local(
     service: &Service,
     destination: &Record,
 ) -> Result<(), ErrorRecord> {
@@ -195,6 +195,16 @@ pub(super) async fn abort_local(
     if destination.state.terminal() {
         return Ok(());
     }
+    if destination.phase == moves::Phase::Finalize
+        && recovery::recover_finalization(
+            service,
+            destination,
+            &view(service, &destination.binding.id).await?.attempts,
+        )
+        .await?
+    {
+        return Ok(());
+    }
     if let Some(launch) = &destination.destination_launch {
         let record = units::launch_record(service, &destination.binding.unit, launch).await?;
         if record.other_owner {
@@ -205,11 +215,14 @@ pub(super) async fn abort_local(
         }
         let intended = record.launch.is_some();
         let saved = record.unit.filter(|unit| unit.launch_id == *launch);
-        match saved {
+        use airship_engine::units::move_hooks::DESTINATION_ABORTED as ABORTED;
+        let away = destination.binding.source != destination.binding.destination;
+        let closed = match saved {
             Some(saved)
-                if saved.closed.is_some()
-                    && saved.diagnostic.as_deref()
-                        == Some("Move destination aborted; source recovery owns the unit") => {}
+                if saved.closed.is_some() && saved.diagnostic.as_deref() == Some(ABORTED) =>
+            {
+                Some(saved)
+            }
             Some(saved) if saved.closed.is_none() => {
                 let launcher = service
                     .units
@@ -217,46 +230,61 @@ pub(super) async fn abort_local(
                     .ok_or_else(|| error("internal", "unit context unavailable"))?
                     .launcher
                     .clone();
-                let away = destination.binding.source != destination.binding.destination;
                 tokio::task::spawn_blocking(move || {
-                    launcher.stop(&saved)?;
-                    if away && let Some(pane) = &saved.pane {
-                        let _ = launcher
-                            .server
-                            .close_stopped(pane, &saved.name, &saved.launch_id);
+                    if away {
+                        launcher.abort_destination(&saved)
+                    } else {
+                        launcher.stop(&saved)
                     }
-                    Ok(())
                 })
                 .await
                 .map_err(|e| error("internal", e.to_string()))?
                 .map_err(storage_error)?;
                 if away {
-                    let current = unit(service, &destination.binding.unit).await?;
-                    airship_engine::units::request(
-                        &service.writer,
-                        airship_engine::units::Request::Transition {
-                            unit: current.id,
-                            operation: current.operation_id,
-                            phase: "closed".into(),
-                            diagnostic: Some(
-                                "Move destination aborted; source recovery owns the unit".into(),
-                            ),
-                        },
-                    )
-                    .await
-                    .map_err(storage_error)?;
+                    let current = units::by_id(service, &destination.binding.unit)
+                        .await?
+                        .filter(|unit| {
+                            unit.launch_id == *launch
+                                && unit.closed.is_some()
+                                && unit.diagnostic.as_deref() == Some(ABORTED)
+                        })
+                        .ok_or_else(|| {
+                            error("move_frozen", "destination shutdown record missing")
+                        })?;
+                    Some(current)
+                } else {
+                    None
                 }
             }
-            None if !intended => {}
+            None if !intended => None,
             _ => {
                 return Err(error(
                     "move_frozen",
                     "destination launch intent exists without a verifiable current unit; process death is unconfirmed",
                 ));
             }
+        };
+        if away
+            && let Some(saved) = closed
+            && let Some(pane) = saved.pane
+        {
+            let context = service
+                .units
+                .as_ref()
+                .ok_or_else(|| error("internal", "unit context unavailable"))?;
+            let server = context.launcher.server.clone();
+            tokio::task::spawn_blocking(move || {
+                server.close_aborted(&pane, &saved.name, &saved.launch_id)
+            })
+            .await
+            .map_err(|e| error("internal", e.to_string()))?
+            .map_err(|e| error("move_frozen", e.to_string()))?;
         }
     }
     let view = view(service, &destination.binding.id).await?;
+    if recovery::recover_finalization(service, destination, &view.attempts).await? {
+        return Ok(());
+    }
     for attempt in view.attempts.into_iter().filter(|attempt| {
         attempt.step.key.role == Role::Destination
             && matches!(

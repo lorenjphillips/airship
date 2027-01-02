@@ -88,14 +88,17 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
         let runtime = tokio::runtime::Handle::current();
         let cleaned = tokio::task::spawn_blocking(move || {
             cleanup.clean(&view, SystemClock.now(), &|path, own| {
-                let units = engine_units::request(&writer, engine_units::Request::Read);
-                let Ok(engine_units::Reply::Snapshot(units)) = runtime.block_on(units) else {
+                let units = engine_units::request(
+                    &writer,
+                    engine_units::Request::Select(units::Selection::Workspaces),
+                );
+                let Ok(engine_units::Reply::Selected(units)) = runtime.block_on(units) else {
                     let (code, message) = ("internal".into(), "units are unavailable".into());
                     return Err(airship_engine::runtimes::AdapterError { code, message });
                 };
                 Ok(match own {
-                    Some(_) => retention::occupied(path, retention::others(&units.units, own)),
-                    None => retention::occupied(path, &units.units),
+                    Some(_) => retention::occupied(path, retention::others(&units, own)),
+                    None => retention::occupied(path, &units),
                 })
             })
         });
@@ -118,14 +121,16 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
 
 pub(super) async fn kept(service: &Service, id: &str) -> Option<Value> {
     let view = view(service, id).await.ok()?;
-    let units = units::snapshot(service).await.ok()?;
+    let units = units::select(service, units::Selection::Workspaces)
+        .await
+        .ok()?;
     let config = airship_engine::config::document::Document::load(&service.home)
         .and_then(|config| config.resolved(Some(&service.host), "", &service.home));
     let cleanup = cleanup(service, &config.unwrap_or_default());
     let errors = PACE.lock().await.errors.get(id).cloned();
     let kept = move || {
         cleanup.kept(&view, &errors.unwrap_or_default(), |path| {
-            retention::occupied(path, &units.units)
+            retention::occupied(path, &units)
         })
     };
     let kept = tokio::task::spawn_blocking(kept).await.ok()?;

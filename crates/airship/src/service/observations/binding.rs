@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) async fn bind_session(
+pub(in crate::service) async fn bind_session(
     service: &Service,
     unit: &Unit,
     session: &str,
