@@ -15,7 +15,7 @@ struct MultiplexedState {
     capabilities: Vec<String>,
     authority: ChannelAuthority,
     binding: ChannelBinding,
-    sending: Mutex<Sending>,
+    sending: Arc<Mutex<Sending>>,
     pending: StdMutex<BTreeMap<u64, mpsc::Sender<Message>>>,
     capacity: Semaphore,
     polls: Arc<Semaphore>,
@@ -25,17 +25,9 @@ struct MultiplexedState {
     _permit: Option<OwnedSemaphorePermit>,
 }
 
-impl MultiplexedState {
-    async fn pong(self: Arc<Self>) -> Result<()> {
-        let mut sending = self.sending.lock().await;
-        write_probe(
-            &self.authority,
-            &mut sending.writer,
-            ChannelMessage::Pong,
-            liveness::PONG_WRITE_LIMIT,
-        )
-        .await
-    }
+async fn send_pong(authority: &ChannelAuthority, sending: Arc<Mutex<Sending>>) -> Result<()> {
+    let mut sending = sending.lock().await;
+    write_probe(authority, &mut sending.writer, ChannelMessage::Pong).await
 }
 
 impl Drop for MultiplexedState {
@@ -85,7 +77,7 @@ pub struct ChannelRequests<S> {
     channel: AuthenticatedChannel<S>,
     reader: tokio::io::ReadHalf<TlsStream<S>>,
     writer: Arc<Mutex<ChannelWriter>>,
-    last_read: StdMutex<time::Instant>,
+    activity: StdMutex<liveness::Activity>,
 }
 
 #[derive(Clone)]
@@ -124,10 +116,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
             capabilities: self.capabilities.clone(),
             authority: self.authority.clone(),
             binding: self.binding.clone(),
-            sending: Mutex::new(Sending {
+            sending: Arc::new(Mutex::new(Sending {
                 writer: Box::pin(writer),
                 sequence: self.sequence,
-            }),
+            })),
             pending: StdMutex::new(BTreeMap::new()),
             capacity: Semaphore::new(limit),
             polls: Arc::new(Semaphore::new(MAX_LONG_POLLS)),
@@ -162,7 +154,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
                     && liveness::probes(&state.capabilities)
                 {
                     if pong.is_none() {
-                        pong = Some(Box::pin(state.pong()));
+                        pong = Some(Box::pin(send_pong(&self.authority, state.sending.clone())));
                     }
                     continue;
                 }
@@ -230,7 +222,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
                 channel: self,
                 reader,
                 writer: responder.writer.clone(),
-                last_read: StdMutex::new(time::Instant::now()),
+                activity: StdMutex::new(liveness::Activity::now()),
             },
             responder,
         ))
@@ -245,7 +237,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> ChannelRequests<S> {
                     &self.channel.authority,
                     &mut self.reader,
                     &self.writer,
-                    &self.last_read,
+                    &self.activity,
                 )
                 .await
             } else {
@@ -306,13 +298,12 @@ pub(super) async fn write_probe(
     authority: &ChannelAuthority,
     writer: &mut (impl AsyncWrite + Unpin),
     message: ChannelMessage,
-    limit: Duration,
 ) -> Result<()> {
     let mut delivery = FrameDelivery {
         authority,
         complete: false,
     };
-    time::timeout(limit, send_frame(writer, message))
+    time::timeout(liveness::PROBE_WRITE_LIMIT, send_frame(writer, message))
         .await
         .map_err(|_| Error::Deadline)??;
     delivery.complete = true;

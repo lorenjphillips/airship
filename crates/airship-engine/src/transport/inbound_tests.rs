@@ -5,13 +5,14 @@ use crate::transport::{
     identity::roots,
     server_name,
 };
+use airship_protocol::ipc::ChannelMessage::{Ping, Pong};
 use airship_protocol::{
     CommandId,
     ipc::{self, ChannelBinding, ChannelMessage, ChannelRecord, Message, bulk},
     public::Envelope,
 };
 use tokio::{
-    io::{AsyncWriteExt, DuplexStream, duplex},
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
     time::{Instant, sleep, timeout},
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
@@ -20,6 +21,9 @@ type Channel = AuthenticatedChannel<DuplexStream>;
 type Wire = TlsStream<DuplexStream>;
 static TRANSFERS: Mutex<()> = Mutex::const_new(());
 const SECOND: Duration = Duration::from_secs(1);
+const BULK_END: ChannelMessage = ChannelMessage::Bulk {
+    frame: bulk::Frame::End,
+};
 
 async fn previous(wire: &mut Wire) -> TestResult<ChannelMessage> {
     match read(wire).await? {
@@ -65,70 +69,80 @@ async fn incoming(f: &Fixture, legacy: bool, capacity: usize) -> TestResult<(Cha
     Ok((accepted?, peer?))
 }
 
-enum Server {
+enum Server<'a> {
+    Relay(&'a ChannelBinding),
     Current,
+    Blocked,
     Previous,
     Close,
 }
 
-async fn outgoing(f: &Fixture, version: Server) -> TestResult<(Result<Channel>, Option<Wire>)> {
-    let (near, far) = duplex(65536);
+async fn outgoing(f: &Fixture, version: Server<'_>) -> TestResult<(Result<Channel>, Option<Wire>)> {
+    let (origin, peer, capacity) = match version {
+        Server::Relay(_) => (&f.peer, &f.origin, 65536),
+        Server::Blocked => (&f.origin, &f.peer, 32),
+        _ => (&f.origin, &f.peer, 65536),
+    };
+    let (near, far) = duplex(capacity);
     let server = async {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-            Arc::new(roots(&f.origin.certificate)?),
+            Arc::new(roots(&origin.certificate)?),
             provider.clone(),
         )
         .build()?;
         let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(verifier)
-            .with_single_cert(vec![f.peer.certificate.clone()], f.peer.key())?;
+            .with_single_cert(vec![peer.certificate.clone()], peer.key())?;
         config.alpn_protocols = vec![ipc::PROTOCOL.as_bytes().to_vec()];
+        config.send_tls13_tickets = 0;
         let mut wire = TlsStream::Server(TlsAcceptor::from(Arc::new(config)).accept(far).await?);
-        write(
-            &mut wire,
-            ChannelMessage::ChannelHello {
-                binding: ChannelBinding {
-                    origin: f.origin.endpoint().clone(),
-                    destination: f.peer.endpoint().clone(),
+        let current = !matches!(version, Server::Previous);
+        let hello = ChannelMessage::ChannelHello {
+            binding: match version {
+                Server::Relay(binding) => binding.clone(),
+                _ => ChannelBinding {
+                    origin: origin.endpoint().clone(),
+                    destination: peer.endpoint().clone(),
                     connection_id: crate::operations::random_hex(16)?,
                     minor: 0,
                 },
-                supported_minor: ipc::CHANNEL_MINORS.to_vec(),
-                capabilities: ipc::CHANNEL_CAPABILITIES
-                    .iter()
-                    .copied()
-                    .filter(|cap| {
-                        !matches!(version, Server::Previous) || *cap != ipc::CHANNEL_LIVENESS
-                    })
-                    .map(String::from)
-                    .collect(),
             },
-        )
-        .await?;
+            supported_minor: ipc::CHANNEL_MINORS.to_vec(),
+            capabilities: ipc::CHANNEL_CAPABILITIES
+                .iter()
+                .copied()
+                .filter(|cap| current || *cap != ipc::CHANNEL_LIVENESS)
+                .map(String::from)
+                .collect(),
+        };
+        write(&mut wire, hello).await?;
         if matches!(version, Server::Close) {
             return TestResult::Ok(None);
         }
         assert!(matches!(
             previous(&mut wire).await?,
-            ChannelMessage::ChannelHello { capabilities, .. } if capabilities.iter().any(|c| c == ipc::CHANNEL_LIVENESS) == matches!(version, Server::Current)
+            ChannelMessage::ChannelHello { capabilities, .. } if capabilities.iter().any(|c| c == ipc::CHANNEL_LIVENESS) == current
         ));
         Ok(Some(wire))
     };
-    let (connected, peer) = both(connect(f, near), server).await;
+    let (connected, peer) = both(connect(near, origin, peer, &f.pool), server).await;
     Ok((connected, peer?))
 }
 
-async fn connect(f: &Fixture, near: DuplexStream) -> Result<Channel> {
-    Channel::connect(
-        near,
-        &f.origin,
-        &f.trust,
-        &f.peer.endpoint().identity,
-        &f.pool,
-    )
-    .await
+async fn connect(
+    near: DuplexStream,
+    origin: &ServiceIdentity,
+    peer: &ServiceIdentity,
+    pool: &ChannelPool,
+) -> Result<Channel> {
+    let trust = TrustStore::new(origin);
+    trust.enroll(Enrollment {
+        endpoint: peer.endpoint().clone(),
+        certificate: peer.certificate(),
+    })?;
+    Channel::connect(near, origin, &trust, &peer.endpoint().identity, pool).await
 }
 
 fn forward(body: Option<String>) -> ForwardRequest {
@@ -185,8 +199,7 @@ async fn legacy_channels_survive_ten_idle_minutes_and_long_concurrent_work() -> 
         write(&mut other, request(&bulk, None)?).await?;
         let (mut concurrent, answer) = bulk.requests()?;
         let transfer = concurrent.receive().await?;
-        let waiting = timeout(80 * SECOND, requests.receive()).await;
-        assert!(waiting.is_err());
+        assert!(timeout(80 * SECOND, requests.receive()).await.is_err());
         responder.respond(&work, reply("box-a", "updated")).await?;
         answer.respond(&transfer, reply("box-a", "sent")).await?;
         assert!(matches!(
@@ -236,13 +249,7 @@ async fn a_slow_bulk_request_crosses_the_idle_minute_without_a_probe() -> TestRe
             let frame = bulk::Frame::chunk(&content, (index * bulk::CHUNK_LEN) as u64, bytes);
             write(&mut peer, ChannelMessage::Bulk { frame }).await?;
         }
-        write(
-            &mut peer,
-            ChannelMessage::Bulk {
-                frame: bulk::Frame::End,
-            },
-        )
-        .await?;
+        write(&mut peer, BULK_END).await?;
         assert!(timeout(SECOND, read(&mut peer)).await.is_err());
         TestResult::Ok(())
     };
@@ -259,7 +266,7 @@ async fn a_byte_after_the_ping_preserves_the_partial_request() -> TestResult {
     let frame = ipc::encode_authenticated(&ChannelRecord::new(request(&channel, None)?))?;
     let (mut requests, _responder) = channel.requests()?;
     let client = async {
-        assert_eq!(read(&mut peer).await?, ChannelMessage::Ping);
+        assert_eq!(read(&mut peer).await?, Ping);
         sleep(44 * SECOND).await;
         peer.write_all(&frame[..1]).await?;
         peer.flush().await?;
@@ -300,12 +307,7 @@ async fn a_slow_reply_delays_the_ping_without_shortening_the_answer_window() -> 
             };
             assembly.push(frame)?;
         }
-        assert_eq!(
-            read(&mut peer).await?,
-            ChannelMessage::Bulk {
-                frame: bulk::Frame::End
-            }
-        );
+        assert_eq!(read(&mut peer).await?, BULK_END);
         let (value, _) = assembly.finish()?;
         let ChannelMessage::DelegatedReply { response, .. } =
             ipc::decode_authenticated_value(value)?.message
@@ -313,18 +315,27 @@ async fn a_slow_reply_delays_the_ping_without_shortening_the_answer_window() -> 
             return Err("missing reply".into());
         };
         assert_eq!(*response, message);
-        assert_eq!(read(&mut peer).await?, ChannelMessage::Ping);
+        assert_eq!(read(&mut peer).await?, Ping);
         assert_eq!(start.elapsed().as_secs(), 74);
         TestResult::Ok(Instant::now())
     };
-    let (closed, sent, ping) = timeout(120 * SECOND, async {
-        tokio::join!(requests.receive(), send, client)
-    })
-    .await?;
+    let receive = async {
+        assert!(timeout(118 * SECOND, requests.receive()).await.is_err());
+        requests.receive().await
+    };
+    let (closed, sent, ping) =
+        timeout(120 * SECOND, async { tokio::join!(receive, send, client) }).await?;
     sent?;
     assert!(matches!(closed, Err(Error::Deadline)));
-    assert_eq!(ping?.elapsed().as_secs(), 45);
+    assert_eq!(ping?.elapsed(), 45 * SECOND);
+    assert!(timeout(Duration::ZERO, read(&mut peer)).await.is_err());
     Ok(())
+}
+
+async fn relay(from: &mut Wire, to: &mut Wire) -> Result<ChannelMessage> {
+    let frame = read(from).await?;
+    write(to, frame.clone()).await?;
+    Ok(frame)
 }
 
 #[tokio::test(start_paused = true)]
@@ -335,26 +346,19 @@ async fn idle_multiplexed_peers_exchange_one_ping_and_pong_per_minute() -> TestR
     let mut server = server.ok_or("missing server")?;
     let live = connected?.multiplex()?;
     let (mut requests, _responder) = channel.requests()?;
-    let relay = async {
+    let exchange_frames = async {
         for _ in 0..3 {
             let start = Instant::now();
-            let ping = read(&mut client).await?;
-            assert_eq!(ping, ChannelMessage::Ping);
+            assert_eq!(relay(&mut client, &mut server).await?, Ping);
             assert_eq!(start.elapsed().as_secs(), 60);
-            write(&mut server, ping).await?;
-            let pong = read(&mut server).await?;
-            assert_eq!(pong, ChannelMessage::Pong);
+            assert_eq!(relay(&mut server, &mut client).await?, Pong);
             assert_eq!(start.elapsed().as_secs(), 60);
-            write(&mut client, pong).await?;
             assert!(timeout(Duration::ZERO, read(&mut server)).await.is_err());
         }
         TestResult::Ok(())
     };
-    let (waiting, exchanged) = both(
-        timeout(185 * SECOND, requests.receive()),
-        timeout(185 * SECOND, relay),
-    )
-    .await;
+    let waiting = timeout(185 * SECOND, requests.receive());
+    let (waiting, exchanged) = both(waiting, timeout(185 * SECOND, exchange_frames)).await;
     exchanged??;
     assert!(waiting.is_err());
     live.revalidate()?;
@@ -375,7 +379,7 @@ async fn closes_before_tls_and_on_the_client_hello_write_are_unreachable() -> Te
     let f = Fixture::new()?;
     let (near, far) = duplex(65536);
     drop(far);
-    closed(connect(&f, near).await)?;
+    closed(connect(near, &f.origin, &f.peer, &f.pool).await)?;
     closed(outgoing(&f, Server::Close).await?.0)
 }
 
@@ -386,12 +390,11 @@ async fn six_silent_inbound_and_two_outbound_allow_reentry_after_the_probe() -> 
     let (second, _b) = outgoing(&f, Server::Current).await?;
     let outbound = [first?, second?];
     let mut stale = Vec::new();
-    for _ in 0..6 {
-        let (inbound, mut peer) = incoming(&f, false, 65536).await?;
+    for (inbound, mut peer) in fill(&f, 6).await? {
         let (mut requests, _responder) = inbound.requests()?;
         stale.push(Box::pin(async move {
             let ping = async {
-                assert_eq!(read(&mut peer).await?, ChannelMessage::Ping);
+                assert_eq!(read(&mut peer).await?, Ping);
                 Result::Ok(Instant::now())
             };
             let (closed, ping) = both(requests.receive(), ping).await;
@@ -406,15 +409,15 @@ async fn six_silent_inbound_and_two_outbound_allow_reentry_after_the_probe() -> 
     let start = Instant::now();
     let mut waiting = std::pin::pin!(async { tokio::try_join!(a, b, c, d, e, g) });
     assert!(timeout(104 * SECOND, &mut waiting).await.is_err());
-    let (accepted, connected) = pair(&f).await?;
+    let (near, far) = duplex(65536);
+    let server = Channel::accept_enrolled(far, &f.origin, &f.trust, &f.pool);
+    let pool = ChannelPool::new();
+    let (accepted, connected) = both(server, connect(near, &f.peer, &f.origin, &pool)).await;
     assert!(matches!(accepted, Err(Error::Capacity)));
     closed(connected)?;
     let _expired = timeout(2 * SECOND, waiting).await??;
     assert_eq!(start.elapsed(), 105 * SECOND);
-    let mut fresh = Vec::new();
-    for _ in 0..6 {
-        fresh.push(incoming(&f, false, 65536).await?);
-    }
+    let _fresh = fill(&f, 6).await?;
     for channel in outbound {
         channel.authority().revalidate()?;
     }
@@ -459,10 +462,36 @@ async fn blocked_ping(limit: u32) -> TestResult {
         assert!(matches!(closed?, Err(Error::Deadline)));
         assert_eq!(start.elapsed(), 70 * SECOND);
     }
-    let mut fresh = Vec::new();
-    for _ in 0..8 {
-        fresh.push(incoming(&f, false, 65536).await?);
+    fill(&f, 8).await?;
+    Ok(())
+}
+
+async fn fill(f: &Fixture, count: usize) -> TestResult<Vec<(Channel, Wire)>> {
+    let mut channels = Vec::new();
+    for _ in 0..count {
+        channels.push(incoming(f, false, 65536).await?);
     }
+    Ok(channels)
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_the_last_handle_during_a_blocked_pong_returns_the_slot() -> TestResult {
+    let f = Fixture::new()?;
+    let _others = fill(&f, 7).await?;
+    let (client, server) = outgoing(&f, Server::Blocked).await?;
+    let mut server = server.ok_or("missing server")?;
+    let client = client?;
+    let authority = client.authority().clone();
+    let client = client.multiplex()?;
+    write(&mut server, Ping).await?;
+    let wire = server.get_mut().0;
+    timeout(SECOND, wire.read_exact(&mut [0; 32])).await??;
+    let start = Instant::now();
+    drop(client);
+    assert!(matches!(authority.revalidate(), Err(Error::Revoked)));
+    incoming(&f, false, 65536).await?;
+    assert_eq!(timeout(SECOND, wire.read(&mut [0])).await??, 0);
+    assert_eq!(start.elapsed(), Duration::ZERO);
     Ok(())
 }
 
@@ -503,28 +532,14 @@ async fn exchange(client: &MultiplexedChannel, server: &mut Wire) -> TestResult 
     Ok(())
 }
 
-async fn pair(f: &Fixture) -> TestResult<(Result<Channel>, Result<Channel>)> {
-    let trust = TrustStore::new(&f.peer);
-    trust.enroll(Enrollment {
-        endpoint: f.origin.endpoint().clone(),
-        certificate: f.origin.certificate(),
-    })?;
-    let (near, far) = duplex(65536);
-    let origin = &f.origin.endpoint().identity;
-    let server = Channel::accept_enrolled(far, &f.origin, &f.trust, &f.pool);
-    Ok(both(
-        server,
-        Channel::connect(near, &f.peer, &trust, origin, &ChannelPool::new()),
-    )
-    .await)
-}
-
 #[tokio::test(start_paused = true)]
 async fn queued_transfer_answers_the_idle_probe() -> TestResult {
     let _serial = TRANSFERS.lock().await;
     let f = Fixture::new()?;
-    let (server, client) = pair(&f).await?;
-    let (mut requests, responder) = server?.requests()?;
+    let (server, mut to_server) = incoming(&f, false, 65536).await?;
+    let (client, wire) = outgoing(&f, Server::Relay(server.binding())).await?;
+    let mut to_client = wire.ok_or("missing client")?;
+    let (mut requests, responder) = server.requests()?;
     let client = client?.multiplex()?;
     let caller = crate::identity::external_caller("box-b")?;
     let slots = [bulk_slot().await?, bulk_slot().await?];
@@ -557,7 +572,17 @@ async fn queued_transfer_answers_the_idle_probe() -> TestResult {
         assert_eq!(response, reply("box-a", "sent"));
         Result::Ok(())
     };
-    tokio::try_join!(serve, earlier, transfer)?;
+    let exchange_frames = async {
+        relay(&mut to_client, &mut to_server).await?;
+        assert_eq!(relay(&mut to_server, &mut to_client).await?, Ping);
+        assert_eq!(start.elapsed(), 60 * SECOND);
+        relay(&mut to_server, &mut to_client).await?;
+        while relay(&mut to_client, &mut to_server).await? != BULK_END {}
+        assert_eq!(relay(&mut to_client, &mut to_server).await?, Pong);
+        assert_eq!(start.elapsed(), 74 * SECOND);
+        write(&mut to_client, read(&mut to_server).await?).await
+    };
+    tokio::try_join!(serve, earlier, transfer, exchange_frames)?;
     client.revalidate()?;
     Ok(())
 }
@@ -575,34 +600,26 @@ async fn pong_follows_a_full_transfer_admission_wait() -> TestResult {
     let start = Instant::now();
     let wait = async {
         sleep(59 * SECOND).await;
-        assert!(matches!(
-            client.send_for_test(large).await,
-            Err(Error::Capacity)
-        ));
+        let sent = client.send_for_test(large).await;
+        assert!(matches!(sent, Err(Error::Capacity)));
         assert_eq!(start.elapsed(), 89 * SECOND);
-        Result::Ok(())
+        TestResult::Ok(())
     };
     let probe = async {
         sleep(60 * SECOND).await;
-        write(&mut server, ChannelMessage::Ping).await?;
-        write(&mut server, ChannelMessage::Ping).await?;
-        let next = ipc::encode_authenticated(&ChannelRecord::new(ChannelMessage::Ping))?;
+        write(&mut server, Ping).await?;
+        write(&mut server, Ping).await?;
+        let next = ipc::encode_authenticated(&ChannelRecord::new(Ping))?;
         server.write_all(&next[..1]).await?;
         server.flush().await?;
-        let pong = timeout(45 * SECOND, read(&mut server)).await??;
-        assert_eq!(pong, ChannelMessage::Pong);
+        assert_eq!(timeout(45 * SECOND, read(&mut server)).await??, Pong);
         assert_eq!(start.elapsed(), 89 * SECOND);
         assert!(timeout(SECOND, read(&mut server)).await.is_err());
         server.write_all(&next[1..]).await?;
         server.flush().await?;
-        assert_eq!(
-            timeout(SECOND, read(&mut server)).await??,
-            ChannelMessage::Pong
-        );
+        assert_eq!(timeout(SECOND, read(&mut server)).await??, Pong);
         TestResult::Ok(())
     };
-    let (result, pong) = both(wait, probe).await;
-    result?;
-    pong?;
+    tokio::try_join!(wait, probe)?;
     exchange(&client, &mut server).await
 }
