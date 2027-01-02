@@ -640,38 +640,24 @@ that controller remains in the inventory. A configured alias that fails is still
   It skips directories that disappear, reports incomplete scans and states that size is not measured.
   It does not run Git.
 - Stopping a recorded launch without a terminal reports the failed step. A terminal read failure may use
-  verified terminal evidence to complete the stop. If that also fails, Airship reports the read
-  failure unless it has identified processes with unproven ownership.
+  verified terminal evidence to complete the stop; if that also fails, the read failure is reported.
   Process-tree confirmation and stopped-state persistence failures return directly because terminal
   fallback cannot repair them. Errors retain the cause's code and details, with the failed step prefixed
   to the cause's message. Raw I/O diagnostics remain visible, and unconfirmed process-tree stops retain
   the reservation-held guidance.
 - A dead or missing terminal alone cannot release a managed launch's reservation. On the same boot,
-  two consecutive complete process scans must find no live root, saved descendant, session member
-  or member of a tracked process group, including new groups in a descendant's session. A lookup
-  returning `ESRCH` requires a fresh check of that PID. A validated boot change retires old process
-  identities, including the launch client. Unreadable or conflicting identities keep that unit's
-  reservation and diagnostic while other units continue to reconcile.
-- For issue 705, a stop matches the recorded root and proven members by boot, user, process ID
-  and native start time. It accepts a child after fresh reads of child and parent confirm the link.
-  A lost link waits for another pass. A different identity for the root or a saved member fails the stop.
-- A session or group belongs to the unit when the root or an accepted member led it and a proven
-  process is still in it after the candidate listing. This accepts orphans even in a new group
-  inside that session. The kernel reserves the leader's process ID while the session or group has
-  members. An inherited session gives no authority over other processes.
-- A matching number without that proof leaves a process unproven. Launch and runner-step records
-  written before this check lack the per-member proof flag. Each live non-root legacy identity
-  also remains unproven. Airship never signals these processes, adds them to the evidence or
-  uses them to establish ownership. Each pass still saves proven members before signalling them.
-- Unproven processes interrupt the two empty scans. Airship retries within the existing stop
-  deadline and pass limit, then reports up to eight process, group and session IDs (PID, PGID, SID).
-  Stop, restart, close and reconciliation leave the unit in `launch_unknown` with the diagnostic
-  and its reservation. A runner step remains unfinished. Destination abort withholds its closed
-  receipt. A previous closed pane stays in place and the new launch waits in `launch_unknown`.
-  Helper cleanup, sign-in cancellation and dependency commands report failure without a unit reservation.
-- A marked interrupted runner can leave a wrapper and reconnecting client without proof of ownership.
-  Startup keeps recovery pending while the stop is unconfirmed. When reconciliation records
-  `stopped`, the service checks for a result or resumes the turn without waiting for the next health tick.
+  two consecutive complete scans must find no proven members. A lookup returning `ESRCH` requires
+  a fresh check of that PID. A validated boot change retires old process identities, including the
+  launch client. Unreadable or conflicting identities keep an existing reservation and diagnostic
+  while other units continue to reconcile.
+- For issue 705, a stop matches the root and previously proven members by boot, user, process ID
+  and native start time. It follows parent links and refuses a root that does not lead its session.
+  A session led by the root or an accepted member counts only if a fresh read after the listing
+  verifies an accepted process still alive in that session. A group number alone proves nothing.
+  Launch and runner-step entries without the proof flag are ignored until the scan independently
+  proves membership and saves it with the flag. When the root is gone and no saved member survives,
+  Airship cannot distinguish orphans in the old session from strangers. It leaves them running
+  without recording them, and they do not delay confirmation.
 - When the terminal is missing, reconciliation checks for survivors without signalling them. A runner step
   keeps its root and descendant evidence under `launch_unknown` with launch authority revoked.
   Only a live unit can claim or dispatch a step. Releasing capacity checks the current execution

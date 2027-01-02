@@ -4,8 +4,8 @@ use super::super::process::{
 use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid, getsid};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    fmt, io,
+    collections::HashSet,
+    io,
     time::{Duration, Instant},
 };
 
@@ -124,7 +124,6 @@ pub struct StopMember {
 
 #[derive(Clone)]
 pub(crate) struct Member {
-    proven: bool,
     identity: ProcessIdentity,
     parent: u32,
     group: Pid,
@@ -136,7 +135,7 @@ pub(crate) trait ProcessTable {
     fn list(&self, uid: u32) -> io::Result<Vec<u32>>;
     fn read(&self, value: u32) -> io::Result<Option<ProcessMetadata>>;
     fn location(&self, target: Pid) -> nix::Result<(Pid, Pid)>;
-    fn signal(&self, pass: &Pass, kill: bool) -> io::Result<()>;
+    fn signal(&self, members: &[Member], known: &[Member], kill: bool) -> io::Result<()>;
     fn wait(&self);
 }
 
@@ -160,13 +159,13 @@ impl ProcessTable for NativeProcessInspector {
         Ok((getpgid(Some(target))?, getsid(Some(target))?))
     }
 
-    fn signal(&self, pass: &Pass, kill: bool) -> io::Result<()> {
+    fn signal(&self, members: &[Member], _known: &[Member], kill: bool) -> io::Result<()> {
         #[cfg(target_os = "linux")]
-        for member in pass.members.iter().rev() {
+        for member in members.iter().rev() {
             signal_member(member, kill)?;
         }
         #[cfg(target_os = "macos")]
-        signal_members(pass, kill)?;
+        signal_groups(self, members, _known, kill, nix::sys::signal::killpg)?;
         Ok(())
     }
 
@@ -185,7 +184,6 @@ fn member(table: &impl ProcessTable, value: u32, uid: u32) -> io::Result<Option<
         Err(error) => return Err(error.into()),
     };
     Ok(Some(Member {
-        proven: true,
         identity: record.identity,
         parent: record.parent_pid,
         group,
@@ -193,221 +191,111 @@ fn member(table: &impl ProcessTable, value: u32, uid: u32) -> io::Result<Option<
     }))
 }
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-enum Number {
-    Group(Pid),
-    Session(Pid),
-}
-
-impl Member {
-    fn numbers(&self) -> [Number; 2] {
-        [Number::Group(self.group), Number::Session(self.session)]
-    }
-
-    fn leads(&self, number: Number) -> bool {
-        let (Number::Group(id) | Number::Session(id)) = number;
-        id.as_raw() as u32 == self.identity.pid
-    }
-}
-
-#[derive(Debug, Default)]
-struct Unproven(Vec<(u32, Pid, Pid)>);
-
-impl fmt::Display for Unproven {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Stop unconfirmed. Processes with unproven ownership")?;
-        for (pid, group, session) in &self.0 {
-            write!(f, " [PID {pid}, PGID {group}, SID {session}]")?;
-        }
-        Ok(())
-    }
-}
-impl std::error::Error for Unproven {}
-
-pub(crate) fn unproven(error: &io::Error) -> bool {
-    error.get_ref().is_some_and(|cause| cause.is::<Unproven>())
-}
-
-#[derive(Default)]
-pub(crate) struct Pass {
-    members: Vec<Member>,
-    unproven: Unproven,
-    protected: HashSet<Pid>,
-}
-
-impl Pass {
-    fn empty(&self) -> bool {
-        self.members.is_empty() && self.unproven.0.is_empty()
-    }
-
-    fn failure(self, message: &'static str) -> io::Error {
-        if self.unproven.0.is_empty() {
-            io::Error::new(io::ErrorKind::TimedOut, message)
-        } else {
-            io::Error::new(io::ErrorKind::WouldBlock, self.unproven)
-        }
-    }
-}
-
 fn scan(
     table: &impl ProcessTable,
     root: &ProcessIdentity,
     known: &mut Vec<Member>,
-    pending: &mut HashMap<u32, ProcessIdentity>,
-) -> io::Result<Pass> {
+) -> io::Result<Vec<Member>> {
     let root_pid = pid(root.pid)?;
     if let Some(current) = table.read(root.pid)?
         && current.identity != *root
     {
         return Err(changed());
     }
-    let mut trusted = HashSet::from([root.pid]);
-    let mut legacy = HashSet::new();
-    let mut established = HashSet::from([Number::Group(root_pid), Number::Session(root_pid)]);
-    let mut tracked = established.clone();
-    let mut saved = HashSet::new();
-    for entry in known.iter() {
-        let id = entry.identity.pid;
-        if !entry.proven && id != root.pid {
-            legacy.insert(id);
-            continue;
-        }
-        trusted.insert(id);
-        saved.insert((id, entry.group, entry.session));
-        tracked.extend(entry.numbers());
-        established.extend(entry.numbers().into_iter().filter(|n| entry.leads(*n)));
-    }
-
-    let mut records = HashMap::new();
-    let mut children = HashMap::<u32, Vec<u32>>::new();
-    let mut occupants = HashMap::<Number, Vec<u32>>::new();
-    let mut queue = VecDeque::new();
-    let listed = table.list(root.uid)?;
-    for &candidate in &listed {
+    let mut records = Vec::new();
+    for candidate in table.list(root.uid)? {
         if candidate <= 1 {
             continue;
         }
         let Some(record) = member(table, candidate, root.uid)? else {
             continue;
         };
-        if candidate == root.pid && (record.identity != *root || record.group != root_pid) {
+        if candidate == root.pid && (record.identity != *root || record.group != root_pid)
+            || record.group == root_pid && record.session != root_pid
+        {
             return Err(changed());
         }
-        if trusted.contains(&candidate) {
-            queue.push_back(candidate);
+        if known.iter().any(|previous| {
+            previous.identity.pid == candidate && previous.identity != record.identity
+                || previous.group == record.group && previous.session != record.session
+        }) {
+            return Err(changed());
         }
-        children.entry(record.parent).or_default().push(candidate);
-        for number in record.numbers() {
-            occupants.entry(number).or_default().push(candidate);
+        if known
+            .iter()
+            .any(|saved| saved.session.as_raw() as u32 == candidate)
+            && candidate != root.pid
+            && !known.iter().any(|leader| {
+                leader.identity == record.identity && leader.session == record.session
+            })
+        {
+            return Err(changed());
         }
-        records.insert(candidate, record);
+        records.push(record);
     }
     for previous in std::iter::once(root).chain(known.iter().map(|member| &member.identity)) {
-        let listed = records.get(&previous.pid);
-        if listed.is_some_and(|r| r.identity != *previous)
-            || table
-                .read(previous.pid)?
-                .is_some_and(|current| current.identity != *previous || listed.is_none())
+        if let Some(current) = table.read(previous.pid)?
+            && (current.identity != *previous
+                || !records.iter().any(|record| record.identity == *previous))
         {
             return Err(changed());
         }
     }
-
-    let mut pass = Pass::default();
-    let mut live = HashSet::new();
-    let mut declined = HashSet::new();
-    while let Some(id) = queue.pop_front() {
-        if legacy.contains(&id) || declined.contains(&id) {
-            continue;
-        }
-        let Some(record) = records.remove(&id) else {
-            continue;
-        };
-        if known.len() + pass.members.len() >= 8192 {
-            return Err(changed());
-        }
-        let fresh = member(table, id, root.uid)?;
-        if let Some(current) = &fresh
-            && current.identity == record.identity
-        {
-            for number in record.numbers() {
-                if current.numbers().contains(&number) {
-                    live.insert(number);
+    let mut members = Vec::<Member>::new();
+    let mut live_sessions = HashSet::new();
+    loop {
+        let before = members.len();
+        for record in &records {
+            if members
+                .iter()
+                .any(|member| member.identity == record.identity)
+            {
+                continue;
+            }
+            let parent_owned = known.iter().chain(members.iter()).any(|parent| {
+                parent.identity.pid == record.parent
+                    && records
+                        .iter()
+                        .any(|current| current.identity == parent.identity)
+            });
+            let session_owned = live_sessions.contains(&record.session)
+                && (record.session == root_pid
+                    || known.iter().chain(&members).any(|leader| {
+                        leader.session == record.session
+                            && leader.identity.pid == record.session.as_raw() as u32
+                    }));
+            if record.identity == *root
+                || known.iter().any(|saved| saved.identity == record.identity)
+                || parent_owned
+                || session_owned
+            {
+                if !live_sessions.contains(&record.session)
+                    && member(table, record.identity.pid, root.uid)?.is_some_and(|current| {
+                        current.identity == record.identity && current.session == record.session
+                    })
+                {
+                    live_sessions.insert(record.session);
+                }
+                members.push(record.clone());
+                if known.len() + members.len() > 8192 {
+                    return Err(changed());
                 }
             }
-        } else if fresh.is_some() && trusted.contains(&id) {
-            return Err(changed());
         }
-        for number in record.numbers() {
-            tracked.insert(number);
-            if record.leads(number) {
-                established.insert(number);
-            }
-            if established.contains(&number)
-                && live.contains(&number)
-                && let Some(others) = occupants.remove(&number)
-            {
-                queue.extend(others);
-            }
-        }
-        for child in children.remove(&id).into_iter().flatten() {
-            if trusted.contains(&child) || legacy.contains(&child) {
-                continue;
-            }
-            let Some(candidate) = records.get(&child) else {
-                continue;
-            };
-            if table
-                .read(child)?
-                .is_some_and(|r| r.identity == candidate.identity && r.parent_pid == id)
-                && table
-                    .read(id)?
-                    .is_some_and(|r| r.identity == record.identity)
-            {
-                queue.push_back(child);
-            } else {
-                declined.insert(child);
-            }
-        }
-        pass.members.push(record);
-    }
-    let inherited = known
-        .iter()
-        .chain(&pass.members)
-        .find(|m| m.identity == *root && m.session != root_pid);
-    if let Some(root) = inherited {
-        tracked.remove(&Number::Session(root.session));
-    }
-    let previous = std::mem::take(pending);
-    for id in listed {
-        let Some(record) = records.get(&id) else {
-            continue;
-        };
-        if declined.contains(&id) || previous.get(&id) == Some(&record.identity) {
-            if pending.len() >= 8192 {
-                return Err(changed());
-            }
-            pending.insert(id, record.identity.clone());
-        }
-        if legacy.contains(&id)
-            || pending.contains_key(&id)
-            || record
-                .numbers()
-                .iter()
-                .any(|number| tracked.contains(number))
-        {
-            pass.protected.insert(record.group);
-            if pass.unproven.0.len() < 8 {
-                pass.unproven.0.push((id, record.group, record.session));
-            }
+        if before == members.len() {
+            break;
         }
     }
-    for member in &pass.members {
-        if !saved.contains(&(member.identity.pid, member.group, member.session)) {
+    for member in &members {
+        if !known.iter().any(|known| {
+            known.identity == member.identity
+                && known.group == member.group
+                && known.session == member.session
+        }) {
             known.push(member.clone());
         }
     }
-    Ok(pass)
+    Ok(members)
 }
 
 #[cfg(target_os = "linux")]
@@ -452,35 +340,43 @@ fn signal_member(member: &Member, kill: bool) -> io::Result<()> {
     Ok(())
 }
 #[cfg(target_os = "macos")]
-fn signal_members(pass: &Pass, kill: bool) -> io::Result<()> {
-    use nix::sys::signal::{Signal, killpg};
-    let leaders: HashMap<_, _> = pass
-        .members
-        .iter()
-        .filter(|m| m.leads(Number::Group(m.group)))
-        .map(|m| ((m.group, m.session), m))
-        .collect();
-    let mut signalled = HashSet::new();
-    for member in pass.members.iter().rev() {
-        if pass.protected.contains(&member.group) || signalled.contains(&member.group) {
+fn signal_groups(
+    table: &impl ProcessTable,
+    members: &[Member],
+    known: &[Member],
+    kill: bool,
+    mut send: impl FnMut(Pid, nix::sys::signal::Signal) -> nix::Result<()>,
+) -> io::Result<()> {
+    use nix::sys::signal::Signal;
+    let live = |identity: &ProcessIdentity| -> io::Result<bool> {
+        Ok(table
+            .read(identity.pid)?
+            .is_some_and(|record| record.identity == *identity))
+    };
+    let mut signalled = Vec::new();
+    for member in members.iter().rev() {
+        if signalled.contains(&member.group) {
             continue;
         }
-        let Some(leader) = leaders.get(&(member.group, member.session)) else {
+        let Some(leader) = known.iter().find(|leader| {
+            leader.identity.pid == member.group.as_raw() as u32
+                && leader.group == member.group
+                && leader.session == member.session
+        }) else {
             continue;
         };
         if !live(&leader.identity)? {
             continue;
         }
-        if getpgid(Some(pid(member.identity.pid)?)).ok() != Some(member.group)
-            || getsid(Some(pid(member.identity.pid)?)).ok() != Some(member.session)
+        if table.location(pid(member.identity.pid)?).ok() != Some((member.group, member.session))
             || !live(&member.identity)?
-            || getpgid(Some(pid(leader.identity.pid)?)).ok() != Some(member.group)
-            || getsid(Some(pid(leader.identity.pid)?)).ok() != Some(leader.session)
+            || table.location(pid(leader.identity.pid)?).ok()
+                != Some((leader.group, leader.session))
             || !live(&leader.identity)?
         {
             continue;
         }
-        match killpg(
+        match send(
             member.group,
             if kill {
                 Signal::SIGKILL
@@ -491,7 +387,7 @@ fn signal_members(pass: &Pass, kill: bool) -> io::Result<()> {
             Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
             Err(error) => return Err(error.into()),
         }
-        signalled.insert(member.group);
+        signalled.push(member.group);
     }
     Ok(())
 }
@@ -535,6 +431,7 @@ fn confirm_tree(
     if saved.len() > 8192
         || saved
             .iter()
+            .filter(|member| member.proven)
             .any(|member| member.process.uid != root.uid || member.process.boot_id != root.boot_id)
     {
         return Err(changed());
@@ -544,9 +441,9 @@ fn confirm_tree(
     }
     let mut known = saved
         .iter()
+        .filter(|member| member.proven)
         .map(|member| {
             Ok(Member {
-                proven: member.proven,
                 identity: member.process.clone(),
                 parent: member.parent,
                 group: pid(member.group)?,
@@ -562,7 +459,7 @@ fn confirm_tree(
         let evidence: Vec<_> = known
             .iter()
             .map(|member| StopMember {
-                proven: member.proven,
+                proven: true,
                 process: member.identity.clone(),
                 parent: member.parent,
                 group: member.group.as_raw() as u32,
@@ -571,16 +468,13 @@ fn confirm_tree(
             .collect();
         record(&evidence)
     };
-    let mut pending = HashMap::new();
-    let mut attempts = 0;
-    loop {
-        attempts += 1;
+    for _ in 0..256 {
         let previous = known.len();
-        let pass = scan(table, root, &mut known, &mut pending)?;
+        let members = scan(table, root, &mut known)?;
         if known.len() != previous {
             persist(&known)?;
         }
-        if pass.empty() {
+        if members.is_empty() {
             empty_passes += 1;
             if empty_passes == 2 {
                 return Ok(true);
@@ -588,21 +482,23 @@ fn confirm_tree(
         } else {
             empty_passes = 0;
         }
-        if Instant::now() >= deadline || attempts == 256 {
-            return Err(pass.failure("process tree stop not confirmed"));
+        if Instant::now() >= deadline {
+            break;
         }
-        if !pass.members.is_empty() && grace.is_none() && pass.unproven.0.is_empty() {
-            return Ok(false);
-        }
-        if let Some(grace) = grace
-            && !pass.members.is_empty()
-        {
+        if !members.is_empty() {
+            let Some(grace) = grace else {
+                return Ok(false);
+            };
             let kill = term_started.is_some_and(|started| started.elapsed() >= grace);
-            table.signal(&pass, kill)?;
+            table.signal(&members, &known, kill)?;
             term_started.get_or_insert_with(Instant::now);
         }
         table.wait();
     }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "process tree stop not confirmed",
+    ))
 }
 
 pub(crate) fn helper_children(root: &ProcessIdentity) -> io::Result<()> {
@@ -614,21 +510,18 @@ pub(crate) fn helper_children(root: &ProcessIdentity) -> io::Result<()> {
     let mut known = Vec::new();
     let started = Instant::now();
     let mut empty = 0;
-    let mut pending = HashMap::new();
-    let mut attempts = 0;
-    loop {
-        attempts += 1;
-        let mut pass = scan(&NativeProcessInspector, root, &mut known, &mut pending)?;
-        pass.members
-            .retain(|member| member.identity.pid != root.pid);
-        if pass
-            .members
+    for _ in 0..256 {
+        let members = scan(&NativeProcessInspector, root, &mut known)?
+            .into_iter()
+            .filter(|member| member.identity.pid != root.pid)
+            .collect::<Vec<_>>();
+        if members
             .iter()
             .any(|member| member.group.as_raw() as u32 == root.pid)
         {
             return Err(changed());
         }
-        if pass.empty() {
+        if members.is_empty() {
             empty += 1;
             if empty == 2 {
                 return Ok(());
@@ -636,13 +529,17 @@ pub(crate) fn helper_children(root: &ProcessIdentity) -> io::Result<()> {
         } else {
             empty = 0;
         }
-        if started.elapsed() > Duration::from_secs(2) || attempts == 256 {
-            return Err(pass.failure("helper child stop not confirmed"));
+        if started.elapsed() > Duration::from_secs(2) {
+            break;
         }
         let kill = started.elapsed() >= Duration::from_millis(500);
-        NativeProcessInspector.signal(&pass, kill)?;
+        NativeProcessInspector.signal(&members, &known, kill)?;
         NativeProcessInspector.wait();
     }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "helper child stop not confirmed",
+    ))
 }
 
 #[cfg(test)]

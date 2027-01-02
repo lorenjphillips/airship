@@ -379,7 +379,7 @@ impl Launcher {
             .confirm_stopped_tree_recorded(&root.managed()?.process, &known, |members| {
                 self.record_stop(saved, members)
             })
-            .map_err(|error| self.tree_failure(unit, error))?;
+            .map_err(failure)?;
         self.server
             .close_stopped(
                 saved

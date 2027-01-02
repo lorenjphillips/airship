@@ -28,50 +28,6 @@ pub struct Member {
     pub group: u32,
     pub session: u32,
 }
-impl Member {
-    pub(crate) fn load(unit: &Unit, members: &[Self]) -> storage::Result<Vec<StopMember>> {
-        if members.len() > 8192 {
-            return Err(storage::Error::InvalidRequest("stop_evidence"));
-        }
-        members
-            .iter()
-            .map(|saved| {
-                if saved.root.unit_id != unit.id || saved.root.launch_id != unit.launch_id {
-                    return Err(storage::Error::RevisionChanged);
-                }
-                Ok(StopMember {
-                    proven: saved.proven,
-                    process: saved.root.managed()?.process,
-                    parent: saved.parent,
-                    group: saved.group,
-                    session: saved.session,
-                })
-            })
-            .collect()
-    }
-    pub(super) fn save(unit: &Unit, members: &[StopMember]) -> Vec<Self> {
-        members
-            .iter()
-            .map(|member| Self {
-                proven: member.proven,
-                root: LaunchRoot::from_managed(
-                    &ManagedRoot {
-                        process: member.process.clone(),
-                        unit_id: unit.id.clone(),
-                        launch_id: unit.launch_id.clone(),
-                        restrictions: Restrictions::default(),
-                        known_descendants: Vec::new(),
-                    },
-                    0,
-                    unit.started,
-                ),
-                parent: member.parent,
-                group: member.group,
-                session: member.session,
-            })
-            .collect()
-    }
-}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Execution {
     pub id: String,
@@ -87,6 +43,15 @@ pub struct Execution {
     pub exit: Option<i32>,
 }
 impl Execution {
+    pub(super) fn retains_evidence(&self, prior: &Self) -> bool {
+        let mut members = self.members.iter().filter(|member| member.proven);
+        prior
+            .members
+            .iter()
+            .filter(|member| member.proven)
+            .all(|saved| members.next() == Some(saved))
+    }
+
     pub fn pending(&self) -> bool {
         !self.stopped && !self.dispatching
     }
@@ -625,9 +590,40 @@ pub(super) fn finish(
         .ok_or(storage::Error::Refused)?
         .managed()?
         .process;
-    let known = Member::load(unit, &execution.members)?;
+    let known = execution
+        .members
+        .iter()
+        .map(|member| {
+            Ok(StopMember {
+                proven: member.proven,
+                process: member.root.managed()?.process,
+                parent: member.parent,
+                group: member.group,
+                session: member.session,
+            })
+        })
+        .collect::<storage::Result<Vec<_>>>()?;
     let mut record = |members: &[StopMember]| {
-        execution.members = Member::save(unit, members);
+        execution.members = members
+            .iter()
+            .map(|member| Member {
+                proven: member.proven,
+                root: LaunchRoot::from_managed(
+                    &ManagedRoot {
+                        process: member.process.clone(),
+                        unit_id: unit.id.clone(),
+                        launch_id: unit.launch_id.clone(),
+                        restrictions: Restrictions::default(),
+                        known_descendants: Vec::new(),
+                    },
+                    0,
+                    unit.started,
+                ),
+                parent: member.parent,
+                group: member.group,
+                session: member.session,
+            })
+            .collect();
         step = save(launcher, &step, execution.clone(), true).map_err(io::Error::other)?;
         Ok(())
     };
@@ -639,7 +635,7 @@ pub(super) fn finish(
         launcher
             .server
             .confirm_stopped_tree_recorded(&process, &known, &mut record)
-            .map_err(|error| launcher.tree_failure(unit, error))?;
+            .map_err(failure)?;
     }
     execution.stopped = true;
     save(launcher, &step, execution.clone(), true)?;

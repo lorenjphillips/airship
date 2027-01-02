@@ -348,13 +348,7 @@ pub(super) async fn cancel_attempt(
                 .server
                 .on_blocking_pool(move |server| server.confirm_stopped_tree(&process))
                 .await
-                .map_err(|cause| {
-                    if cause.unproven() {
-                        error("sign_in_changed", cause.to_string())
-                    } else {
-                        unconfirmed()
-                    }
-                })?;
+                .map_err(|_| unconfirmed())?;
         }
         sign_in_request(
             &service.writer,
