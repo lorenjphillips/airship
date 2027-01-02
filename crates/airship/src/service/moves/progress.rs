@@ -311,25 +311,23 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
     if ahead::pending(service, &source) {
         return Ok(());
     }
-    let destination = if source.binding.source == service.host
-        && source.binding.destination != service.host
-        && !matches!(destination.state, State::Aborted | State::Expired)
-    {
-        remote(
-            service,
-            &source,
-            CommandId::InternalMoveReserve,
-            if same_move_driver(&source.driver, &destination.driver) {
-                json!({})
-            } else {
-                json!({"claim":{"revision":destination.revision,"driver":source.driver}})
-            },
-            None,
-        )
-        .await?
-    } else {
-        destination
-    };
+    let destination =
+        if source.binding.source == service.host && source.binding.destination != service.host {
+            remote(
+                service,
+                &source,
+                CommandId::InternalMoveReserve,
+                if same_move_driver(&source.driver, &destination.driver) {
+                    json!({})
+                } else {
+                    json!({"claim":{"revision":destination.revision,"driver":source.driver}})
+                },
+                None,
+            )
+            .await?
+        } else {
+            destination
+        };
     if source.binding.source == service.host
         && source.binding.destination == service.host
         && !destination.state.terminal()
@@ -353,8 +351,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         if source.state == State::RollingBack {
             return rollback(service, &source).await;
         }
-        if matches!(destination.state, State::Aborted | State::Expired)
-            || destination.failed_phase == Some(Phase::Start)
+        if destination.failed_phase == Some(Phase::Start)
             || destination.report["effect_outcome"] == "failed"
             || view
                 .attempts

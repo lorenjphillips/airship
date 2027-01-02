@@ -164,7 +164,10 @@ impl Launcher {
             .map_err(|error| stop_failure("confirming process tree stopped", failure(error)))
     }
     pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
-        match self.stop_process(unit)? {
+        self.stop_process(unit, Self::finish_stop)
+    }
+    fn finish_stop(&self, unit: &Unit, outcome: StopOutcome) -> storage::Result<()> {
+        match outcome {
             StopOutcome::Unattempted => self.finish_unattempted_stop(unit),
             StopOutcome::TerminalAbsent => self
                 .finish_ended(unit, None)
@@ -173,14 +176,18 @@ impl Launcher {
         }
     }
     pub fn abort_destination(&self, unit: &Unit) -> storage::Result<()> {
-        self.stop_process(unit)?;
+        self.stop_process(unit, |_, _, _| Ok(()))?;
         self.mark(
             unit,
             "closed",
             Some(super::super::move_hooks::DESTINATION_ABORTED.into()),
         )
     }
-    fn stop_process(&self, unit: &Unit) -> storage::Result<StopOutcome> {
+    fn stop_process(
+        &self,
+        unit: &Unit,
+        finish: fn(&Self, &Unit, StopOutcome) -> storage::Result<()>,
+    ) -> storage::Result<()> {
         if let Some(adoption) = self.adoption(unit)? {
             let server = self
                 .server
@@ -198,11 +205,11 @@ impl Launcher {
             server
                 .stop_recorded(&owned, &known, |members| self.record_stop(unit, members))
                 .map_err(failure)?;
-            return Ok(StopOutcome::Confirmed);
+            return finish(self, unit, StopOutcome::Confirmed);
         }
         super::super::step_exec::stop(self, unit)?;
         if self.unattempted(unit)? {
-            return Ok(StopOutcome::Unattempted);
+            return finish(self, unit, StopOutcome::Unattempted);
         }
         let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
             return Err(storage::Error::Closed);
@@ -219,10 +226,10 @@ impl Launcher {
                 revision: unit.revision,
                 client: None,
             })?;
-            return Ok(StopOutcome::Unattempted);
+            return finish(self, unit, StopOutcome::Unattempted);
         }
         if self.prove_not_attempted(unit, launch)? {
-            return Ok(StopOutcome::Unattempted);
+            return finish(self, unit, StopOutcome::Unattempted);
         }
         let first_failure = if let Some(root) = launch.root.as_ref() {
             let absent = self
@@ -234,7 +241,7 @@ impl Launcher {
             match absent {
                 Ok(true) => {
                     self.confirm_without_terminal(unit, root)?;
-                    return Ok(StopOutcome::TerminalAbsent);
+                    return finish(self, unit, StopOutcome::TerminalAbsent);
                 }
                 Ok(false) => None,
                 Err(error) => Some(stop_failure("reading terminal state", error)),
@@ -254,6 +261,7 @@ impl Launcher {
                         .iter()
                         .find(|saved| saved.id == unit.id)
                         .ok_or(storage::Error::NotFound)?,
+                    finish,
                 );
             }
             let pane_id = unit
@@ -306,7 +314,7 @@ impl Launcher {
                         storage::Error::Io(io::Error::new(io::ErrorKind::TimedOut, error))
                     })?;
             }
-            Ok(StopOutcome::Confirmed)
+            finish(self, unit, StopOutcome::Confirmed)
         })();
         let outcome = outcome.map_err(|error| first_failure.unwrap_or(error));
         if let Err(error) = &outcome {

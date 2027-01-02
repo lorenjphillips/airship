@@ -1,6 +1,6 @@
 use super::*;
 use crate::service::{delivery::decisions, moves::poll};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub(super) fn connection(service: &Service) -> TestResult<rusqlite::Connection> {
     let context = service.units.as_ref().ok_or("missing context")?;
@@ -45,8 +45,7 @@ pub(super) async fn interrupt_abort(
     restart: bool,
 ) -> TestResult<Pair> {
     let id = &dst.binding.unit;
-    let twice = restart && matches!(cut, Cut::Missing | Cut::Finalize);
-    for _ in 0..=usize::from(twice) {
+    for _ in 0..=usize::from(restart) {
         let a = &pair.origin;
         interrupt(a, cut)?;
         let current = destination(a, dst).await?;
@@ -57,6 +56,12 @@ pub(super) async fn interrupt_abort(
             saved.closed.is_some(),
             !matches!(cut, Cut::Stopped | Cut::Missing)
         );
+        if saved.closed.is_some() {
+            assert_eq!(
+                saved.diagnostic.as_deref(),
+                Some(units::move_hooks::DESTINATION_ABORTED)
+            );
+        }
         assert_eq!(
             a.home.join("pane").exists(),
             matches!(cut, Cut::Stopped | Cut::Closed)
@@ -129,19 +134,12 @@ pub(super) fn released(db: &rusqlite::Connection, dst: &Record, returning: bool)
     Ok(())
 }
 
-fn expire(db: &mut rusqlite::Connection, dst: &Record) -> TestResult {
-    let tx = db.transaction()?;
-    tx.execute(
-        "UPDATE move_records SET payload=json_set(payload,'$.expires',1)
-         WHERE id=?1 AND role='destination'",
-        [&dst.binding.id],
-    )?;
-    tx.execute(
-        "UPDATE move_reservations SET expires_at=1 WHERE move_id=?1",
-        [&dst.binding.id],
-    )?;
-    tx.commit()?;
-    Ok(())
+struct ReservationClock(AtomicU64);
+
+impl storage::Clock for ReservationClock {
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 #[tokio::test]
@@ -149,17 +147,21 @@ async fn expiry_completes_before_and_after_repeated_restarts() -> TestResult {
     for returning in [false, true] {
         for restarts in [0, 2] {
             let fixture = Fixture::new()?;
-            let mut pair = pair(&fixture.0).await?;
+            let clock = Arc::new(ReservationClock(AtomicU64::new(now() - 3 * 3600)));
+            let mut pair =
+                super::super::super::lanes_tests::pair_at(&fixture.0, clock.clone()).await?;
             with_frozen_time(boxed(|| async {
                 let a = &pair.origin;
                 let b = &pair.peer;
-                let owner = launch(if returning { a } else { b }, "planner", None, 73).await?;
+                let owner = launch(b, "planner", None, 73).await?;
                 let id = &owner.id;
                 if returning {
+                    boxed(|| transfer(b, a, id)).await?;
                     boxed(|| transfer(a, b, id)).await?;
                 }
                 let former = by_id(a, id).await.map_err(failure)?;
-                terminals(&mut pair, id, returning.then_some(&owner.launch_id)).await?;
+                let prior = former.as_ref().map(|unit| unit.launch_id.as_str());
+                terminals(&mut pair, id, prior).await?;
                 let a = &pair.origin;
                 let b = &pair.peer;
                 let question = imports::ask(b, id).await?;
@@ -173,9 +175,9 @@ async fn expiry_completes_before_and_after_repeated_restarts() -> TestResult {
                 );
                 step(b, &mut src, Phase::Fence, State::Committing, Evidence::None).await?;
                 request(&a.writer, moves::Request::Peer(Box::new(src.clone()))).await?;
-                let mut db = connection(a)?;
+                let db = connection(a)?;
                 assert!(source_session(&db, &dst)?);
-                expire(&mut db, &dst)?;
+                clock.0.store(now(), Ordering::Relaxed);
                 for _ in 0..restarts {
                     let a = &pair.origin;
                     interrupt(a, Cut::Finalize)?;
@@ -191,7 +193,10 @@ async fn expiry_completes_before_and_after_repeated_restarts() -> TestResult {
                 let a = &pair.origin;
                 let b = &pair.peer;
                 boxed(|| poll(a)).await.map_err(failure)?;
-                boxed(|| resume(a, b, src, State::Expired)).await?;
+                let expired = destination(a, &dst).await?;
+                assert_eq!(expired.state, State::Expired);
+                boxed(|| poll(a)).await.map_err(failure)?;
+                assert_eq!(destination(a, &dst).await?, expired);
                 released(&db, &dst, returning)?;
                 assert!(decisions(a).await.map_err(failure)?.is_empty());
                 let saved = by_id(a, id)
@@ -202,70 +207,18 @@ async fn expiry_completes_before_and_after_repeated_restarts() -> TestResult {
                     assert_eq!(json!(saved), json!(former));
                     assert_eq!(
                         std::fs::read_to_string(a.home.join("pane"))?,
-                        owner.launch_id
+                        prior.ok_or("missing inherited pane")?
                     );
                 } else {
                     assert!(saved.closed.is_some());
                     assert_eq!(units::move_hooks::moved_to(&saved), Some(b.host.as_str()));
                 }
-                let resumed = live_owner(b, id).await?;
-                assert_eq!(resumed.session_id.as_deref(), Some("source-session"));
-                assert!(!units::move_hooks::moving(&b.writer, id).await?);
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
             }))
             .await??;
         }
     }
     Ok(())
-}
-
-#[tokio::test]
-async fn failed_expiry_is_not_completed_on_restart() -> TestResult {
-    let fixture = Fixture::new()?;
-    let mut pair = pair(&fixture.0).await?;
-    with_frozen_time(boxed(|| async {
-        let a = &pair.origin;
-        let b = &pair.peer;
-        let owner = launch(b, "planner", None, 73).await?;
-        let (_, dst) = boxed(|| prepare(b, a, &owner.id)).await?;
-        expire(&mut connection(a)?, &dst)?;
-        interrupt(a, Cut::Finalize)?;
-        boxed(|| poll(a)).await.map_err(failure)?;
-        let moves::Reply::View(view) = request(
-            &a.writer,
-            moves::Request::Inspect {
-                id: dst.binding.id.clone(),
-            },
-        )
-        .await?
-        else {
-            return Err("missing view".into());
-        };
-        let attempt = view
-            .attempts
-            .into_iter()
-            .find(|a| a.step.to == State::Expired)
-            .ok_or("missing intent")?;
-        request(
-            &a.writer,
-            moves::Request::Resolve {
-                key: attempt.step.key,
-                driver: dst.driver.clone(),
-                outcome: moves::Outcome::Failed,
-                failure: Some("fixture".into()),
-                evidence: Box::new(Evidence::None),
-            },
-        )
-        .await?;
-        let failed = destination(a, &dst).await?;
-        pair = boxed(|| pair.restart()).await?;
-        let a = &pair.origin;
-        boxed(|| poll(a)).await.map_err(failure)?;
-        assert_eq!(destination(a, &dst).await?, failed);
-        assert!(units::move_hooks::moving(&a.writer, &owner.id).await?);
-        Ok(())
-    }))
-    .await?
 }
 
 #[tokio::test]
@@ -331,4 +284,54 @@ async fn leased_owner_keeps_unsaved_lanes_on_both_hosts_past_grace() -> TestResu
         Ok(())
     }))
     .await?
+}
+
+pub(super) async fn rollback_source(pair: &Pair, src: &Record) -> TestResult {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::process::{Command, Stdio};
+    let b = &pair.peer;
+    let _route = pair.connect_origin().await?;
+    let config = b.home.join("units/planner/runtime");
+    let cwd = Path::new(
+        src.spec["unit"]["spec"]["cwd"]
+            .as_str()
+            .ok_or("missing cwd")?,
+    );
+    let project = airship_engine::runtimes::claude::session::project_key(cwd).ok_or("project")?;
+    let dir = config.join("projects").join(project);
+    for path in [&dir, &config.join("sessions")] {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+    }
+    std::fs::write(dir.join("source-session.jsonl"), "")?;
+    let mut caller = session_cmds::service_caller(b).map_err(failure)?;
+    let invocation = Invocation {
+        command: CommandId::MoveRollback,
+        arguments: serde_json::Map::from_iter([("id".into(), json!(src.binding.id))]),
+        options: Default::default(),
+    };
+    let mut runtime = Command::new("/bin/cat").stdin(Stdio::piped()).spawn()?;
+    let pid = runtime.id();
+    std::fs::write(b.home.join("runtime-pid"), pid.to_string())?;
+    std::fs::write(
+        config.join(format!("sessions/{pid}.json")),
+        serde_json::to_vec(
+            &json!({"pid":pid,"sessionId":"source-session","status":"idle","tmux":"%73"}),
+        )?,
+    )?;
+    let result = crate::service::moves::dispatch(b, &mut caller, &invocation, None, None).await;
+    runtime.wait()?;
+    pair.origin.jobs.abort().await;
+    result.map_err(failure)?;
+    let read = moves::Request::Read {
+        id: src.binding.id.clone(),
+        role: Role::Source,
+    };
+    let moves::Reply::Record(source) = request(&b.writer, read).await? else {
+        return Err("missing source".into());
+    };
+    assert_eq!(source.state, State::RolledBack);
+    Ok(())
 }

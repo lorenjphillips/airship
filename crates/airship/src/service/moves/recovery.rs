@@ -469,7 +469,18 @@ pub(super) async fn rollback(service: &Service, source: &Record) -> Result<(), E
             "destination verified; finish the move instead of rolling back",
         ));
     }
-    cancel_destination(service, &destination).await?;
+    if destination.binding.destination != service.host {
+        remote(
+            service,
+            source,
+            CommandId::InternalMoveAbort,
+            json!({"abort":true}),
+            None,
+        )
+        .await?;
+    } else {
+        abort_local(service, &destination).await?;
+    }
     let destination = record(service, &source.binding.id, Role::Destination).await?;
     let evidence = if source.state == State::Committing {
         Evidence::Destination(moves::DestinationProof {

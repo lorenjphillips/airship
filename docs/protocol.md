@@ -465,18 +465,16 @@ that controller remains in the inventory. A configured alias that fails is still
 
   After launch on another host, an abort confirms shutdown and records the closed unit,
   abort diagnostic and close event together before removing the pane. A missing terminal
-  alone cannot prove shutdown. Without the close record, retrying the stop is safe because
-  it checks the same launch, process identity and recorded descendants, accepts an absent
-  tree and refuses a changed identity. The abort keeps the lease while the pane remains.
-  On restart the destination recognizes the closed launch, skips the stop and finishes
-  removing its pane if still present.
+  alone cannot prove shutdown. If the service exits before recording closure, a retry
+  must confirm shutdown again. Once closure is recorded the destination can restart,
+  skip the stop and finish removing the pane. It keeps the lease until the pane is gone.
 
-  For issue 678, a destination finalization with outcome `intended` for `aborted` or
-  `expired` resumes at resolution with the stored key, target and evidence. Cleanup
-  precedes the intent. A failed finalization stays failed. The source can use the
-  terminal destination record as proof for rollback even if the peer goes offline.
-  Finalizing an abort or expiry restores the former record and receipts, removes the launches added
-  by the move and releases the name and capacity in one transaction. The restored record
+  For issue 678, if the service exits after recording its intent to finalize an abort
+  or expiry, the destination resolves the original intent with its saved evidence.
+  A failed finalization stays failed. The final transaction releases the lease, name
+  and capacity and undoes the imports. On a first import it redirects the closed unit
+  to the source and clears the removed pane. On a return it restores the former record
+  and receipts and removes the launches added by the move. The restored record
   keeps its pane only if the return never launched into it. Pending lane results can follow
   the old redirect again. Completing the move keeps the imported state. Either outcome
   removes the saved copy with the reservation.

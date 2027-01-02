@@ -21,7 +21,7 @@ async fn step(
         expected_revision: record.revision,
         to,
         launch_id: (to == State::Starting)
-            .then(units::new_launch_id)
+            .then(|| serde_json::from_value(record.spec["launch_id"].clone()))
             .transpose()?,
         evidence: evidence.clone(),
     };
@@ -61,12 +61,15 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
         epoch: 1,
         beat: now(),
     };
+    let launch = units::new_launch_id()?;
     let create = |role| {
         moves::Request::Create(Box::new(moves::Create {
             binding: binding.clone(),
             role,
             driver: driver.clone(),
-            spec: json!({"unit":owner,"strategy":"fresh","session_id":owner.session_id,"destination_session_id":null}),
+            spec: json!({"unit":owner,"strategy":"fresh","launch_id":launch,
+                "session_id":owner.session_id,"destination_session_id":null,
+                "session_runtime":owner.spec.runtime,"home":from.home,"runner":false,"command":false}),
             report: json!({}),
             expected_unit_revision: Some(owner.revision),
             destination_name: owner.name.clone(),
@@ -145,6 +148,7 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
         created: vec![],
     };
     step(to, &mut dst, Phase::Prepare, State::Prepared, prepared).await?;
+    request(&from.writer, moves::Request::Peer(dst.clone())).await?;
     Ok((*src, *dst))
 }
 
@@ -179,16 +183,15 @@ async fn unit_launch(
     launch: String,
     stage: LaunchStage,
 ) -> TestResult<String> {
-    let rollback = src.state == State::RollingBack;
     let owner: Unit = serde_json::from_value(src.spec["unit"].clone())?;
     let mut spec = owner.spec;
-    spec.launch.session_id = if rollback { owner.session_id } else { None };
-    spec.launch.resume_id = spec.launch.session_id.clone();
+    spec.launch.session_id = None;
+    spec.launch.resume_id = None;
     let request_launch = moves::Request::UnitLaunch {
         id: src.binding.id.clone(),
         driver: src.driver.clone(),
         launch: launch.clone(),
-        rollback,
+        rollback: false,
         spec: Box::new(spec),
     };
     let reply = request(&to.writer, request_launch).await?;
@@ -283,14 +286,24 @@ case " $* " in
 *" kill-pane "*) if test -f hold; then mv hold refused; exit 1; fi; mv pane closed; exit $? ;;
 esac
 for arg do
-    case "$arg" in AIRSHIP_LAUNCH=*) echo "${arg#*=}" > pane ;; esac
+    case "$arg" in AIRSHIP_LAUNCH=*)
+        stamp=${arg#*=}
+        echo "$stamp" > pane
+        if test -f runtime-pid; then
+            mv runtime-pid "pid-$stamp"
+            gate="units/planner/$stamp/release"
+            mv "$gate" "$gate.fifo" && : > "$gate"
+        fi
+    ;; esac
 done
 test -f pane || exit 0
 stamp=$(cat pane)
-pid=73 dead=1
+pid=73 dead=1 pane=73
+if test -f closed; then pane=74; fi
 if test -f "pid-$stamp"; then pid=$(cat "pid-$stamp"); dead=0; fi
 case " $* " in
-*" list-panes "*) echo "%73|$pid|fixture|$dead||planner|fixture|planner|$stamp||80|24" ;;
+*" capture-pane "*) echo "❯ " ;;
+*" list-panes "*) echo "%$pane|$pid|fixture|$dead||planner|fixture|planner|$stamp||80|24" ;;
 esac
 case " $* " in
 *" show-environment "*) echo "AIRSHIP_LAUNCH=$stamp" ;;
@@ -380,7 +393,7 @@ async fn qualified_lane_wakes_its_owner_once_between_moves() -> TestResult {
         completions::pass(a, &mut hosts.forwarding).await;
         assert!(hosts.reported(&lane).await?);
         assert_eq!(queue(a, &hosts.owner).await?.messages.len(), 1);
-        rusqlite::Connection::open(a.home.join("state/control.sqlite3"))?
+        restart::connection(a)?
             .execute("UPDATE delivery_queues SET payload=json_set(payload,'$.messages[0].status','delivered')", [])?;
         boxed(|| transfer(a, b, id)).await?;
         completions::pass(a, &mut hosts.forwarding).await;
@@ -469,7 +482,7 @@ async fn retry_after_loss(retry: Retry) -> TestResult {
                 Retry::Former => (&hosts.pair.peer, &hosts.third),
             };
             assert_eq!(queue(from, &hosts.owner).await?.messages.len(), 1);
-            rusqlite::Connection::open(from.home.join("state/control.sqlite3"))?
+            restart::connection(from)?
                 .execute("UPDATE delivery_queues SET payload=json_set(payload,'$.messages[0].status','delivered')", [])?;
             boxed(|| transfer(from, to, &hosts.owner.id)).await?;
         }
@@ -524,34 +537,12 @@ async fn repeated_moves_merge_overlapping_histories_and_keep_the_newest_launches
     .await?
 }
 
-async fn rollback(a: &Service, b: &Service, src: Record, dst: Record) -> TestResult {
+async fn rollback(pair: &Pair, src: Record, dst: Record) -> TestResult {
+    let a = &pair.origin;
     abort_local(a, &dst).await.map_err(failure)?;
-    resume(a, b, src, State::Aborted).await
-}
-
-async fn resume(a: &Service, b: &Service, src: Record, outcome: State) -> TestResult {
-    let dst = restart::destination(a, &src).await?;
-    assert_eq!(dst.state, outcome);
-    request(&b.writer, moves::Request::Peer(Box::new(dst))).await?;
-    boxed(|| crate::service::moves::poll(b))
-        .await
-        .map_err(failure)?;
-    let read = moves::Request::Read {
-        id: src.binding.id.clone(),
-        role: Role::Source,
-    };
-    let moves::Reply::Record(restoring) = request(&b.writer, read).await? else {
-        return Err("missing source".into());
-    };
-    let mut src = *restoring;
-    assert_eq!(src.state, State::RollingBack);
-    let launch = unit_launch(b, &src, units::new_launch_id()?, LaunchStage::Spawned).await?;
-    let restored = Evidence::Restored {
-        launch,
-        receipt: "live".into(),
-    };
-    imports::move_questions(b, &src, true).await?;
-    step(b, &mut src, Phase::Finalize, State::RolledBack, restored).await
+    let record = restart::destination(a, &dst).await?;
+    assert_eq!(record.state, State::Aborted);
+    restart::rollback_source(pair, &src).await
 }
 
 #[tokio::test]
@@ -602,7 +593,7 @@ async fn aborted_return(stage: LaunchStage) -> TestResult {
         let a = &hosts.pair.origin;
         let imported = src.binding.source_launch.clone();
         let destination = dst.destination_launch.clone();
-        boxed(|| rollback(a, &hosts.pair.peer, src, dst)).await?;
+        boxed(|| rollback(&hosts.pair, src, dst)).await?;
         let restored = launch_record(a, id, prior).await.map_err(failure)?;
         assert_eq!(json!(restored.unit), json!(former.unit));
         assert_eq!(json!(restored.launch), json!(former.launch));
@@ -722,7 +713,7 @@ async fn interrupted_abort(cut: Cut) -> TestResult {
                 terminals(&mut pair, id, returning.then_some(&owner.launch_id)).await?;
                 let a = &pair.origin;
                 let b = &pair.peer;
-                let _question = imports::ask(b, id).await?;
+                imports::ask(b, id).await?;
                 let (mut src, mut dst) = boxed(|| prepare(b, a, id)).await?;
                 let launch =
                     boxed(|| start(b, a, &mut src, &mut dst, LaunchStage::Spawned)).await?;
@@ -736,11 +727,16 @@ async fn interrupted_abort(cut: Cut) -> TestResult {
                     boxed(|| crate::service::moves::poll(a))
                         .await
                         .map_err(failure)?;
-                    boxed(|| resume(a, b, src, State::Aborted)).await?;
                 } else {
                     let current = restart::destination(a, &dst).await?;
-                    boxed(|| rollback(a, b, src, current)).await?;
+                    boxed(|| abort_local(a, &current)).await.map_err(failure)?;
                 }
+                let final_record = restart::destination(a, &dst).await?;
+                assert_eq!(final_record.state, State::Aborted);
+                boxed(|| crate::service::moves::poll(a))
+                    .await
+                    .map_err(failure)?;
+                assert_eq!(restart::destination(a, &dst).await?, final_record);
                 assert!(!a.home.join("pane").exists());
                 restart::released(&db, &dst, returning)?;
                 assert!(
@@ -749,7 +745,6 @@ async fn interrupted_abort(cut: Cut) -> TestResult {
                         .map_err(failure)?
                         .is_empty()
                 );
-                assert!(!units::move_hooks::moving(&b.writer, id).await?);
                 let capacity = units::request(&a.writer, Request::Capacity).await?;
                 let Reply::Capacity { used, reserved } = capacity else {
                     return Err("missing capacity".into());
@@ -766,17 +761,25 @@ async fn interrupted_abort(cut: Cut) -> TestResult {
                 } else {
                     let redirect = saved.unit.ok_or("missing redirect")?;
                     assert!(redirect.closed.is_some());
+                    assert!(redirect.pane.is_none());
                     assert_eq!(
                         units::move_hooks::moved_to(&redirect),
                         Some(b.host.as_str())
                     );
                     assert!(saved.launch.is_some());
                 }
+                boxed(|| restart::rollback_source(&pair, &src)).await?;
+                assert!(!units::move_hooks::moving(&b.writer, id).await?);
                 let resumed = live_owner(b, id).await?;
                 assert_eq!(resumed.session_id.as_deref(), Some("source-session"));
-                if returning && cut == Cut::Closed {
+                if returning && cut == Cut::Closed || !returning && cut == Cut::Missing && restart {
                     boxed(|| transfer(b, a, id)).await?;
-                    live_owner(a, id).await?;
+                    let next = live_owner(a, id).await?;
+                    assert_eq!(next.pane.as_deref(), Some("%74"));
+                    assert_eq!(
+                        std::fs::read_to_string(a.home.join("pane"))?.trim(),
+                        next.launch_id
+                    );
                 }
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
             }))

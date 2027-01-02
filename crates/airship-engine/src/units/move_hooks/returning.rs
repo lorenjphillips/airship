@@ -98,7 +98,7 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
             tx.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [unit])?;
             store::event(tx, unit, "closed", now)?;
         } else if tx.execute(
-            "UPDATE units SET diagnostic=?1,session_id=NULL,revision=revision+1
+            "UPDATE units SET diagnostic=?1,session_id=NULL,pane=NULL,revision=revision+1
              WHERE id=?2 AND operation_id=?3 AND closed IS NOT NULL AND diagnostic=?4",
             params![redirect, unit, operation, super::DESTINATION_ABORTED],
         )? != 1
