@@ -19,13 +19,15 @@ pub use trust::{ChannelAuthority, Enrollment, TrustStore};
 use std::{fmt, io, time::Duration};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
+const BULK_ADMISSION_LIMIT: Duration = Duration::from_secs(30);
+
 pub async fn bulk_slot()
 -> std::result::Result<SemaphorePermit<'static>, airship_protocol::ipc::bulk::Error> {
     use airship_protocol::ipc::bulk::Error::TransferCapacity;
     static ACTIVE: Semaphore = Semaphore::const_new(2);
     static WAITING: Semaphore = Semaphore::const_new(16);
     let _waiting = WAITING.try_acquire().map_err(|_| TransferCapacity)?;
-    tokio::time::timeout(Duration::from_secs(30), ACTIVE.acquire())
+    tokio::time::timeout(BULK_ADMISSION_LIMIT, ACTIVE.acquire())
         .await
         .map_err(|_| TransferCapacity)?
         .map_err(|_| TransferCapacity)
@@ -34,6 +36,7 @@ pub async fn bulk_slot()
 #[derive(Debug)]
 pub enum Error {
     Authentication,
+    HandshakeClosed,
     Certificate,
     Refused,
     Incompatible,
@@ -56,7 +59,7 @@ impl Error {
             Self::Generation => "idempotency_conflict",
             Self::OutcomeUnknown => "operation_outcome_unknown",
             Self::Capacity => "queue_full",
-            Self::Unreachable(_) => "unreachable",
+            Self::Unreachable(_) | Self::HandshakeClosed => "unreachable",
             Self::Identity | Self::Io(_) => "internal",
             _ => "delegation_invalid",
         }
@@ -69,6 +72,7 @@ impl fmt::Display for Error {
             Self::Incompatible => {
                 "incompatible service bridge version or required capabilities; upgrade peer service"
             }
+            Self::HandshakeClosed => "service peer closed the stream during the handshake. The peer may have no free channel slot",
             Self::Authentication => "service peer authentication failed",
             Self::Certificate => "service peer certificate was refused",
             Self::Refused => "service peer refused this host's certificate",

@@ -1774,6 +1774,32 @@ never client times; wall-clock rollback cannot revalidate a pruned key. Results 
 tombstones 8 days; unknown/unresolved never prune. New ordinary mutations stop at 180,000 of
 200,000 operation rows, reserving 10% for lookup/cancel/recovery, with store_busy remedy.
 
+A service shares eight slots across inbound and outbound peer channels. The listener
+reserves a slot before the handshake and closes the stream if all slots are taken.
+A close during TLS or either hello is reported as `unreachable`, with a hint that the
+peer may have no free channel slot. Certificate refusals retain their trust and retry
+rules. Opening a channel never displaces an existing one.
+
+When both hosts negotiate `channel-liveness-v1`, the server probes multiplexed channels
+after 60 seconds without an inbound byte. A reply being written delays the probe until
+the writer is free. The server then allows 10 seconds to write and flush one `ping`.
+After the flush, the server waits 45 seconds for an inbound byte. This covers the
+30 seconds a sender can spend waiting for a transfer slot while holding the sending
+lock, plus 15 seconds for an answer. The client keeps reading and dispatching replies
+while it waits for the lock, then has 10 seconds to write and flush a `pong`. Any
+inbound byte, including part of a request, restarts the idle minute. A failed probe
+closes the channel and releases its slot without waiting for the local relay process
+to notice the end of its stream. If transfer admission itself times out during a
+multiplexed request send, the client closes the channel and reports
+`operation_outcome_unknown`.
+
+After a host wakes, dead channels left by a restarted peer can keep that peer out for
+up to about 105 seconds when the server is reading, reply writes are unblocked and the
+ping flushes promptly. When all eight requests on a channel are in flight, the server
+pauses reading and probing until one finishes. Those requests have their own deadlines.
+Without the capability, multiplexed channels receive no probes and have no idle limit.
+Plain channels retain their 30-second request read limit.
+
 Bulk content has two active transfer slots per process, shared by local IPC and authenticated
 channels. Up to 16 callers may wait for a slot; excess callers receive a capacity error.
 Waiting uses semaphore notification, lasts at most 30 seconds, and counts toward the caller's
