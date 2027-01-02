@@ -243,7 +243,9 @@ impl Request {
             | Self::Submitted(_)
             | Self::Completions { .. } => false,
             Self::Titles(
-                crate::titles::Request::Read(_) | crate::titles::Request::Valid { .. },
+                crate::titles::Request::Read(_)
+                | crate::titles::Request::NextBackfill
+                | crate::titles::Request::Valid { .. },
             ) => false,
             Self::Titles(_) => true,
             Self::Mutate(mutation) => !mutation.dry_run,

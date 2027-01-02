@@ -37,11 +37,18 @@ pub(super) async fn enrollment(
 }
 
 pub(super) async fn pair(root: &Path) -> TestResult<Pair> {
+    pair_at(root, Arc::new(storage::SystemClock)).await
+}
+
+pub(super) async fn pair_at(root: &Path, clock: Arc<dyn storage::Clock>) -> TestResult<Pair> {
     let mut services = Vec::new();
-    for host in ["origin", "peer"] {
+    for (host, clock) in [("origin", clock), ("peer", Arc::new(storage::SystemClock))] {
         let home = root.join(host);
         std::fs::create_dir(&home)?;
-        let mut service = quieted(service_on(&home, host).await?, &home)?;
+        let mut service = quieted(
+            super::start_tests::service_at(&home, host, clock).await?,
+            &home,
+        )?;
         std::fs::write(
             service.home.join("config.json"),
             serde_json::to_vec(
@@ -121,6 +128,22 @@ impl Pair {
             link: self.link,
             route: self.route,
         })
+    }
+
+    pub(super) async fn connect_origin(&self) -> TestResult<impl Drop> {
+        let route = self.link.parent().ok_or("fixture root")?;
+        let ssh = route.join("ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\ncd \"${0%/*}\" && exec /usr/bin/nc -U back\n",
+        )?;
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700))?;
+        serve(&self.origin, UnixListener::bind(route.join("back"))?).await;
+        SEARCH_PATHS
+            .lock()
+            .map_err(|_| "route")?
+            .insert(self.peer.home.clone(), route.to_owned());
+        Ok(SearchPath(self.peer.home.clone()))
     }
 
     pub(super) async fn connect(&self) -> TestResult {
@@ -351,6 +374,7 @@ fn stop_preserves_the_first_failure_and_allows_terminal_recovery() -> TestResult
             ),
             ("write", 71, "persisting stopped state"),
             ("recovered", 71, ""),
+            ("refused", 71, ""),
         ] {
             let fixture = Fixture::new()?;
             let mut service = quieted(service_on(&fixture.0, "origin").await?, &fixture.0)?;
@@ -366,13 +390,13 @@ fn stop_preserves_the_first_failure_and_allows_terminal_recovery() -> TestResult
             if name == "write" {
                 unit.operation_id = "stale-operation".into();
             }
-            if name == "recovered" {
+            if matches!(name, "recovered" | "refused") {
                 let terminal = fixture.0.join("terminal");
                 let marker = fixture.0.join("read");
                 std::fs::write(
                     &terminal,
                     format!(
-                        "#!/bin/sh\ncase \"$*\" in\n*list-panes*) if [ ! -f '{marker}' ]; then /usr/bin/touch '{marker}'; echo forced-pane-read >&2; exit 1; fi; echo '%71|71|fixture|1|0|recovered|recovered|recovered|{launch}||80|24';;\n*show-environment*) echo 'AIRSHIP_LAUNCH={launch}';;\nesac\n",
+                        "#!/bin/sh\ncase \"$*\" in\n*list-panes*) if [ ! -f '{marker}' ]; then /usr/bin/touch '{marker}'; echo forced-pane-read >&2; exit 1; fi; echo '%71|71|fixture|1|0|{name}|{name}|{name}|{launch}||80|24';;\n*show-environment*) echo 'AIRSHIP_LAUNCH={launch}';;\nesac\n",
                         marker = marker.display(),
                         launch = unit.launch_id,
                     ),
@@ -396,10 +420,24 @@ fn stop_preserves_the_first_failure_and_allows_terminal_recovery() -> TestResult
                 .ok_or("missing context")?
                 .launcher
                 .clone();
+            if name == "refused" {
+                std::fs::write(fixture.0.join("read"), "")?;
+                let refused = std::sync::atomic::AtomicBool::new(false);
+                service.writer.on_submission(Box::new(move |request| {
+                    if matches!(request, DbRequest::Units(Request::Transition { phase, .. }) if phase == "stopped")
+                        && !refused.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        return Err(storage::Error::StoreBusy);
+                    }
+                    Ok(())
+                }))?;
+            }
             let result = tokio::task::spawn_blocking(move || launcher.stop(&unit)).await?;
             if name == "recovered" {
                 result?;
                 assert_eq!(phase(&service, name).await?, "stopped");
+            } else if name == "refused" {
+                assert!(matches!(result, Err(storage::Error::StoreBusy)));
+                assert_eq!(phase(&service, name).await?, "launch_unknown");
             } else {
                 let error = result.err().ok_or("stop unexpectedly succeeded")?;
                 assert!(error.to_string().contains(step), "{error}");

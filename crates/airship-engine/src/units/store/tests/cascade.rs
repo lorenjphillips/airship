@@ -239,7 +239,7 @@ fn moved_orchestrator_keeps_its_lanes_whatever_host_prefix_they_recorded() -> Re
     };
     assert!(matches!(
         owner_of("prefixed"),
-        Some(lineage::Owner::Gone(1003))
+        Some(lineage::Owner::Gone { closed: 1003, .. })
     ));
     assert!(matches!(
         owner_of("other"),
@@ -436,7 +436,7 @@ fn closed_units_leave_the_snapshot_and_remain_in_history() -> Result<()> {
     let lane = resolve(&saved.units[0].id)?;
     assert!(matches!(
         lineage::owner(&units, lane),
-        lineage::Owner::Gone(4)
+        lineage::Owner::Gone { closed: 4, .. }
     ));
     Ok(())
 }

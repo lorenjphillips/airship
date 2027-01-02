@@ -117,6 +117,9 @@ fn latest_by(field: &str, filter: &str) -> String {
 pub(super) fn select(connection: &Connection, query: &Selection) -> Result<Vec<Unit>> {
     match query {
         Selection::Ids(ids) => select_units(connection, "id IN (SELECT value FROM json_each(?1))", [serde_json::to_string(ids)?]),
+        Selection::ClosedOwner(id) => select_units(connection,
+            "id=?1 AND closed IS NOT NULL AND NOT EXISTS(
+                SELECT 1 FROM move_unit_leases WHERE unit_id=?1)", [id]),
         Selection::ClosedLane(key) => select_units(connection,
             "id IN (SELECT id FROM units WHERE id=?1 UNION ALL
                 SELECT id FROM (SELECT id FROM units WHERE name=?1 AND closed IS NOT NULL

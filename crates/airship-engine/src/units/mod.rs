@@ -216,6 +216,7 @@ pub struct FetchOwner {
 pub enum Selection {
     Ids(Vec<String>),
     ClosedLane(String),
+    ClosedOwner(String),
     PreviousPanes(String),
     Worktree(String),
     Workspaces,

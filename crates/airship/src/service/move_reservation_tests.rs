@@ -61,7 +61,10 @@ async fn service(home: &Path, host: &str) -> TestResult<(Arc<Service>, transport
     ))
 }
 
-async fn bound_unit(service: &Service, runtime: &str) -> TestResult<managed::Unit> {
+pub(in crate::service) async fn bound_unit(
+    service: &Service,
+    runtime: &str,
+) -> TestResult<managed::Unit> {
     let process = NativeProcessInspector.inspect(std::process::id())?;
     let caller = identity::verify_local(
         PeerCredentials {

@@ -461,11 +461,20 @@ that controller remains in the inventory. A configured alias that fails is still
   redirect and session state, including the ordered receipts, in one local SQLite row per
   move reservation. This row survives service restarts. It stays out of the move record
   sent to peers because a full receipt history can exceed that record's 256 KiB limit.
-  A repeated import keeps the original copy. After launch, an abort stops the destination
-  and records the unit as closed. The abort holds the lease until the pane used by that
-  launch is closed or gone. A retry skips the stop and checks the pane again. Finalizing
-  an abort or expiry restores the former record and receipts, removes the launches added
-  by the move and releases the name and capacity in one transaction. The restored record
+  A repeated import keeps the original copy.
+
+  After launch on another host, an abort confirms shutdown and records the closed unit,
+  abort diagnostic and close event together before removing the pane. A missing terminal
+  alone cannot prove shutdown. If the service exits before recording closure, a retry
+  must confirm shutdown again. Once closure is recorded the destination can restart,
+  skip the stop and finish removing the pane. It keeps the lease until the pane is gone.
+
+  For issue 678, if the service exits after recording its intent to finalize an abort
+  or expiry, the destination resolves the original intent with its saved evidence.
+  A failed finalization stays failed. The final transaction releases the lease, name
+  and capacity and undoes the imports. On a first import it redirects the closed unit
+  to the source and clears the removed pane. On a return it restores the former record
+  and receipts and removes the launches added by the move. The restored record
   keeps its pane only if the return never launched into it. Pending lane results can follow
   the old redirect again. Completing the move keeps the imported state. Either outcome
   removes the saved copy with the reservation.
@@ -661,7 +670,8 @@ that controller remains in the inventory. A configured alias that fails is still
   report any still outstanding.
 - An unsaved lane whose owner is already gone is held for one hour, then closed the same way. An owner on another
   host counts as gone only when that host answers that it closed there and did not move. An unreachable host, or an
-  owner with no record, does not.
+  owner with no record, does not. A move lease makes a closure provisional. The local sweep checks the lease
+  together with the closed record, and a remote host withholds the closure while the lease remains.
 - `lane reap` skips a lane with unsaved work and gives the reason in `skipped`. Without a name it also skips
   interrupted lanes.
 - `lane.status` is computed when read, never stored: the first match of `needs_input`, `ci_failed`,
@@ -1955,9 +1965,18 @@ as one ending in a date, is treated the same way; set a manual title to show it.
 Claude launches with its unit name only when that name was chosen, because a named
 session stops generating its own title; a generated name reported as a title is ignored.
 
-Historical backfill uses an indexed, durable progress queue with bounded reads, five-second
-spacing, and hourly retries for unavailable files. Transcript updates requeue work immediately;
-completed entries do not require periodic history scans. Unusable input does not finalize a
+Historical backfill uses an indexed, durable queue. Each step reads at most 64 KiB and
+256 lines with a 10 ms time budget. The first record must fit in one step and identify
+the retained session. Otherwise the scan ends without importing a title. Later oversized
+lines are skipped through their newline in bounded steps. The queue saves the offset and
+whether the scan is skipping a line. A missing transcript, a nonregular file or a runtime
+without a reader ends the scan. Other I/O failures retry after one hour. Both outcomes
+preserve the saved title and position. A retained offset change requeues the scan at its
+saved position. A new path starts a new scan.
+The service retries a failed startup configuration read or mode update every five seconds,
+even with titles off or the queue empty. After success, configuration changes apply through
+explicit refreshes. The worker waits for queue or mode changes or the next due time, with
+at least five seconds between passes (issue 687). Unusable input does not finalize a
 generic title. All candidates survive moves. Provisional title state binds transactionally and
 is pruned when its launch or conversation ends.
 
