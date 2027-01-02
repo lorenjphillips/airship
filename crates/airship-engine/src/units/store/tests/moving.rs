@@ -137,7 +137,12 @@ fn returning_runner_cannot_retry_a_failed_server_turn_as_exec() -> Result<()> {
         "session_id":"11111111-2222-4333-8444-555555555555", "revision":1,
         "phase":"finished", "result":{"exit":0}, "runner":{"mode":"exec"}
     }))?;
-    move_hooks::import_carry(&tx, &source, &[step.clone()], &[], 1005)?;
+    let mut carry = moves::Carry {
+        steps: vec![step.clone()],
+        decisions: vec![],
+        remote_reported: vec![],
+    };
+    move_hooks::import_carry(&tx, &source, &carry, 1005)?;
     step.revision += 1;
     step.result = Some(json!({"exit":1}));
     step.runner = Some(RunnerLaunch::AppServer {
@@ -145,7 +150,8 @@ fn returning_runner_cannot_retry_a_failed_server_turn_as_exec() -> Result<()> {
         recovery_turn: Some("failed".into()),
     });
     step.prepare_move();
-    move_hooks::import_carry(&tx, &source, &[step], &[], 1006)?;
+    carry.steps = vec![step];
+    move_hooks::import_carry(&tx, &source, &carry, 1006)?;
     tx.commit()?;
     let saved = steps::apply(
         &mut db,

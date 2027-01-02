@@ -266,6 +266,15 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let writer = &service.writer;
         assert!(outbox::request(writer, send(&other, 0)?).await.is_err());
         assert!(outbox::request(writer, send(&owner, 1)?).await.is_err());
+        for index in [0, 1] {
+            let mut repeated = send(&owner, 0)?;
+            if let outbox::Request::FrameworkSend(_, message) = &mut repeated {
+                let (id, launch) = &message.completions[0];
+                let qualified = (format!("peer:{id}"), launch.clone());
+                message.completions.insert(index, qualified);
+            }
+            assert!(outbox::request(writer, repeated).await.is_err());
+        }
         outbox::request(writer, send(&owner, 0)?).await?;
         let mut throttled = send(&owner, 0)?;
         if let outbox::Request::FrameworkSend(_, message) = &mut throttled {
@@ -548,7 +557,7 @@ async fn completion_backlog_larger_than_one_hook_reaches_every_owner_after_resta
     Ok(())
 }
 
-async fn rewrite(
+pub(super) async fn rewrite(
     service: &Service,
     unit: &str,
     change: impl FnOnce(&mut units::session_ops::State),

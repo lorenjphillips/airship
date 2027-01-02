@@ -239,7 +239,7 @@ pub(super) async fn prepare_destination(
     .map_err(|failure| error("internal", failure.to_string()))??;
     let bundle = artifact(service, id, "bundle")?;
     if bundle.join("carry.json").exists() {
-        let carry: Value = serde_json::from_slice(
+        let carry = serde_json::from_slice(
             &moves::session::read(&bundle, Path::new("carry.json")).map_err(adapter_error)?,
         )
         .map_err(|e| error("internal", e.to_string()))?;
@@ -248,10 +248,7 @@ pub(super) async fn prepare_destination(
             Request::ImportCarry {
                 id: id.clone(),
                 driver: source.driver.clone(),
-                steps: serde_json::from_value(carry["steps"].clone())
-                    .map_err(|e| error("internal", e.to_string()))?,
-                decisions: serde_json::from_value(carry["decisions"].clone())
-                    .map_err(|e| error("internal", e.to_string()))?,
+                carry,
             },
         )
         .await

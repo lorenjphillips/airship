@@ -313,9 +313,9 @@ fn remote_completion_reaches_closed_lanes_beyond_the_history_limit() -> TestResu
     run(async {
         let fixture = Fixture::new()?;
         let pair = pair(&fixture.0).await?;
-        let mut owner = launch(&pair.peer, "planner", None, 72).await?;
-        owner.id = format!("peer:{}", owner.id);
-        let template = completed(&pair.origin, "build-0", &owner.id).await?;
+        let owner = launch(&pair.peer, "planner", None, 72).await?;
+        let parent = format!("peer:{}", owner.id);
+        let template = completed(&pair.origin, "build-0", &parent).await?;
         transition(&pair.origin, &template, "closed").await?;
         let mut lanes =
             std::collections::BTreeSet::from([(template.id.clone(), template.launch_id.clone())]);
@@ -329,7 +329,7 @@ fn remote_completion_reaches_closed_lanes_beyond_the_history_limit() -> TestResu
                     &tx,
                     &template,
                     &format!("build-{index}"),
-                    &owner.id,
+                    &parent,
                 )?);
             }
             tx.commit()?;
@@ -347,6 +347,7 @@ fn remote_completion_reaches_closed_lanes_beyond_the_history_limit() -> TestResu
             let rows = input["all"]["hosts"][0]["units"]
                 .as_array()
                 .ok_or("missing completions")?;
+            assert!(rows.iter().all(|row| row["parent"] == owner.id));
             let receipts: Vec<(String, String)> = rows
                 .iter()
                 .map(|row| serde_json::from_value(json!([row["unit_id"], row["launch_id"]])))

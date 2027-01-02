@@ -328,6 +328,14 @@ impl View {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Carry {
+    pub steps: Vec<crate::units::steps::Step>,
+    pub decisions: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_reported: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     DestinationTrust {
         id: String,
@@ -359,8 +367,8 @@ pub enum Request {
     ImportCarry {
         id: String,
         driver: Driver,
-        steps: Vec<crate::units::steps::Step>,
-        decisions: Vec<Value>,
+        #[serde(flatten)]
+        carry: Carry,
     },
     Peer(Box<Record>),
     Reconcile {
@@ -421,10 +429,7 @@ pub enum Request {
 #[derive(Clone, Debug)]
 pub enum Reply {
     Active(bool),
-    Carry {
-        steps: Vec<crate::units::steps::Step>,
-        decisions: Vec<Value>,
-    },
+    Carry(Carry),
     Launch {
         unit: Box<crate::units::Unit>,
         launch: Box<crate::units::Launch>,
@@ -458,8 +463,24 @@ impl Request {
     }
 
     pub(crate) fn bytes(&self) -> Result<usize> {
+        use crate::units::session_ops;
+        let mut limit = 256 * 1024;
+        if let Self::ImportCarry { carry, .. } = self
+            && !carry.remote_reported.is_empty()
+        {
+            if carry.remote_reported.len() > session_ops::MAX_REMOTE_RECEIPTS
+                || !carry.remote_reported.iter().all(|key| {
+                    key.split_once(':')
+                        .is_some_and(|(id, launch)| session_ops::valid_completion(id, launch))
+                })
+            {
+                return Err(Error::InvalidRequest("move_receipts"));
+            }
+            limit +=
+                serde_json::to_vec(&carry.remote_reported)?.len() + r#","remote_reported":"#.len();
+        }
         let bytes = serde_json::to_vec(self)?.len();
-        if bytes > 256 * 1024 {
+        if bytes > limit {
             return Err(Error::InvalidRequest("move_request"));
         }
         Ok(bytes)

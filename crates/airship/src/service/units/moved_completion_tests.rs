@@ -11,6 +11,8 @@ use airship_engine::{
 use session_cmds::completions::{self, Forwarding};
 use tokio::time::{Instant, advance};
 
+mod returns;
+
 struct Hosts {
     pair: Pair,
     third: Arc<Service>,
@@ -73,10 +75,19 @@ async fn enroll_host(root: &Path, origin: &Service, host: &str) -> TestResult<Ar
 
 impl Hosts {
     async fn new(root: &Path) -> TestResult<Self> {
+        Self::start(root, false).await
+    }
+
+    async fn start(root: &Path, owner_at_origin: bool) -> TestResult<Self> {
         let mut pair = pair(root).await?;
         reporting(Arc::get_mut(&mut pair.origin).ok_or("shared origin")?)?;
         reporting(Arc::get_mut(&mut pair.peer).ok_or("shared peer")?)?;
-        let owner = launch(&pair.peer, "planner", None, 73).await?;
+        let home = if owner_at_origin {
+            &pair.origin
+        } else {
+            &pair.peer
+        };
+        let owner = launch(home, "planner", None, 73).await?;
 
         let third = enroll_host(root, &pair.origin, "third").await?;
         std::fs::write(
@@ -151,6 +162,76 @@ esac
             .await
             .map_err(failure)?;
         Ok((retry, actions))
+    }
+
+    async fn observed_pass(
+        &mut self,
+        listener: UnixListener,
+        service: Arc<Service>,
+        replies: &[Option<Value>],
+    ) -> TestResult<(Option<Instant>, Vec<Value>)> {
+        let owner = self.owner.id.clone();
+        let inspect = async {
+            let inventory::Reply::Context(Some(context)) =
+                inventory::request(&service.writer, inventory::Request::Open).await?
+            else {
+                return Err("missing host identity".into());
+            };
+            let mut channel = AuthenticatedChannel::accept_enrolled(
+                listener.accept().await?.0,
+                &context.identity,
+                &context.trust,
+                &context.pool,
+            )
+            .await?;
+            let mut bodies = Vec::new();
+            for reply in replies {
+                let request = channel.receive_request().await?;
+                let delegated = request.request();
+                assert_eq!(delegated.invocation.command, CommandId::InternalLaneDone);
+                assert_eq!(delegated.invocation.arguments["target"], owner);
+                let body = delegated.body.as_deref().ok_or("missing input")?;
+                bodies.push(serde_json::from_str::<Value>(body)?);
+                let caller =
+                    identity::verify_delegate(&request, &identity::Restrictions::default())?;
+                let data = match reply {
+                    Some(data) => data.clone(),
+                    None => {
+                        completions::receive(&service, &caller, &delegated.invocation, Some(body))
+                            .await
+                            .map_err(failure)?
+                            .0
+                    }
+                };
+                channel
+                    .respond(
+                        &request,
+                        Message::Reply {
+                            id: delegated.request_key.random.clone(),
+                            exit: 0,
+                            envelope: Envelope::success(
+                                delegated.invocation.command.wire(),
+                                &service.host,
+                                data,
+                            ),
+                            operation_id: None,
+                        },
+                    )
+                    .await?;
+            }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((channel, bodies))
+        };
+        let mut pass = std::pin::pin!(self.pass());
+        let Right(result) = race(&mut pass, inspect).await else {
+            return Err("forwarding ended before the expected requests arrived".into());
+        };
+        let (mut channel, bodies) = result?;
+        let Left(outcome) = race(pass, channel.receive_request()).await else {
+            return Err("unexpected completion request".into());
+        };
+        let (retry, actions) = outcome?;
+        assert!(actions.is_empty(), "{actions:?}");
+        Ok((retry, bodies))
     }
 
     async fn lose_ack(&mut self, lane: &Unit) -> TestResult {
@@ -254,9 +335,24 @@ async fn recover_lost_ack(via_redirect: bool) -> TestResult {
         };
         hosts.pair = boxed(|| hosts.pair.restart()).await?;
         hosts.forwarding = Forwarding::default();
-        hosts.pair.connect().await?;
         hosts.complete(&next).await?;
-        assert_eq!(hosts.pass().await?, (None, vec![]));
+        if via_redirect {
+            let (retry, bodies) = hosts.observed_pass(
+                UnixListener::bind(fixture.0.join("link"))?, hosts.pair.peer.clone(), &[None, None],
+            ).await?;
+            assert_eq!(retry, None);
+            assert_eq!(bodies[0], json!([]));
+            let identities = bodies[1].as_array().ok_or("missing receipt lookup")?;
+            assert_eq!(identities.len(), 2);
+            for lane in [&first, &next] {
+                assert!(identities.contains(&json!({
+                    "unit_id":lane.id, "launch_id":lane.launch_id, "parent":hosts.owner.id
+                })));
+            }
+        } else {
+            hosts.pair.connect().await?;
+            assert_eq!(hosts.pass().await?, (None, vec![]));
+        }
         assert!(hosts.reported(&first).await?);
         assert!(hosts.reported(&next).await?);
         let delivered = queue(&destination, &hosts.owner).await?.messages;
@@ -267,6 +363,61 @@ async fn recover_lost_ack(via_redirect: bool) -> TestResult {
         hosts.stop().await;
         Ok(())
     })).await?
+}
+
+#[tokio::test]
+async fn malformed_receipts_keep_the_retry_deadline_and_cannot_redirect() -> TestResult {
+    for missing in [false, true] {
+        let fixture = Fixture::new()?;
+        let mut hosts = Hosts::new(&fixture.0).await?;
+        with_frozen_time(boxed(|| async {
+            let lane = hosts.first_move("waiting").await?;
+            hosts.complete(&lane).await?;
+            let mut reply = json!({"retry_after_s":37, "moved_to":"third"});
+            if !missing {
+                reply["completions"] = json!([[lane.id, lane.launch_id], null]);
+            }
+            let (retry, _) = hosts
+                .observed_pass(
+                    UnixListener::bind(fixture.0.join("link"))?,
+                    hosts.pair.peer.clone(),
+                    &[Some(reply)],
+                )
+                .await?;
+            assert_eq!(retry, Some(Instant::now() + Duration::from_secs(37)));
+            assert!(!hosts.reported(&lane).await?);
+            hosts.stop().await;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        }))
+        .await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn redirected_owner_can_confirm_with_additional_fields() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut hosts = Hosts::new(&fixture.0).await?;
+    with_frozen_time(boxed(|| async {
+        let lane = hosts.first_move("ready").await?;
+        hosts.second_move(false).await?;
+        hosts.pair.connect().await?;
+        hosts.complete(&lane).await?;
+        let (retry, bodies) = hosts
+            .observed_pass(
+                UnixListener::bind(fixture.0.join("last"))?,
+                hosts.third.clone(),
+                &[Some(json!({"completions":[], "version":2})), None],
+            )
+            .await?;
+        assert_eq!(retry, None);
+        assert_eq!(bodies[0], json!([]));
+        assert!(hosts.reported(&lane).await?);
+        assert_eq!(queue(&hosts.third, &hosts.owner).await?.messages.len(), 1);
+        hosts.stop().await;
+        Ok(())
+    }))
+    .await?
 }
 
 #[tokio::test]

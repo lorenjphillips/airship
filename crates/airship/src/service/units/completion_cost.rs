@@ -346,8 +346,7 @@ async fn return_owner(service: &Service, owner: &Unit) -> TestResult {
         moves::Request::ImportCarry {
             id: "return".into(),
             driver,
-            steps: vec![],
-            decisions: vec![],
+            carry: serde_json::from_value(json!({"steps":[],"decisions":[]}))?,
         },
     )
     .await?;
@@ -408,6 +407,8 @@ async fn returning_move_import_restores_unreported_results_once() -> TestResult 
             Some(lane.launch_id)
         );
         tokio::time::advance(Duration::from_secs(3600)).await;
+        super::completion_tests::rewrite(&service, &owner.id, |state| state.framework_sent_at = 0)
+            .await?;
         session_cmds::completions::pass(&service, &mut forwarding).await;
         assert_eq!(queue(&service, &owner).await?.messages.len(), 1);
     }

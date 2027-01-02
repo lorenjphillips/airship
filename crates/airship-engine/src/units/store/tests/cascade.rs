@@ -292,7 +292,7 @@ fn closed_launch_history_keeps_snapshot_and_begin_available() -> Result<()> {
     else {
         return Err(Error::Closed);
     };
-    let reportable = lineage::reportable(&source.units, &["planner"].into());
+    let reportable = lineage::reportable(&source.units, &["planner"].into(), false);
     let reports = session_ops::Request::Completions {
         units: reportable.iter().map(|unit| unit.id.clone()).collect(),
         forwarded: false,

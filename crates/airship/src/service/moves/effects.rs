@@ -412,12 +412,10 @@ pub(super) async fn effect(
                 .freeze
                 .clone()
                 .ok_or_else(|| error("preflight_failed", "freeze proof missing"))?;
-            let Reply::Carry {
-                mut steps,
-                decisions,
-            } = moves::request(&service.writer, Request::Carry { id: id.clone() })
-                .await
-                .map_err(failure)?
+            let Reply::Carry(mut carry) =
+                moves::request(&service.writer, Request::Carry { id: id.clone() })
+                    .await
+                    .map_err(failure)?
             else {
                 return Err(error("internal", "move carry data missing"));
             };
@@ -446,10 +444,9 @@ pub(super) async fn effect(
                     .map_err(|failure| error("internal", failure.to_string()))?;
                 moves::session::directory(&home, relative).map_err(adapter_error)?;
                 launcher.stop(&saved).map_err(storage_error)?;
-                for step in &mut steps {
+                for step in &mut carry.steps {
                     step.prepare_move();
                 }
-                let carry = json!({"steps":steps,"decisions":decisions});
                 moves::session::quiescent(&reference).map_err(adapter_error)?;
                 let manifest = if bundle.join("workspace.json").exists() {
                     moves::workspace::load(&bundle).map_err(adapter_error)?
@@ -486,13 +483,7 @@ pub(super) async fn effect(
                     moves::session::put(&bundle, Path::new("handoff.md"), handoff)
                         .map_err(adapter_error)?;
                 }
-                moves::session::put(
-                    &bundle,
-                    Path::new("carry.json"),
-                    &serde_json::to_vec(&carry).map_err(|e| error("internal", e.to_string()))?,
-                )
-                .map_err(adapter_error)?;
-                moves::workspace::bundle_digest(&bundle).map_err(adapter_error)
+                moves::carry::finish_snapshot(&bundle, &carry).map_err(adapter_error)
             })
             .await
             .map_err(|failure| error("internal", failure.to_string()))??;
