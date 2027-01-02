@@ -2,12 +2,13 @@ use super::*;
 use crate::runtimes::TranscriptEvent;
 use crate::storage;
 fn database() -> Result<Connection> {
-    let db = Connection::open_in_memory()?;
+    let db = storage::open_connection(":memory:", rusqlite::OpenFlags::default())?;
     db.execute_batch(storage::SCHEMA)?;
     db.execute_batch(crate::units::store::SCHEMA)?;
     db.execute_batch(crate::units::move_hooks::SCHEMA)?;
     db.execute_batch(crate::delivery::store::SCHEMA)?;
     db.execute_batch(SCHEMA)?;
+    db.execute_batch(crate::sessions::SCHEMA)?;
     db.execute_batch(crate::notifications::SCHEMA)?;
     db.execute(
         "INSERT INTO meta VALUES(1,2,'local','generation',0,0,0,1000,0)",
@@ -609,5 +610,38 @@ fn launch_session_and_both_revisions_fence_every_write() -> Result<()> {
         return Err(Error::Closed);
     };
     assert_eq!(events[0]["text"], "original");
+    Ok(())
+}
+
+#[test]
+fn observation_commit_skips_retained_history() -> Result<()> {
+    let mut db = database()?;
+    db.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10001)
+        INSERT INTO retained_sessions SELECT i,i,'fixture',i,i,'local','','{}','history',0,1,1,2 FROM n;")?;
+    db.execute(
+        "UPDATE units SET spec=?1 WHERE id='unit'",
+        [json!({"runtime":"fixture","cwd":"/fixture"}).to_string()],
+    )?;
+    db.progress_handler(4000, Some(|| true))?;
+    for revision in 0..2 {
+        let mut request = commit(revision, "first");
+        if let Request::Commit { projection, .. } = &mut request {
+            projection.data["transcript"] = json!("current");
+            projection.data["offset"] = json!(revision + 1);
+        }
+        assert!(matches!(
+            apply(&mut db, request, 1000 + revision)?,
+            Reply::Committed { changed: true, .. }
+        ));
+    }
+    db.progress_handler(0, None::<fn() -> bool>)?;
+    assert_eq!(
+        db.query_row(
+            "SELECT offset FROM retained_sessions WHERE unit='unit' AND path='current'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        2
+    );
     Ok(())
 }

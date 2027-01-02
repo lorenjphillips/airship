@@ -53,3 +53,22 @@ pub(in crate::sessions) fn synchronize_retention(
     tx.commit()?;
     Ok(())
 }
+
+pub(super) fn expire(connection: &Connection, now: u64) -> Result<()> {
+    connection.execute(
+        "DELETE FROM snapshots WHERE created<?1",
+        [db(now.saturating_sub(900))?],
+    )?;
+    connection.execute("DELETE FROM snapshots WHERE id IN (SELECT id FROM snapshots ORDER BY created DESC,id DESC LIMIT -1 OFFSET 32)", [])?;
+    connection.execute(
+        "DELETE FROM cursors WHERE root NOT IN (SELECT id FROM snapshots)",
+        [],
+    )?;
+    connection.execute("DELETE FROM cursors WHERE id IN (SELECT id FROM cursors ORDER BY created DESC,id DESC LIMIT -1 OFFSET 128)", [])?;
+    let floor: Option<u64> =
+        connection.query_row("SELECT min(version) FROM snapshots", [], |row| {
+            storage::optional_unsigned(row, 0)
+        })?;
+    connection.execute("DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions WHERE dead IS NOT NULL AND dead<=?1 LIMIT 1000)", [db(floor.unwrap_or(i64::MAX as u64))?])?;
+    Ok(())
+}

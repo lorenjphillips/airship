@@ -190,6 +190,11 @@ impl Database {
 
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(SCHEMA)?;
+    if !connection.query_row("SELECT EXISTS(SELECT 1 FROM operation_totals)", [], |row| {
+        row.get::<_, bool>(0)
+    })? {
+        connection.execute("INSERT INTO operation_totals SELECT generation,count(*) FROM operations GROUP BY generation", [])?;
+    }
     connection.execute_batch(canary::SCHEMA)?;
     crate::units::store::initialize(connection)?;
     connection.execute_batch(crate::notifications::SCHEMA)?;
@@ -216,3 +221,31 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(crate::transport::rename::SCHEMA)?;
     Ok(())
 }
+
+pub(crate) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL,host_identity TEXT NOT NULL,generation TEXT NOT NULL,migration_epoch INTEGER NOT NULL,oldest_retained_seq INTEGER NOT NULL,rust_accepted INTEGER NOT NULL,clock_floor INTEGER NOT NULL,policy_revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS launch_roots(launch_id TEXT PRIMARY KEY,unit_id TEXT NOT NULL,pid INTEGER NOT NULL,native_start TEXT NOT NULL,boot_id TEXT NOT NULL,uid INTEGER NOT NULL,gid INTEGER NOT NULL,restrictions TEXT NOT NULL,created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,host TEXT NOT NULL,asker_key TEXT NOT NULL,asker_kind TEXT NOT NULL,asker TEXT NOT NULL,question TEXT NOT NULL,recommendation TEXT NOT NULL,options TEXT NOT NULL,context TEXT NOT NULL,status TEXT NOT NULL,revision INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,answer TEXT,answered_at INTEGER,answered_by TEXT,delivery TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,delivered_at INTEGER,delivered_via TEXT,moving_from_status TEXT,moving_to TEXT);
+CREATE TABLE IF NOT EXISTS decision_actions(decision TEXT PRIMARY KEY REFERENCES decisions(id) ON DELETE CASCADE,content TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS decisions_order ON decisions(created_at,id);
+CREATE INDEX IF NOT EXISTS decisions_asker ON decisions(asker_key,status);
+CREATE TABLE IF NOT EXISTS operations(generation TEXT NOT NULL,id TEXT PRIMARY KEY,request_key TEXT NOT NULL,issued_at INTEGER NOT NULL,principal_key TEXT NOT NULL,payload_hash TEXT NOT NULL,payload BLOB,kind TEXT NOT NULL,phase TEXT NOT NULL,outcome TEXT NOT NULL,revision INTEGER NOT NULL,result TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,deadline INTEGER,policy_revision INTEGER NOT NULL,UNIQUE(generation,request_key));
+CREATE VIEW IF NOT EXISTS active_operations AS SELECT * FROM operations WHERE (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown') AND NOT(kind='send' AND phase IN ('delivery_unknown','cancelled'));
+CREATE INDEX IF NOT EXISTS operations_active ON operations(generation) WHERE (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown') AND NOT(kind='send' AND phase IN ('delivery_unknown','cancelled'));
+CREATE TABLE IF NOT EXISTS operation_totals(generation TEXT PRIMARY KEY,total INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS operation_added AFTER INSERT ON operations BEGIN
+ INSERT INTO operation_totals VALUES(NEW.generation,1) ON CONFLICT(generation) DO UPDATE SET total=total+1;
+END;
+CREATE TRIGGER IF NOT EXISTS operation_removed AFTER DELETE ON operations BEGIN
+ UPDATE operation_totals SET total=total-1 WHERE generation=OLD.generation;
+ DELETE FROM operation_totals WHERE generation=OLD.generation AND total=0;
+END;
+CREATE TRIGGER IF NOT EXISTS operation_moved AFTER UPDATE OF generation ON operations WHEN NEW.generation<>OLD.generation BEGIN
+ UPDATE operation_totals SET total=total-1 WHERE generation=OLD.generation;
+ DELETE FROM operation_totals WHERE generation=OLD.generation AND total=0;
+ INSERT INTO operation_totals VALUES(NEW.generation,1) ON CONFLICT(generation) DO UPDATE SET total=total+1;
+END;
+CREATE INDEX IF NOT EXISTS operations_retention ON operations(updated_at);
+CREATE INDEX IF NOT EXISTS operations_cascade ON operations(payload_hash) WHERE kind IN ('stop','close');
+CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,transaction_id TEXT NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,revision INTEGER NOT NULL,visibility TEXT NOT NULL,payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB))<=16384),created_at INTEGER NOT NULL);
+";
