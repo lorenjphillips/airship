@@ -9,9 +9,9 @@ mod revision;
 pub use revision::Revision;
 mod writer;
 use reader::cursor;
-pub(crate) use reader::read_decisions;
 #[cfg(test)]
 use reader::{lookup_operation, read_status};
+pub(crate) use reader::{moving_decisions, read_decisions};
 mod database;
 pub use database::repair_operation_totals;
 pub(crate) use database::{initialize_schema, operation_totals_match};

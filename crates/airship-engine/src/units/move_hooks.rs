@@ -3,6 +3,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS move_unit_leases(unit_id TEXT PRIMARY KEY REFERENCES units(id),move_id TEXT NOT NULL,launch_id TEXT NOT NULL,role TEXT NOT NULL,revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS move_decision_exports(
+    unit TEXT NOT NULL REFERENCES move_unit_leases(unit_id) ON DELETE CASCADE,
+    move_id TEXT NOT NULL, decision TEXT NOT NULL, PRIMARY KEY(unit,move_id,decision)
+);
 CREATE TABLE IF NOT EXISTS move_reservations(move_id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,expires_at INTEGER NOT NULL);
 ";
 
@@ -134,15 +138,44 @@ pub(crate) fn move_launch(
 
 pub(crate) fn decisions(
     transaction: &rusqlite::Transaction<'_>,
-    unit: &str,
-    destination: &str,
+    binding: &crate::moves::Binding,
     restore: bool,
     now: u64,
 ) -> Result<()> {
+    let asker = format!("unit:{}", binding.unit);
     if restore {
-        transaction.execute("UPDATE decisions SET status=moving_from_status,moving_from_status=NULL,moving_to=NULL,updated_at=?1,revision=revision+1 WHERE asker_key=?2 AND status='moving' AND moving_to=?3",params![db(now)?,format!("unit:{unit}"),destination])?;
+        transaction.execute(
+            "UPDATE decisions SET status=moving_from_status,moving_from_status=NULL,moving_to=NULL,
+                    updated_at=?1,revision=revision+1
+             WHERE asker_key=?2 AND status='moving' AND moving_to=?3 AND delivered=0 AND id IN (
+                SELECT decision FROM move_decision_exports WHERE unit=?4 AND move_id=?5
+                UNION ALL SELECT decision FROM move_decision_inserts WHERE move_id=?5 AND action=0
+                UNION ALL SELECT decision FROM move_decision_changes WHERE move_id=?5
+             )",
+            params![
+                db(now)?,
+                asker,
+                binding.destination,
+                binding.unit,
+                binding.id
+            ],
+        )?;
     } else {
-        transaction.execute("UPDATE decisions SET moving_from_status=status,status='moving',moving_to=?1,updated_at=?2,revision=revision+1 WHERE asker_key=?3 AND status IN ('open','answered') AND delivered=0",params![destination,db(now)?,format!("unit:{unit}")])?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO move_decision_exports
+             SELECT l.unit_id,l.move_id,d.id FROM move_unit_leases l JOIN decisions d ON d.asker_key=?3
+             WHERE l.unit_id=?1 AND l.move_id=?2 AND l.role='source'
+             AND d.status='open' AND d.delivered=0 AND d.answer IS NULL",
+            params![binding.unit, binding.id, asker],
+        )?;
+        transaction.execute(
+            "UPDATE decisions SET moving_from_status=status,status='moving',moving_to=?1,
+                    updated_at=?2,revision=revision+1
+             WHERE status='open' AND id IN (
+                SELECT decision FROM move_decision_exports WHERE unit=?3 AND move_id=?4
+             )",
+            params![binding.destination, db(now)?, binding.unit, binding.id],
+        )?;
     }
     Ok(())
 }
@@ -352,12 +385,24 @@ pub(crate) fn import_carry(
         {
             return Err(Error::Refused);
         }
+        if decision.moving_to.as_ref() != Some(&source.binding.destination) {
+            continue;
+        }
         decision.host = source.binding.destination.clone();
         let inserted = transaction.execute("INSERT OR IGNORE INTO decisions VALUES(?1,?2,?3,'unit',?4,?5,?6,?7,?8,'moving',?9,?10,?11,?12,?13,?14,?15,0,NULL,NULL,?16,?17)",params![decision.id,decision.host,format!("unit:{}",source.binding.unit),serde_json::to_string(&decision.input.asker)?,decision.input.question,decision.input.recommendation,serde_json::to_string(&decision.input.options)?,decision.input.context,db(decision.revision)?,db(decision.created_at)?,db(now)?,decision.answer,decision.answered_at.map(db).transpose()?,decision.answered_by,decision.delivery,decision.moving_from_status,source.binding.destination])?;
+        if inserted == 0 {
+            imports::reconcile(transaction, &source.binding, &decision, now)?;
+        }
         let action_inserted = if let Some(action) = &decision.input.action {
             transaction.execute(
-                "INSERT OR IGNORE INTO decision_actions VALUES(?1,?2)",
-                params![decision.id, serde_json::to_string(action)?],
+                "INSERT OR IGNORE INTO decision_actions
+                 SELECT id,?2 FROM decisions WHERE id=?1 AND asker_key=?3 AND delivered=0
+                 AND status IN ('open','moving')",
+                params![
+                    decision.id,
+                    serde_json::to_string(action)?,
+                    format!("unit:{}", source.binding.unit)
+                ],
             )?
         } else {
             0

@@ -89,3 +89,18 @@ SQLite progress callbacks counted instructions on a stable-plan store with one o
 When a source reaches Released, Cancelled or RolledBack, the same transaction marks its active hold released and emits one runner.release event if the row changed. Keeping the payload and receipt allows retries. Destination abort and expiry still discard the provisional hold.
 
 On open, the writer scans only unreleased holds. For each it looks up the local source record by move ID and role, and requires a terminal Released record for the same unit. Peer reports live in move_steps. In-flight, cancelled and rolled-back moves cannot qualify. This repair emits no historical events. Once repaired, a row leaves the partial index.
+
+## Moving questions for issue 689
+
+On a stable-plan in-memory store, `EXPLAIN QUERY PLAN` showed these lookups.
+
+| Operation | SQLite access |
+| --- | --- |
+| Freeze | Look up the source lease by unit and open questions by `decisions_asker(asker_key,status)`. Mark questions by primary key using the export index prefix `(unit,move_id)`. |
+| Carry | Read the same export prefix and seek each decision by ID. Sort just those matches by creation time and ID in a temporary B-tree. The read keeps the 1 MiB limit and checks for a 1,001st row. |
+| Import | Look up each prior decision by primary key to save it, redirect it or attach a missing action. |
+| Go or source rollback | Seek moving questions by `decisions_asker`. Check membership using the export prefix and the insert and change indexes by move ID. |
+| Commit | Seek moving questions by `decisions_asker` and verify the destination lease by its unit primary key. |
+| Abort or expiry | Read saved changes by move ID and restore each decision by primary key. |
+
+The regression fixture adds 10,001 older questions for the same unit, including a moving copy with the same destination. With a SQLite progress callback interrupting at 20,000 instructions, the source carried only the new open question and rolled back without reopening the old copy.
