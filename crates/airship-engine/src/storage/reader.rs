@@ -195,6 +195,9 @@ pub(crate) fn moving_decisions(
     if decisions.len() > 1000 {
         return Err(Error::StoreBusy);
     }
+    for decision in &decisions {
+        crate::units::move_hooks::require_transferable(decision)?;
+    }
     Ok(decisions)
 }
 

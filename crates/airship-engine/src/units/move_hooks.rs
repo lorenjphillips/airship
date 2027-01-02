@@ -30,7 +30,9 @@ pub fn require_available(connection: &Connection, unit: &str) -> Result<()> {
 
 pub(crate) fn unsettled_delivery(connection: &Connection, unit: &str) -> Result<bool> {
     Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE q.unit=?1 AND json_extract(m.value,'$.status') IN ('pending','delivering')) OR EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted' AND json_extract(payload,'$.message') IS NULL AND (coalesce(json_type(payload,'$.move_step'),'')<>'object' OR coalesce(json_extract(payload,'$.receipt_closed'),0)<>1))",
+        "SELECT EXISTS(SELECT 1 FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE q.unit=?1 AND json_extract(m.value,'$.status') IN ('pending','delivering')) OR EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted' AND json_extract(payload,'$.message') IS NULL AND (coalesce(json_type(payload,'$.move_step'),'')<>'object' OR coalesce(json_extract(payload,'$.receipt_closed'),0)<>1))
+         OR EXISTS(SELECT 1 FROM decisions WHERE asker_key='unit:'||?1 AND status='answered'
+                   AND delivered=0 AND delivery<>'poll')",
         [unit], |row| row.get(0),
     )?)
 }
@@ -137,60 +139,50 @@ pub(crate) fn move_launch(
     ))
 }
 
+pub(crate) fn require_transferable(decision: &crate::decisions::Decision) -> Result<()> {
+    if decision.moving_from_status.as_deref() == Some("answered") && decision.delivery != "poll" {
+        return Err(Error::DeliveryCode("busy"));
+    }
+    Ok(())
+}
+
 pub(crate) fn decisions(
     transaction: &rusqlite::Transaction<'_>,
     binding: &crate::moves::Binding,
     restore: bool,
     now: u64,
 ) -> Result<()> {
-    let asker = format!("unit:{}", binding.unit);
+    let (unit, destination, id) = (&binding.unit, &binding.destination, &binding.id);
+    let asker = format!("unit:{unit}");
     if restore {
-        let mut restore = transaction.prepare(
+        transaction.execute(
             "UPDATE decisions SET status=moving_from_status,moving_from_status=NULL,moving_to=NULL,
                     updated_at=?1,revision=revision+1
              WHERE asker_key=?2 AND status='moving' AND moving_to=?3 AND delivered=0 AND id IN (
                 SELECT decision FROM move_decision_exports WHERE unit=?4 AND move_id=?5
                 UNION ALL SELECT decision FROM move_decision_inserts WHERE move_id=?5 AND action=0
                 UNION ALL SELECT decision FROM move_decision_changes WHERE move_id=?5
-             ) RETURNING id,answer,answered_at,status='answered' AND delivery<>'poll' AND EXISTS(
-                SELECT 1 FROM move_unit_leases WHERE unit_id=?4 AND move_id=?5 AND role='destination'
              )",
+            params![db(now)?, asker, destination, unit, id],
         )?;
-        let mut rows = restore.query(params![
-            db(now)?,
-            asker,
-            binding.destination,
-            binding.unit,
-            binding.id
-        ])?;
-        while let Some(row) = rows.next()? {
-            if row.get::<_, bool>(3)? {
-                imports::arm(
-                    transaction,
-                    &binding.id,
-                    row.get(0)?,
-                    row.get(1)?,
-                    unsigned(row, 2)?,
-                )?;
-            }
-        }
     } else {
+        require_settled_delivery(transaction, unit)?;
         transaction.execute(
             "INSERT OR IGNORE INTO move_decision_exports
              SELECT l.unit_id,l.move_id,d.id FROM move_unit_leases l JOIN decisions d ON d.asker_key=?3
              WHERE l.unit_id=?1 AND l.move_id=?2 AND l.role='source'
              AND d.status IN ('open','answered') AND d.delivered=0
-             AND (d.status='answered' OR d.answer IS NULL)
+             AND ((d.status='open' AND d.answer IS NULL) OR (d.status='answered' AND d.delivery='poll'))
              AND NOT EXISTS(SELECT 1 FROM delivery_links WHERE decision=d.id)",
-            params![binding.unit, binding.id, asker],
+            params![unit, id, asker],
         )?;
         transaction.execute(
             "UPDATE decisions SET moving_from_status=status,status='moving',moving_to=?1,
                     updated_at=?2,revision=revision+1
-             WHERE status IN ('open','answered') AND id IN (
+             WHERE status IN ('open','answered') AND delivered=0 AND id IN (
                 SELECT decision FROM move_decision_exports WHERE unit=?3 AND move_id=?4
              )",
-            params![binding.destination, db(now)?, binding.unit, binding.id],
+            params![destination, db(now)?, unit, id],
         )?;
     }
     Ok(())
@@ -409,6 +401,9 @@ pub(crate) fn import_carry(
         let inserted = transaction.execute("INSERT OR IGNORE INTO decisions VALUES(?1,?2,?3,'unit',?4,?5,?6,?7,?8,'moving',?9,?10,?11,?12,?13,?14,?15,0,NULL,NULL,?16,?17)",params![decision.id,decision.host,format!("unit:{}",source.binding.unit),serde_json::to_string(&decision.input.asker)?,decision.input.question,decision.input.recommendation,serde_json::to_string(&decision.input.options)?,decision.input.context,db(decision.revision)?,db(decision.created_at)?,db(now)?,decision.answer,decision.answered_at.map(db).transpose()?,decision.answered_by,decision.delivery,decision.moving_from_status,source.binding.destination])?;
         let imported =
             inserted != 0 || imports::reconcile(transaction, &source.binding, &decision, now)?;
+        if imported {
+            require_transferable(&decision)?;
+        }
         let action_inserted = if let Some(action) = &decision.input.action {
             transaction.execute(
                 "INSERT OR IGNORE INTO decision_actions

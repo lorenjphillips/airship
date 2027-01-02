@@ -219,7 +219,7 @@ fn authorization() -> Authorization {
         inspect: InspectionScope::Operator,
     }
 }
-fn mutate(db: &mut Connection, action: Action, dry_run: bool) -> Result<Reply> {
+pub(crate) fn mutate(db: &mut Connection, action: Action, dry_run: bool) -> Result<Reply> {
     apply(
         db,
         Request::Mutate(Box::new(Mutation {
@@ -261,7 +261,7 @@ fn insert_decision(db: &Connection, id: &str) -> Result<()> {
     db.execute("INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,context,status,revision,created_at,updated_at,delivery) VALUES(?1,'fixture','unit:unit','unit','{\"kind\":\"unit\",\"unit\":\"unit\"}','Which?','verbatim\nanswer','[\"one\",\"two\"]','','open',1,1000,1000,'pane')",[id])?;
     Ok(())
 }
-fn answer(db: &mut Connection, id: &str) -> Result<()> {
+pub(crate) fn answer(db: &mut Connection, id: &str) -> Result<()> {
     let Reply::Accepted { operation, .. } = mutate(
         db,
         Action::Answer {
@@ -278,7 +278,7 @@ fn answer(db: &mut Connection, id: &str) -> Result<()> {
     apply(db, Request::Arm(operation), 1000)?;
     Ok(())
 }
-fn intent_request(message: Option<String>, channel: &str) -> Intent {
+pub(crate) fn intent_request(message: Option<String>, channel: &str) -> Intent {
     Intent {
         turn: None,
         control: None,
@@ -383,7 +383,7 @@ fn expire_receipt(db: &mut Connection, attempt: &Attempt) -> Result<()> {
     )?;
     Ok(())
 }
-fn evidence(attempt: &Attempt) -> Evidence {
+pub(crate) fn evidence(attempt: &Attempt) -> Evidence {
     Evidence {
         attempt: attempt.id.clone(),
         unit: "unit".into(),

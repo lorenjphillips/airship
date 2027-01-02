@@ -1,4 +1,5 @@
 use super::*;
+use crate::delivery::store::tests::{answer, evidence, intent_request, mutate};
 use crate::delivery::{self, Reply, Request, store::apply};
 use moves::{State, store::transition::finish};
 
@@ -22,6 +23,21 @@ fn questions(db: &Connection) -> Result<Vec<crate::decisions::Decision>> {
     storage::read_decisions(db, std::time::Instant::now(), 4096)
 }
 
+fn assert_moving<T>(result: Result<T>) {
+    assert!(matches!(
+        result,
+        Err(Error::DeliveryCode("decision_moving"))
+    ));
+}
+
+fn freeze(source: &moves::Record) -> moves::Request {
+    moves::Request::Decisions {
+        id: source.binding.id.clone(),
+        driver: source.driver.clone(),
+        restore: false,
+    }
+}
+
 fn transfer(from: &mut Connection, to: &mut Connection, outcome: State) -> Result<Vec<Value>> {
     let unit = open_units(from)?.remove(0);
     let mut create = move_request(&unit);
@@ -39,20 +55,11 @@ fn transfer(from: &mut Connection, to: &mut Connection, outcome: State) -> Resul
     };
     let binding = &src.binding;
     from.execute("UPDATE units SET phase='stopped' WHERE id=?1", [&unit.id])?;
-    let mark = moves::Request::Decisions {
+    moves::store::apply(from, freeze(&src), 1004)?;
+    let request = moves::Request::Carry {
         id: binding.id.clone(),
-        driver: src.driver.clone(),
-        restore: false,
     };
-    moves::store::apply(from, mark, 1004)?;
-    let moves::Reply::Carry(carry) = moves::store::apply(
-        from,
-        moves::Request::Carry {
-            id: binding.id.clone(),
-        },
-        1005,
-    )?
-    else {
+    let moves::Reply::Carry(carry) = moves::store::apply(from, request, 1005)? else {
         return Err(Error::NotFound);
     };
     let mut dst = import_again(to, &src)?;
@@ -73,8 +80,10 @@ fn transfer(from: &mut Connection, to: &mut Connection, outcome: State) -> Resul
         let tx = to.transaction()?;
         move_hooks::decisions(&tx, binding, true, 1013)?;
         move_hooks::decisions(&tx, binding, true, 1014)?;
-        finish(&tx, &dst, 1014)?;
         tx.commit()?;
+        if !carry.decisions.is_empty() {
+            assert_moving(answer(to, "q"));
+        }
         src.state = State::Released;
     } else {
         if carry
@@ -86,45 +95,21 @@ fn transfer(from: &mut Connection, to: &mut Connection, outcome: State) -> Resul
             assert_eq!(questions(&tx)?[0].status, "answered");
         }
         tx.commit()?;
-        let tx = to.transaction()?;
-        finish(&tx, &dst, 1014)?;
-        tx.commit()?;
+        src.state = State::RolledBack;
+    }
+    let tx = to.transaction()?;
+    finish(&tx, &dst, 1014)?;
+    tx.commit()?;
+    if src.state == State::RolledBack {
         let tx = from.transaction()?;
         move_hooks::decisions(&tx, binding, true, 1015)?;
         tx.execute("UPDATE units SET phase='live' WHERE id=?1", [&unit.id])?;
         tx.commit()?;
-        src.state = State::RolledBack;
     }
     let tx = from.transaction()?;
     finish(&tx, &src, 1016)?;
     tx.commit()?;
     Ok(carry.decisions)
-}
-
-fn answer(db: &mut Connection, id: &str) -> Result<()> {
-    let request = Request::Mutate(Box::new(delivery::Mutation {
-        authorization: Authorization {
-            principal_key: "operator".into(),
-            asker_key: "operator".into(),
-            policy_revision: 0,
-            inspect: InspectionScope::Operator,
-        },
-        generation: "generation".into(),
-        key: RequestKey::generate(1020)?,
-        action: delivery::Action::Answer {
-            id: id.into(),
-            text: None,
-            accept: true,
-            choose: None,
-        },
-        dry_run: false,
-        answered_by: None,
-    }));
-    let Reply::Accepted { operation, .. } = apply(db, request, 1020)? else {
-        return Err(Error::NotFound);
-    };
-    apply(db, Request::Arm(operation), 1020)?;
-    Ok(())
 }
 
 fn answer_once(db: &mut Connection) -> Result<()> {
@@ -154,23 +139,10 @@ fn deliver_once(db: &mut Connection) -> Result<()> {
             unit_revision: unit.revision,
             revision: 0,
         },
-        channel: "Stop".into(),
-        source: Some(delivery::Source {
-            path: "/fixture/session.jsonl".into(),
-            device: 1,
-            inode: 2,
-            offset: 0,
-        }),
         process,
         pane: unit.pane.ok_or(Error::NotFound)?,
-        socket: "fixture".into(),
         runtime: unit.spec.runtime,
-        receipt_rule: delivery::ReceiptRule::Exact,
-        attachments: vec![],
-        native_text: None,
-        message: None,
-        control: None,
-        turn: None,
+        ..intent_request(None, "Stop")
     };
     let Reply::Attempt(Some(attempt)) = apply(db, Request::Intent(Box::new(intent.clone())), 1021)?
     else {
@@ -183,17 +155,10 @@ fn deliver_once(db: &mut Connection) -> Result<()> {
         Err(Error::DeliveryCode("busy"))
     ));
     let receipt = delivery::Evidence {
-        attempt: attempt.id,
         unit: unit.id,
         launch: unit.launch_id,
         session: unit.session_id.ok_or(Error::NotFound)?,
-        source: attempt.source,
-        native_id: "fixture-ack".into(),
-        ts: attempt.created_at as f64,
-        text: attempt.text,
-        native_body: None,
-        user: true,
-        token: None,
+        ..evidence(&attempt)
     };
     assert!(matches!(
         apply(db, Request::Confirm(Box::new(receipt)), 1022)?,
@@ -211,15 +176,9 @@ fn deliver_once(db: &mut Connection) -> Result<()> {
 fn open_question_returns_to_its_asker() -> Result<()> {
     let (mut a, mut b) = (origin()?, host("remote")?);
     transfer(&mut a, &mut b, State::Committed)?;
-    assert!(matches!(
-        answer(&mut a, "q"),
-        Err(Error::DeliveryCode("decision_moving"))
-    ));
+    assert_moving(answer(&mut a, "q"));
     transfer(&mut b, &mut a, State::Committed)?;
-    assert!(matches!(
-        answer(&mut b, "q"),
-        Err(Error::DeliveryCode("decision_moving"))
-    ));
+    assert_moving(answer(&mut b, "q"));
     answer_once(&mut a)
 }
 
@@ -266,6 +225,9 @@ fn third_host_answer_stays_final_through_former_hosts() -> Result<()> {
 fn stale_import_preserves_terminal_questions_and_answers() -> Result<()> {
     for status in ["answered", "delivered", "resolved"] {
         let (mut a, mut b) = (origin()?, host("remote")?);
+        if status == "answered" {
+            a.execute("UPDATE decisions SET delivery='poll' WHERE id='q'", [])?;
+        }
         transfer(&mut a, &mut b, State::Committed)?;
         match status {
             "answered" => answer(&mut b, "q")?,
@@ -298,26 +260,32 @@ fn stale_import_preserves_terminal_questions_and_answers() -> Result<()> {
 
 #[test]
 fn carry_ignores_history_and_an_old_copy_bound_for_the_same_host() -> Result<()> {
-    let mut a = origin()?;
-    let mut b = host("remote")?;
-    a.execute_batch(
-        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
-         INSERT INTO decisions SELECT 'past-'||i,host,asker_key,asker_kind,asker,question,
+    for delivered in [false, true] {
+        let mut a = origin()?;
+        let mut b = host("remote")?;
+        a.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+             INSERT INTO decisions SELECT 'past-'||i,host,asker_key,asker_kind,asker,question,
                 recommendation,options,context,'resolved',1,1,1,NULL,NULL,NULL,delivery,
                 0,NULL,NULL,NULL,NULL FROM n CROSS JOIN decisions WHERE id='q';
-         UPDATE decisions SET status='moving',moving_from_status='open',moving_to='remote'
-         WHERE id='past-1';",
-    )?;
-    a.progress_handler(20000, Some(|| true))?;
-    let carry = transfer(&mut a, &mut b, State::Aborted)?;
-    assert_eq!(carry.len(), 1);
-    assert_eq!(carry[0]["id"], "q");
-    a.progress_handler(0, None::<fn() -> bool>)?;
-    assert!(matches!(
-        answer(&mut a, "past-1"),
-        Err(Error::DeliveryCode("decision_moving"))
-    ));
-    assert!(questions(&b)?.is_empty());
+             UPDATE decisions SET status='moving',moving_from_status='open',moving_to='remote'
+             WHERE id='past-1';",
+        )?;
+        if delivered {
+            a.execute(
+                "UPDATE decisions SET status='answered',answer='ok',answered_at=2,delivered=1,
+                delivered_at=3,delivered_via='pane' WHERE status='resolved'",
+                [],
+            )?;
+        }
+        a.progress_handler(20000, Some(|| true))?;
+        let carry = transfer(&mut a, &mut b, State::Aborted)?;
+        assert_eq!(carry.len(), 1);
+        assert_eq!(carry[0]["id"], "q");
+        a.progress_handler(0, None::<fn() -> bool>)?;
+        assert_moving(answer(&mut a, "past-1"));
+        assert!(questions(&b)?.is_empty());
+    }
     Ok(())
 }
 
@@ -354,125 +322,180 @@ fn older_source_cannot_reopen_a_third_hosts_delivered_question() -> Result<()> {
         }
         stale_import(&mut a, &mut b, stale)?;
         assert_eq!(questions(&b)?, held);
-        assert!(matches!(
-            answer(&mut b, "q"),
-            Err(Error::DeliveryCode("decision_moving"))
-        ));
+        assert_moving(answer(&mut b, "q"));
         assert!(questions(&c)?[0].delivered);
     }
     Ok(())
 }
 
-fn only_delivery(from: &mut Connection, to: &mut Connection) -> Result<()> {
-    let original = questions(from)?.remove(0);
-    transfer(from, to, State::Committed)?;
-    let queued = questions(to)?.remove(0);
-    assert_eq!(queued.status, "answered");
-    assert_eq!(queued.answer, original.answer);
-    assert_eq!(queued.answered_at, original.answered_at);
-    assert_eq!(queued.answered_by, original.answered_by);
-    assert!(!queued.delivered);
-    deliver_once(to)?;
-    let former = questions(from)?.remove(0);
-    assert_eq!(former.status, "moving");
-    assert!(!former.delivered);
-    assert!(
-        matches!(apply(from, Request::WorkUnits, 1024)?, Reply::PendingUnits(ids) if ids.is_empty())
-    );
+#[test]
+fn queued_answer_blocks_creation_until_the_receipt() -> Result<()> {
+    let (mut a, mut b) = (origin()?, host("remote")?);
+    answer(&mut a, "q")?;
+    let unit = open_units(&a)?.remove(0);
+    assert!(matches!(
+        create_source(&mut a, &unit),
+        Err(Error::DeliveryCode("busy"))
+    ));
+    deliver_once(&mut a)?;
+    assert!(transfer(&mut a, &mut b, State::Committed)?.is_empty());
+    assert!(questions(&b)?.is_empty());
     Ok(())
 }
 
 #[test]
-fn queued_answer_follows_the_unit_once() -> Result<()> {
-    let (mut a, mut b) = (origin()?, host("remote")?);
-    answer(&mut a, "q")?;
-    only_delivery(&mut a, &mut b)?;
-    let (mut a, mut b) = (origin()?, host("remote")?);
-    answer(&mut a, "q")?;
-    transfer(&mut a, &mut b, State::Committed)?;
-    only_delivery(&mut b, &mut a)?;
-    for abort in [false, true] {
-        let (mut a, mut b) = (origin()?, host("remote")?);
-        transfer(&mut a, &mut b, State::Committed)?;
-        answer(&mut b, "q")?;
-        if abort {
-            let before = questions(&a)?;
-            transfer(&mut b, &mut a, State::Aborted)?;
-            assert_eq!(questions(&a)?, before);
-            assert_eq!(questions(&b)?[0].status, "answered");
-        }
-        only_delivery(&mut b, &mut a)?;
+fn lease_refuses_answers_before_freeze_and_freeze_checks_delivery_again() -> Result<()> {
+    use delivery::Action;
+    let mut db = origin()?;
+    let unit = open_units(&db)?.remove(0);
+    let src = create_source(&mut db, &unit)?;
+    assert_moving(answer(&mut db, "q"));
+    for action in [
+        Action::AnswerBatch {
+            ids: vec!["q".into()],
+            asker: None,
+        },
+        Action::HostApproved {
+            id: "q".into(),
+            revision: 1,
+            inventory_key: "fixture".into(),
+            check: json!({}),
+        },
+        Action::SettingsApproved {
+            id: "q".into(),
+            revision: 1,
+            key: "fixture".into(),
+            pushed: vec![],
+            pending: vec![],
+        },
+    ] {
+        assert_moving(mutate(&mut db, action, false));
     }
+    db.execute(
+        "UPDATE decisions SET status='answered',answer='ok',answered_at=1004 WHERE id='q'",
+        [],
+    )?;
+    assert!(matches!(
+        moves::store::apply(&mut db, freeze(&src), 1005),
+        Err(Error::DeliveryCode("busy"))
+    ));
+    assert_eq!(questions(&db)?[0].status, "answered");
     Ok(())
 }
 
 #[test]
-fn rollback_restores_queued_delivery_on_the_source() -> Result<()> {
-    for outcome in [State::Aborted, State::Expired] {
+fn poll_answer_survives_a_return_and_an_aborted_return() -> Result<()> {
+    for return_home in [false, true] {
         let (mut a, mut b) = (origin()?, host("remote")?);
+        a.execute("UPDATE decisions SET delivery='poll' WHERE id='q'", [])?;
         answer(&mut a, "q")?;
-        transfer(&mut a, &mut b, outcome)?;
-        assert!(questions(&b)?.is_empty());
-        if outcome == State::Expired {
-            deliver_once(&mut a)?;
-        } else {
-            transfer(&mut a, &mut b, State::Committed)?;
+        let original = questions(&a)?.remove(0);
+        transfer(&mut a, &mut b, State::Committed)?;
+        let current = if return_home {
             let before = questions(&a)?;
-            transfer(&mut b, &mut a, outcome)?;
-            assert_eq!(questions(&a)?, before);
-            deliver_once(&mut b)?;
-        }
+            for outcome in [State::Aborted, State::Expired] {
+                transfer(&mut b, &mut a, outcome)?;
+                assert_eq!(questions(&a)?, before);
+                let restored = questions(&b)?.remove(0);
+                assert_eq!(restored.status, "answered");
+                assert_eq!(restored.answer, original.answer);
+            }
+            transfer(&mut b, &mut a, State::Committed)?;
+            &mut a
+        } else {
+            &mut b
+        };
+        let saved = questions(current)?.remove(0);
+        assert_eq!(saved.status, "answered");
+        assert_eq!(saved.answered_at, original.answered_at);
+        assert_eq!(saved.answered_by, original.answered_by);
+        assert!(!saved.delivered);
+        let Reply::Result(value) = apply(current, Request::Poll("q".into()), 1030)? else {
+            return Err(Error::NotFound);
+        };
+        assert_eq!(value["answer"], original.input.recommendation);
+        assert_eq!(value["delivered"], true);
     }
     Ok(())
 }
 
 #[test]
 fn reopen_adopts_only_a_previous_builds_freeze() -> Result<()> {
-    let mut db = origin()?;
-    let unit = open_units(&db)?.remove(0);
-    let mut source = create_source(&mut db, &unit)?;
-    db.execute_batch(
-        "DROP TABLE move_decision_exports;
-         UPDATE decisions SET moving_from_status=status,status='moving',moving_to='remote',
-         revision=revision+1 WHERE id='q';",
-    )?;
-    let path = std::env::temp_dir().join(format!("airship-move-{}.sqlite", random_hex(16)?));
-    db.execute("VACUUM INTO ?1", [path.to_str().ok_or(Error::NotFound)?])?;
-    let reopen = || -> Result<Connection> {
-        let mut db = storage::open_connection(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        db.execute_batch("PRAGMA foreign_keys=ON")?;
-        let tx = db.transaction()?;
-        storage::initialize_schema(&tx)?;
-        tx.commit()?;
-        Ok(db)
+    use moves::{
+        Evidence,
+        Phase::{Freeze, Quiesce},
+        State::{Frozen, Quiescing},
     };
-    let mut db = reopen()?;
-    let carry = storage::moving_decisions(&db, &source.binding)?;
-    assert_eq!(carry.len(), 1);
-    assert_eq!(carry[0].id, "q");
-    let tx = db.transaction()?;
-    move_hooks::decisions(&tx, &source.binding, true, 1010)?;
-    source.state = State::RolledBack;
-    finish(&tx, &source, 1011)?;
-    tx.commit()?;
-    assert_eq!(questions(&db)?[0].status, "open");
+    for status in ["resolved", "open", "answered"] {
+        let mut db = origin()?;
+        let unit = open_units(&db)?.remove(0);
+        let lease = create_source(&mut db, &unit)?;
+        let mut source = advance(&mut db, &lease, Quiesce, Quiescing, Evidence::None)?;
+        db.execute_batch(
+            "INSERT INTO decisions SELECT 'stale',host,asker_key,asker_kind,asker,question,
+                recommendation,options,context,'moving',1,1000,1003,NULL,NULL,NULL,delivery,
+                0,NULL,NULL,'open','remote' FROM decisions WHERE id='q';",
+        )?;
+        if status != "resolved" {
+            intent(&mut db, &source, Freeze, Frozen, Evidence::None)?;
+            moves::store::apply(&mut db, freeze(&source), 1009)?;
+            if status == "answered" {
+                db.execute("UPDATE decisions SET moving_from_status='answered',answer='ok',answered_at=1005 WHERE id='q'", [])?;
+            }
+        } else {
+            db.execute("UPDATE decisions SET status='resolved' WHERE id='q'", [])?;
+        }
+        db.execute_batch("DROP TABLE move_decision_exports;")?;
+        let path = std::env::temp_dir().join(format!("airship-move-{}.sqlite", random_hex(16)?));
+        db.execute("VACUUM INTO ?1", [path.to_str().ok_or(Error::NotFound)?])?;
+        let reopen = || -> Result<Connection> {
+            let mut db =
+                storage::open_connection(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            db.execute_batch("PRAGMA foreign_keys=ON")?;
+            let tx = db.transaction()?;
+            storage::initialize_schema(&tx)?;
+            tx.commit()?;
+            Ok(db)
+        };
+        let mut db = reopen()?;
+        let adopted = storage::moving_decisions(&db, &source.binding);
+        if status == "answered" {
+            assert!(matches!(adopted, Err(Error::DeliveryCode("busy"))));
+        } else if status == "open" {
+            let carry = adopted?;
+            assert_eq!(carry.len(), 1);
+            assert_eq!(carry[0].id, "q");
+        } else {
+            assert!(adopted?.is_empty());
+            moves::store::apply(&mut db, freeze(&source), 1009)?;
+            assert!(storage::moving_decisions(&db, &source.binding)?.is_empty());
+        }
+        let tx = db.transaction()?;
+        move_hooks::decisions(&tx, &source.binding, true, 1010)?;
+        source.state = State::RolledBack;
+        finish(&tx, &source, 1011)?;
+        tx.commit()?;
+        assert_eq!(questions(&db)?[1].status, "moving");
+        assert_eq!(questions(&db)?[0].status, status);
 
-    db.execute("UPDATE decisions SET moving_from_status=status,status='moving',moving_to='remote' WHERE id='q'",[])?;
-    let mut create = move_request(&open_units(&db)?.remove(0));
-    create.binding.id = "empty-freeze".into();
-    let binding = create.binding.clone();
-    moves::store::apply(&mut db, moves::Request::Create(Box::new(create)), 1012)?;
-    let tx = db.transaction()?;
-    move_hooks::decisions(&tx, &binding, false, 1013)?;
-    tx.commit()?;
-    drop(db);
-    let mut db = reopen()?;
-    assert!(storage::moving_decisions(&db, &binding)?.is_empty());
-    let tx = db.transaction()?;
-    move_hooks::decisions(&tx, &binding, true, 1014)?;
-    tx.commit()?;
-    assert_eq!(questions(&db)?[0].status, "moving");
-    drop(db);
-    std::fs::remove_file(path)?;
+        db.execute("UPDATE decisions SET moving_from_status=status,status='moving',moving_to='remote' WHERE id='q'", [])?;
+        let mut create = move_request(&open_units(&db)?.remove(0));
+        create.binding.id = "empty-freeze".into();
+        let request = moves::Request::Create(Box::new(create));
+        let moves::Reply::Record(next) = moves::store::apply(&mut db, request, 1012)? else {
+            return Err(Error::NotFound);
+        };
+        moves::store::apply(&mut db, freeze(&next), 1013)?;
+        let binding = next.binding;
+        drop(db);
+        let mut db = reopen()?;
+        assert!(storage::moving_decisions(&db, &binding)?.is_empty());
+        let tx = db.transaction()?;
+        move_hooks::decisions(&tx, &binding, true, 1014)?;
+        tx.commit()?;
+        assert_eq!(questions(&db)?[0].status, "moving");
+        drop(db);
+        std::fs::remove_file(path)?;
+    }
     Ok(())
 }

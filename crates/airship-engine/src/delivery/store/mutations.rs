@@ -6,6 +6,16 @@ fn operator(authorization: &Authorization) -> Result<()> {
     }
     Ok(())
 }
+
+fn require_answerable(tx: &Transaction<'_>, saved: &Decision) -> Result<()> {
+    if let crate::decisions::Asker::Unit { unit } = &saved.input.asker
+        && crate::units::move_hooks::lease(tx, unit)?.is_some()
+    {
+        return Err(code("decision_moving"));
+    }
+    Ok(())
+}
+
 fn framework_message(
     tx: &Transaction<'_>,
     unit: &str,
@@ -368,6 +378,7 @@ pub(super) fn mutation(
             kind = "host approve";
             operator(&authorization)?;
             let saved = decision(&tx, id)?;
+            require_answerable(&tx, &saved)?;
             if saved.status != "open" || saved.revision != *revision {
                 return Err(Error::RevisionChanged);
             }
@@ -409,6 +420,7 @@ pub(super) fn mutation(
             kind = "answer";
             operator(&authorization)?;
             let saved = decision(&tx, id)?;
+            require_answerable(&tx, &saved)?;
             let mut action = saved.input.action.clone().unwrap_or_default();
             crate::config::proposals::validate(&action)?;
             if saved.status != "open" || saved.revision != *revision {
@@ -448,6 +460,7 @@ pub(super) fn mutation(
             kind = "answer";
             operator(&authorization)?;
             let saved = decision(&tx, id)?;
+            require_answerable(&tx, &saved)?;
             match saved.status.as_str() {
                 "delivery_unknown" => return Err(code("decision_delivery_unknown")),
                 "moving" => return Err(code("decision_moving")),
@@ -521,6 +534,7 @@ pub(super) fn mutation(
                     }
                     continue;
                 }
+                require_answerable(&tx, &saved)?;
                 tx.execute("UPDATE decisions SET status='answered',answer=recommendation,answered_at=?1,answered_by=?3,updated_at=?1,revision=revision+1 WHERE id=?2",params![integer(now)?,saved.id,answered_by.as_ref().map(Value::to_string).unwrap_or_else(||json!({"kind":"operator","client":"cli","host":saved.host}).to_string())])?;
                 event(&tx, "decision.answered", &saved.id, saved.revision + 1, now)?;
                 answered.push(saved.id);

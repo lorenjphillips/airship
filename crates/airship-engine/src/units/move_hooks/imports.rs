@@ -20,10 +20,6 @@ CREATE TABLE IF NOT EXISTS move_decision_changes(
     revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, answer TEXT, answered_at INTEGER,
     answered_by TEXT, PRIMARY KEY(move_id,decision)
 );
-CREATE TABLE IF NOT EXISTS move_answer_jobs(
-    move_id TEXT NOT NULL REFERENCES move_reservations(move_id) ON DELETE CASCADE,
-    operation TEXT NOT NULL, PRIMARY KEY(move_id,operation)
-);
 CREATE TABLE IF NOT EXISTS move_decision_omissions(
     move_id TEXT NOT NULL REFERENCES move_reservations(move_id) ON DELETE CASCADE,
     decision TEXT NOT NULL, PRIMARY KEY(move_id,decision)
@@ -89,23 +85,6 @@ pub(super) fn reconcile(
     Ok(saved != 0)
 }
 
-pub(super) fn arm(
-    tx: &Transaction<'_>,
-    move_id: &str,
-    id: String,
-    answer: Option<String>,
-    answered_at: u64,
-) -> Result<()> {
-    let key = crate::operations::hash(&serde_json::to_vec(&(move_id, &id))?);
-    let operation = format!("move-answer-{key}");
-    crate::delivery::store::arm_answer(tx, &operation, id, answer, answered_at)?;
-    tx.execute(
-        "INSERT INTO move_answer_jobs VALUES(?1,?2)",
-        params![move_id, operation],
-    )?;
-    Ok(())
-}
-
 pub(super) fn record_omissions(
     tx: &Transaction<'_>,
     binding: &Binding,
@@ -144,14 +123,6 @@ pub(crate) fn commit(tx: &Transaction<'_>, binding: &Binding, now: u64) -> Resul
 }
 
 pub(super) fn undo(tx: &Transaction<'_>, id: &str, unit: &str) -> Result<()> {
-    tx.execute(
-        "DELETE FROM delivery_jobs WHERE operation IN (SELECT operation FROM move_answer_jobs WHERE move_id=?1)",
-        [id],
-    )?;
-    tx.execute(
-        "DELETE FROM operations WHERE id IN (SELECT operation FROM move_answer_jobs WHERE move_id=?1)",
-        [id],
-    )?;
     tx.execute(
         "DELETE FROM decision_actions WHERE decision IN
          (SELECT decision FROM move_decision_inserts WHERE move_id=?1 AND action=1)",

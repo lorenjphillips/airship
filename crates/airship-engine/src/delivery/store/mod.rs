@@ -22,7 +22,7 @@ pub(crate) use requests::move_attempt;
 
 mod import;
 mod reservation;
-pub(crate) use import::{arm_answer, import};
+pub(crate) use import::import;
 pub(crate) use reservation::recover;
 
 use super::*;
@@ -34,7 +34,6 @@ use std::time::Instant;
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS delivery_controls(id TEXT PRIMARY KEY,operation TEXT NOT NULL REFERENCES operations(id),unit TEXT NOT NULL REFERENCES units(id),launch TEXT NOT NULL,session TEXT NOT NULL,kind TEXT NOT NULL,fingerprint TEXT NOT NULL,choice INTEGER,payload TEXT NOT NULL,confirmed INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS delivery_controls_operation ON delivery_controls(operation);
 CREATE TABLE IF NOT EXISTS delivery_turn_tokens(unit TEXT PRIMARY KEY REFERENCES units(id),token TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery_input_tokens(unit TEXT PRIMARY KEY REFERENCES units(id),token TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery_queues(unit TEXT PRIMARY KEY REFERENCES units(id),revision INTEGER NOT NULL,payload TEXT NOT NULL);
@@ -234,4 +233,4 @@ pub fn decision_public(decision: &Decision, now: u64, attempt: Option<&Attempt>)
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

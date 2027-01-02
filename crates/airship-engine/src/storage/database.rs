@@ -275,7 +275,10 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
              SELECT l.unit_id,l.move_id,d.id FROM move_unit_leases l
              JOIN move_records m ON m.id=l.move_id AND m.role='source'
              JOIN decisions d ON d.asker_key='unit:'||l.unit_id AND d.status='moving'
-             WHERE l.role='source' AND d.moving_to=json_extract(m.payload,'$.binding.destination')",
+             WHERE l.role='source' AND d.delivered=0 AND d.moving_to=json_extract(m.payload,'$.binding.destination')
+             AND EXISTS(SELECT 1 FROM events e WHERE e.entity_id=l.move_id AND e.kind='move.changed'
+                        AND e.created_at=d.updated_at AND json_extract(e.payload,'$.role')='source'
+                        AND json_extract(e.payload,'$.phase')='freeze')",
             [],
         )?;
     }
@@ -298,6 +301,7 @@ CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,host TEXT NOT NULL,aske
 CREATE TABLE IF NOT EXISTS decision_actions(decision TEXT PRIMARY KEY REFERENCES decisions(id) ON DELETE CASCADE,content TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS decisions_order ON decisions(created_at,id);
 CREATE INDEX IF NOT EXISTS decisions_asker ON decisions(asker_key,status);
+CREATE INDEX IF NOT EXISTS decisions_undelivered ON decisions(asker_key,status) WHERE delivered=0;
 CREATE TABLE IF NOT EXISTS operations(generation TEXT NOT NULL,id TEXT PRIMARY KEY,request_key TEXT NOT NULL,issued_at INTEGER NOT NULL,principal_key TEXT NOT NULL,payload_hash TEXT NOT NULL,payload BLOB,kind TEXT NOT NULL,phase TEXT NOT NULL,outcome TEXT NOT NULL,revision INTEGER NOT NULL,result TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,deadline INTEGER,policy_revision INTEGER NOT NULL,UNIQUE(generation,request_key));
 CREATE VIEW IF NOT EXISTS active_operations AS SELECT * FROM operations WHERE (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown') AND NOT(kind='send' AND phase IN ('delivery_unknown','cancelled'));
 CREATE INDEX IF NOT EXISTS operations_active ON operations(generation) WHERE (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown') AND NOT(kind='send' AND phase IN ('delivery_unknown','cancelled'));
