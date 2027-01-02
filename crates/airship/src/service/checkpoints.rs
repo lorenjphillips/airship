@@ -31,7 +31,7 @@ fn root(service: &Service) -> Result<PathBuf, ErrorRecord> {
     engine::open(&paths).map_err(failure)
 }
 async fn exclusions(service: &Service) -> Result<Vec<PathBuf>, ErrorRecord> {
-    let mut paths = vec![service.home.clone()];
+    let mut paths = BTreeSet::from([service.home.clone()]);
     if let Some(context) = &service.units {
         use airship_engine::units;
         let request = units::Request::Locations(units::LocationQuery::CheckpointHomes {
@@ -51,10 +51,10 @@ async fn exclusions(service: &Service) -> Result<Vec<PathBuf>, ErrorRecord> {
                     "checkpoint runtime homes must use absolute paths",
                 ));
             }
-            paths.push(path.canonicalize().unwrap_or(path));
+            paths.insert(path.canonicalize().unwrap_or(path));
         }
     }
-    Ok(paths)
+    Ok(paths.into_iter().collect())
 }
 async fn capture(service: &Service, target: &str) -> Result<engine::Summary, ErrorRecord> {
     let unit =

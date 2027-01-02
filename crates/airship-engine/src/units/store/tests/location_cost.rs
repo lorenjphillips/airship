@@ -157,8 +157,7 @@ fn overrides_replace_only_the_matching_adapters_fallback() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn repeated_starts_do_not_displace_the_next_location() -> Result<()> {
+fn repeated_starts() -> Result<Connection> {
     let mut db = database()?;
     initialize(&db)?;
     locations::set_home(&db, Path::new("/state"))?;
@@ -169,17 +168,112 @@ fn repeated_starts_do_not_displace_the_next_location() -> Result<()> {
     )?;
     db.execute_batch(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
-         INSERT INTO units SELECT 'past-'||i,'lane-'||i,host,json_set(spec,'$.cwd','/repeat'),
+         INSERT INTO units SELECT 'past-'||i,'lane-'||i,host,json_set(spec,'$.cwd','/repeat/project'),
          'launch-'||i,NULL,NULL,'closed',NULL,1,i,i,operation_id FROM n CROSS JOIN units;",
     )?;
-    db.progress_handler(2000, Some(|| true))?;
+    Ok(db)
+}
+
+#[test]
+fn repeated_starts_order_folders_by_the_latest_start() -> Result<()> {
+    let db = repeated_starts()?;
     assert_eq!(
         locations::projects(&db)?,
-        [("/repeat".into(), 10001), ("/fixture".into(), 1000)]
+        [("/repeat/project".into(), 10001), ("/fixture".into(), 1000)]
     );
     assert_eq!(
         locations::folders(&db, "past-1")?,
-        ["/repeat", "/fixture"].map(PathBuf::from)
+        ["/repeat/project", "/fixture"].map(PathBuf::from)
     );
+    Ok(())
+}
+
+#[test]
+fn checkpoint_homes_preserve_equivalent_spellings_until_resolution() -> Result<()> {
+    let mut db = database()?;
+    initialize(&db)?;
+    for name in ["first", "second"] {
+        apply(
+            &mut db,
+            Request::Begin(Box::new(begin_request(name)?)),
+            1000,
+        )?;
+    }
+    db.execute_batch(
+        "UPDATE units SET spec=json_set(spec,'$.launch.env.CODEX_HOME',
+         CASE name WHEN 'first' THEN '//alias' ELSE '/alias' END)",
+    )?;
+    let homes = locations::homes(&db, &[ReadAdapter::Codex], Some("/default"))?;
+    let spellings: Vec<_> = homes.iter().map(|p| p.as_os_str()).collect();
+    assert_eq!(spellings, ["//alias", "/alias", "/default/.codex"]);
+    Ok(())
+}
+
+#[test]
+fn cleanup_pages_cover_all_distinct_saved_folders_with_bounded_work() -> Result<()> {
+    let mut db = locations()?;
+    let mut expected = BTreeSet::from(["/fixture".to_string()]);
+    for i in 1..=10001 {
+        expected.insert(format!("/tree/{i}"));
+        expected.insert(format!("/launch/{i}"));
+    }
+    let mut cursor = Some(FolderCursor::default());
+    while let Some(page) = cursor {
+        db.progress_handler(if page.launch { 48000 } else { 6500 }, Some(|| true))?;
+        let Reply::SavedFolders { paths, next } = locations::saved_folders(&db, &page)? else {
+            return Err(Error::Closed);
+        };
+        assert!(paths.len() <= 1000);
+        for path in paths {
+            assert!(expected.remove(&path), "{path}");
+        }
+        cursor = next;
+    }
+    assert!(expected.is_empty());
+    Ok(())
+}
+
+#[test]
+fn cleanup_seeks_past_repeated_launch_folders() -> Result<()> {
+    let mut db = repeated_starts()?;
+    db.execute_batch(
+        "UPDATE units SET spec=json_set(spec,'$.launch.cwd','/other') WHERE id='past-1'",
+    )?;
+    db.progress_handler(2000, Some(|| true))?;
+    let mut cursor = Some(FolderCursor::default());
+    let mut found = Vec::new();
+    while let Some(page) = cursor {
+        let Reply::SavedFolders { paths, next } = locations::saved_folders(&db, &page)? else {
+            return Err(Error::Closed);
+        };
+        found.extend(paths);
+        cursor = next;
+    }
+    assert_eq!(found, ["/fixture", "/repeat/project", "/other"]);
+    Ok(())
+}
+
+#[test]
+fn renaming_under_home_skips_repeated_project_history() -> Result<()> {
+    let mut db = repeated_starts()?;
+    locations::set_home(&db, Path::new("/repeat"))?;
+    db.progress_handler(2000, Some(|| true))?;
+    assert_eq!(
+        db.execute("UPDATE units SET name='renamed' WHERE id='past-1'", [])?,
+        1
+    );
+    assert_eq!(locations::projects(&db)?, [("/fixture".into(), 1000)]);
+    Ok(())
+}
+
+#[test]
+fn unnormalised_home_folder_does_not_displace_the_last_project() -> Result<()> {
+    let db = locations()?;
+    db.execute_batch(
+        "UPDATE units SET spec=json_set(spec,'$.cwd','//state/hidden') WHERE id='past-10001'",
+    )?;
+    let projects = locations::projects(&db)?;
+    assert_eq!(projects.len(), 4000);
+    assert_eq!(projects.last(), Some(&("/tree/6001".into(), 6001)));
     Ok(())
 }

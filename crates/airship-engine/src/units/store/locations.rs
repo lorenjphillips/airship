@@ -12,15 +12,17 @@ CREATE TABLE IF NOT EXISTS unit_locations(
 CREATE INDEX IF NOT EXISTS recent_folders ON unit_locations(started DESC,name,id,cwd);
 CREATE INDEX IF NOT EXISTS recent_projects ON unit_locations(project DESC,cwd) WHERE project IS NOT NULL;
 CREATE VIEW IF NOT EXISTS refresh_location AS SELECT cwd FROM unit_locations;
-CREATE TRIGGER IF NOT EXISTS refresh_cwd INSTEAD OF INSERT ON refresh_location BEGIN
+DROP TRIGGER IF EXISTS refresh_cwd;
+CREATE TRIGGER refresh_cwd INSTEAD OF INSERT ON refresh_location BEGIN
  DELETE FROM unit_locations WHERE cwd=NEW.cwd;
  INSERT INTO unit_locations
  SELECT NEW.cwd,started,name,id,
-  (SELECT started FROM units INDEXED BY units_project
+  CASE WHEN EXISTS (SELECT 1 FROM location_root WHERE singleton=1 AND
+    (NEW.cwd=home OR substr(NEW.cwd,1,length(home)+1)=home||'/')) THEN NULL
+  ELSE (SELECT started FROM units INDEXED BY units_project
    WHERE json_valid(spec) AND json_extract(spec,'$.worktree') IS NULL AND json_extract(spec,'$.runner') IS NULL
    AND json_extract(spec,'$.cwd')=NEW.cwd
-   AND NOT EXISTS (SELECT 1 FROM location_root WHERE NEW.cwd=home OR substr(NEW.cwd,1,length(home)+1)=home||'/')
-   ORDER BY started DESC,name,id LIMIT 1)
+   ORDER BY started DESC,name,id LIMIT 1) END
  FROM units INDEXED BY units_cwd WHERE json_valid(spec) AND json_extract(spec,'$.cwd')=NEW.cwd
  ORDER BY started DESC,name,id LIMIT 1;
 END;
@@ -90,7 +92,7 @@ pub(super) fn homes(
         .into_iter()
         .collect();
     for adapter in adapters {
-        paths.insert(adapter.config_home(&default));
+        paths.insert(adapter.config_home(&default).into_os_string());
         for ((name, key, filter), variable) in inputs(*adapter)
             .into_iter()
             .zip([adapter.home_variable(), "HOME"])
@@ -109,23 +111,71 @@ pub(super) fn homes(
                 if bytes > read::SAVED_SPEC_BYTES {
                     return Err(Error::StoreBusy);
                 }
-                paths.insert(path);
+                paths.insert(path.into_os_string());
             }
         }
     }
-    Ok(paths.into_iter().collect())
+    Ok(paths.into_iter().map(PathBuf::from).collect())
 }
 
 pub(super) fn projects(db: &Connection) -> Result<Vec<(String, u64)>> {
-    let mut statement = db.prepare(
-        "SELECT cwd,project FROM unit_locations WHERE project IS NOT NULL
-         ORDER BY project DESC,cwd LIMIT ?1",
+    let home: String = db.query_row(
+        "SELECT home FROM location_root WHERE singleton=1",
+        [],
+        |row| row.get(0),
     )?;
-    Ok(statement
-        .query_map([crate::projects::CANDIDATES as i64], |row| {
-            Ok((row.get(0)?, unsigned(row, 1)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+    let mut statement = db.prepare(
+        "SELECT cwd,project FROM unit_locations WHERE project IS NOT NULL ORDER BY project DESC,cwd",
+    )?;
+    let mut projects = Vec::new();
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let cwd: String = row.get(0)?;
+        if !Path::new(&cwd).starts_with(&home) {
+            projects.push((cwd, unsigned(row, 1)?));
+            if projects.len() == crate::projects::CANDIDATES {
+                break;
+            }
+        }
+    }
+    Ok(projects)
+}
+
+pub(super) fn saved_folders(db: &Connection, cursor: &FolderCursor) -> Result<Reply> {
+    const PAGE: i64 = 1000;
+    let comparison = if cursor.after.is_some() { ">" } else { ">=" };
+    let sql = if cursor.launch {
+        let key = "json_extract(spec,'$.launch.cwd')";
+        let source = "FROM units INDEXED BY units_launch_cwd WHERE json_valid(spec)";
+        format!("WITH RECURSIVE keys(k) AS (
+            SELECT (SELECT {key} {source} AND {key}{comparison}?1 ORDER BY {key} LIMIT 1)
+            UNION ALL SELECT (SELECT {key} {source} AND {key}>k ORDER BY {key} LIMIT 1)
+            FROM keys WHERE k IS NOT NULL LIMIT ?2)
+            SELECT k,NOT EXISTS(SELECT 1 FROM unit_locations WHERE cwd=k) FROM keys WHERE k IS NOT NULL")
+    } else {
+        format!("SELECT cwd,1 FROM unit_locations WHERE cwd{comparison}?1 ORDER BY cwd LIMIT ?2")
+    };
+    let mut query = db.prepare(&sql)?;
+    let mut rows = query.query(params![cursor.after.as_deref().unwrap_or_default(), PAGE])?;
+    let mut paths = Vec::new();
+    let mut next = (!cursor.launch).then_some(FolderCursor {
+        launch: true,
+        after: None,
+    });
+    for index in 1..=PAGE {
+        let Some(row) = rows.next()? else { break };
+        let path: String = row.get(0)?;
+        if index == PAGE {
+            next = Some(FolderCursor {
+                launch: cursor.launch,
+                after: Some(path.clone()),
+            });
+        }
+        if row.get(1)? {
+            paths.push(path);
+        }
+    }
+    Ok(Reply::SavedFolders { paths, next })
 }
 
 pub(super) fn folders(db: &Connection, first: &str) -> Result<Vec<PathBuf>> {

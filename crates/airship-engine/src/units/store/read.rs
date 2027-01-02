@@ -25,6 +25,7 @@ pub(super) fn answer(connection: &mut Connection, request: &Request) -> Result<O
             Reply::ClosedLanes(launches)
         }
         Request::Locations(query) => match query {
+            LocationQuery::SavedFolders(cursor) => locations::saved_folders(connection, cursor)?,
             LocationQuery::Projects => Reply::Projects(locations::projects(connection)?),
             LocationQuery::MoveFolders(first) => {
                 Reply::MoveFolders(locations::folders(connection, first)?)
