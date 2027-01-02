@@ -168,6 +168,7 @@ final class ChatPreparation: @unchecked Sendable {
     private var anchors: [String: String] = [:]
     private var anchorAttempt = 0
     private(set) var epoch = 0
+    private(set) var disjointPage = 0
     private(set) var session: String?
     static let resetWindow: TimeInterval = 30
     @ObservationIgnored var refetched = Date.distantPast
@@ -340,6 +341,7 @@ final class ChatPreparation: @unchecked Sendable {
             preparations += 1
             return ChatItem(event)
         }
+        if !cached.isEmpty, !seen.isEmpty, seen.isDisjoint(with: cached.keys) { disjointPage += 1 }
         scrollAnchor = nil; recoveryAnchor = nil; needsLatest = false
         reindex()
         expanded = expanded.filter { indices[ToolRun.event($0)] != nil }
