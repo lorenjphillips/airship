@@ -155,6 +155,21 @@ fn require_unit(db: &Connection, unit: &str) -> Result<()> {
     }
     Ok(())
 }
+fn armed_answer(db: &Connection, id: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation
+            JOIN meta m ON m.singleton=1 WHERE j.armed=1
+            AND (o.policy_revision=m.policy_revision OR json_extract(j.action,'$.action') IN ('answer','answer_batch'))
+            AND ((json_extract(j.action,'$.action') IN ('answer','host_approved','settings_approved')
+                  AND json_extract(j.action,'$.id')=?1)
+                 OR EXISTS(SELECT 1 FROM json_each(o.result,'$.answered') a
+                           WHERE CASE a.type WHEN 'text' THEN a.value
+                           WHEN 'object' THEN json_extract(a.value,'$.decision.id') END=?1)))",
+        [id],
+        |row| row.get(0),
+    )?)
+}
 fn pending(db: &Connection, unit: &str) -> Result<Vec<Decision>> {
     let mut result = Vec::new();
     for decision in decisions(db)? {
@@ -164,8 +179,7 @@ fn pending(db: &Connection, unit: &str) -> Result<Vec<Decision>> {
         {
             continue;
         }
-        let armed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation JOIN meta m ON m.singleton=1 WHERE ((json_extract(j.action,'$.action') IN ('answer','host_approved','settings_approved') AND json_extract(j.action,'$.id')=?1) OR EXISTS(SELECT 1 FROM json_each(o.result,'$.answered') a WHERE CASE a.type WHEN 'text' THEN a.value WHEN 'object' THEN json_extract(a.value,'$.decision.id') END=?1)) AND armed=1 AND o.policy_revision=m.policy_revision)",[&decision.id],|row|row.get(0))?;
-        if armed {
+        if armed_answer(db, &decision.id)? {
             result.push(decision);
         }
     }
