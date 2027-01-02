@@ -35,6 +35,7 @@ command_ids! {
     MigrateApply => "migrate apply",
     MigrateStatus => "migrate status",
     MigrateAbort => "migrate abort",
+    RepairOperationTotals => "repair operation-totals",
     ServiceRun => "service run",
     ServiceStatus => "service status",
     ServiceEnsure => "service ensure",
