@@ -112,6 +112,13 @@ fn claude_launch_fixture_parity() -> Result {
                     }
                 }
             }
+            let settings = actual["files"].as_object_mut().ok_or("files map")?;
+            for (_, settings) in settings
+                .iter_mut()
+                .filter(|(path, _)| path.ends_with("settings.json"))
+            {
+                take_live_hook(settings)?;
+            }
             assert_eq!(actual, expected_plan, "{}", case["id"]);
             if let Some(names) = expected.get("environment_names") {
                 assert_eq!(json!(plan.env.keys().collect::<Vec<_>>()), *names);
@@ -124,22 +131,34 @@ fn claude_launch_fixture_parity() -> Result {
     Ok(())
 }
 
+fn take_live_hook(settings: &mut Value) -> Result {
+    let hooks = settings["hooks"].as_object_mut().ok_or("hooks")?;
+    let ended = hooks["SessionEnd"][0]["hooks"][0]["command"].clone();
+    let command = ended.as_str().and_then(|c| c.strip_suffix("SessionEnd"));
+    let silent = format!(
+        "{}PreToolUse >/dev/null 2>&1 || true",
+        command.ok_or("command")?
+    );
+    assert_eq!(
+        hooks.remove("PreToolUse"),
+        Some(json!([{"hooks":[{"type":"command","command":silent,"async":true}]}]))
+    );
+    Ok(())
+}
+
 #[test]
 fn claude_hook_fixture_parity() -> Result {
     for case in cases("hooks")? {
         let event = case["native_event"].as_str().unwrap_or_default();
         if case.get("hook_command").is_some() {
             let command = serde_json::from_value::<Vec<String>>(case["hook_command"].clone())?;
-            assert_eq!(
-                hook_settings(
-                    case["input"]["permission"].as_str().ok_or("permission")?,
-                    &command,
-                    &case["injected_statusline_settings"]
-                ),
-                case["expected"],
-                "{}",
-                case["id"]
+            let mut settings = hook_settings(
+                case["input"]["permission"].as_str().ok_or("permission")?,
+                &command,
+                &case["injected_statusline_settings"],
             );
+            take_live_hook(&mut settings)?;
+            assert_eq!(settings, case["expected"], "{}", case["id"]);
         } else {
             let fallback = if let Some(path) = case["transcript_input"].as_str() {
                 session::last_assistant_text(&session::tail_records(&fixtures().join(path)))

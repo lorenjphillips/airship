@@ -29,6 +29,11 @@ fn identity(data: &Value) -> Value {
         .into()
 }
 
+fn running(data: &Value) -> Vec<Value> {
+    let tools = data["live"]["tools"].as_array();
+    tools.cloned().unwrap_or_default()
+}
+
 fn terminal_reason(data: &Value) -> bool {
     data["reason"]
         .as_str()
@@ -109,6 +114,7 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
     if let Some(page) = data.as_object_mut() {
         page.remove("events");
     }
+    let mut shown = running(&data);
     let mut idle = 0u32;
     let mut failures = 0u32;
     let mut last = None;
@@ -131,6 +137,10 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
         next.arguments.insert("follow".into(), json!(true));
         if let Some(cursor) = data["cursor"].as_str() {
             next.arguments.insert("after".into(), json!(cursor));
+        }
+        if data["live"]["revision"].is_u64() {
+            let revision = data["live"]["revision"].clone();
+            next.options.insert("live".into(), revision);
         }
         let mut next = match race(&mut closed, request(next)).await {
             Left(_) => return Ok(Value::Null),
@@ -161,7 +171,8 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
         let replaced = identity(&next) != identity(&data) || next["reset"] == true;
         let line = |kind: &str, event: Value| {
             let host = next["host"].as_str().unwrap_or_default();
-            let mut event = json!({"type":kind,"unit":next["unit"],"host":host,"data":event});
+            let field = ["data", "live"][usize::from(kind == "transcript_live")];
+            let mut event = json!({"type":kind,"unit":next["unit"],"host":host,field:event});
             if let Some(tokens) = next.get("turn_output_tokens") {
                 event["turn_output_tokens"] = tokens.clone();
             }
@@ -173,6 +184,7 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
             })
         };
         if replaced {
+            shown.clear();
             let mut reset = identity(&next);
             if data["reason"] == "session_unknown"
                 && data["cursor"].is_null()
@@ -191,10 +203,18 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
                 return Ok(Value::Null);
             }
         }
+        let current = running(&next);
+        let moved = current != shown && next["live"].is_object();
+        if moved {
+            shown = current;
+            if !write(line("transcript_live", next["live"].clone()))? {
+                return Ok(Value::Null);
+            }
+        }
         if terminal_reason(&next) {
             return Ok(Value::Null);
         }
-        idle = if events.is_empty() && !replaced {
+        idle = if events.is_empty() && !replaced && !moved {
             idle.saturating_add(1)
         } else {
             0

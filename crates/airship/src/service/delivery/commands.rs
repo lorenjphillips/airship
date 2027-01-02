@@ -171,6 +171,15 @@ pub(super) async fn transcript(
         }
         return Ok((value, None));
     };
+    if adapter.live_detail()
+        && full.is_empty()
+        && before.is_empty()
+        && selected_session == unit.session_id
+        && let Some(context) = &service.units
+    {
+        let live = &context.observers.live;
+        live.commit(&unit.launch_id, session, &snapshot);
+    }
     let mut result = base;
     if let Some(fields) = snapshot.page().as_object() {
         for (key, value) in fields {

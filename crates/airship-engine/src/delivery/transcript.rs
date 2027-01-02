@@ -47,25 +47,9 @@ pub struct Snapshot {
     pub cursor: Option<String>,
     pub reset: bool,
     pub turn_output_tokens: Option<u64>,
+    pub since: Option<f64>,
     pending: Vec<(u64, String)>,
     full: bool,
-}
-
-impl Snapshot {
-    pub fn page(self) -> Value {
-        let mut events = self.events;
-        for event in &mut events {
-            bound(event, self.full);
-        }
-        let mut page = json!({"events":events,"before":self.before,"cursor":self.cursor});
-        if self.reset {
-            page["reset"] = json!(true);
-        }
-        if let Some(tokens) = self.turn_output_tokens {
-            page["turn_output_tokens"] = json!(tokens);
-        }
-        page
-    }
 }
 
 pub fn owns(cursor: &str) -> bool {
@@ -346,6 +330,7 @@ fn read_once(
             cursor: None,
             reset: false,
             turn_output_tokens: None,
+            since: None,
             pending: Vec::new(),
             full: false,
         });
@@ -474,6 +459,9 @@ fn read_once(
         window,
         Window::Tail(_) | Window::After(..) | Window::Follow(..)
     );
+    let since = (previous.is_none() && result.start > 0)
+        .then(|| result.events.first()?["ts"].as_f64())
+        .flatten();
     let cursor = follows
         .then(|| cursor::encode(&file, &metadata, &scope, &result, previous, started))
         .transpose()?;
@@ -514,6 +502,7 @@ fn read_once(
         scope,
         reset,
         turn_output_tokens: None,
+        since,
         full,
     })
 }

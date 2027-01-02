@@ -221,6 +221,37 @@ The agent's own transcript decides its status. If its last record leaves it runn
 
 `turn_output_tokens` counts each native message once, although Claude repeats the usage on every record of a message. Only user prompts restart the count. Tool results, task notifications, interruptions and compaction summaries do not.
 
+## Live detail for Claude (issue 606)
+
+Claude writes a tool call to its session file when the call's block is complete. The `PreToolUse` hook also reports it when the call starts, which a follower can receive first. Airship holds the started calls in memory as an overlay per launch and never stores it. Reply text while it streams follows in a later slice of the issue; until then a reply appears when its row is written.
+
+**Client rules**
+
+1. `live` is the complete overlay. Replace the previous value with it. An empty `tools` clears it.
+2. Each entry in `tools` is a tool event with the `id` and `call_id` its committed row will have. Show it as running after the last committed row. A committed row with the same `id` takes its place, even if `live` still lists the call.
+3. `transcript_reset` clears the overlay. A `--before` or `--full` page has no `live` and leaves it alone. Overlay rows take no part in cursors, retention, search or message counts.
+4. A page without `live` comes from a runtime or service that does not report it.
+
+The stream uses its own line type because a change often has no committed event to travel with. Clients skip line types they do not know. A follower sends the last `revision` back as a request option, so a change wakes its waiting read at once. It does so only after a service sent one, which keeps older hosts working.
+
+**What Claude Code 2.1.358 sends**, recorded in `tests/fixtures/runtimes/live/claude.jsonl`: `PreToolUse` carries `tool_use_id`, `tool_name` and the same `tool_input` the transcript records. Calls inside an agent also carry `agent_id` and are ignored. The hook can arrive just after the committed row, so the overlay remembers the last 256 row IDs it read.
+
+**When a call leaves the overlay.** Every read settles it against all rows it scanned, not only the returned page. A tail read scans at least the last 1 MiB of the file. A call that started before the first scanned row, or before an interruption on the page, goes as well. The overlay is also cleared when the turn ends, when compaction starts and when the unit closes, and a call goes after 60 s without its row.
+
+**Bounds.** 32 tool starts per launch, oldest dropped first, and 256 launches. Tool input has the transcript's 8,000 byte preview limit. A start never carries an edit's diff. A start lost to a busy service only delays the call until its row is written.
+
+**Hook safety.** The hook is installed with `async: true`. Claude does not wait for it, and ignored a deny, a rewritten input and exit 2 from an async `PreToolUse` hook when tested. The same hook without `async` blocked the call. Claude does report a failed async hook to the model, so the installed command also discards output and always succeeds, even if the binary is missing. The hook itself prints nothing, exits 0 and gives up on the service after 50 ms. It sets no `timeout`, because Claude does not enforce one on a running async hook.
+
+Hook process time on an M4 mini with an optimized build, as a managed unit's child, 150 runs. Claude waits for none of it.
+
+| Service | Median | Worst |
+| --- | ---: | ---: |
+| Up | 3.9 ms | 6.9 ms |
+| Down | 3.6 ms | 4.1 ms |
+| Accepts but never answers (60 runs) | 70.3 ms | 72.8 ms |
+
+The service accepts a start only from a verified local caller whose unit and launch match an open unit on this host with the same runtime. It checks this against the unit snapshot already in memory and reads the store only when that snapshot does not hold the launch. Verifying the caller still makes two store reads, as for every connection, because it happens before the service knows which command the connection carries.
+
 ## Codex message identity (issues 152 and 153)
 
 A completed `UserMessage` can be the only record of a prompt. Chat keeps the first visible record's native ID (or byte offset), timestamp and source offset so the queue and attachment lookup can use the original receipt. Within a turn, each response pairs with at most one completed item with the same text. Repeated records of the same form remain distinct. Without a shared turn ID, text alone cannot pair prompts. Receipt validation and delivery confirmation remain independent of display pairing.

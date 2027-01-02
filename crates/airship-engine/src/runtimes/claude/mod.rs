@@ -17,6 +17,7 @@ pub(crate) mod composer;
 pub mod exec;
 mod hooks;
 mod launch;
+pub mod live;
 pub(super) mod paste;
 pub(crate) mod progress;
 pub(crate) mod roster;

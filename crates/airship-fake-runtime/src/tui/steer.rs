@@ -50,6 +50,15 @@ impl Tui {
             if self.taken(marker, "step") {
                 self.read_held(&mut held)?;
             }
+            if self.taken(marker, "tool") {
+                self.hook("PreToolUse", json!({"tool_name":"Bash","tool_use_id":"call-fixture","tool_input":{"command":"printf fixture"}}))?;
+            }
+            if self.taken(marker, "tool-row") {
+                append(
+                    &self.transcript,
+                    &json!({"type":"assistant","sessionId":self.session,"timestamp":timestamp(),"uuid":new_session(),"message":{"role":"assistant","content":[{"type":"tool_use","id":"call-fixture","name":"Bash","input":{"command":"printf fixture"}}]}}),
+                )?;
+            }
             if self.taken(marker, "dialog") {
                 self.dialog = Some("permission".into());
                 self.state["status"] = json!("waiting");

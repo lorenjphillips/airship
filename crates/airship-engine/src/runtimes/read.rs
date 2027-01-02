@@ -66,6 +66,9 @@ impl ReadAdapter {
             Self::Codex => false,
         }
     }
+    pub fn live_detail(self) -> bool {
+        matches!(self, Self::Claude)
+    }
     pub fn live_context_limit(self) -> bool {
         matches!(self, Self::Claude)
     }

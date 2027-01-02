@@ -18,6 +18,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let active: BTreeSet<_> = live.iter().map(|unit| unit.launch_id.as_str()).collect();
     let mut readers = context.observers.readers.lock().await;
     readers.retain(|launch, _| active.contains(launch.as_str()));
+    context.observers.live.retain(&active);
     context
         .observers
         .retrying

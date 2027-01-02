@@ -2,6 +2,7 @@ mod binding;
 pub(super) use binding::bind_session;
 mod followers;
 mod hooks;
+pub(super) mod live;
 pub use hooks::hook;
 #[cfg(test)]
 use hooks::hook_activity;
@@ -44,6 +45,7 @@ fn watch_root(path: &Path) -> Option<&Path> {
 pub struct Observers {
     pub(super) transcripts: tokio::sync::broadcast::Sender<String>,
     pub(super) transcript_refreshes: Arc<Semaphore>,
+    pub(super) live: live::Live,
     readers: tokio::sync::Mutex<BTreeMap<String, Reader>>,
     next: std::sync::atomic::AtomicUsize,
     discovery: Arc<std::sync::Mutex<Option<Discovery>>>,
@@ -85,6 +87,7 @@ impl Default for Observers {
         Self {
             transcripts: tokio::sync::broadcast::channel(64).0,
             transcript_refreshes: Arc::new(Semaphore::new(8)),
+            live: Default::default(),
             files: std::sync::Mutex::new(FileWatches::new(changed.clone())),
             changed,
             idle: std::sync::atomic::AtomicBool::new(false),

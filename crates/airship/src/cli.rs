@@ -914,6 +914,7 @@ pub fn validate_invocation(
     for (key, value) in &invocation.options {
         if !["dry_run", "host"].contains(&key.as_str())
             && !(key == "fan_out" && account_fanout(invocation.command) && value == true)
+            && !(key == "live" && invocation.command == CommandId::Transcript && value.is_u64())
             && !(key == "client" && matches!(value.as_str(), Some("app" | "cli")))
             && !(matches!(invocation.command, CommandId::LaneRun | CommandId::Lane)
                 && key == "caller_cwd"
@@ -1026,6 +1027,7 @@ pub fn validate_invocation(
         CommandId::LaneRun | CommandId::Lane => &["caller_cwd", "caller_name"],
         command if account_fanout(command) => &["fan_out"],
         CommandId::Hook => &["stdin", "unit_hint", "launch_hint"],
+        CommandId::Transcript => &["live"],
         _ => &[],
     };
     for (key, value) in &invocation.options {

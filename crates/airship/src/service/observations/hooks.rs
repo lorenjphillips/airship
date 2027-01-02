@@ -84,6 +84,22 @@ pub(super) async fn observe_hook(
     Ok(())
 }
 
+pub(super) fn open_unit<'a>(
+    snapshot: &'a airship_engine::units::Snapshot,
+    unit_id: &str,
+    launch_id: &str,
+) -> Option<&'a Unit> {
+    snapshot.units.iter().find(|unit| {
+        unit.id == unit_id
+            && unit.launch_id == launch_id
+            && unit.closed.is_none()
+            && matches!(
+                unit.phase.as_str(),
+                "live" | "stop_intent" | "restart_intent"
+            )
+    })
+}
+
 pub async fn hook(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -100,15 +116,7 @@ pub async fn hook(
     };
     let _guard = context.gate.lock().await;
     let snapshot = units::snapshot(service).await?;
-    let Some(unit) = snapshot.units.iter().find(|unit| {
-        &unit.id == unit_id
-            && &unit.launch_id == launch_id
-            && unit.closed.is_none()
-            && matches!(
-                unit.phase.as_str(),
-                "live" | "stop_intent" | "restart_intent"
-            )
-    }) else {
+    let Some(unit) = open_unit(&snapshot, unit_id, launch_id) else {
         return Ok((Value::Null, None));
     };
     let mut unit = unit.clone();
@@ -143,6 +151,9 @@ pub async fn hook(
     };
     let payload = invocation.options.get("stdin").unwrap_or(&Value::Null);
     let event = text(invocation, "event");
+    if airship_engine::runtimes::claude::live::ends(event) && !dry_run(invocation) {
+        context.observers.live.end(launch_id);
+    }
     let mut session_changed = false;
     if event == "SessionStart"
         && payload["source"] == "clear"

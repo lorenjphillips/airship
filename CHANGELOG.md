@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `airship transcript --follow` reports a Claude tool call when it starts, in a separate `live` value that the
+  committed row replaces. The apps do not show it yet.
 - Airship remembers an oversized unit list or an unreadable saved spec until the unit data changes, instead of
   reading it again for every request. Temporary read errors recover without a write. Background checks, runtime
   observations and waiting launches slow down while storage refuses requests and return to their usual pace on

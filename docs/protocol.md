@@ -184,7 +184,7 @@ line with `ok` is final and always last.
 {"schema":"airship/v1","command":"move","host":"studio","event":{"ts":1792000041,"type":"phase","phase":"transfer","host":"box-a","msg":"1.8 MB"}}
 ```
 
-- `type` ∈ `phase log check host host_beat host_error unit waiting transcript transcript_reset`.
+- `type` ∈ `phase log check host host_beat host_error unit waiting transcript transcript_reset transcript_live`.
 - Move `phase` ∈ `preflight reserve quiesce freeze snapshot transfer prepare fence start verify go release finalize`.
 - `status --watch` never ends on its own. Per host it sends `host` (a full `status.hosts[]`
   object on first read, change, refresh or reconnect), `host_beat` (nothing changed) or
@@ -1023,6 +1023,18 @@ For Claude, tail, `--after` and follow reads carry an optional `turn_output_toke
 tokens the main conversation has received since the last user prompt. It is in `data` on a page
 and beside `data` in `event` on a stream line. A change alone does not emit a line; the next
 line carries the current count. Agents' tokens are not included.
+
+For Claude, tail, `--after` and follow reads also carry `live`: tool calls that started and are
+not in the session file yet.
+
+```json
+{"revision": 7, "tools": [ { …tool event, status "running"… } ]}
+```
+
+It is in `data` on a page. During follow a change prints
+`{"type": "transcript_live", "live": {…}}` after the committed events of the same read. Each
+value replaces the previous one and never moves the cursor. The
+[replacement rules](chat-transcript.md#live-detail-for-claude-issue-606) say how a client shows it.
 
 ## Event
 

@@ -17,6 +17,13 @@ pub fn hook_settings(permission: &str, command: &[String], original: &Value) -> 
         argv.push(event.into());
         hooks.insert(event.into(), json!([{"hooks": [{"type": "command", "command": shell_join(&argv), "timeout": timeout}]}]));
     }
+    let mut argv = command.to_vec();
+    argv.push("PreToolUse".into());
+    let command_line = format!("{} >/dev/null 2>&1 || true", shell_join(&argv));
+    hooks.insert(
+        "PreToolUse".into(),
+        json!([{"hooks": [{"type": "command", "command": command_line, "async": true}]}]),
+    );
     let mut statusline = original.as_object().cloned().unwrap_or_default();
     let mut argv = command.to_vec();
     argv.push("StatusLine".into());
