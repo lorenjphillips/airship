@@ -8,6 +8,104 @@ enum ChatScrollHarness {
                                         containerSize: CGSize(width: 720, height: viewport)))
     }
 
+    static func layout(_ history: ChatHistory, _ offset: CGFloat, _ height: CGFloat = 46, width: CGFloat = 720) -> ChatExtent {
+        let viewport = CGRect(x: 0, y: offset, width: width, height: 600)
+        let rows = [("reader", CGRect(x: 0, y: 954 + height, width: width, height: 97)),
+                    ("above", CGRect(x: 0, y: 954, width: width, height: height))]
+        return ChatExtent(region: .middle, height: 10000, short: true, visibleRows: ["above", "reader"], first: "above",
+                          place: ChatPlace(rows, viewport: viewport, history: history))
+    }
+
+    @MainActor static func readingPosition() {
+        let history = ChatHistory(), scroll = ChatScroll()
+        let call = TranscriptEvent(id: "above", kind: "tool", tool: TranscriptTool(category: "task", title: "Synthetic task", status: "ok"))
+        func reply(_ n: Int) -> TranscriptEvent { TranscriptEvent(id: "reader", kind: "assistant", text: "Reply \(n)") }
+        history.replace(TranscriptPage(session_id: "first", events: [call, reply(0)]))
+        history.browse()
+        func layout(_ offset: CGFloat, _ height: CGFloat = 46, width: CGFloat = 720) -> ChatExtent {
+            ChatScrollHarness.layout(history, offset, height, width: width)
+        }
+        let start = layout(990), tall = layout(1012, 68), readable = layout(960), fractional = layout(998.5)
+        scroll.extent = start
+        precondition(scroll.correction(to: layout(990, 68), scale: 2) == nil, "Opening a row without a new revision moved the reader")
+        history.apply([reply(1)])
+        precondition(scroll.correction(to: layout(990, 68), scale: 2) == 22, "A row that grew above the reader was not held")
+        precondition(scroll.correction(to: layout(989.5, 68), scale: 2) == 22.5, "Pixel rounding moved the reader")
+        precondition(scroll.correction(to: layout(970), scale: 2) == nil, "A scroll without a height change was undone")
+        precondition(scroll.correction(to: layout(990, 68, width: 520), scale: 2) == nil, "Reflow during an update moved the reader")
+        scroll.extent = fractional
+        precondition(scroll.correction(to: layout(998.5, 68), scale: 1) == 22.5, "The corrected clip was left between pixels")
+        scroll.extent = tall
+        precondition(scroll.correction(to: layout(990), scale: 2) == nil, "A shrink the stack already corrected was corrected again")
+        scroll.extent = readable
+        precondition(scroll.correction(to: layout(960, 68), scale: 2) == nil, "A row the reader can see was pushed out of view")
+
+        func phase(_ phase: ScrollPhase, _ offset: CGFloat) {
+            scroll.phase(phase, at: .middle, offset: offset, history: history, context: false) {}
+        }
+        for growth: CGFloat in [22, -22] {
+            let (height, offset): (CGFloat, CGFloat) = growth > 0 ? (46, 990) : (68, 1012)
+            for delta: CGFloat in [0, 0.5, -0.5] {
+                let final = offset + delta
+                for adjustment in [0, growth] {
+                    scroll.extent = layout(offset, height)
+                    phase(.interacting, offset)
+                    if delta != 0 {
+                        let moved = layout(final, height)
+                        precondition(scroll.correction(to: moved, scale: 2) == nil)
+                        scroll.extent = moved
+                    }
+                    phase(.idle, final)
+                    history.apply([reply(history.revision)])
+                    let next = layout(final + adjustment, height + growth)
+                    let expected = adjustment == 0 ? growth : nil
+                    precondition(scroll.correction(to: next, scale: 2) == expected, "A finished gesture affected a later height change")
+                    scroll.extent = next
+                    precondition(scroll.correction(to: layout(final + growth, height + growth), scale: 2) == nil, "Corrected a revision twice")
+                }
+            }
+
+            let prior = layout(offset, height)
+            scroll.extent = prior
+            phase(.interacting, offset)
+            phase(.decelerating, offset)
+            precondition(scroll.correction(to: prior, scale: 2) == nil)
+            let final = offset + 0.5
+            phase(.idle, final)
+            history.apply([reply(history.revision)])
+            let last = layout(final, height + growth)
+            precondition(scroll.correction(to: last, scale: 2) == nil, "Corrected the last movement before layout")
+            scroll.extent = last
+            history.apply([reply(history.revision)])
+            precondition(scroll.correction(to: layout(final, height), scale: 2) == -growth, "Skipped the next stationary revision")
+        }
+
+        phase(.interacting, 990)
+        phase(.idle, 991)
+        scroll.reset()
+        var offset: CGFloat = 990
+        scroll.extent = layout(offset)
+        for step in 1...4 {
+            let height = 46 + CGFloat(step) / 2
+            history.apply([reply(step + 1)])
+            offset += scroll.correction(to: layout(offset, height), scale: 2) ?? 0
+            precondition(954 + height - offset == 10, "One-pixel revisions accumulated drift")
+            scroll.extent = layout(offset, height)
+        }
+
+        scroll.extent = layout(980)
+        history.toggle(call.id)
+        history.apply([reply(6)])
+        precondition(scroll.correction(to: layout(980, 126), scale: 2) == nil, "A concurrent revision scrolled an opened call away")
+        history.toggle(call.id)
+        scroll.extent = layout(990)
+        history.scrollAnchor = "reader"
+        var agent = call
+        agent.tool?.progress = TranscriptProgress(steps: 1, latest: "Synthetic step", status: "running")
+        history.reconcile(TranscriptPage(session_id: "second", events: [agent, reply(6)]))
+        precondition(history.browsing && scroll.correction(to: layout(990, 68), scale: 2) == nil, "Retained IDs carried a scroll into another session")
+    }
+
     @MainActor static func run() {
         var height: CGFloat = 600
         var writes = 0
@@ -22,6 +120,8 @@ enum ChatScrollHarness {
         precondition(ChatLayout.heightChange(from: height, to: 480) == 480)
         precondition(ChatLayout.heightChange(from: height, to: .infinity) == nil)
         precondition(ChatLayout.heightChange(from: height, to: .nan) == nil)
+
+        readingPosition()
 
         let history = ChatHistory()
         let scroll = ChatScroll()

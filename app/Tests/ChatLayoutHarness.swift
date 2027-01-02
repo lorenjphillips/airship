@@ -182,6 +182,7 @@ private struct SplitMix: RandomNumberGenerator {
     }
 
     final class RowMarkView: NSView {
+        var id = ""
         private var mounted = false
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -193,8 +194,9 @@ private struct SplitMix: RandomNumberGenerator {
     static let mountedRows = Mutex(0)
     static let lastGeometry = Mutex("unavailable")
     struct RowMark: NSViewRepresentable {
+        let id: String
         func makeNSView(context: Context) -> RowMarkView { RowMarkView() }
-        func updateNSView(_ view: RowMarkView, context: Context) {}
+        func updateNSView(_ view: RowMarkView, context: Context) { view.id = id }
     }
 
     static let passes = Mutex([String]())
@@ -343,6 +345,38 @@ private struct SplitMix: RandomNumberGenerator {
         ChatHistory.limit = normalLimit
         chat.inputs = []
         finishFrames()
+    }
+
+    @MainActor static func scrollingAboveReader(fail: (String) -> Void) {
+        let view = NSScrollView(frame: CGRect(x: 0, y: 0, width: 720, height: 600))
+        view.documentView = NSView(frame: CGRect(x: 0, y: 0, width: 720, height: 10000))
+        let clip = view.contentView, history = ChatHistory(), scroll = ChatScroll()
+        history.replace(TranscriptPage(events: [tool("above"), reply("reader", lines: 1)]))
+        history.browse()
+        for growth: CGFloat in [22, -22] {
+            let (height, offset): (CGFloat, CGFloat) = growth > 0 ? (46, 990) : (68, 1012)
+            for delta: CGFloat in [22, -22, 20, -20, 0.5, -0.5] {
+                for adjustment in [0, growth] {
+                    let final = offset + delta + adjustment
+                    let start = ChatScrollHarness.layout(history, offset, height)
+                    scroll.extent = start
+                    scroll.phase(.interacting, at: .middle, offset: offset, history: history, context: false) {}
+                    if delta < 0 { scroll.phase(.decelerating, at: .middle, offset: offset, history: history, context: false) {} }
+                    scroll.hold(start, in: view)
+                    clip.scroll(to: CGPoint(x: 0, y: final))
+                    history.apply([TranscriptEvent(id: "above", ts: Double(history.revision), kind: "tool")])
+                    let next = ChatScrollHarness.layout(history, final, height + growth)
+                    trace.withLock { $0 = Trace(active: true) }
+                    scroll.hold(next, in: view)
+                    let count = trace.withLock { value in defer { value = Trace() }; return value.total.scrolls }
+                    if count != 0 || clip.bounds.minY != final {
+                        fail("Scroll of \(delta) with growth \(growth) and stack adjustment \(adjustment) landed at \(clip.bounds.minY) instead of \(final) with \(count) corrections")
+                    }
+                    scroll.extent = next
+                    scroll.phase(.idle, at: .middle, offset: final, history: history, context: false) {}
+                }
+            }
+        }
     }
 
     @MainActor static func main() async throws {
@@ -932,30 +966,44 @@ private struct SplitMix: RandomNumberGenerator {
             chat.find.close()
         }
 
+        func mark(_ id: String) -> CGRect? {
+            guard let clip = scroller()?.contentView, let view = views(RowMarkView.self, in: host).first(where: { $0.id == id }) else { return nil }
+            return view.convert(view.bounds, to: clip).offsetBy(dx: 0, dy: -clip.bounds.minY)
+        }
         func task(_ steps: Int?, _ status: String = "running") -> TranscriptEvent {
             let progress = steps.map { TranscriptProgress(steps: $0, latest: "synthetic step \($0)", status: status) }
             return TranscriptEvent(id: "agent", kind: "tool", tool: TranscriptTool(category: "task", title: "synthetic agent", status: "ok", progress: progress))
         }
-        for (place, row) in [("on screen", "before-29"), ("far above the reader", "after-20")] {
+        for (place, row) in [("on screen", "before-29"), ("just above the reader", "after-0"), ("far above the reader", "after-20")] {
             chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + [task(nil)] + fill("after")))
             chat.find.show(chat.history.items)
             await jump("read with an agent \(place)") { chat.find.query = row + ":"; chat.find.update(chat.history.items, scroll: true) }
             await shown("read with an agent \(place)", row)
             chat.find.close()
+            if row == "after-0", let clip = scroller()?.contentView, let reader = mark(row) {
+                clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + reader.minY - 1))
+                scroller()?.reflectScrolledClipView(clip)
+            }
             await settle(1, "close find with an agent \(place)")
+            if row == "after-0", !(mark("agent").map { $0.minY < 0 && $0.maxY > 0 } ?? false) {
+                fail("The agent just above the reader was not placed")
+            }
             let below = places()["after-0"] ?? .nan
             trace.withLock { $0 = Trace(active: true) }
             for (steps, status) in [(1, "running"), (12, "running"), (13, "ok")] {
+                let before = trace.withLock { $0.total.scrolls }
                 let stage = "agent \(place) reports \(steps) steps"
                 await change(stage) { chat.history.apply([task(steps, status)]) }
                 await shown(stage, row)
+                let count = trace.withLock { $0.total.scrolls } - before
+                if count > (row == "after-0" && steps == 1 ? 1 : 0) { fail("\(stage) scrolled \(count) times") }
                 if blank() || !chat.history.browsing { fail("\(stage): the reader lost their place") }
                 if row == "before-29" {
                     await expect(stage, { (places()["after-0"] ?? .nan) > below + 10 }) { "the agent's row did not grow for its progress" }
                 }
             }
             let work = trace.withLock { value in defer { value = Trace() }; return value.total }
-            if work.scrolls != 0 { fail("progress of an agent \(place) scrolled the reader \(work.scrolls) times") }
+            if work.scrolls > (row == "after-0" ? 1 : 0) { fail("progress of an agent \(place) scrolled the reader \(work.scrolls) times") }
             await latest("latest after an agent \(place)")
         }
         chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + [task(nil)] + fill("after")))
@@ -965,6 +1013,62 @@ private struct SplitMix: RandomNumberGenerator {
             await pinned("pinned below an agent at \(steps) steps")
         }
 
+        func note(_ words: Int) -> TranscriptEvent { TranscriptEvent(id: "note", kind: "thinking", text: String(repeating: "Synthetic words. ", count: words)) }
+        func printing(_ output: String?) -> TranscriptEvent {
+            TranscriptEvent(id: "call", kind: "tool", tool: TranscriptTool(category: "shell", title: "synthetic", status: "ok", result: output.map { .init(text: $0) }))
+        }
+        let updates = [("an agent's progress", [task(nil), task(1), task(12), task(13, "ok"), task(nil)]), ("a note", [note(2), note(30), note(32), note(2)]),
+                       ("a call's result", [printing(nil), printing("one line"), printing("one\ntwo\nthree"), printing(nil)])]
+        for (name, versions) in updates {
+            for showing: CGFloat in [0.5, 10.0, 20.0] {
+                let stage = "\(name) with \(showing) points showing above the reader", id = versions[0].id
+                chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: fill("before") + [versions[0]] + fill("after")))
+                if id == "call" && !chat.history.expanded.contains(id) { chat.history.toggle(id) }
+                chat.find.show(chat.history.items)
+                await jump("read above \(stage)") { chat.find.query = "before-29:"; chat.find.update(chat.history.items, scroll: true) }
+                chat.find.close()
+                log.start(stage)
+                waiters = []
+                defer { finishFrames() }
+                for _ in 0..<4 { await frame(host) }
+                guard let clip = scroller()?.contentView, let reader = mark("after-0") else { fail("\(stage): the reader is not on screen"); continue }
+                clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + reader.minY - showing))
+                scroller()?.reflectScrolledClipView(clip)
+                guard mark(id)?.maxY == showing, mark("after-0")?.minY == showing else {
+                    fail("\(stage) missed the requested position, row ends at \(mark(id)?.maxY ?? .nan)")
+                    continue
+                }
+                for _ in 0..<4 { await frame(host) }
+                let start = mark("after-0")?.minY ?? .nan
+                guard let above = mark(id), above.minY < 0, above.maxY > 0, above.maxY == start,
+                      abs(start - showing) <= 1, chat.history.browsing else {
+                    fail("\(stage) started with \(mark(id)?.maxY ?? .nan) points showing and the reader at \(start)")
+                    continue
+                }
+                var height = above.height
+                trace.withLock { $0 = Trace(active: true) }
+                var resized = 0
+                for version in versions.dropFirst() {
+                    let before = trace.withLock { $0.total.scrolls }
+                    beat.withLock { $0 = (clock(), stage) }
+                    chat.history.apply([version])
+                    for _ in 0..<8 { await frame(host) }
+                    let place = mark("after-0")?.minY ?? .nan, next = mark(id)?.height ?? height
+                    let budget = abs(next - height) > 1 ? 1 : 0
+                    let count = trace.withLock { $0.total.scrolls } - before
+                    if count > budget { fail("\(stage) scrolled \(count) times for a height change from \(height) to \(next)") }
+                    resized += budget
+                    height = next
+                    if !(abs(place - start) <= 1 && abs(place - showing) <= 1) || !chat.history.browsing { fail("\(stage) moved the reader from \(start) to \(place)") }
+                }
+                let work = trace.withLock { value in defer { value = Trace() }; return value.total }
+                print("\(stage): \(resized) height changes, \(work.scrolls) scrolls, reader from \(start) to \(mark("after-0")?.minY ?? .nan)")
+                if resized == 0 || work.scrolls > resized { fail("\(stage): \(work.scrolls) scrolls for \(resized) height changes") }
+            }
+        }
+
+        scrollingAboveReader(fail: fail)
+        await latest("latest after resizing rows above the reader")
         if chat.history.browsing { fail("Expected to be following before replacing the transcript with a long note") }
         let brief = TranscriptEvent(id: "brief", kind: "thinking", text: "brief: " + String(repeating: "Synthetic words. ", count: 60))
         chat.history.replace(TranscriptPage(session_id: "synthetic-0", events: [brief, reply("next", lines: 60)]))

@@ -40,11 +40,15 @@ extension View {
     }
 
     @MainActor func measureChatRows(in chat: ChatSession, scroll: ChatScroll, page: @escaping () -> Void) -> some View {
-        backgroundPreferenceValue(ChatRows.self) { rows in
+        let browsing = chat.history.browsing
+        return backgroundPreferenceValue(ChatRows.self) { rows in
             GeometryReader { proxy in
-                let extent = ChatExtent(proxy, rows: rows, disjointPage: chat.history.disjointPage)
-                ChatMeasurement(value: extent, initial: true) { [history = chat.history] _, extent in
+                let extent = ChatExtent(proxy, rows: rows, disjointPage: chat.history.disjointPage, history: browsing ? chat.history : nil, revealed: chat.revealed)
+                ChatMeasurement(value: extent, initial: true) { [history = chat.history] view, _, extent in
                     guard history === chat.history else { return }
+                    if history.browsing, extent.place?.epoch == history.epoch {
+                        scroll.hold(extent, in: view.enclosingScrollView)
+                    }
                     scroll.extent = extent
                     scroll.moved(to: extent.region, history: history, page: page)
                     if extent.disjointPage == history.disjointPage {
@@ -64,26 +68,64 @@ struct ChatExtent: Equatable {
     let visibleRows: [String]
     let first: String?
     var disjointPage = 0
+    var place: ChatPlace?
+}
+
+struct ChatPlace: Equatable {
+    let epoch: Int
+    let revision: Int
+    let expanded: Set<String>
+    let revealed: String?
+    let viewport: CGRect
+    let tops: [String: CGFloat]
+    let lead: String?
+    let held: String?
+
+    init(_ rows: [(id: String, frame: CGRect)], viewport: CGRect, history: ChatHistory, revealed: String? = nil) {
+        let rows = rows.sorted { $0.frame.minY < $1.frame.minY }
+        epoch = history.epoch
+        revision = history.revision
+        expanded = history.expanded
+        self.revealed = revealed
+        self.viewport = viewport
+        tops = Dictionary(rows.map { ($0.id, $0.frame.minY) }, uniquingKeysWith: { first, _ in first })
+        lead = rows.first?.id
+        held = rows.first { $0.frame.maxY - viewport.minY >= min(Space.scaled(48), $0.frame.height * 2 / 3) }?.id
+    }
+
+    func shift(to next: ChatPlace, scale: CGFloat) -> CGFloat? {
+        guard epoch == next.epoch, revision != next.revision, expanded == next.expanded,
+              revealed == next.revealed, viewport.size == next.viewport.size, let lead, let held, lead != held,
+              let start = tops[lead], let end = tops[held], let nextStart = next.tops[lead], let nextEnd = next.tops[held] else { return nil }
+        func aligned(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
+        let growth = aligned(nextEnd - nextStart) - aligned(end - start)
+        guard growth != 0 else { return nil }
+        let shift = aligned(nextEnd - (end - viewport.minY)) - next.viewport.minY
+        return shift == 0 ? nil : shift
+    }
 }
 
 extension ChatExtent {
-    init(_ proxy: GeometryProxy, rows: ChatRows.Value, disjointPage: Int) {
+    init(_ proxy: GeometryProxy, rows: ChatRows.Value, disjointPage: Int, history: ChatHistory?, revealed: String?) {
         self.disjointPage = disjointPage
         let viewport = proxy.bounds(of: .scrollView(axis: .vertical)) ?? .zero
         let geometry = ScrollGeometry(contentOffset: viewport.origin, contentSize: proxy.size, contentInsets: EdgeInsets(), containerSize: viewport.size)
         region = ChatScrollRegion(geometry)
         height = proxy.size.height
         short = height - viewport.maxY > 12
-        var visible: [String] = [], anchor: String?
+        var visible: [String] = [], anchor: String?, placed: [(id: String, frame: CGRect)] = []
         for row in rows {
             let frame = proxy[row.bounds]
-            guard frame.height > 0, frame.intersects(viewport) else { continue }
+            guard frame.height > 0 else { continue }
+            if history != nil { placed.append((row.id, frame)) }
+            guard frame.intersects(viewport) else { continue }
             let fraction = frame.intersection(viewport).height / frame.height
             if fraction >= 0.000_001 { visible.append(row.id) }
             if fraction >= 0.01, anchor == nil { anchor = row.id }
         }
         visibleRows = visible
         first = anchor
+        if let history { place = ChatPlace(placed, viewport: viewport, history: history, revealed: revealed) }
     }
 }
 
@@ -91,6 +133,7 @@ final class ChatScroll {
     private enum Top { case none, reached, awaitingRows }
     private(set) var region = ChatScrollRegion.unavailable
     private var interacting = false
+    private var pendingGesture = false
     private var paged = false
     private var top = Top.none
     private(set) var pageGeneration = 0
@@ -100,6 +143,20 @@ final class ChatScroll {
     var extent: ChatExtent?
     var visibleRows: [String] { extent?.visibleRows ?? [] }
     private var pinned: (epoch: Int, tail: String?)?
+
+    func correction(to next: ChatExtent, scale: CGFloat) -> CGFloat? {
+        defer { pendingGesture = false }
+        guard !interacting, !pendingGesture, let place = next.place else { return nil }
+        return extent?.place?.shift(to: place, scale: scale)
+    }
+
+    @MainActor func hold(_ next: ChatExtent, in scroll: NSScrollView?) {
+        guard let clip = scroll?.contentView, let shift = correction(to: next, scale: clip.window?.backingScaleFactor ?? 1) else { return }
+        var target = clip.bounds
+        target.origin.y += shift
+        clip.scroll(to: clip.constrainBoundsRect(target).origin)
+        scroll?.reflectScrolledClipView(clip)
+    }
 
     @MainActor private func hasVisibleRows(in chat: ChatSession) -> Bool {
         visibleRows.contains { chat.rowID($0) == $0 }
@@ -235,12 +292,14 @@ final class ChatScroll {
         extent = nil
         top = .none
         interacting = false
+        pendingGesture = false
         paged = false
     }
 
-    func phase(_ phase: ScrollPhase, at current: ChatScrollRegion, history: ChatHistory, context: Bool, page: () -> Void) {
+    func phase(_ phase: ScrollPhase, at current: ChatScrollRegion, offset: CGFloat? = nil, history: ChatHistory, context: Bool, page: () -> Void) {
         switch phase {
         case .interacting:
+            pendingGesture = true
             cancelPageRestore()
             aiming?.cancel()
             pinned = nil
@@ -250,8 +309,10 @@ final class ChatScroll {
                 moved(to: current, history: history, page: page)
             }
         case .decelerating:
+            pendingGesture = true
             moved(to: current, history: history, page: page)
         case .idle:
+            if interacting { pendingGesture = offset != nil && offset != extent?.place?.viewport.minY }
             moved(to: current, history: history, page: page)
             let shouldFollow = interacting && !paged && current == .bottom && !context && history.browsing
             interacting = false
@@ -288,7 +349,7 @@ final class ChatScroll {
 struct ChatMeasurement<Value: Equatable>: NSViewRepresentable {
     let value: Value
     var initial = false
-    let action: (Value, Value) -> Void
+    let action: (NSView, Value, Value) -> Void
 
     @MainActor final class Coordinator {
         var previous: Value?
@@ -309,13 +370,13 @@ struct ChatMeasurement<Value: Equatable>: NSViewRepresentable {
         if coordinator.pending != nil { coordinator.pending = self; return }
         guard coordinator.previous != value else { return }
         coordinator.pending = self
-        Task { @MainActor [weak coordinator] in
-            guard let coordinator, let next = coordinator.pending else { return }
+        Task { @MainActor [weak coordinator, weak view] in
+            guard let coordinator, let view, let next = coordinator.pending else { return }
             coordinator.pending = nil
             guard coordinator.previous != next.value else { return }
             let previous = coordinator.previous ?? next.value
             coordinator.previous = next.value
-            next.action(previous, next.value)
+            next.action(view, previous, next.value)
         }
     }
 
@@ -339,7 +400,7 @@ struct ChatRevisionObserver: View {
     var body: some View {
         GeometryReader { viewport in
             let change = Change(revision: history.revision, inputs: inputs, notice: notice, viewport: viewport.size)
-            ChatMeasurement(value: change) { previous, next in
+            ChatMeasurement(value: change) { _, previous, next in
                 let revised = previous.revision != next.revision
                 if revised || (next.viewport.width > 0 && next.viewport.height > 0) {
                     action(revised, previous.viewport != next.viewport)

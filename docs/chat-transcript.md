@@ -490,6 +490,20 @@ Context fill sits at the trailing end of the same line as "41% of 1.0M", from `c
 | 1,000 to 999,949 | thousands, one decimal | 57.9k |
 | 999,950 and up | millions, one decimal | 1.0M |
 
-`ChatRunHarness` covers these rules from parsed protocol lines, and `ChatLayoutHarness` checks that a growing agent row keeps the transcript at its end and that progress on a visible agent below the reader's first row, or on one far above the reader, leaves the reader's place alone.
+`ChatRunHarness` covers these rules from parsed protocol lines, and `ChatLayoutHarness` checks that a growing agent row keeps the transcript at its end and that progress on a visible agent below the reader's first row, or on one above the reader, leaves the reader's place alone.
 
-**Known gap.** When the lazy stack still has an agent's row placed just above the viewport, its first progress line adds 22 points and pushes the reader down by that much. Nothing corrects the offset. When the stack has already dropped that row, the place holds. Three of ten harness attempts with the agent directly above the first visible reply moved, all with the row still placed, so the harness does not cover that position.
+### Rows that change height above the reader (issue 645)
+
+An agent's first progress line adds 22 points. If the lazy stack still has the agent placed just above the reply being read, it can keep the agent's top fixed and push the reply down by all 22 points. A growing note or a call gaining a result can move the reply the same way. If the stack has dropped the row or has already compensated for a shrinking row, the reply may stay put.
+
+While browsing, Chat records the first placed row and the first row with at least 48 scaled points or two thirds of its height still showing, whichever is smaller. The latter is the reader's row. This keeps a one-line note with mostly bottom spacing left above the reader. When a transcript revision changes the distance between these rows, Chat can correct the offset once after layout. The shift can be visible for one frame.
+
+- Compare measurements only within the same history epoch, viewport size and disclosure state, including the event revealed by Find. Replacing a session can retain both IDs. Opening a call or reflowing text can coincide with an unrelated revision. Each starts a fresh measurement.
+- Chat makes no correction while the reader scrolls, including during deceleration and until layout measures the last movement. The measurements cannot distinguish the reader's movement from the stack's own adjustment. If the stack leaves a height change uncompensated during that time, the text can move by the full amount the row above grows or shrinks.
+- For a stationary reader, aim for the reply's previous position in the viewport, accounting for any movement the stack already made. Compare distances and align the destination in display pixels. On a 2× display a half point counts as a full pixel.
+
+On macOS 27.2.1 the headless window used a 1× display. Asking for half a point of the agent left the clip at 13295.5. The reply started at 13296. Layout moved the clip to 13294.5 before progress arrived. The old correction added 22 points and left the offset between pixels. The clip then lost another point per layout, including updates where the reply's top stayed at 13318. The 10- and 20-point cases started on whole pixels and stayed there.
+
+`ChatLayoutHarness` checks the agent is placed just above the reply after Find. Nine more cases set 0.5, 10 and 20 points of an agent, a note and an open call above the reply. They check the requested position and both rows before applying revisions. Each version gets eight frames and at most one scroll if the height changed, zero otherwise. The reply must stay within a point of both the requested and settled positions. The layout harness also checks the clip during scrolling in both directions, with and without stack compensation for growth and shrinkage. `ChatScrollHarness` checks when corrections resume after a gesture, four successive half-point increases at 2×, replacement with retained IDs, disclosure and resize.
+
+On macOS 27.2.1 the restored case and all nine positions passed in 12 consecutive standalone runs, five beside four-job Cargo builds and one full app check. In every run the half-point cases settled at 1.5 points before the first revision and finished at 1 point. The 10- and 20-point cases finished where they started. The agent required one scroll across its revisions, the note and call two each.
