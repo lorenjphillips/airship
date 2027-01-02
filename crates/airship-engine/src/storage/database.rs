@@ -192,12 +192,20 @@ fn fill_operation_totals(connection: &Connection) -> Result<usize> {
     )?)
 }
 
+fn require_operation_totals(connection: &Connection) -> Result<()> {
+    if !connection.table_exists(None, "operation_totals")? {
+        return Err(Error::OperationTotalsPending);
+    }
+    Ok(())
+}
+
 pub(crate) fn operation_totals_match(home: &std::path::Path, uid: u32) -> Result<bool> {
     let Some(database) = roots::existing_database(home, uid)? else {
         return Ok(true);
     };
     let (connection, _idle) = roots::identity_reader(home, &database)?;
     configure(&connection, false)?;
+    require_operation_totals(&connection)?;
     Ok(connection.query_row(
         "WITH actual AS (SELECT generation,count(*) AS recorded FROM operations GROUP BY generation)
          SELECT NOT EXISTS (
@@ -217,6 +225,7 @@ pub fn repair_operation_totals(home: &std::path::Path, uid: u32) -> Result<usize
     }
     paths.prepare_database()?;
     let mut connection = open_connection(paths.database(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    require_operation_totals(&connection)?;
     configure(&connection, true)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     owner.validate()?;

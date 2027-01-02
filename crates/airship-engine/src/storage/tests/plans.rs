@@ -132,7 +132,7 @@ fn doctor_detects_operation_total_drift_and_offline_repair_restores_counts() -> 
         "UPDATE operations SET generation='second' WHERE id='op-seed-3'",
         [],
     )?;
-    assert!(operation_totals(home, uid).is_none());
+    assert!(operation_totals(home, "host-test", uid).is_none());
     drop(database);
     let db = open_connection(fixture.paths.database(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     for damage in [
@@ -147,16 +147,29 @@ fn doctor_detects_operation_total_drift_and_offline_repair_restores_counts() -> 
             repair_operation_totals(home, uid),
             Err(Error::Paths(crate::paths::Error::OwnerBusy))
         ));
-        let problem = operation_totals(home, uid).ok_or("missing storage problem")?;
+        let problem = operation_totals(home, "host-test", uid).ok_or("missing storage problem")?;
         assert_eq!(problem.area, "storage");
         assert_eq!(problem.level, Level::Fail);
         assert!(problem.remedy.is_some());
         drop(owner);
         assert_eq!(repair_operation_totals(home, uid)?, 2);
-        assert!(operation_totals(home, uid).is_none());
+        assert!(operation_totals(home, "host-test", uid).is_none());
         assert_eq!(generation_counts(&db, "first")?, (2, 0));
         assert_eq!(generation_counts(&db, "second")?, (1, 0));
     }
+    db.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,created_at,updated_at,policy_revision)
+        VALUES('first','new','new',0,'external:fixture','hash','ask','succeeded','confirmed',1,0,0,0)", [])?;
+    assert_eq!(generation_counts(&db, "first")?, (3, 0));
+    db.execute(
+        "UPDATE operations SET generation='second' WHERE id='new'",
+        [],
+    )?;
+    assert_eq!(generation_counts(&db, "first")?, (2, 0));
+    assert_eq!(generation_counts(&db, "second")?, (2, 0));
+    db.execute("DELETE FROM operations WHERE id='op-seed-3'", [])?;
+    assert_eq!(generation_counts(&db, "second")?, (1, 0));
+    assert_eq!(total_operation_count(&db)?, 3);
+    assert!(operation_totals(home, "host-test", uid).is_none());
     Ok(())
 }
 
@@ -231,7 +244,22 @@ fn existing_store_gets_operation_totals_and_pending_titles_once() -> TestResult 
         "UPDATE operations SET generation='second',outcome='confirmed' WHERE id='op-seed-3'",
         [],
     )?;
+    drop(database);
+    let home = fixture.paths.home();
+    let uid = std::fs::metadata(home)?.uid();
+    let pending =
+        crate::doctor::operation_totals(home, "host-test", uid).ok_or("missing setup check")?;
+    assert_eq!(pending.id, "storage.operation_totals_pending");
+    assert!(pending.remedy.is_some());
+    assert!(matches!(
+        repair_operation_totals(home, uid),
+        Err(Error::OperationTotalsPending)
+    ));
+    let connection = open_connection(fixture.paths.database(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let db = &connection;
+    assert!(!db.table_exists(None, "operation_totals")?);
     initialize_schema(db)?;
+    assert!(crate::doctor::operation_totals(home, "host-test", uid).is_none());
     assert_eq!(generation_counts(db, "first")?, (2, 2));
     assert_eq!(generation_counts(db, "second")?, (1, 0));
     assert_eq!(total_operation_count(db)?, 3);

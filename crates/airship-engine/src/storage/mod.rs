@@ -1,6 +1,6 @@
 mod roots;
 #[cfg(test)]
-pub(crate) use roots::load_launch_roots;
+pub(crate) use self::{database::SCHEMA, roots::load_launch_roots};
 use roots::register_launch_root;
 pub use roots::{LaunchRoot, read_helper_roots, read_launch_roots};
 pub(crate) use roots::{PID_LAUNCHES, candidate_roots, launch_root, load_launch_root};
@@ -13,8 +13,6 @@ pub(crate) use reader::read_decisions;
 #[cfg(test)]
 use reader::{lookup_operation, read_status};
 mod database;
-#[cfg(test)]
-pub(crate) use database::SCHEMA;
 pub use database::repair_operation_totals;
 pub(crate) use database::{initialize_schema, operation_totals_match};
 mod decisions;
@@ -65,6 +63,7 @@ pub enum Error {
     RevisionChanged,
     StoreBusy,
     SchemaMismatch,
+    OperationTotalsPending,
     MigrationRequired,
     NotFound,
     Refused,
@@ -105,6 +104,7 @@ impl fmt::Display for Error {
             }
             Self::RevisionChanged => formatter.write_str("This changed before the update applied"),
             Self::StoreBusy => formatter.write_str("Airship is busy; try again in a moment"),
+            Self::OperationTotalsPending => formatter.write_str("Operation totals are not set up yet. Start the host service once to initialize them."),
             Self::SchemaMismatch => formatter.write_str("Stored data has an unexpected format"),
             Self::MigrationRequired => formatter.write_str("Stored data needs a migration"),
             Self::NotFound => formatter.write_str("Not found"),

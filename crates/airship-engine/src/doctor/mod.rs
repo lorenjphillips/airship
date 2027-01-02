@@ -126,7 +126,7 @@ pub fn version_at_least(value: &str, required: (u64, u64)) -> bool {
     matches!((major, minor), (Some(major), Some(minor)) if (major, minor) >= required)
 }
 
-pub fn operation_totals(home: &std::path::Path, uid: u32) -> Option<Check> {
+pub fn operation_totals(home: &std::path::Path, host: &str, uid: u32) -> Option<Check> {
     let id = "storage.operation_totals";
     match crate::storage::operation_totals_match(home, uid) {
         Ok(true) => None,
@@ -136,7 +136,11 @@ pub fn operation_totals(home: &std::path::Path, uid: u32) -> Option<Check> {
                 Level::Fail,
                 "Stored operation totals differ from recorded operations",
             )
-            .remedy("Stop the host service and run airship repair operation-totals --operator"),
+            .remedy(format!("Stop the service on {host}, then run airship repair operation-totals --operator locally on that host")),
+        ),
+        Err(crate::storage::Error::OperationTotalsPending) => Some(
+            Check::new("storage.operation_totals_pending", Level::Fail, "Operation totals are not set up yet")
+                .remedy(format!("Start the host service once on {host} to initialize operation totals")),
         ),
         Err(failure) => Some(
             Check::new(id, Level::Fail, "Operation totals could not be checked")

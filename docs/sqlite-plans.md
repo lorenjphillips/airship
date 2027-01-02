@@ -64,6 +64,8 @@ Hold admission runs with a 2,000-instruction budget both while a hold blocks dis
 
 Doctor groups operations by generation once on a separate read-only connection. A full outer join in the same statement detects missing and extra generations, including a stray zero, while both sides share one SQLite snapshot. Admission and service startup do not run this comparison.
 
+Mesh reports name the affected host in the remedy because the text hint can appear without the check title. If the totals table is absent, doctor and repair direct the operator to start the service once on that host. Only service initialization installs the table and its maintenance triggers.
+
 With the host service stopped, a verified operator can run `airship repair operation-totals --operator`. The command takes the home owner lock and replaces the derived totals in one immediate transaction using the same grouped count as initialization. It reports the number of generations rebuilt. The existing online `doctor --repair` still handles unit recovery only.
 
 ## Checkpoint and location costs for issue 659
