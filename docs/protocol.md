@@ -470,9 +470,22 @@ that controller remains in the inventory. A configured alias that fails is still
   the old redirect again. Completing the move keeps the imported state. Either outcome
   removes the saved copy with the reservation.
 
-  A return imported by an earlier build has no saved copy, so as before, aborting it
-  after an upgrade does not restore the former record. A downgrade can discard an unused
-  copy, so wait for moves to finish before deploying (issue 680).
+  For both first imports and returns, the destination records each question, action and
+  retained session reference it inserts under the move reservation. Imports skip existing
+  questions and actions independently. When retention changes an existing reference, the
+  destination saves its original name and end time once. Aborting or expiring the move
+  removes the inserts and restores those values after the last unit update. A first import
+  that never launched closes and releases capacity in the same transaction. Clearing its
+  session ID prevents a later import from retaining the discarded session again. If the
+  service already closed the first import after launch, finalization skips the close and
+  its event. Completion keeps the imported data.
+  Deleting the reservation discards the bookkeeping in every case.
+
+  The schema additions allow either build to open the store. After an upgrade, the destination
+  can close a first import using its lease and import operation. It can only undo inserts and
+  retention changes recorded by the new build, and it can only restore a former record if the
+  importing build saved a copy. After a downgrade the older build can discard unused rollback
+  data when it releases the reservation. Wait for moves to finish before deploying (issue 680).
 
   There is a one-time upgrade exception. A snapshot taken by a build that did not carry
   receipts arrives without them. If the former host admitted a result but its acknowledgment

@@ -205,7 +205,7 @@ pub(in crate::service) async fn abort_local(
         }
         let intended = record.launch.is_some();
         let saved = record.unit.filter(|unit| unit.launch_id == *launch);
-        const ABORTED: &str = "Move destination aborted; source recovery owns the unit";
+        use airship_engine::units::move_hooks::DESTINATION_ABORTED as ABORTED;
         let away = destination.binding.source != destination.binding.destination;
         let closed = match saved {
             Some(saved)

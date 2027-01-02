@@ -64,13 +64,26 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
         [id],
         |row| row.get(0),
     )?;
-    if !saved {
-        return Ok(());
-    }
     if binding.source == binding.destination || super::lease(tx, unit)?.as_ref() != Some(id) {
-        return Err(Error::RevisionChanged);
+        return if saved {
+            Err(Error::RevisionChanged)
+        } else {
+            Ok(())
+        };
     }
     let operation = super::import_operation(id);
+    if !saved {
+        let closed = tx.execute(
+            "UPDATE units SET phase='closed',closed=?1,diagnostic=?2,session_id=NULL,revision=revision+1
+             WHERE id=?3 AND operation_id=?4 AND closed IS NULL AND phase IN ('stopped','launch_intent')",
+            params![crate::storage::db(now)?, super::DESTINATION_ABORTED, unit, operation],
+        )?;
+        if closed == 1 {
+            tx.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [unit])?;
+            store::event(tx, unit, "closed", now)?;
+        }
+        return super::imports::undo(tx, id, unit);
+    }
     let restored = tx.execute(
         "UPDATE units SET (name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id)=
             (r.name,r.host,r.spec,r.launch_id,r.session_id,
@@ -124,6 +137,7 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
         [unit],
     )?;
     tx.execute("DELETE FROM unit_session_state WHERE unit=?1", [unit])?;
+    super::imports::undo(tx, id, unit)?;
     for statement in [
         "INSERT INTO unit_conversation_generations SELECT unit,conversation_revision FROM move_returns
          WHERE move_id=?1 AND conversation_revision IS NOT NULL",
