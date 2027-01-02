@@ -174,6 +174,13 @@ pub async fn moving(writer: &crate::storage::Writer, unit: &str) -> Result<bool>
     }))
 }
 
+mod returning;
+pub(crate) use returning::abort_destination;
+
+fn import_operation(id: &str) -> String {
+    format!("op-{}", crate::operations::hash(id.as_bytes()))
+}
+
 pub(crate) fn import_move(
     transaction: &rusqlite::Transaction<'_>,
     source: &crate::moves::Record,
@@ -203,13 +210,11 @@ pub(crate) fn import_move(
         .and_then(|saved| saved.pane.clone());
     unit.phase = "stopped".into();
     unit.closed = None;
-    unit.operation_id = format!(
-        "op-{}",
-        crate::operations::hash(source.binding.id.as_bytes())
-    );
+    unit.operation_id = import_operation(&source.binding.id);
     let payload = serde_json::to_vec(&unit)?;
     transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) SELECT generation,?1,?1,?2,'move_job',?3,?4,'move_import','succeeded','confirmed',1,'{}',?2,?2,policy_revision FROM meta WHERE singleton=1",params![unit.operation_id,db(now)?,crate::operations::hash(&payload),payload])?;
     if existing.is_some() {
+        returning::save(transaction, &source.binding.id, &unit)?;
         transaction.execute("UPDATE units SET name=?1,host=?2,spec=?3,launch_id=?4,session_id=?5,pane=?6,phase='stopped',diagnostic=NULL,revision=revision+1,started=?7,closed=NULL,operation_id=?8 WHERE id=?9",
             params![unit.name,unit.host,serde_json::to_string(&unit.spec)?,unit.launch_id,unit.session_id,unit.pane,db(now)?,unit.operation_id,unit.id])?;
     } else {

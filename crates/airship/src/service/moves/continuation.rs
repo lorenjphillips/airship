@@ -182,7 +182,7 @@ pub(super) async fn runner_verified(
     })
 }
 
-pub(super) async fn abort_local(
+pub(in crate::service) async fn abort_local(
     service: &Service,
     destination: &Record,
 ) -> Result<(), ErrorRecord> {
@@ -230,22 +230,6 @@ pub(super) async fn abort_local(
                 .await
                 .map_err(|e| error("internal", e.to_string()))?
                 .map_err(storage_error)?;
-                if away {
-                    let current = unit(service, &destination.binding.unit).await?;
-                    airship_engine::units::request(
-                        &service.writer,
-                        airship_engine::units::Request::Transition {
-                            unit: current.id,
-                            operation: current.operation_id,
-                            phase: "closed".into(),
-                            diagnostic: Some(
-                                "Move destination aborted; source recovery owns the unit".into(),
-                            ),
-                        },
-                    )
-                    .await
-                    .map_err(storage_error)?;
-                }
             }
             None if !intended => {}
             _ => {

@@ -456,6 +456,17 @@ that controller remains in the inventory. A configured alias that fails is still
   merges the array into that unit's session state in the same transaction as the import. An absent
   array leaves existing receipts intact. Older receivers ignore the new field.
   With the receipt, the returning owner acknowledges a retry without another wake.
+
+  Before reopening a former host's closed unit, the destination saves the closed record,
+  redirect and session state, including the ordered receipts, in one local SQLite row per
+  move reservation. This row survives service restarts. It stays out of the move record
+  sent to peers because a full receipt history can exceed that record's 256 KiB limit.
+  A repeated import keeps the original copy. If the move aborts or the reservation expires,
+  the same transaction restores the former record and receipts, removes only the launches
+  added by this move and releases the name. Pending lane results can then follow the old
+  redirect again. Completing the move keeps the imported state. Either outcome removes
+  the saved copy with the reservation.
+
   There is a one-time upgrade exception. A snapshot taken by a build that did not carry
   receipts arrives without them. If the former host admitted a result but its acknowledgment
   was lost, a retry can wake the owner once more after a move to the lane's host.

@@ -39,13 +39,13 @@ async fn step(
     Ok(())
 }
 
-async fn transfer(from: &Service, to: &Service, id: &str) -> TestResult {
+async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, Record)> {
     let owner = by_id(from, id)
         .await
         .map_err(failure)?
         .ok_or("owner missing")?;
     let binding = moves::Binding {
-        id: units::new_launch_id()?,
+        id: format!("mv-{}", units::new_launch_id()?),
         unit: owner.id.clone(),
         source: from.host.clone(),
         destination: to.host.clone(),
@@ -143,17 +143,19 @@ async fn transfer(from: &Service, to: &Service, id: &str) -> TestResult {
         created: vec![],
     };
     step(to, &mut dst, Phase::Prepare, State::Prepared, prepared).await?;
-    step(
-        from,
-        &mut src,
-        Phase::Fence,
-        State::Committing,
-        Evidence::None,
-    )
-    .await?;
-    request(&to.writer, moves::Request::Peer(src.clone())).await?;
+    Ok((*src, *dst))
+}
+
+async fn start(
+    from: &Service,
+    to: &Service,
+    src: &mut Record,
+    dst: &mut Record,
+) -> TestResult<String> {
+    step(from, src, Phase::Fence, State::Committing, Evidence::None).await?;
+    request(&to.writer, moves::Request::Peer(Box::new(src.clone()))).await?;
     let fence = Evidence::Fence(src.fence.clone().ok_or("missing fence")?);
-    step(to, &mut dst, Phase::Start, State::Starting, fence).await?;
+    step(to, dst, Phase::Start, State::Starting, fence).await?;
     let launch = dst
         .destination_launch
         .clone()
@@ -161,18 +163,23 @@ async fn transfer(from: &Service, to: &Service, id: &str) -> TestResult {
     request(
         &to.writer,
         moves::Request::UnitLaunch {
-            id: binding.id.clone(),
-            driver,
+            id: src.binding.id.clone(),
+            driver: src.driver.clone(),
             launch: launch.clone(),
             rollback: false,
-            spec: Box::new(owner.spec),
+            spec: Box::new(serde_json::from_value::<Unit>(src.spec["unit"].clone())?.spec),
         },
     )
     .await?;
+    receipt(to, &src.binding.unit, &launch).await?;
+    Ok(launch)
+}
+
+async fn receipt(to: &Service, id: &str, launch: &str) -> TestResult {
     units::request(
         &to.writer,
         Request::Receipt {
-            launch: launch.clone(),
+            launch: launch.into(),
             pane: "%73".into(),
             root: serde_json::from_value(json!({
                 "launch_id":launch,"unit_id":id,"pid":73,"native_start":"ticks:1",
@@ -182,6 +189,12 @@ async fn transfer(from: &Service, to: &Service, id: &str) -> TestResult {
         },
     )
     .await?;
+    Ok(())
+}
+
+async fn transfer(from: &Service, to: &Service, id: &str) -> TestResult {
+    let (mut src, mut dst) = prepare(from, to, id).await?;
+    let launch = start(from, to, &mut src, &mut dst).await?;
     let verified = Evidence::Verified {
         launch,
         session_id: None,
@@ -193,10 +206,10 @@ async fn transfer(from: &Service, to: &Service, id: &str) -> TestResult {
         receipt: "ok".into(),
     };
     step(to, &mut dst, Phase::Go, State::Live, delivered).await?;
-    request(&from.writer, moves::Request::Peer(dst.clone())).await?;
+    request(&from.writer, moves::Request::Peer(Box::new(dst.clone()))).await?;
     let proof = Evidence::Destination(moves::DestinationProof {
-        binding,
-        manifest_sha256: digest,
+        binding: src.binding.clone(),
+        manifest_sha256: src.manifest_sha256.clone().ok_or("missing manifest")?,
         destination_revision: dst.revision,
         state: dst.state,
         process_stopped: false,
@@ -372,6 +385,186 @@ async fn repeated_moves_merge_overlapping_histories_and_keep_the_newest_launches
             assert!(receipts.contains(&key(1)));
             assert!(receipts.contains(&key(4096)));
         }
+        hosts.stop().await;
+        Ok(())
+    }))
+    .await?
+}
+
+async fn rollback(a: &Service, b: &Service, mut src: Record, dst: Record) -> TestResult {
+    crate::service::moves::abort_local(a, &dst)
+        .await
+        .map_err(failure)?;
+    let moves::Reply::Record(dst) = request(
+        &a.writer,
+        moves::Request::Read {
+            id: dst.binding.id,
+            role: Role::Destination,
+        },
+    )
+    .await?
+    else {
+        return Err("missing abort".into());
+    };
+    assert_eq!(dst.state, State::Aborted);
+    request(&b.writer, moves::Request::Peer(dst.clone())).await?;
+    let proof = if src.state == State::Committing {
+        Evidence::Destination(moves::DestinationProof {
+            binding: src.binding.clone(),
+            manifest_sha256: src.manifest_sha256.clone().ok_or("missing manifest")?,
+            destination_revision: dst.revision,
+            state: dst.state,
+            process_stopped: true,
+        })
+    } else {
+        Evidence::None
+    };
+    step(b, &mut src, Phase::Release, State::RollingBack, proof).await?;
+    let launch = src.binding.source_launch.clone();
+    receipt(b, &src.binding.unit, &launch).await?;
+    step(
+        b,
+        &mut src,
+        Phase::Finalize,
+        State::RolledBack,
+        Evidence::Restored {
+            launch,
+            receipt: "live".into(),
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn aborted_return_before_launch_forwards_results_after_restart() -> TestResult {
+    aborted_return(false).await
+}
+
+#[tokio::test]
+async fn aborted_return_after_launch_forwards_results() -> TestResult {
+    aborted_return(true).await
+}
+
+async fn aborted_return(started: bool) -> TestResult {
+    use airship_engine::delivery as outbox;
+    let fixture = Fixture::new()?;
+    let mut hosts = Hosts::start(&fixture.0, true).await?;
+    with_frozen_time(boxed(|| async {
+        let owner = hosts.owner.clone();
+        let id = &owner.id;
+        let a = &hosts.pair.origin;
+        let b = &hosts.pair.peer;
+        let during = launch(a, "during", Some(id), 71).await?;
+        let later = launch(a, "later", Some(id), 72).await?;
+        boxed(|| transfer(a, b, id)).await?;
+        let former = launch_record(a, id, &owner.launch_id)
+            .await
+            .map_err(failure)?;
+        let (mut src, mut dst) = boxed(|| prepare(b, a, id)).await?;
+        if started {
+            boxed(|| start(b, a, &mut src, &mut dst)).await?;
+        }
+        hosts.complete(&during).await?;
+        completions::pass(a, &mut hosts.forwarding).await;
+        assert!(!hosts.reported(&during).await?);
+        assert!(queue(a, &owner).await?.messages.is_empty());
+        if let Some(launch) = &dst.destination_launch {
+            use std::os::unix::fs::PermissionsExt;
+            let terminal = fixture.0.join("terminal");
+            std::fs::write(
+                &terminal,
+                format!(
+                    r#"#!/bin/sh
+case " $* " in
+*" list-panes "*) echo '%73|73|fixture|1|0|planner|fixture|planner|{launch}||80|24' ;;
+*" show-environment "*) echo 'AIRSHIP_LAUNCH={launch}' ;;
+esac
+"#
+                ),
+            )?;
+            std::fs::set_permissions(&terminal, std::fs::Permissions::from_mode(0o700))?;
+            let context = Arc::get_mut(&mut hosts.pair.origin)
+                .and_then(|a| a.units.as_mut())
+                .ok_or("missing launcher")?;
+            context.launcher.server = Client::new(
+                terminal,
+                Socket::Path(fixture.0.join("private.sock")),
+                Default::default(),
+            )?
+            .managed(Hosting::Unregistered);
+        } else {
+            hosts.pair = boxed(|| hosts.pair.restart()).await?;
+        }
+        let a = &hosts.pair.origin;
+        let imported = src.binding.source_launch.clone();
+        let destination = dst.destination_launch.clone();
+        boxed(|| rollback(a, &hosts.pair.peer, src, dst)).await?;
+        let restored = launch_record(a, id, &owner.launch_id)
+            .await
+            .map_err(failure)?;
+        assert_eq!(json!(restored.unit), json!(former.unit));
+        assert_eq!(json!(restored.launch), json!(former.launch));
+        for launch in [Some(imported), destination].into_iter().flatten() {
+            assert!(
+                launch_record(a, id, &launch)
+                    .await
+                    .map_err(failure)?
+                    .launch
+                    .is_none()
+            );
+        }
+        let other = launch(a, &owner.name, None, 74).await?;
+        transition(a, &other, "closed").await?;
+        hosts.complete(&later).await?;
+        hosts.pair.connect().await?;
+        hosts.lose_ack(&during).await?;
+        let sent = queue(&hosts.pair.peer, &owner).await?;
+        assert_eq!(sent.messages.len(), 1);
+        hosts.pair = boxed(|| hosts.pair.restart()).await?;
+        hosts.forwarding = Forwarding::default();
+        hosts.pair.connect().await?;
+        let a = &hosts.pair.origin;
+        let b = &hosts.pair.peer;
+        for _ in 0..2 {
+            completions::pass(a, &mut hosts.forwarding).await;
+        }
+        let pending = queue(b, &owner).await?;
+        assert_eq!(pending.messages.len(), 1);
+        assert_eq!(pending.messages[0].id, sent.messages[0].id);
+        let saved = session_cmds::state(b, id).await.map_err(failure)?;
+        for lane in [&during, &later] {
+            assert!(hosts.reported(lane).await?);
+            assert!(saved.has_receipt(&lane.id, &lane.launch_id));
+        }
+        assert!(queue(a, &owner).await?.messages.is_empty());
+        let caller = session_cmds::service_caller(b).map_err(failure)?;
+        outbox::request(
+            &b.writer,
+            outbox::Request::Mutate(Box::new(outbox::Mutation {
+                authorization: Authorization::for_caller(&caller, false, Some("fixture"))?,
+                generation: b.generation.clone(),
+                key: RequestKey::generate(now())?,
+                action: outbox::Action::Cancel {
+                    unit: id.clone(),
+                    revision: pending.revision,
+                    id: pending.messages[0].id.clone(),
+                },
+                dry_run: false,
+                answered_by: None,
+            })),
+        )
+        .await?;
+        boxed(|| transfer(b, a, id)).await?;
+        completions::pass(a, &mut hosts.forwarding).await;
+        assert_eq!(
+            by_id(a, id)
+                .await
+                .map_err(failure)?
+                .ok_or("missing owner")?
+                .phase,
+            "live"
+        );
+        assert!(queue(a, &owner).await?.messages.is_empty());
         hosts.stop().await;
         Ok(())
     }))
