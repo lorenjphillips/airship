@@ -61,16 +61,6 @@ pub(in crate::service) async fn begin(
     parent: Option<&str>,
     configure: impl FnOnce(&mut Value),
 ) -> TestResult<Unit> {
-    begin_at(service, name, parent, configure, now()).await
-}
-
-pub(super) async fn begin_at(
-    service: &Service,
-    name: &str,
-    parent: Option<&str>,
-    configure: impl FnOnce(&mut Value),
-    issued: u64,
-) -> TestResult<Unit> {
     let caller = local(service.uid, &service.host, "fixture", "launch")?;
     let mut spec = json!({
         "role":if parent.is_some() {"lane"} else {"orchestrator"},
@@ -82,10 +72,13 @@ pub(super) async fn begin_at(
     });
     configure(&mut spec);
     let spec = serde_json::from_value(spec)?;
+    let DbReply::Status(status) = service.writer.submit(DbRequest::ReadStatus).await? else {
+        return Err("missing clock".into());
+    };
     let begin = Request::Begin(Box::new(Begin {
         authorization: Authorization::for_caller(&caller, false, Some("fixture"))?,
         generation: service.generation.clone(),
-        key: RequestKey::generate(issued)?,
+        key: RequestKey::generate(status.clock_floor)?,
         command: "start".into(),
         payload: json!({"name":name}),
         name: name.into(),

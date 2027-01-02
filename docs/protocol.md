@@ -482,14 +482,19 @@ that controller remains in the inventory. A configured alias that fails is still
   removes the saved copy with the reservation.
 
   For issue 706, the source finishes a saved cancel or rollback on restart. After
-  one takeover it can read the previous driver's authenticated abort or expiry
-  without renewing the reservation. An unresolved ending delays the next request.
-  Once the source holds that final record it reconciles locally, even while waiting
-  for the history copy. It cancels pending quiescence or a freeze with no recorded
-  stop and a matching live root. If the stop recorded members or the root is gone,
-  the launcher must confirm the tree has stopped before rollback. A pending snapshot
-  or fence fails without running. Rollback after fencing requires matching destination
-  proof. Restoration reuses one launch ID and restores the questions this move froze.
+  one takeover it can read the previous driver's authenticated abort or expiry.
+  Refused reservation reads and claims back off. A cancelled source retries abort
+  separately. If pending quiescence or freeze blocks cancellation after the transport
+  window, reads continue at the same backoff until the destination responds.
+
+  A final record permits local recovery even before history arrives. Before cancelling
+  quiescence the source reconciles handoff input without another paste, closing
+  unconfirmed receipts as uncertain. For a pending freeze the launcher finishes
+  shutdown only if the root is gone or the active runner step recorded shutdown.
+  Otherwise a matching root keeps running and the move is cancelled. A changed
+  identity blocks recovery. Pending snapshots and fences fail without running.
+  Rollback after fencing requires matching destination proof. Restoration reuses
+  one launch ID and restores the questions this move froze.
 
   Recovery can still stall after loss of the first reservation reply (issue 717)
   or while waiting for a remote history copy after restart (issue 718). With a live

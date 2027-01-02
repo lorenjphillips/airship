@@ -289,25 +289,14 @@ async fn leased_owner_keeps_unsaved_lanes_on_both_hosts_past_grace() -> TestResu
     .await?
 }
 
-fn process() -> TestResult<std::process::Child> {
-    use std::process::{Command, Stdio};
-    Ok(Command::new("/bin/cat").stdin(Stdio::piped()).spawn()?)
-}
-
-fn runtime(b: &Service, src: &Record) -> TestResult<std::process::Child> {
+fn register(b: &Service, src: &Record, pid: u32) -> TestResult {
+    use std::os::unix::fs::DirBuilderExt;
+    let config = b.home.join("units/planner/runtime");
     let cwd = Path::new(
         src.spec["unit"]["spec"]["cwd"]
             .as_str()
             .ok_or("missing cwd")?,
     );
-    let runtime = process()?;
-    register(b, cwd, runtime.id())?;
-    Ok(runtime)
-}
-
-fn register(b: &Service, cwd: &Path, pid: u32) -> TestResult {
-    use std::os::unix::fs::DirBuilderExt;
-    let config = b.home.join("units/planner/runtime");
     let project = airship_engine::runtimes::claude::session::project_key(cwd).ok_or("project")?;
     let dir = config.join("projects").join(project);
     for path in [&dir, &config.join("sessions")] {
@@ -317,14 +306,7 @@ fn register(b: &Service, cwd: &Path, pid: u32) -> TestResult {
             .create(path)?;
     }
     std::fs::write(dir.join("source-session.jsonl"), "")?;
-    std::fs::write(b.home.join("runtime-pid"), pid.to_string())?;
-    std::fs::write(
-        config.join(format!("sessions/{pid}.json")),
-        serde_json::to_vec(
-            &json!({"pid":pid,"sessionId":"source-session","status":"idle","tmux":"%73"}),
-        )?,
-    )?;
-    Ok(())
+    session(b, &config, pid)
 }
 
 async fn move_command(b: &Service, src: &Record, command: CommandId) -> TestResult {
@@ -339,10 +321,23 @@ async fn move_command(b: &Service, src: &Record, command: CommandId) -> TestResu
     Ok(())
 }
 
+fn session(b: &Service, config: &Path, pid: u32) -> TestResult {
+    std::fs::write(b.home.join("runtime-pid"), pid.to_string())?;
+    std::fs::write(
+        config.join(format!("sessions/{pid}.json")),
+        serde_json::to_vec(
+            &json!({"pid":pid,"sessionId":"source-session","status":"idle","tmux":"%73"}),
+        )?,
+    )?;
+    Ok(())
+}
+
 pub(super) async fn rollback_source(pair: &Pair, src: &Record) -> TestResult {
+    use std::process::{Command, Stdio};
     let b = &pair.peer;
     let _route = pair.connect_origin().await?;
-    let mut runtime = runtime(b, src)?;
+    let mut runtime = Command::new("/bin/cat").stdin(Stdio::piped()).spawn()?;
+    register(b, src, runtime.id())?;
     let result = move_command(b, src, CommandId::MoveRollback).await;
     runtime.wait()?;
     pair.origin.jobs.abort().await;

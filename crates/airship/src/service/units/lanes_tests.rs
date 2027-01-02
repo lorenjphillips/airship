@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 pub(super) struct Pair {
     pub(super) origin: Arc<Service>,
     pub(super) peer: Arc<Service>,
+    pub(super) restart_clock: Option<Timer>,
     link: PathBuf,
     route: SearchPath,
 }
@@ -44,11 +45,8 @@ pub(super) async fn pair_at(root: &Path, clock: Arc<dyn storage::Clock>) -> Test
     pair_with_clocks(root, clock, Arc::new(storage::SystemClock)).await
 }
 
-pub(super) async fn pair_with_clocks(
-    root: &Path,
-    origin: Arc<dyn storage::Clock>,
-    peer: Arc<dyn storage::Clock>,
-) -> TestResult<Pair> {
+type Timer = Arc<dyn storage::Clock>;
+pub(super) async fn pair_with_clocks(root: &Path, origin: Timer, peer: Timer) -> TestResult<Pair> {
     let mut services = Vec::new();
     for (host, clock) in [("origin", origin), ("peer", peer)] {
         let home = root.join(host);
@@ -90,6 +88,7 @@ pub(super) async fn pair_with_clocks(
     Ok(Pair {
         origin,
         peer,
+        restart_clock: None,
         link,
         route,
     })
@@ -101,7 +100,7 @@ impl Pair {
         self.peer.stop.send_replace(true);
         self.origin.jobs.abort().await;
         self.peer.jobs.abort().await;
-        async fn reopen(service: Arc<Service>) -> TestResult<Arc<Service>> {
+        let reopen = async |service: Arc<Service>| -> TestResult<Arc<Service>> {
             let root = service.home.parent().ok_or("fixture root")?.to_owned();
             let raw = std::fs::read(service.home.join("config.json"))?;
             let context = service.units.as_ref().ok_or("missing context")?;
@@ -116,7 +115,9 @@ impl Pair {
             })
             .await
             .map_err(|_| format!("{host} writer still open"))?;
-            let mut service = service_on(&root, &host).await?;
+            let clock = self.restart_clock.clone().filter(|_| host == "peer");
+            let clock = clock.unwrap_or_else(|| Arc::new(storage::SystemClock));
+            let mut service = super::start_tests::service_at(&root, &host, clock).await?;
             std::fs::write(service.home.join("config.json"), raw)?;
             service.generation = enrollment(&service).await?.endpoint.generation;
             let context = service.units.as_mut().ok_or("missing context")?;
@@ -124,19 +125,22 @@ impl Pair {
             context.read_adapters = adapters;
             context.framework = framework;
             Ok(Arc::new(service))
-        }
+        };
         let origin = reopen(self.origin).await?;
         let peer = reopen(self.peer).await?;
-        for socket in [&self.link, &self.link.with_file_name("back")] {
-            if socket.exists() {
-                std::fs::remove_file(socket)?;
-            }
+        let back = self.link.with_file_name("back");
+        if back.exists() {
+            std::fs::remove_file(back)?;
+        }
+        if self.link.exists() {
+            std::fs::remove_file(&self.link)?;
         }
         Ok(Self {
             origin,
             peer,
             link: self.link,
             route: self.route,
+            restart_clock: None,
         })
     }
 

@@ -40,7 +40,11 @@ async fn step(
     Ok(())
 }
 
-async fn reserve(from: &Service, to: &Service, id: &str) -> TestResult<(Box<Record>, Box<Record>)> {
+async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, Record)> {
+    stage(from, to, id, None).await
+}
+type Records = (Record, Record);
+async fn stage(from: &Service, to: &Service, id: &str, plan: Option<&str>) -> TestResult<Records> {
     let owner = live_owner(from, id).await?;
     let binding = moves::Binding {
         id: format!("mv-{}", units::new_launch_id()?),
@@ -64,29 +68,27 @@ async fn reserve(from: &Service, to: &Service, id: &str) -> TestResult<(Box<Reco
             binding: binding.clone(),
             role,
             driver: driver.clone(),
-            spec: json!({"unit":owner,"strategy":"fresh","launch_id":launch,
-                "process_identity":"fixture","session_ref":{"id":owner.session_id,
+            spec: json!({"unit":owner,"strategy":plan.unwrap_or("fresh"),"launch_id":launch,
+                "request":{"arguments":{"when":"now"}},"process_identity":"fixture","session_ref":{"id":owner.session_id,
                     "config":from.home.join("units/planner/runtime"),"files":[],"locks":[],"bytes":0,"warnings":[]},
                 "session_id":owner.session_id,"destination_session_id":null,
-                "session_runtime":owner.spec.runtime,"home":from.home,"runner":false,"command":false}),
+                "session_runtime":owner.spec.runtime,"home":from.home,"runner":owner.spec.runner.is_some(),"command":false}),
             report: json!({}),
             expected_unit_revision: Some(owner.revision),
             destination_name: owner.name.clone(),
             slots: 20,
         }))
     };
-    let moves::Reply::Record(src) = request(&from.writer, create(Role::Source)).await? else {
+    let moves::Reply::Record(mut src) = request(&from.writer, create(Role::Source)).await? else {
         return Err("missing source".into());
     };
-    let moves::Reply::Record(dst) = request(&to.writer, create(Role::Destination)).await? else {
+    let moves::Reply::Record(mut dst) = request(&to.writer, create(Role::Destination)).await?
+    else {
         return Err("missing destination".into());
     };
-    Ok((src, dst))
-}
-
-async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, Record)> {
-    let (mut src, mut dst) = reserve(from, to, id).await?;
-    let owner = live_owner(from, id).await?;
+    if plan.is_some() {
+        return Ok((*src, *dst));
+    }
     let freeze = moves::FreezeProof {
         launch: owner.launch_id.clone(),
         process_identity: "fixture".into(),
@@ -120,7 +122,7 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
     let moves::Reply::Carry(carry) = request(
         &from.writer,
         moves::Request::Carry {
-            id: src.binding.id.clone(),
+            id: binding.id.clone(),
         },
     )
     .await?
@@ -141,8 +143,8 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
     request(
         &to.writer,
         moves::Request::ImportCarry {
-            id: src.binding.id.clone(),
-            driver: src.driver.clone(),
+            id: binding.id.clone(),
+            driver: driver.clone(),
             carry: serde_json::from_slice(&bytes)?,
         },
     )
@@ -292,8 +294,7 @@ esac
 for arg do
     case "$arg" in AIRSHIP_LAUNCH=*)
         stamp=${arg#*=}
-        echo "$stamp" >> launches
-        echo "$stamp" > pane
+        echo "$stamp" | tee -a launches > pane
         if test -f runtime-pid; then
             mv runtime-pid "pid-$stamp"
             gate="units/planner/$stamp/release"
@@ -305,10 +306,10 @@ test -f pane || exit 0
 stamp=$(cat pane)
 pid=73 dead=1 pane=73
 if test -f closed; then pane=74; fi
-if test -f "pid-$stamp"; then pid=$(cat "pid-$stamp"); dead=0; fi
+if test -f "pid-$stamp"; then pid=$(cat "pid-$stamp"); ps -o stat= -p "$pid" | grep -qv '^Z' && dead=0; fi
 case " $* " in
 *" capture-pane "*) echo "❯ " ;;
-*" list-panes "*) echo "%$pane|$pid|fixture|$dead||planner|fixture|planner|$stamp||80|24" ;;
+*" list-panes "*) echo "%$pane|$pid|fixture|$dead||planner|fixture|planner|$stamp||80|24"; if test -f step; then echo "%74|$(cat step)|fixture|0||planner|step|planner|$stamp||80|24"; fi ;;
 esac
 case " $* " in
 *" show-environment "*) echo "AIRSHIP_LAUNCH=$stamp" ;;

@@ -237,7 +237,7 @@ pub(super) async fn recover_rollback_transition(
     Ok(source)
 }
 
-fn pending_source(attempts: &[moves::Attempt]) -> Option<&moves::Attempt> {
+pub(super) fn pending_source(attempts: &[moves::Attempt]) -> Option<&moves::Attempt> {
     attempts.iter().find(|attempt| {
         attempt.step.key.role == Role::Source
             && matches!(
@@ -249,19 +249,32 @@ fn pending_source(attempts: &[moves::Attempt]) -> Option<&moves::Attempt> {
 
 pub(super) async fn reconcile_ended(
     service: &Service,
-    launcher: &airship_engine::units::Launcher,
+    context: &units::Context,
+    guard: tokio::sync::MutexGuard<'_, ()>,
     mut source: Record,
     attempts: &[moves::Attempt],
 ) -> Result<(), ErrorRecord> {
     if source.state != State::RollingBack
         && let Some(attempt) = pending_source(attempts)
     {
+        let _input;
+        if attempt.step.to == State::Quiescing
+            && matches!(attempt.step.evidence, moves::Evidence::GoPrepared { .. })
+        {
+            drop(guard);
+            _input = context.move_input_gate.lock().await;
+            let current = view(service, &source.binding.id).await?;
+            if pending_source(&current.attempts).is_none_or(|a| a.step.key != attempt.step.key) {
+                return Ok(());
+            }
+            Box::pin(deliver(service, &source, &attempt.step, true)).await?;
+        }
         if attempt.step.to == State::Frozen {
-            let launcher = launcher.clone();
+            let launcher = context.launcher.clone();
             let binding = &source.binding;
             let saved =
                 units::launch_record(service, &binding.unit, &binding.source_launch).await?;
-            if tokio::task::spawn_blocking(move || launcher.stop_started_or_root_gone(&saved))
+            if tokio::task::spawn_blocking(move || launcher.root_gone_or_step_stopped(&saved))
                 .await
                 .map_err(|e| error("internal", e.to_string()))?
                 .map_err(storage_error)?

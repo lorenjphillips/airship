@@ -231,7 +231,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         && let Some(destination) = &view.destination
         && matches!(destination.state, State::Aborted | State::Expired)
     {
-        return recovery::reconcile_ended(service, &context.launcher, source, &view.attempts).await;
+        return recovery::reconcile_ended(service, context, _guard, source, &view.attempts).await;
     }
     if local_source && let Some(since) = source.report["transport"]["since"].as_u64() {
         let window = source.report["transport"]["window"].as_u64().unwrap_or(600);
@@ -255,6 +255,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         }
         if airship_engine::awake::elapsed(since, SystemClock.now()) >= window
             && matches!(source.state, State::Leased | State::Quiescing)
+            && recovery::pending_source(&view.attempts).is_none()
         {
             return cancel_source(service, &source).await;
         }
@@ -344,7 +345,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
             return rollback(service, &source).await;
         }
         if matches!(destination.state, State::Aborted | State::Expired) {
-            return recovery::reconcile_ended(service, &context.launcher, source, &view.attempts)
+            return recovery::reconcile_ended(service, context, _guard, source, &view.attempts)
                 .await;
         }
         if destination.failed_phase == Some(Phase::Start)
