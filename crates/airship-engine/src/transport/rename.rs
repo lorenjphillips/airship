@@ -32,7 +32,7 @@ fn readonly(home: &Path) -> Result<Option<Connection>> {
     if !home.join("state/control.sqlite3").exists() {
         return Ok(None);
     }
-    let connection = Connection::open_with_flags(
+    let connection = crate::storage::open_connection(
         home.join("state/control.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;

@@ -1,6 +1,7 @@
 use super::*;
 fn database() -> Result<(Connection, Unit)> {
-    let mut connection = Connection::open_in_memory()?;
+    let mut connection =
+        crate::storage::open_connection(":memory:", rusqlite::OpenFlags::default())?;
     connection.execute_batch(storage::SCHEMA)?;
     connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(super::super::store::SCHEMA)?;

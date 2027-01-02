@@ -107,7 +107,7 @@ pub fn state(home: &Path) -> storage::Result<Option<State>> {
         }
         Ok(_) => {}
     }
-    let connection = Connection::open_with_flags(
+    let connection = crate::storage::open_connection(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;

@@ -1,7 +1,7 @@
 use super::*;
 
 fn database() -> Result<Connection> {
-    let db = Connection::open_in_memory()?;
+    let db = crate::storage::open_connection(":memory:", rusqlite::OpenFlags::default())?;
     db.execute_batch(crate::storage::SCHEMA)?;
     db.execute_batch(crate::units::store::SCHEMA)?;
     db.execute_batch(crate::observations::store::SCHEMA)?;
@@ -256,7 +256,14 @@ fn backfill_retries_missing_paths_and_keeps_native_metadata() -> Result<()> {
     let mut db = database()?;
     db.execute_batch(crate::sessions::SCHEMA)?;
     db.execute("INSERT INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed) VALUES('unit','launch','claude','session','fixture','local','/fixture','{}',1,1)", [])?;
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096)
+         INSERT INTO title_backfill(unit,session,runtime,path,pending)
+         SELECT 'old',i,'fixture','',0 FROM n;",
+    )?;
+    db.progress_handler(2000, Some(|| true))?;
     assert!(apply(&mut db, Request::Backfill, 1)?.is_null());
+    db.progress_handler(0, None::<fn() -> bool>)?;
     assert!(current(&db)?["title"].is_null());
     let path = std::env::temp_dir().join(format!(
         "airship-title-backfill-{}.jsonl",

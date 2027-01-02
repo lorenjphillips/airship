@@ -619,7 +619,7 @@ impl<'a> SubmittedInput<'a> {
     }
 
     fn open(path: &std::path::Path) -> Result<Connection> {
-        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let db = crate::storage::open_connection(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(std::time::Duration::ZERO)?;
         Ok(db)
     }
