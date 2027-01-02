@@ -40,7 +40,7 @@ impl Check<'_> {
         }
     }
 }
-fn fixture(attrs: &[syn::Attribute]) -> bool {
+pub(crate) fn fixture(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path().is_ident("test")
             || (attr.path().is_ident("cfg")

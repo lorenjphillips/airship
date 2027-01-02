@@ -8,15 +8,17 @@ use std::{
 
 mod fix;
 mod rules;
+mod sqlite;
 
 pub fn strip_comments(src: &str, lang: Lang, file_name: &str) -> Option<String> {
     fix::strip_lexed(src, file_name, &lex(src, lang))
 }
 
-const RULES: [&str; 9] = [
+const RULES: [&str; 10] = [
     "comments",
     "file-size",
     "markers",
+    "sqlite-open",
     "swift-force",
     "debug-output",
     "unchecked-sendable",

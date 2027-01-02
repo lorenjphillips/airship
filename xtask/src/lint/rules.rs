@@ -12,7 +12,7 @@ fn boundary(text: &str, start: usize, len: usize) -> bool {
         .is_some_and(|b| ident(*b))
         && !text.as_bytes().get(start + len).is_some_and(|b| ident(*b))
 }
-fn test_file(path: &str) -> bool {
+pub(super) fn test_file(path: &str) -> bool {
     ["/tests/", "/Tests/", "/benches/"]
         .iter()
         .any(|s| path.contains(s))
@@ -355,6 +355,7 @@ fn targets(files: &[Source]) -> Vec<String> {
     dirs
 }
 pub(super) fn tree(files: &[Source], hits: &mut Vec<Hit>) {
+    super::sqlite::check(files, hits);
     let drop_files = hits
         .iter()
         .filter(|h| h.rule == "drop-sites")
@@ -527,6 +528,47 @@ mod tests {
         let src = "unbounded_channel(); mpsc::channel( ); mpsc::channel(4); x::unbounded(); my_unbounded_channel(); \"mpsc::channel()\";\n#[cfg(test)]\nmod tests { unbounded_channel(); }";
         assert_eq!(check("crates/a.rs", src, "rust-unbounded").len(), 3);
         assert!(check("crates/a/tests/a.rs", src, "rust-unbounded").is_empty());
+    }
+    #[test]
+    fn sqlite_opens_require_the_store_helper_only_in_production() {
+        let open = "fn open_connection() { Connection::open(path); }";
+        let hits = tree_hits(&[
+            (
+                "crates/a/src/lib.rs",
+                r#"
+                #[cfg(test)] mod fixtures;
+                #[cfg(test)] mod tests { fn run() { Connection::open(path); } }
+                fn run() {
+                    Connection::open_in_memory();
+                    Connection::open(":memory:");
+                    rusqlite::Connection::open_with_flags(path, flags);
+                }
+            "#,
+            ),
+            ("crates/a/src/fixtures.rs", open),
+            ("crates/a/src/tests.rs", open),
+            ("crates/a/src/db_tests.rs", open),
+            ("crates/a/tests/db.rs", open),
+            ("crates/a/src/db.rs", open),
+            (
+                "crates/airship-engine/src/storage/mod.rs",
+                "fn open_connection() { Connection::open_with_flags(path, flags); }
+                 fn other() { rusqlite::Connection::open(path); }",
+            ),
+        ]);
+        let paths = hits
+            .iter()
+            .filter(|h| h.rule == "sqlite-open")
+            .map(|h| h.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            [
+                "crates/a/src/lib.rs",
+                "crates/a/src/db.rs",
+                "crates/airship-engine/src/storage/mod.rs"
+            ]
+        );
     }
     #[test]
     fn drop_sites_pass_only_when_concentrated() {

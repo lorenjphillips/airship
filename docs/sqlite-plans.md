@@ -34,3 +34,7 @@ No reader needed a parameter replaced with a literal. The other reads of these t
 | config_publication_pending | Admission and recovery specify the literal intent phase. |
 
 Cost tests interrupt SQLite at a virtual machine instruction budget with unrelated history present. This checks that work stays bounded even where another index can satisfy the same lookup.
+
+For issue 670, the `sqlite-open` lint requires production file opens under `crates/` to go through `storage::open_connection`. Test code and in-memory opens are exempt. The baseline allows zero direct opens outside the helper.
+
+Hold admission runs with a 2,000-instruction budget both while a hold blocks dispatch and after release. With 4,096 historical holds, the second attempt must establish that no active hold remains. Dispatch succeeded within budget with the normal query. Temporarily forcing a table scan with `NOT INDEXED` caused SQLite to interrupt the test.
