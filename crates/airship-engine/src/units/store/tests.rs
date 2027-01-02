@@ -9,7 +9,7 @@ mod moving;
 mod progress;
 mod trust;
 fn database() -> Result<Connection> {
-    let connection = Connection::open_in_memory()?;
+    let connection = crate::storage::open_connection(":memory:", rusqlite::OpenFlags::default())?;
     connection.execute_batch(storage::SCHEMA)?;
     connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(SCHEMA)?;
@@ -1293,10 +1293,13 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
     )?
     .ok_or(Error::Closed)?;
     assert_eq!(held.session_id, "native-session");
+    conversation_cost::seed_released_holds(&connection)?;
+    connection.progress_handler(2000, Some(|| true))?;
     assert!(matches!(
         steps::apply(&mut connection, claim(claimed.revision, true), 1008),
         Err(Error::InvalidRequest("unit_moving"))
     ));
+    connection.progress_handler(0, None::<fn() -> bool>)?;
     let receipt = steps::apply(
         &mut connection,
         steps::Request::MoveReceipt {

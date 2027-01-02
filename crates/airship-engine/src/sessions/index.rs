@@ -104,47 +104,45 @@ pub(super) fn open(paths: &Paths, now: u64) -> Result<Connection> {
     {
         return Err(Error::InvalidRequest("session_index"));
     }
-    let connection = Connection::open(&path)?;
+    let connection = crate::storage::open_connection(&path, rusqlite::OpenFlags::default())?;
     let after = std::fs::symlink_metadata(&path)?;
     if after.dev() != metadata.dev() || after.ino() != metadata.ino() {
         return Err(Error::RevisionChanged);
     }
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    configure(&connection, now)?;
+    Ok(connection)
+}
+
+pub(super) fn configure(connection: &Connection, now: u64) -> Result<()> {
     connection.busy_timeout(Duration::from_millis(250))?;
-    connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
-CREATE TABLE IF NOT EXISTS retention_check(id INTEGER PRIMARY KEY,token BLOB NOT NULL);
+    connection.execute_batch(
+        "PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
+    )?;
+    if connection.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 0 {
+        let tx = connection.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS retention_check(id INTEGER PRIMARY KEY,token BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS index_meta(singleton INTEGER PRIMARY KEY,generation TEXT NOT NULL,version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,path TEXT NOT NULL,stamp TEXT NOT NULL,offset INTEGER NOT NULL,target INTEGER NOT NULL,complete INTEGER NOT NULL,warning TEXT);
 DROP TABLE IF EXISTS message_checkpoints;
 CREATE TABLE IF NOT EXISTS checkpoints(source TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,segments TEXT NOT NULL,messages TEXT);
 CREATE TABLE IF NOT EXISTS versions(source TEXT NOT NULL,id TEXT NOT NULL,born INTEGER NOT NULL,dead INTEGER,position INTEGER NOT NULL,ts REAL NOT NULL,byte_offset INTEGER NOT NULL,payload TEXT NOT NULL,text TEXT NOT NULL,folded TEXT NOT NULL,PRIMARY KEY(source,id,born));
+CREATE INDEX IF NOT EXISTS version_dead ON versions(dead) WHERE dead IS NOT NULL;
 CREATE INDEX IF NOT EXISTS version_order ON versions(ts DESC,source,id);
 CREATE INDEX IF NOT EXISTS version_source ON versions(source,dead,position);
 DROP TABLE IF EXISTS token_totals;
 CREATE TABLE IF NOT EXISTS usage_totals(source TEXT NOT NULL,id TEXT NOT NULL,tokens INTEGER NOT NULL,observed REAL,input INTEGER,cache_write INTEGER,cache_write_5m INTEGER,cache_write_1h INTEGER,cache_read INTEGER,output INTEGER,reasoning INTEGER,requests INTEGER,cold_requests INTEGER,PRIMARY KEY(source,id));
 CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY,scope TEXT NOT NULL,version INTEGER,refs TEXT NOT NULL,warnings TEXT NOT NULL,prepared INTEGER NOT NULL,created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS cursors(id TEXT PRIMARY KEY,root TEXT NOT NULL,boundary TEXT,created INTEGER NOT NULL);
-CREATE TEMP TABLE owners(source TEXT NOT NULL,unit TEXT NOT NULL,name TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(source,name));")?;
-    connection.execute(
-        "INSERT OR IGNORE INTO index_meta VALUES(1,?1,0)",
-        [random_hex(16)?],
-    )?;
-    connection.execute(
-        "DELETE FROM snapshots WHERE created<?1",
-        [db(now.saturating_sub(900))?],
-    )?;
-    connection.execute("DELETE FROM snapshots WHERE id IN (SELECT id FROM snapshots ORDER BY created DESC,id DESC LIMIT -1 OFFSET 32)", [])?;
-    connection.execute(
-        "DELETE FROM cursors WHERE root NOT IN (SELECT id FROM snapshots)",
-        [],
-    )?;
-    connection.execute("DELETE FROM cursors WHERE id IN (SELECT id FROM cursors ORDER BY created DESC,id DESC LIMIT -1 OFFSET 128)", [])?;
-    let floor: Option<u64> =
-        connection.query_row("SELECT min(version) FROM snapshots", [], |row| {
-            storage::optional_unsigned(row, 0)
-        })?;
-    connection.execute("DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions WHERE dead IS NOT NULL AND dead<=?1 LIMIT 1000)", [db(floor.unwrap_or(i64::MAX as u64))?])?;
-    Ok(connection)
+PRAGMA user_version=1;")?;
+        tx.execute(
+            "INSERT OR IGNORE INTO index_meta VALUES(1,?1,0)",
+            [random_hex(16)?],
+        )?;
+        tx.commit()?;
+    }
+    connection.execute_batch("CREATE TEMP TABLE owners(source TEXT NOT NULL,unit TEXT NOT NULL,name TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(source,name));")?;
+    retention::expire(connection, now)
 }
 
 pub(super) fn owners(index: &Connection, references: &[Reference]) -> Result<()> {

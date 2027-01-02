@@ -1,0 +1,54 @@
+# SQLite statement reuse
+
+For issue 666, the engine enables SQLite's query planner stability guarantee when opening a store connection. Doing this before the first query also covers migration checks before the writer applies its pragmas. Open flags, locking, durability and the schema are unchanged.
+
+On a disposable store opened by the production writer, 20,000 cached transcript upserts over eight event IDs produced 19,999 re-preparations with stable plans disabled and zero with them enabled. The regression test checks both the execution count and the re-preparation count across cache returns.
+
+## Partial index audit
+
+No reader needed a parameter replaced with a literal. The other reads of these tables use independent keys, include history outside the partial index, or perform maintenance. No production query binds a LIKE or GLOB pattern. The provisional title trigger builds one pattern from the new launch ID. The bound LIKE in the session growth tests is test-only.
+
+| Index | How readers select the indexed rows |
+| --- | --- |
+| title_backfill_pending | Backfill uses pending=1 and binds the cutoff. |
+| invalid_root | PID verification repeats the null, type and range checks. |
+| stop_evidence_null | Verification includes launches with IS NULL. |
+| stop_pid_null | The PID lookup also includes launches with IS NULL. |
+| unit_jobs_unfinished | Snapshot job and closing-unit reads exclude finished and cancelled literally. |
+| units_active_name | Snapshots, admission, completion, step verification, policy, permissions, providers, usage and uninstall specify closed IS NULL. |
+| units_closed_panes | Previous panes requires both closed and pane to be non-null. |
+| units_closed_lanes | Lane lookup repeats the closed, valid JSON, lane and moved-diagnostic conditions. |
+| units_fetches | The timestamp comparison implies a non-null fetch time. The closed and valid JSON conditions are explicit. |
+| units_closed_branches | The cutoff comparison implies a non-null close time. Role, JSON, worktree, branch type and detach checks are literal. |
+| units_aliases | Alias selection checks valid JSON and excludes the literal empty object. |
+| units_closed_owner | Owner lookup binds the owner and specifies closed, valid JSON and lane. |
+| units_worktree | Path lookup requires valid JSON. |
+| units_project | Latest project requires valid JSON and absent worktree and runner. |
+| units_cwd | Directory and workspace lookups require valid JSON. |
+| units_launch_cwd | Workspace launch directory lookup requires valid JSON. |
+| units_env | Environment lookup requires valid JSON. |
+| deliverable_lanes (temporary) | The completion view uses the bare deliverable predicate. |
+| runner_step_active_hold | Hold admission specifies released=0. |
+| operations_active | The active_operations view repeats the literal phase, outcome and send exclusions. |
+| version_dead | Version cleanup uses dead IS NOT NULL and binds the snapshot cutoff. |
+| operations_cascade | Cascade binds the payload hash and names stop and close literally. |
+| framework_job_active | Admission and recovery name intent and running literally. |
+| config_publication_pending | Admission and recovery specify the literal intent phase. |
+
+Cost tests interrupt SQLite at a virtual machine instruction budget with unrelated history present. This checks that work stays bounded even where another index can satisfy the same lookup.
+
+## Operation and session costs for issue 660
+
+Launch admission counts active operations across generations. Delivery counts active operations and all operations in the requested generation. Both use the same partial index through the existing view, including its exceptions for sends with an unknown delivery or a cancelled phase. The separate total for the generation limit comes from a counter initialized from existing operations. Triggers maintain it in the transaction that inserts, moves or removes an operation.
+
+The writer installs the session schema at initialization. Stores that already seeded sessions still get one title backfill before advancing the seed marker to 2. Subsequent observation commits update the affected session and let the existing triggers schedule title work. The derived session index upgrades unversioned files in a transaction. Each open still creates the temporary owners table and cleans up expired data, using the index on dead versions to skip live history.
+
+SQLite progress callbacks counted virtual machine instructions with stable plans enabled. Each workload used 10,001 distinct completed operation IDs, retained sessions with paths, or live versions from distinct sources, respectively. The index also had one expired version. Open costs cover SQL after connecting to an initialized index.
+
+| Work | Before | After |
+| --- | ---: | ---: |
+| Launch active count | 110,035 | 10 |
+| Delivery total and active counts | 160,057 | 36 |
+| First observation commit with one event | 331,201 | 1,052 |
+| Next commit advancing the transcript offset | 331,017 | 838 |
+| Session index open | 30,412 | 354 |

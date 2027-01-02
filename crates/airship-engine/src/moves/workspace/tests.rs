@@ -104,6 +104,66 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn interrupted_legacy_snapshot_resumes_with_or_without_receipts()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use crate::moves::{Carry, Driver, Request, carry::finish_snapshot};
+    use serde_json::json;
+    let carry = Carry {
+        steps: serde_json::from_value(json!([{
+            "revision":1, "unit_id":"u-planner", "launch_id":"launch", "key":"step",
+            "session_id":"session", "runtime":"stub", "phase":"finished"
+        }]))?,
+        decisions: vec![json!({"status":"moving"})],
+        remote_reported: vec![],
+    };
+    let driver = Driver {
+        host: "origin".into(),
+        operation: "move".into(),
+        service_generation: "generation".into(),
+        epoch: 1,
+        beat: 0,
+    };
+    let request = Request::ImportCarry {
+        id: "move".into(),
+        driver: driver.clone(),
+        carry: carry.clone(),
+    };
+    let expected = format!(
+        r#"{{"ImportCarry":{{"id":"move","driver":{},"steps":{},"decisions":{}}}}}"#,
+        serde_json::to_string(&driver)?,
+        serde_json::to_string(&carry.steps)?,
+        serde_json::to_string(&carry.decisions)?,
+    );
+    assert_eq!(serde_json::to_string(&request)?, expected);
+    let legacy = br#"{"decisions":[{"status":"moving"}],"steps":[{"execution":null,"key":"step","launch_id":"launch","phase":"finished","policy_revision":0,"provider":null,"result":null,"revision":1,"runtime":"stub","session_id":"session","unit_id":"u-planner"}]}"#;
+    for receipts in [vec![], vec![format!("u-lane:{:032x}", 1)]] {
+        let mut carry = carry.clone();
+        carry.remote_reported = receipts;
+        let f = Fixture::new()?;
+        snapshot(&f.source, &f.bundle)?;
+        session::put(
+            &f.bundle,
+            Path::new("session.json"),
+            br#"{"runtime":"stub","files":[]}"#,
+        )?;
+        let path = Path::new("carry.json");
+        session::put(&f.bundle, path, legacy)?;
+        let digest = finish_snapshot(&f.bundle, &carry)?;
+        let bytes = session::read(&f.bundle, path)?;
+        if carry.remote_reported.is_empty() {
+            assert_eq!(bytes.as_slice(), legacy);
+        }
+        let imported: Carry = serde_json::from_slice(&bytes)?;
+        assert_eq!(json!(imported), json!(carry));
+        assert_eq!(finish_snapshot(&f.bundle, &carry)?, digest);
+        carry.decisions.clear();
+        assert!(finish_snapshot(&f.bundle, &carry).is_err());
+        assert_eq!(session::read(&f.bundle, path)?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
 fn portable_git_delta_round_trip_preserves_index_worktree_and_unpushed_history() -> Result<()> {
     let f = Fixture::new()?;
     f.init()?;

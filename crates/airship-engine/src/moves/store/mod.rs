@@ -463,7 +463,12 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 return Err(Error::StoreBusy);
             }
             let decisions = storage::read_decisions(connection,std::time::Instant::now(),1024*1024)?.into_iter().filter(|decision| decision.status == "moving" && matches!(&decision.input.asker,crate::decisions::Asker::Unit { unit } if unit == &source.binding.unit)).map(|decision|serde_json::to_value(decision).map_err(Error::from)).collect::<Result<Vec<_>>>()?;
-            return Ok(Reply::Carry { steps, decisions });
+            let owner = crate::units::session_ops::state(connection, &source.binding.unit)?;
+            return Ok(Reply::Carry(Carry {
+                steps,
+                decisions,
+                remote_reported: owner.remote_reported,
+            }));
         }
         Request::Inspect { id } => return Ok(Reply::View(Box::new(inspect(connection, &id)?))),
         Request::Read { id, role } => {
@@ -582,12 +587,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             persist(&transaction, &record, Some(Phase::Freeze), now)?;
             Reply::Record(Box::new(record))
         }
-        Request::ImportCarry {
-            id,
-            driver,
-            steps,
-            decisions,
-        } => {
+        Request::ImportCarry { id, driver, carry } => {
             let source = authoritative(&transaction, &id, Role::Source)?;
             let destination = read(&transaction, &id, Role::Destination)?;
             check_owner(&destination, &driver)?;
@@ -596,13 +596,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             }
             if source.binding.source != source.binding.destination {
                 crate::units::move_hooks::import_move(&transaction, &source, &destination, now)?;
-                crate::units::move_hooks::import_carry(
-                    &transaction,
-                    &source,
-                    &steps,
-                    &decisions,
-                    now,
-                )?;
+                crate::units::move_hooks::import_carry(&transaction, &source, &carry, now)?;
             }
             Reply::Record(Box::new(destination))
         }

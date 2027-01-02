@@ -664,10 +664,7 @@ pub(crate) fn apply(
         operation
     } else {
         request.key.validate(now)?;
-        let operations: u64 =
-            transaction.query_row("SELECT count(*) FROM operations", [], |row| {
-                unsigned(row, 0)
-            })?;
+        let operations = crate::storage::total_operation_count(&transaction)?;
         if operations >= 180000 {
             return Err(storage::Error::StoreBusy);
         }

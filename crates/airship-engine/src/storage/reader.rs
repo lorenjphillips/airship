@@ -8,7 +8,7 @@ impl Reader {
         let thread = thread::Builder::new()
             .name("storage-reader".into())
             .spawn(move || {
-                let connection = Connection::open_with_flags(
+                let connection = open_connection(
                     path,
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )

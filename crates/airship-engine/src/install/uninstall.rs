@@ -118,7 +118,7 @@ fn maintenance_phase(home: &Path) -> storage::Result<Option<String>> {
     if !database.exists() {
         return Ok(None);
     }
-    let connection = Connection::open_with_flags(
+    let connection = crate::storage::open_connection(
         database,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
@@ -236,7 +236,7 @@ pub fn complete(paths: &Paths, manager: &dyn manager::ServiceManager) -> storage
     let owner = paths.acquire_owner()?;
     owner.validate()?;
     let connection =
-        Connection::open_with_flags(paths.database(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        crate::storage::open_connection(paths.database(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let (bytes, phase): (String, String) = connection.query_row(
         "SELECT plan,phase FROM uninstall_maintenance WHERE singleton=1",
         [],
@@ -433,7 +433,7 @@ pub fn preview(
             json!({"dry_run":true,"keep_data":keep_data,"files_outside_home":[],"stop_units":[]}),
         ));
     }
-    let mut connection = Connection::open_with_flags(
+    let mut connection = crate::storage::open_connection(
         database,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;

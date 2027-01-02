@@ -309,6 +309,14 @@ impl RootCache {
     }
 }
 
+fn active_jobs(connection: &Connection) -> Result<Vec<String>> {
+    let mut statement =
+        connection.prepare("SELECT id FROM framework_jobs WHERE phase IN ('intent','running')")?;
+    Ok(statement
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 fn prune(transaction: &Transaction<'_>) -> Result<()> {
     const STALE: &str = "SELECT id FROM framework_jobs WHERE phase NOT IN ('intent','running') ORDER BY created_at DESC,id DESC LIMIT -1 OFFSET ?1";
     transaction.execute(
@@ -580,14 +588,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     event(&tx, &job, phase, now)?;
                 }
                 Request::Recover => {
-                    let jobs = {
-                        let mut statement = tx.prepare(
-                            "SELECT id FROM framework_jobs WHERE phase IN ('intent','running')",
-                        )?;
-                        statement
-                            .query_map([], |row| row.get::<_, String>(0))?
-                            .collect::<rusqlite::Result<Vec<_>>>()?
-                    };
+                    let jobs = active_jobs(&tx)?;
                     for job in jobs {
                         tx.execute(
                             "UPDATE framework_jobs SET phase='unknown',updated_at=?1 WHERE id=?2",

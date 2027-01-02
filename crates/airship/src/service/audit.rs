@@ -13,7 +13,7 @@ pub(super) struct Background {
     active: Option<(u64, bool)>,
     swept: Option<std::time::Instant>,
     moves_swept: Option<tokio::time::Instant>,
-    delivery: Option<(u64, bool)>,
+    delivery: Option<(u64, Vec<String>)>,
     tags: Option<(u64, bool)>,
     notices: Option<u64>,
     reporting: Option<oneshot::Receiver<()>>,
@@ -36,9 +36,6 @@ async fn pending(
     {
         DbReply::Moves(airship_engine::moves::Reply::Records(records)) => {
             records.iter().any(|record| !record.state.terminal())
-        }
-        DbReply::Delivery(airship_engine::delivery::Reply::PendingUnits(units)) => {
-            !units.is_empty()
         }
         DbReply::ConfigControlled(value) => !value
             .as_array()
@@ -117,16 +114,16 @@ impl Background {
     }
 
     pub(super) async fn delivery(&mut self, service: &Service) -> Result<bool, ErrorRecord> {
-        let pending = pending(
-            service,
-            &mut self.delivery,
-            DbRequest::Delivery(airship_engine::delivery::Request::WorkUnits),
-        )
-        .await?;
-        if pending {
-            super::delivery::poll(service).await?;
-        }
-        Ok(pending)
+        let revision = super::units::background_revision(service).await?;
+        let pending = match &self.delivery {
+            Some((saved, units)) if *saved == revision => units,
+            _ => {
+                let units = super::delivery::work_units(service).await?;
+                &self.delivery.insert((revision, units)).1
+            }
+        };
+        super::delivery::poll_units(service, pending, now).await?;
+        Ok(!pending.is_empty())
     }
 
     pub(super) async fn notices(&mut self, service: &Service) -> Result<(), ErrorRecord> {

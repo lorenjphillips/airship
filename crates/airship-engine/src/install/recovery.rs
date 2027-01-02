@@ -265,7 +265,7 @@ pub fn start_registered(
 
 fn pending(home: &Path) -> Result<bool, ErrorRecord> {
     let read = || -> rusqlite::Result<bool> {
-        let connection = rusqlite::Connection::open_with_flags(
+        let connection = crate::storage::open_connection(
             home.join("state/control.sqlite3"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;

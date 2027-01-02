@@ -24,7 +24,6 @@ WHEN OLD.runtime<>NEW.runtime OR OLD.session<>NEW.session BEGIN
 END;
 CREATE TABLE IF NOT EXISTS title_backfill(unit TEXT NOT NULL,session TEXT NOT NULL,runtime TEXT NOT NULL,path TEXT NOT NULL,offset INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 1,next_at INTEGER NOT NULL DEFAULT 0,custom_seen INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(unit,session));
 CREATE INDEX IF NOT EXISTS title_backfill_pending ON title_backfill(next_at,unit,session) WHERE pending=1;
-INSERT OR IGNORE INTO title_backfill(unit,session,runtime,path) SELECT unit,session,runtime,path FROM retained_sessions WHERE path IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS title_backfill_insert AFTER INSERT ON retained_sessions WHEN NEW.path IS NOT NULL BEGIN
  INSERT OR IGNORE INTO title_backfill(unit,session,runtime,path) VALUES(NEW.unit,NEW.session,NEW.runtime,NEW.path);
 END;
@@ -111,7 +110,6 @@ pub(crate) fn observe(
     let Some(session) = projection.fence.session.as_deref() else {
         return Ok(());
     };
-    connection.execute_batch(SCHEMA)?;
     connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT id,launch_id,json_extract(spec,'$.runtime'),session_id,name,host,json_extract(spec,'$.cwd'),coalesce(json_extract(spec,'$.launch.env'),'{}'),started,started,closed FROM units WHERE id=?1 AND session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=units.id AND p.launch=units.launch_id)",[&projection.fence.unit])?;
     let env: Option<String> = connection
         .query_row(
@@ -178,16 +176,20 @@ pub(crate) fn observe(
 }
 
 pub(crate) fn seed(connection: &Connection) -> storage::Result<()> {
-    if connection.query_row(
+    let seeded: i64 = connection.query_row(
         "SELECT seeded FROM retained_session_state WHERE id=1",
         [],
-        |row| row.get::<_, bool>(0),
-    )? {
+        |row| row.get(0),
+    )?;
+    if seeded >= 2 {
         return Ok(());
     }
-    connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT id,launch_id,json_extract(spec,'$.runtime'),session_id,name,host,json_extract(spec,'$.cwd'),coalesce(json_extract(spec,'$.launch.env'),'{}'),started,started,closed FROM units WHERE session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=units.id AND p.launch=units.launch_id)", [])?;
-    connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT h.unit_id,h.launch_id,h.runtime,h.session_id,h.name,h.host,h.cwd,coalesce(json_extract(s.spec,'$.launch.env'),'{}'),h.started,h.closed,h.closed FROM unit_history h LEFT JOIN unit_launch_specs s ON s.launch=h.launch_id WHERE h.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=h.unit_id AND p.launch=h.launch_id)", [])?;
-    connection.execute("UPDATE retained_session_state SET seeded=1 WHERE id=1", [])?;
+    connection.execute("INSERT OR IGNORE INTO title_backfill(unit,session,runtime,path) SELECT unit,session,runtime,path FROM retained_sessions WHERE path IS NOT NULL;", [])?;
+    if seeded == 0 {
+        connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT id,launch_id,json_extract(spec,'$.runtime'),session_id,name,host,json_extract(spec,'$.cwd'),coalesce(json_extract(spec,'$.launch.env'),'{}'),started,started,closed FROM units WHERE session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=units.id AND p.launch=units.launch_id)", [])?;
+        connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT h.unit_id,h.launch_id,h.runtime,h.session_id,h.name,h.host,h.cwd,coalesce(json_extract(s.spec,'$.launch.env'),'{}'),h.started,h.closed,h.closed FROM unit_history h LEFT JOIN unit_launch_specs s ON s.launch=h.launch_id WHERE h.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=h.unit_id AND p.launch=h.launch_id)", [])?;
+    }
+    connection.execute("UPDATE retained_session_state SET seeded=2 WHERE id=1", [])?;
     Ok(())
 }
 

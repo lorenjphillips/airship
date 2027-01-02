@@ -2,10 +2,19 @@ use super::{Snapshot, Unit};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-pub fn reportable<'a>(units: &'a [Unit], owners: &BTreeSet<&str>) -> Vec<&'a Unit> {
+pub fn completion_parent(lane: &Unit, forwarded: bool) -> Option<&str> {
+    let parent = lane.spec.parent.as_deref()?;
+    Some(if forwarded { parent } else { unit_id(parent) })
+}
+
+pub fn reportable<'a>(
+    units: &'a [Unit],
+    owners: &BTreeSet<&str>,
+    forwarded: bool,
+) -> Vec<&'a Unit> {
     let mut lanes: Vec<_> = units.iter().collect();
     lanes.retain(|unit| {
-        let owner = unit.spec.parent.as_deref();
+        let owner = completion_parent(unit, forwarded);
         unit.spec.role == "lane"
             && unit.spec.runner.is_some()
             && unit.phase != "stop_intent"

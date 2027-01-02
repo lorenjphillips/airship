@@ -318,9 +318,7 @@ fn queue(connection: &mut Connection, change: Change, now: u64) -> Result<Reply>
     if change.dry_run {
         return Ok(Reply::Validated);
     }
-    let count: u64 = transaction.query_row("SELECT count(*) FROM operations", [], |row| {
-        unsigned(row, 0)
-    })?;
+    let count = crate::storage::total_operation_count(&transaction)?;
     if count >= 180000 {
         return Err(Error::StoreBusy);
     }

@@ -1,3 +1,4 @@
+mod plans;
 use super::*;
 use crate::operations::{InspectionScope, RequestKey};
 use std::future::Future;
@@ -1252,9 +1253,7 @@ fn substituted_lock_inode_fences_owner() -> TestResult {
 fn cached_observation_replay_cannot_bypass_owner_admission() -> TestResult {
     let fixture = Fixture::new()?;
     let mut database = fixture.database()?;
-    database.connection.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation','cache-operation','cache-request',1000,'external:fixture','hash',x'7b7d','start','succeeded','confirmed',1,1000,1000,0)", [])?;
-    database.connection.execute("INSERT INTO units VALUES('cache-unit','fixture','local','{}','cache-launch','session','%1','live',NULL,2,1000,NULL,'cache-operation')", [])?;
-    database.connection.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('cache-launch','cache-operation','cache-unit','released',1000)", [])?;
+    plans::seed_observation(&database)?;
     let commit = |revision| crate::observations::Request::Commit {
         projection: Box::new(crate::observations::Projection {
             fence: crate::observations::Fence {

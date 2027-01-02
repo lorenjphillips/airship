@@ -165,6 +165,12 @@ fn verification_skips_closed_owners_and_their_steps() -> Result<()> {
     initialize(&db)?;
     db.progress_handler(10000, Some(|| true))?;
     initialize(&db)?;
+    db.progress_handler(0, None::<fn() -> bool>)?;
+    db.execute(
+        "INSERT INTO unit_stop_pids SELECT launch,43 FROM unit_stop_evidence",
+        [],
+    )?;
+    db.progress_handler(10000, Some(|| true))?;
     assert_eq!(verification_roots(&db)?, [root.managed()?]);
     Ok(())
 }
@@ -322,5 +328,15 @@ fn candidates_parse_launch_and_detached_starts_and_reject_unindexable_payloads()
     db.execute_batch("DELETE FROM unit_stop_evidence")?;
     db.execute_batch("INSERT INTO unit_stop_pids VALUES(NULL,43)")?;
     assert!(candidates(44).is_err());
+    Ok(())
+}
+
+pub(super) fn seed_released_holds(connection: &Connection) -> Result<()> {
+    connection.execute(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096)
+         INSERT INTO runner_step_holds SELECT unit,'archived-'||i,launch,1,payload,NULL
+         FROM runner_step_holds CROSS JOIN n WHERE released=0",
+        [],
+    )?;
     Ok(())
 }

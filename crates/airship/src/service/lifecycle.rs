@@ -152,7 +152,7 @@ pub(super) fn verify_offline(
     }
 }
 
-async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>>>(
+pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>>>(
     service: &Arc<Service>,
     mut stop: watch::Receiver<bool>,
     tick: Duration,

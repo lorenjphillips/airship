@@ -13,7 +13,7 @@ fn framework_message(
     message: &FrameworkMessage,
     now: u64,
 ) -> Result<()> {
-    use crate::units::{move_hooks, session_ops};
+    use crate::units::{lineage, move_hooks, session_ops};
     move_hooks::require_available(tx, unit)?;
     let valid: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase='live')",
@@ -28,37 +28,46 @@ fn framework_message(
     {
         return Err(Error::RevisionChanged);
     }
-    let save = |id: &str, state: &session_ops::State| -> Result<()> {
-        tx.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![id,serde_json::to_string(state)?])?;
-        Ok(())
-    };
+    let mut seen = std::collections::HashSet::new();
     for (child, generation) in &message.completions {
-        if let Some((_, id)) = child.split_once(':') {
-            let receipt = format!("{id}:{generation}");
-            if saved.remote_reported.contains(&receipt) {
-                return Err(Error::RevisionChanged);
-            }
-            if saved.remote_reported.len() >= 4096 {
-                return Err(Error::StoreBusy);
-            }
-            saved.remote_reported.insert(receipt);
+        let id = lineage::unit_id(child);
+        if !seen.insert((id, generation)) || saved.has_receipt(id, generation) {
+            return Err(Error::RevisionChanged);
+        }
+    }
+    let mut receipts = Vec::new();
+    for (child, generation) in &message.completions {
+        let id = lineage::unit_id(child);
+        if id != child {
+            receipts.push(format!("{id}:{generation}"));
             continue;
         }
-        let owned: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND json_extract(spec,'$.parent')=?3)",
-            params![child, generation, unit], |row| row.get(0))?;
+        let parent = tx
+            .query_row(
+                "SELECT json_extract(spec,'$.parent') FROM units WHERE id=?1 AND launch_id=?2",
+                params![child, generation],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        if child == unit || parent.as_deref().map(lineage::unit_id) != Some(unit) {
+            return Err(Error::RevisionChanged);
+        }
         let mut state = session_ops::state(tx, child)?;
-        if !owned || child == unit || state.reported_launch.as_ref() == Some(generation) {
+        if state.reported_launch.as_ref() == Some(generation) {
             return Err(Error::RevisionChanged);
         }
         state.reported_launch = Some(generation.clone());
-        save(child, &state)?;
+        session_ops::save(tx, child, &state)?;
+    }
+    if !receipts.is_empty() {
+        saved.merge_receipts(&receipts);
     }
     if let Some(finding) = &message.finding {
         crate::framework::jobs::remember(tx, finding)?;
     }
     saved.framework_sent_at = now;
-    save(unit, &saved)
+    session_ops::save(tx, unit, &saved)
 }
 
 fn remove(tx: &Transaction<'_>, queue: &mut Queue, message: &Message, now: u64) -> Result<()> {
@@ -197,7 +206,7 @@ pub(super) fn mutation(
     if authorization.policy_revision != policy {
         return Err(Error::RevisionChanged);
     }
-    let (count,running):(u64,u64)=tx.query_row("SELECT count(*),(SELECT count(*) FROM active_operations WHERE generation=?1) FROM operations WHERE generation=?1",[&generation],|row|Ok((unsigned(row,0)?,unsigned(row,1)?)))?;
+    let (count, running) = crate::storage::generation_counts(&tx, &generation)?;
     if count >= 180000 || running >= 1024 {
         return Err(Error::StoreBusy);
     }

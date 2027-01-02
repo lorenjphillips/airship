@@ -121,6 +121,10 @@ impl CommitCache {
     }
 }
 
+pub(crate) const UPSERT_EVENT: &str = "INSERT INTO runtime_transcript_events(unit,launch,id,payload,position)
+    VALUES(?1,?2,?3,?4,(SELECT coalesce(max(position)+1,0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2))
+    ON CONFLICT(unit,launch,id) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload";
+
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS runtime_pending_policy(unit TEXT PRIMARY KEY REFERENCES units(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runtime_observations(unit TEXT PRIMARY KEY REFERENCES units(id),launch TEXT NOT NULL REFERENCES unit_launches(id),session TEXT,runtime TEXT NOT NULL,unit_revision INTEGER NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL);
@@ -334,7 +338,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             stored |= current.is_none();
             for event in events {
                 let payload = serde_json::to_string(&event)?;
-                stored |= transaction.prepare_cached("INSERT INTO runtime_transcript_events(unit,launch,id,payload,position) VALUES(?1,?2,?3,?4,(SELECT coalesce(max(position)+1,0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2)) ON CONFLICT(unit,launch,id) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload")?.execute(params![fence.unit,fence.launch,event.id,payload])? > 0;
+                stored |= transaction.prepare_cached(UPSERT_EVENT)?.execute(params![
+                    fence.unit,
+                    fence.launch,
+                    event.id,
+                    payload
+                ])? > 0;
             }
             if let Some(retain) = retain {
                 stored |= keep(&transaction, fence, &retain)?;

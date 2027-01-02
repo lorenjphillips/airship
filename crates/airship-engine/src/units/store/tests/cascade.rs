@@ -75,7 +75,9 @@ fn closed_job_history_does_not_crowd_out_stops_expiry_or_replay() -> Result<()> 
     let Reply::Accepted { unit: pending, .. } = apply(&mut db, inert.clone(), 1004)? else {
         return Err(Error::Closed);
     };
+    db.progress_handler(10000, Some(|| true))?;
     let saved = snapshot(&db)?;
+    db.progress_handler(0, None::<fn() -> bool>)?;
     assert!(
         saved
             .jobs
@@ -141,11 +143,19 @@ fn stopping_an_orchestrator_marks_its_three_lanes_and_admits_no_more() -> Result
         "INSERT INTO move_reservations VALUES('move','two',1004)",
         [],
     )?;
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10001)
+         INSERT INTO operations
+         SELECT 'generation','prior-'||i,'prior-'||i,1000,'fixture','hash',NULL,'stop',
+                'succeeded','confirmed',1,'{}',1000,1001,NULL,0 FROM n;",
+    )?;
+    db.progress_handler(10000, Some(|| true))?;
     let Reply::Cascade { blocked, lanes, .. } = apply(&mut db, cascade.clone(), 1003)? else {
         return Err(Error::Closed);
     };
     assert!(blocked);
     assert_eq!(lanes, ["nested", "one"]);
+    db.progress_handler(0, None::<fn() -> bool>)?;
     let Reply::Cascade { pending, lanes, .. } = apply(&mut db, cascade, 1004)? else {
         return Err(Error::Closed);
     };
@@ -292,7 +302,7 @@ fn closed_launch_history_keeps_snapshot_and_begin_available() -> Result<()> {
     else {
         return Err(Error::Closed);
     };
-    let reportable = lineage::reportable(&source.units, &["planner"].into());
+    let reportable = lineage::reportable(&source.units, &["planner"].into(), false);
     let reports = session_ops::Request::Completions {
         units: reportable.iter().map(|unit| unit.id.clone()).collect(),
         forwarded: false,
@@ -380,7 +390,19 @@ fn closed_units_leave_the_snapshot_and_remain_in_history() -> Result<()> {
     let saved = snapshot(&db)?;
     assert_eq!(saved.units.len(), 1);
     assert_eq!(saved.units[0].name, "planner");
+    db.execute("INSERT OR IGNORE INTO unit_session_state SELECT id,'{\"alias_launches\":{}}' FROM units WHERE closed IS NOT NULL", [])?;
     db.progress_handler(10000, Some(|| true))?;
+    for selection in [
+        Selection::Fetches(1),
+        Selection::Worktree("/missing".into()),
+        Selection::Aliases,
+    ] {
+        assert!(read::select(&db, &selection)?.is_empty());
+    }
+    assert!(matches!(
+        apply(&mut db, Request::ClosedLanes(saved.units[0].id.clone()), 1002)?,
+        Reply::ClosedLanes(ids) if ids.is_empty()
+    ));
     assert_eq!(snapshot(&db)?.units.len(), 1);
     db.execute("UPDATE units SET pane='%8' WHERE id='past-2'", [])?;
     let panes = read::select(&db, &Selection::PreviousPanes("build".into()))?;

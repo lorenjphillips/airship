@@ -273,14 +273,19 @@ pub(crate) fn release_source(
 pub(crate) fn import_carry(
     transaction: &rusqlite::Transaction<'_>,
     source: &crate::moves::Record,
-    steps: &[super::steps::Step],
-    decisions: &[serde_json::Value],
+    carry: &crate::moves::Carry,
     now: u64,
 ) -> Result<()> {
-    if steps.len() > 1000 || decisions.len() > 1000 {
+    if carry.steps.len() > 1000 || carry.decisions.len() > 1000 {
         return Err(Error::StoreBusy);
     }
-    for step in steps {
+    if !carry.remote_reported.is_empty() {
+        let unit = &source.binding.unit;
+        let mut owner = super::session_ops::state(transaction, unit)?;
+        owner.merge_receipts(&carry.remote_reported);
+        super::session_ops::save(transaction, unit, &owner)?;
+    }
+    for step in &carry.steps {
         if step.unit_id != source.binding.unit {
             return Err(Error::Refused);
         }
@@ -313,7 +318,7 @@ pub(crate) fn import_carry(
             )?;
         }
     }
-    for value in decisions {
+    for value in &carry.decisions {
         let mut decision: crate::decisions::Decision = serde_json::from_value(value.clone())?;
         if !matches!(&decision.input.asker,crate::decisions::Asker::Unit{unit} if unit == &source.binding.unit)
             || decision.status != "moving"
