@@ -43,9 +43,8 @@ extension View {
         backgroundPreferenceValue(ChatRows.self) { rows in
             GeometryReader { proxy in
                 let extent = ChatExtent(proxy, rows: rows)
-                ChatMeasurement(value: extent, initial: true) { [history = chat.history] _, extent, view in
+                ChatMeasurement(value: extent, initial: true) { [history = chat.history] _, extent in
                     guard history === chat.history else { return }
-                    scroll.viewport = view.enclosingScrollView
                     scroll.extent = extent
                     scroll.moved(to: extent.region, history: history, page: page)
                 }
@@ -60,7 +59,6 @@ struct ChatExtent: Equatable {
     let short: Bool
     let visibleRows: [String]
     let first: String?
-    var firstOffset: CGFloat = 0
 }
 
 extension ChatExtent {
@@ -74,13 +72,9 @@ extension ChatExtent {
         for row in rows {
             let frame = proxy[row.bounds]
             guard frame.height > 0, frame.intersects(viewport) else { continue }
-            let intersection = frame.intersection(viewport).height
-            let fraction = intersection / frame.height
+            let fraction = frame.intersection(viewport).height / frame.height
             if fraction >= 0.000_001 { visible.append(row.id) }
-            if anchor == nil, fraction >= 0.01 || intersection >= viewport.height / 2 {
-                anchor = row.id
-                firstOffset = frame.minY - viewport.minY
-            }
+            if fraction >= 0.01, anchor == nil { anchor = row.id }
         }
         visibleRows = visible
         first = anchor
@@ -97,43 +91,8 @@ final class ChatScroll {
     private var aiming: Task<Void, Never>?
     private static let corrections = 30, detours = [8, 2, 1, 4, 16, 3, 6, 32, 5, 64, 7, 128, 0]
     var extent: ChatExtent?
-    weak var viewport: NSScrollView?
     var visibleRows: [String] { extent?.visibleRows ?? [] }
     private var pinned: (epoch: Int, tail: String?)?
-
-    struct Request: Equatable {
-        let history: ObjectIdentifier
-        let layout: Int
-        let anchorEpoch: Int
-        let find: Int
-        let context: String?
-
-        @MainActor init(_ chat: ChatSession) {
-            history = ObjectIdentifier(chat.history)
-            layout = chat.history.layoutEpoch
-            anchorEpoch = chat.history.anchorEpoch
-            find = chat.find.revision
-            context = chat.contextAnchor.flatMap { id in chat.history.items.contains { $0.id == id } ? id : nil }
-        }
-    }
-
-    @MainActor func position(from old: Request, to new: Request, in chat: ChatSession, _ proxy: ScrollViewProxy,
-                             anchor: String?, offset: CGFloat, disclosure: ChatDisclosure, follow: () -> Void) {
-        let opened = old == new || old.history != new.history
-        if opened || old.layout != new.layout {
-            reset()
-            disclosure.cancel()
-        }
-        if let target = new.context {
-            chat.contextAnchor = nil
-            show(target, in: chat, proxy, find: chat.find)
-        } else if old.find != new.find, let match = chat.find.current {
-            chat.history.browse()
-            show(match.event, in: chat, proxy, find: chat.find)
-        } else if opened || old.anchorEpoch != new.anchorEpoch, chat.contextAnchor == nil, chat.history.browsing, let anchor {
-            show(anchor, in: chat, proxy, find: chat.find, restoring: offset)
-        } else if opened { follow() }
-    }
 
     @MainActor private func hasVisibleRows(in chat: ChatSession) -> Bool {
         visibleRows.contains { chat.rowID($0) == $0 }
@@ -186,35 +145,18 @@ final class ChatScroll {
         }
     }
 
-    @MainActor func show(_ id: String, in chat: ChatSession, _ proxy: ScrollViewProxy, find: ConversationFind? = nil, restoring offset: CGFloat? = nil) {
+    @MainActor func show(_ id: String, in chat: ChatSession, _ proxy: ScrollViewProxy, find: ConversationFind? = nil) {
         cancelPageRestore()
         let match = find?.current, query = find?.query
         let searching = find?.open == true && match?.event == id
-        let revealLine = searching && match.map { $0.field != .message || $0.range.location > 0 } == true
         aim(in: chat, row: id, detour: { Self.detour($0, from: id, in: chat, proxy) }, current: {
             !searching || (find?.open == true && find?.current == match && find?.query == query)
-        }, reveal: { [weak self] in
-            if let offset, let extent = self?.extent {
-                guard extent.first == chat.rowID(id) else { proxy.scrollTo(chat.rowID(id), anchor: .top); return true }
-                let delta = extent.firstOffset - offset
-                if abs(delta) <= 1 { return true }
-                if !revealLine, let viewport = self?.viewport {
-                    let clip = viewport.contentView
-                    let target = clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 0, dy: delta))
-                    if abs(target.minY - clip.bounds.minY) > 0.5 {
-                        clip.scroll(to: target.origin)
-                        viewport.reflectScrolledClipView(clip)
-                    }
-                    return true
-                }
-            }
-            guard revealLine, let find, let match, let query,
+        }, reveal: {
+            guard searching, let find, let match, let query, match.field != .message || match.range.location > 0,
                   let text = find.activeText, text.window != nil, let rect = text.lineRect(for: match, query: query) else { return false }
             if text.visibleRect.contains(rect) { return true }
             return Self.reveal(rect, in: text)
-        }) { [weak self] _ in
-            if offset == nil || self?.extent?.first != chat.rowID(id) { proxy.scrollTo(chat.rowID(id), anchor: .top) }
-        }
+        }) { _ in proxy.scrollTo(chat.rowID(id), anchor: .top) }
     }
 
     @MainActor func updateFind(in chat: ChatSession) -> String? {
@@ -273,7 +215,6 @@ final class ChatScroll {
         pinned = nil
         region = .unavailable
         extent = nil
-        viewport = nil
         top = .none
         interacting = false
         paged = false
@@ -317,7 +258,6 @@ final class ChatScroll {
         if reading && top == .reached { top = .awaitingRows }
         guard history.browsing, let extent, extent.region == current, let first = extent.first else { return }
         history.scrollAnchor = first
-        history.scrollOffset = extent.firstOffset
         guard top == .awaitingRows else { return }
         top = .none
         if history.canPage {
@@ -330,7 +270,7 @@ final class ChatScroll {
 struct ChatMeasurement<Value: Equatable>: NSViewRepresentable {
     let value: Value
     var initial = false
-    let action: (Value, Value, NSView) -> Void
+    let action: (Value, Value) -> Void
 
     @MainActor final class Coordinator {
         var previous: Value?
@@ -351,28 +291,18 @@ struct ChatMeasurement<Value: Equatable>: NSViewRepresentable {
         if coordinator.pending != nil { coordinator.pending = self; return }
         guard coordinator.previous != value else { return }
         coordinator.pending = self
-        Task { @MainActor [weak coordinator, weak view] in
-            guard let coordinator, let view, let next = coordinator.pending else { return }
+        Task { @MainActor [weak coordinator] in
+            guard let coordinator, let next = coordinator.pending else { return }
             coordinator.pending = nil
             guard coordinator.previous != next.value else { return }
             let previous = coordinator.previous ?? next.value
             coordinator.previous = next.value
-            next.action(previous, next.value, view)
+            next.action(previous, next.value)
         }
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         coordinator.pending = nil
-    }
-}
-
-struct ChatScrollView<Content: View>: View {
-    let epoch: Int
-    @ViewBuilder var content: () -> Content
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollView { content() }.id(epoch)
-        }
     }
 }
 
@@ -391,7 +321,7 @@ struct ChatRevisionObserver: View {
     var body: some View {
         GeometryReader { viewport in
             let change = Change(revision: history.revision, inputs: inputs, notice: notice, viewport: viewport.size)
-            ChatMeasurement(value: change) { previous, next, _ in
+            ChatMeasurement(value: change) { previous, next in
                 let revised = previous.revision != next.revision
                 if revised || (next.viewport.width > 0 && next.viewport.height > 0) {
                     action(revised, previous.viewport != next.viewport)

@@ -113,7 +113,7 @@ On `dada3219`, `ChatScrollHarness` paged with row 120 still measured when the ge
 
 Load full message accepts either a single event or a page. Only the requested ID can update the original row. A stream edit, eviction or history replacement while the read is pending invalidates it. Other rows and the pending count stay intact.
 
-A disclosure pauses follow for 350 ms in its own history. Toggling again restarts that interval. Rebuilding the scroll view, restoring another history, leaving the pane or jumping to latest cancels the pause. Only the current history can enter browse mode when the interval ends.
+A disclosure pauses follow for 350 ms in its own history. Toggling again restarts that interval. Restoring another history, leaving the pane or jumping to latest cancels the pause. Only the current history can enter browse mode when the interval ends.
 
 ## Mac harness timing (issue 538)
 
@@ -141,85 +141,19 @@ Five subsequent runs under compiler load recorded these startup times with event
 | 4 | 9.24 ms | 9.47 ms | 150.00 ms |
 | 5 | 5.41 ms | 9.83 ms | 142.09 ms |
 
-### Fixture readiness and visible results (issue 538)
+### Fixture readiness and visible results
 
-The cancellation check waits for the child to record its operation ID and signal acceptance before starting the two-second cancellation clock. The host isolation timer starts when a stalled read has launched. The healthy command's one-second limit and the 0.7 s and 1.6 s cold launch limits include process startup. The preparation heartbeat still has two seconds once preparation begins.
+Before timing cancellation, the harness waits for the child to report the operation ID and signal acceptance. It then allows two seconds for cancellation. The host isolation check waits for a stalled read to start before timing the healthy read and send together. Their one-second limit includes launch. Cold startup still has to show live rows in 0.7 seconds and finish its reads in 1.6 seconds. An established feed has three seconds to report a stop and eight seconds to reconnect.
 
-The lifecycle, recovery and feed fixtures have 15 s to start. When a callback is unavailable they poll every 5 ms. On an established feed, detecting a stop has three seconds and automatic recovery has eight. The sign-in harness sets the model’s pause to one second and holds the refresh until success appears. It then requires the refreshed email during that success state and checks the return to idle separately.
+The lifecycle and recovery checks give fixtures 15 seconds to start. They allow four seconds for all recorded child processes to exit. After a damaged frame or a later ownership reset, the fixture waits for the client to close stdin. It records a failure if stdin stays open for four seconds or the ordinary 25-second lifetime expires. A separate lifecycle check reads the original page, changes ownership and waits for the reset. It holds stdin open for 250 ms to catch a follower that exits on its own, then closes it and checks that the follower exits.
 
-Recovery and lifecycle checks allow four seconds for every recorded child PID to disappear. After a damaged frame or a reset that requires a new follower, including a later change of ownership, the fixture waits for the client to close its input. It records a failure after four seconds and allows one more second before returning. The ordinary 25-second expiry also records a failure. The harness checks these records even if every child has already exited, including followers started under a legacy name.
+The transcript harness times shutdown from the stop request or the stream loss notification. One follower ignores termination to exercise the one-second forced exit. The 1.1-second budget includes reaping and observing the exit. A longer diagnostic wait distinguishes a late exit from a surviving child. The idle CPU sample begins after exit.
 
-A separate timer ends a switch even if the display link never fires. The rendering harness measures page application and first paint separately from activation. Fixture readiness has 15 seconds. First paint, including follower launch, must take less than 100 ms locally and less than three seconds for the delayed remote page. The remote hint must appear in 150–300 ms and full-page framing has 150 ms from launch.
+The rendering harness records page application and first paint separately. Cold first paint from activation must take less than 100 ms locally and less than three seconds for the delayed remote page. A 15-second timer identifies the pending switch even if the display link never fires.
 
-The follower check measures from just before `stop()` until the original PID returns `ESRCH`. Stream loss triggers teardown internally, so that check starts at the end event. One synthetic follower ignores termination and keeps its pipe open to exercise the one-second forced exit in `Transcript.swift:368`. The 15 s wait distinguishes late termination from a surviving child. The idle CPU sample starts only after exit.
+The chat layout harness advances the correction clock once per observed run-loop turn. When loading a streaming history, it spaces pending corrections by the app’s 16 ms interval so the lazy stack can place rows between ticks. Each subsequent revision still gets six turns. An independent 15-second timeout names the stage if the loop never reaches `beforeWaiting`. Quiet append and streaming setup require visible rows, follow mode and a bottom gap within 13 points both on turn 36 and when the first correction sequence finishes. The harness reports the first pinned turn, elapsed time and missed observations. Earlier pages have 15 seconds to arrive. Interactive geometry has three seconds including 100 ms of stable observations.
 
-In the five final checks under release builds, forced exits took 1.044, 1.080, 1.052, 1.007 and 1.051 s. The other 20 stop observations took under 45 ms and the 80 stream-loss exits under 10 ms. The shutdown budget is 1.1 s, allowing 100 ms for dispatch, reaping and observation after the forced exit. The largest measured overrun of the one-second timer was 80.3 ms.
-
-The chat harness advances the correction clock once per observed run-loop turn. A one-shot observer signals after AppKit reaches `beforeWaiting`. The observer and an independent 15 s timer share a single completion on the main queue. Withholding the observer in a temporary build failed at the named quiet append. Withholding the display link in a separate headless control identified the pending switch at zero frames. An empty queue of suspended ticks alone does not prove completion because a resumed correction can still be queued on the main actor. The test build tracks the lifetime of the actual aim tasks.
-
-Quiet append and streaming setup require visible rows, follow mode and a gap within 13 points on both turn 36 and the first turn after the corrections finish. The earlier observation still counts if it fails. In a temporary control, a second load on turn 20 renewed the aim. Reporting a 1,157-point gap only on turn 36 failed the check even though the drain on turn 51 measured 12 points and passed on its own. Each load reports its first pinned turn, elapsed time and misses. The table checks still require 12 quiet turns and at most 300 passes. Earlier pages have 15 s to arrive. Interactive geometry has three seconds including 100 ms of stable observations.
-
-### Find during page replacement
-
-The same history can replace all its rows in the turn that selects a match. The scroll view kept the same history identity in `ChatView.swift`, so the lazy stack could use placements from the previous page. Two temporary headless probes on macOS 27.2.1 repeated the final scenarios after the full layout sequence using the production 16 ms correction sleep. Neither failure healed during two additional seconds of observation without input.
-
-- **Long note.** A detour placed the following reply on turn 5. Returning to the note left no mounted rows at offset 28 with a 1,617-point document and a 373-point viewport. In this two-row page, every detour distance except one resolves to the first row (`ChatScroll.detour`). All 13 detours ran. The missing note and following reply also explain both unavailable Show More measurements.
-- **Tall reply.** The document was only 10,810 points high. At offset 706 the selected row intersected the viewport, but its top stayed 113,903 points above the viewport. The visibility check therefore reported a hit (`ChatScroll.aim`), the height stayed constant and the first-character match uses row positioning instead of line reveal (`ChatScroll.show`).
-
-Resetting only the lazy stack left a blank quiet append with a zero gap and one mounted row outside the viewport in the third trial. Resetting the scroll view directly also recreated the revision observer. All three stream sizes then stayed at offset zero without a correction.
-
-A temporary build reused the scroll view whenever the replacement retained at least one event. It repeated the long-note and tall-reply cases 20 times keeping only the last mounted reply and 20 times keeping only the first, unmounted reply. In all 40 attempts the note was visible and its top was within 1.5 points. The tall reply landed at zero on all 320 samples. These probes support narrowing the rebuild to disjoint pages. The separate full runs below also required Show More to reappear after Find closed.
-
-`ChatHistory.replace` advances the layout epoch only when a nonempty page shares no event IDs with the previous window. A stable parent keeps the revision and Find observers alive while the scroll view and lazy stack get a new identity. Overlapping pages keep the native views that own text selection and keyboard focus. The harness makes a reply first responder, selects text and checks both after reconnect. It repeats the reconnect with keyboard focus on a tool disclosure.
-
-`ChatScroll` observes the history, layout and anchor epochs, Find revision and availability of the requested context event together. A new layout retires the previous aim, measurements and disclosure pause. On the same history the revision observer issues the follow for the new page. A context request stays pending through the empty loading state. Once the requested event is present, Chat targets it after any layout reset, even when Find has only an unrelated local match. Explicit jumps take precedence over restoring a reading position.
-
-### Reader position across replacements (issue 651)
-
-Chat saves the first visible row and its top relative to the viewport while browsing. Reconciliation skips restoration when the earlier-page control and the rows through that anchor keep the same order, identities and versions. If that prefix changes, `show` checks the placement before scrolling. It restores the offset inside a displaced row or reveals the selected Find line. Returning to a cached conversation uses its own saved position. All corrections share the existing 30-attempt limit. A streamed edit does not replace the layout.
-
-The layout harness runs each case with shared IDs and with unrelated IDs. It checks the end of the transcript for following readers and for readers whose anchor disappears. A retained reply must stay within 1.5 points of its prior position, including when the prefix is removed or the reader switches away and back. A later Find result must keep its highlighted line visible even after relocation. Opening and closing a disclosure each get a separate replacement. The context cases suspend the page read through an empty layout and one also loads a partial page before the result arrives. An empty replacement must clear the viewport and browsing state. The harness then restores the old rows or loads unrelated rows and checks the new tail.
-
-With the production code at `92b5e4b6`, both suspended requests lost the target. The selected reply moved from 2,123 points above the viewport to zero, leaving the highlighted glyphs at points 2,294–2,315 outside the 373-point viewport. Switching back and removing the prefix also moved the reply to zero. An intermediate fix restored the Find position but issued one scroll when the rows were unchanged. The harness now requires zero scrolls for the unchanged reply with Find open or closed.
-
-On M4, 20 consecutive headless `chat-layout` runs followed by three consecutive `make check-app` runs passed on the same app sources. The 23 runs covered 414 reader positions. All 437 initial loads passed both pin observations, including 11 that drained after turn 36. The earlier control missed one 8,000-event pin by 1,386 points. None of the 13,800 streamed revisions in the final series missed the six-turn sample. All 368 tall-reply top measurements were zero. The runs used the machine's available capacity without imposing a fixed compiler load.
-
-Against `a5cab382`, moving the retained reply from row 31 to row 61 left the new view at offset zero with the reply unmounted. Refetching immediately after opening a tool also left the offset at zero, with 11,553 points of content in a 445-point viewport. The regression checks the retained reply within 1.5 points of the top and requires a visible, following tail within 13 points of the bottom on each of turns 37–44 after the refetch.
-
-### Earlier headless runs on M4 (app tree `2049676f`)
-
-Main at `d0943bf4` and the reviewed branch rebased onto it had identical production app sources. The final series started on a rebase onto `0d980ea9`. The app tree stayed at `2049676f` through the rebase onto `b281bd07`. Runs of `sh app/Tests/check.sh chat-layout` were serial with closed stdin and service exclusion. Measurements sampled one-minute load and CPU usage every ten seconds during the harness. The idle group includes runs with mean load at most 5 and other compilers and harnesses averaging less than one CPU core. Main needed 43 attempts to collect 20 such runs. Across all 43, the note failed seven times, reconciliation four times and initial pinning three times. The reviewed branch needed 20 attempts. All 20 consecutive final runs qualified as idle, with mean load 2.99 and no individual mean above 3.85.
-
-Both tall-reply checks require the selected event and a top within 1.5 points on every turn from 37 through 44. The long-note failures each comprised a blank jump, an unavailable note position and unavailable Show More measurements in the same run.
-
-| Failures | Main, idle | Rebased PR before fixes, idle | Final, idle | Final, compiling |
-| --- | ---: | ---: | ---: | ---: |
-| Long-note jump | 4/20 | 4/20 | 0/20 | 0/5 |
-| Long-note top position | 4/20 | 4/20 | 0/20 | 0/5 |
-| Show More after Find | 4/20 | 4/20 | 0/20 | 0/5 |
-| Tall reply after in-place replacement | 0/20 | 0/20 | 0/20 | 0/5 |
-| Tall reply after reconciliation | 1/20 | 4/20 | 0/20 | 0/5 |
-| Initial stream pin | 0/20 | 1/20 | 0/20 | 0/5 |
-| Pin at turn 36 and correction drain | — | — | 0/20 | 0/5 |
-| Retained reading anchor | — | — | 0/20 | 0/5 |
-| Find and context override the anchor | — | — | 0/20 | 0/5 |
-| Refetch during disclosure | — | — | 0/20 | 0/5 |
-| Selection during reconnect | — | — | 0/20 | 0/5 |
-| Any failure | 5/20 | 9/20 | 0/20 | 0/5 |
-
-Dashes mark cases absent from the earlier runs. Mean loads for the first two idle groups were 3.37 and 2.89. Every one of the 400 tall-reply samples measured zero. All 12,000 idle and 3,000 loaded revisions had a visible row, follow mode and a gap within 13 points at the six-turn sample. This check does not measure continuous pinning between samples.
-
-Five consecutive `make check-app` runs passed during seven back-to-back `cargo build --release -p airship` builds with fresh target directories. Each load range uses the one-minute average at the start, every ten seconds and at exit. The first-pin columns give the observation turn and seconds from loading the in-memory history. The final column gives the turn on which the harness checked the pin after the 8,000-event correction sequence ended.
-
-| Run | Elapsed (s) | Load range | 2,000 events, first pin | 8,000 events, first pin | 8,000 events, drain |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 130.3 | 3.28–10.70 | 6 / 0.184 | 12 / 0.213 | 41 |
-| 2 | 126.9 | 9.27–11.89 | 6 / 0.067 | 6 / 0.144 | 31 |
-| 3 | 127.6 | 10.14–12.24 | 6 / 0.065 | 10 / 0.151 | 31 |
-| 4 | 127.5 | 9.47–11.82 | 6 / 0.193 | 12 / 0.309 | 32 |
-| 5 | 127.2 | 9.35–11.60 | 6 / 0.065 | 6 / 0.144 | 31 |
-
-Each run checked 16 quiet loads and three streaming loads. Of 475 correction sequences, 470 drained before turn 36. The other five drained on turns 38, 41, 49, 55 and 59. All passed at turn 36 and at the first drain observation. The latest first pin came on turn 20 while idle. Under load the slowest first pin took 0.309 s on turn 12 of run 4. Its preceding gaps in points were 1,821,514, 3,319 (blank), 2,374, 2,374, 2,374, 840, 1,060 (blank), 1,105, 1,105, 1,105 and 5,088 (blank). The 200 revisions at each history size start only after both pin assertions.
+Issue 538 remains open. Find can still leave no rows mounted after a long note replaces a page. The note position and the space for Show More then cannot be measured. The tall reply can also miss the top after reconciliation. The layout harness reports these failures from issue 651 with the other layout checks.
 
 ### Earlier chat layout failures (issue 552)
 

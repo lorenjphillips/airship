@@ -168,8 +168,6 @@ final class ChatPreparation: @unchecked Sendable {
     private var anchors: [String: String] = [:]
     private var anchorAttempt = 0
     private(set) var epoch = 0
-    private(set) var layoutEpoch = 0
-    private(set) var anchorEpoch = 0
     private(set) var session: String?
     static let resetWindow: TimeInterval = 30
     @ObservationIgnored var refetched = Date.distantPast
@@ -181,7 +179,6 @@ final class ChatPreparation: @unchecked Sendable {
     var pending: Int { held.count { $0.update_only != true } }
     var revision = 0
     @ObservationIgnored var scrollAnchor: String?
-    @ObservationIgnored var scrollOffset: CGFloat = 0
     private(set) var launchPrompt: LaunchPrompt?
     func beginLaunch(_ text: String, binding: ConversationBinding) {
         guard !text.isEmpty, !items.contains(where: { $0.kind == "user" }) else { return }
@@ -246,16 +243,8 @@ final class ChatPreparation: @unchecked Sendable {
             learn(page)
         } else {
             let anchor = browsing ? scrollAnchor : nil
-            let prefix = anchor.flatMap { indices[ToolRun.event($0)] }.map { items[...$0].map { ($0, $0.version) } } ?? []
-            let pageable = canPage
             replace(page)
-            if let anchor, let index = indices[ToolRun.event(anchor)] {
-                browsing = true
-                scrollAnchor = anchor
-                if canPage != pageable || !items[...index].elementsEqual(prefix, by: { $0 === $1.0 && $0.version == $1.1 }) {
-                    anchorEpoch = epoch
-                }
-            }
+            if let anchor, indices[ToolRun.event(anchor)] != nil { browsing = true; scrollAnchor = anchor }
         }
     }
 
@@ -355,7 +344,6 @@ final class ChatPreparation: @unchecked Sendable {
         reindex()
         expanded = expanded.filter { indices[ToolRun.event($0)] != nil }
         anchors = [:]; anchorAttempt = 0; epoch += 1; session = page.session_id
-        if !seen.isEmpty && seen.isDisjoint(with: cached.keys) { layoutEpoch = epoch }
         learn(page)
         before = page.before; turnOutputTokens = page.turn_output_tokens
         if (page.events?.count ?? 0) > Self.limit { before = nil; recoveryAnchor = items.first?.id }

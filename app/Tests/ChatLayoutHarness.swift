@@ -141,7 +141,7 @@ private struct SplitMix: RandomNumberGenerator {
         host.layoutSubtreeIfNeeded()
     }
 
-    @MainActor static func loadPinned(_ chat: ChatSession, _ host: NSView, gap: () -> CGFloat, blank: () -> Bool, load: () -> Void) async -> Bool {
+    @MainActor static func loadPinned(_ chat: ChatSession, _ host: NSView, gap: () -> CGFloat, blank: () -> Bool, paceCorrections: Bool = false, load: () -> Void) async -> Bool {
         let start = ContinuousClock.now
         var correcting = false, turn = 0, drain: Int?, passed = true
         var first: String?, gaps: [String] = []
@@ -164,6 +164,7 @@ private struct SplitMix: RandomNumberGenerator {
                 return passed && drained && pinned && turn >= 36 && elapsed < .seconds(15)
             }
             if !correcting { try? await Task.sleep(for: .milliseconds(5)) }
+            else if paceCorrections && waiters?.isEmpty == false { try? await Task.sleep(for: .milliseconds(16)) }
         }
     }
 
@@ -295,7 +296,7 @@ private struct SplitMix: RandomNumberGenerator {
                 default: return reply(id, lines: 1)
                 }
             }
-            let pinned = await loadPinned(chat, host, gap: gap, blank: blank) {
+            let pinned = await loadPinned(chat, host, gap: gap, blank: blank, paceCorrections: true) {
                 chat.history.replace(TranscriptPage(session_id: "live-session", events: rows))
             }
             guard pinned, !chat.history.browsing else {
@@ -986,23 +987,12 @@ private struct SplitMix: RandomNumberGenerator {
         let origin = TranscriptPage(session_id: "first", events: fill("first") + [retained] + fill("tail") + [tool("toggle")])
         let refetch = TranscriptPage(session_id: "second", events: fill("second") + fill("prefix") + [retained] + fill("end"))
         chat.find.close()
-        await jump("load before tool disclosure", .latest) { chat.history.replace(origin) }
-        await jump("refetch immediately after tool disclosure", .latest) {
-            chat.selectedToolID = "toggle"
-            act(.toolToggle)
-            if !chat.history.expanded.contains("toggle") { fail("The tool did not open before refetch") }
-            chat.history.reconcile(page)
-        }
-
-        chat.history.replace(origin)
+        chat.history.replace(refetch)
         chat.find.show(chat.history.items)
         await jump("read before replacement") { chat.find.query = "retained:"; chat.find.update(chat.history.items, scroll: true) }
         chat.find.close()
         await shown("read before replacement", retained.id)
         if !chat.history.browsing || chat.history.scrollAnchor != retained.id { fail("Missing reading anchor before replacement") }
-        await jump("restore retained anchor") { chat.history.reconcile(refetch) }
-        await shown("restore retained anchor", retained.id)
-        if !chat.history.browsing || chat.history.scrollAnchor != retained.id { fail("Lost reading anchor after replacement") }
         await jump("find overrides retained anchor") {
             chat.history.reconcile(origin)
             chat.find.show(chat.history.items)
@@ -1016,128 +1006,90 @@ private struct SplitMix: RandomNumberGenerator {
         }
         await shown("context overrides retained anchor", "second-10")
 
-        enum Reader { case following, reading, find, context, opening, closing, switching, empty, shrinking }
-        enum Destination { case tail, same, match, target, cleared }
-        let positions: [(Reader, surviving: Destination, disjoint: Destination)] = [
-            (.following, .tail, .tail),
-            (.reading, .same, .tail),
-            (.find, .match, .tail),
-            (.context, .target, .target),
-            (.opening, .same, .tail),
-            (.closing, .same, .tail),
-            (.switching, .same, .tail),
-            (.empty, .cleared, .cleared),
-            (.shrinking, .same, .tail)
+        enum Reader { case following, reading, find, opening, switching, empty, shrinking }
+        let positions: [(Reader, Bool)] = [
+            (.following, true), (.following, false),
+            (.reading, true), (.reading, false),
+            (.find, true), (.find, false),
+            (.opening, true), (.switching, false),
+            (.empty, true), (.empty, false),
+            (.shrinking, false)
         ]
-        for (reader, surviving, disjoint) in positions {
-            for overlap in [true, false] {
-                let stage = "\(reader) \(overlap ? "retained" : "disjoint")"
-                let destination = overlap ? surviving : disjoint
-                let body = reply("chapter", lines: 120)
-                let control = printed("disclosure", "detail")
-                let rows = fill("start") + [body] + fill("finish") + [control] + [reply("after-tool", lines: 20)]
-                let disclosure = reader == .opening || reader == .closing
-                let mark = disclosure ? "finish-29" : body.id
-                var next = overlap ? rows : fill("different") + fill("fresh")
-                if reader == .shrinking { next = overlap ? [body] + Array(fill("finish").prefix(3)) : fill("small") }
-                if reader == .following { next.append(reply("last", lines: 4)) }
-                let replacement = TranscriptPage(session_id: "replacement", events: next)
-                await jump(stage + " setup", .latest) {
-                    chat.find.close()
-                    chat.history.reset()
-                    chat.history.replace(TranscriptPage(session_id: "original", events: rows))
-                    if reader == .closing { chat.history.toggle(control.id) }
-                }
-                if destination == .target {
-                    guard let term = store.terminal else { preconditionFailure("No context target") }
-                    let id = next[20].id
-                    let hit = HistoryHit(host: term.host, unit: term.target, session_id: "replacement", event_id: id, snippet: "external")
-                    let events = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(next))
-                    store.cli = suspended
-                    chat.find.query = overlap ? "start-5:" : "external"
+        for (reader, overlap) in positions {
+            let stage = "\(reader) \(overlap ? "retained" : "disjoint")"
+            let body = reply("chapter", lines: 120)
+            let control = printed("disclosure", "detail")
+            let rows = fill("start") + [body] + fill("finish") + [control] + [reply("after-tool", lines: 20)]
+            let disclosure = reader == .opening
+            let mark = disclosure ? "finish-29" : body.id
+            var next = overlap ? rows : fill("different") + fill("fresh")
+            if reader == .shrinking { next = fill("small") }
+            if reader == .following { next.append(reply("last", lines: 4)) }
+            let replacement = TranscriptPage(session_id: "replacement", events: next)
+            await jump(stage + " setup", .latest) {
+                chat.find.close()
+                chat.history.reset()
+                chat.history.replace(TranscriptPage(session_id: "original", events: rows))
+            }
+            if reader != .following {
+                await jump(stage + " locate") {
                     chat.find.show(chat.history.items)
-                    let request = Task { await chat.showHit(hit, target: term, store: store) }
-                    let response = await reads.next()!
-                    await change(stage + " suspended", drainCorrections: true) {}
-                    if !chat.loading || !chat.history.items.isEmpty || chat.contextAnchor != id { fail(stage + " lost the pending target") }
-                    if overlap {
-                        await change(stage + " partial page", drainCorrections: true) {
-                            chat.history.replace(TranscriptPage(session_id: "replacement", events: Array(next.prefix(10))))
-                        }
-                    }
-                    response.resume(returning: .success(.object(["session_id": .string(hit.session_id), "events": events])))
-                    await request.value
-                    store.cli = original
-                    await shown(stage, id)
-                    if !chat.history.browsing || chat.contextAnchor != nil || chat.find.matchedEvents.contains(id) { fail(stage + " did not browse to an external hit") }
-                    chat.contextSession = nil
-                    continue
+                    chat.find.query = reader == .find ? "Line 74 of" : mark + ":"
+                    chat.find.update(chat.history.items, scroll: true)
                 }
-                if reader != .following {
-                    await jump(stage + " locate") {
-                        chat.find.show(chat.history.items)
-                        chat.find.query = reader == .find ? "Line 74 of" : mark + ":"
-                        chat.find.update(chat.history.items, scroll: true)
-                    }
-                    if reader == .find {
-                        await selectedLine(stage + " locate", prefix: mark)
-                    } else {
-                        await change(stage + " close find", drainCorrections: true) { chat.find.close() }
-                        await shown(stage + " locate", mark)
-                        if !disclosure, let scroll = scroller() {
-                            let clip = scroll.contentView
-                            clip.scroll(to: clip.bounds.offsetBy(dx: 0, dy: 1600).origin)
-                            scroll.reflectScrolledClipView(clip)
-                            await expect(stage + " browse", { abs((places()[mark] ?? 0) + 1600) <= 1.5 }) { "could not scroll inside the reply" }
-                        }
-                    }
-                    if (!disclosure && (places()[mark] ?? 0) > -1000) || chat.history.scrollAnchor != mark { fail(stage + " lost the starting position") }
-                }
-                let offset = places()[mark] ?? .nan
-                if reader == .switching {
-                    await jump(stage + " away", .latest) {
-                        store.openTerminal("box-a", "thread-1")
-                        chat.history.replace(TranscriptPage(session_id: "other", events: fill("other")))
+                if reader == .find {
+                    await selectedLine(stage + " locate", prefix: mark)
+                } else {
+                    await change(stage + " close find", drainCorrections: true) { chat.find.close() }
+                    await shown(stage + " locate", mark)
+                    if !disclosure, let scroll = scroller() {
+                        let clip = scroll.contentView
+                        clip.scroll(to: clip.bounds.offsetBy(dx: 0, dy: 1600).origin)
+                        scroll.reflectScrolledClipView(clip)
+                        await expect(stage + " browse", { abs((places()[mark] ?? 0) + 1600) <= 1.5 }) { "could not scroll inside the reply" }
                     }
                 }
-                if destination == .cleared {
-                    await change(stage + " clear", drainCorrections: true) {
-                        chat.history.reconcile(TranscriptPage(session_id: "empty", events: []))
-                    }
-                    if !blank() || !places().isEmpty || chat.history.browsing || chat.history.scrollAnchor != nil {
-                        fail(stage + " retained a row after clearing")
-                    }
-                }
-                let unchanged = overlap && (reader == .reading || reader == .find)
-                trace.withLock { $0 = Trace(active: unchanged) }
-                await jump(stage, destination == .tail || destination == .cleared ? .latest : .standard) {
-                    if reader == .switching { store.openTerminal("box-a", "thread-0") }
-                    if disclosure {
-                        chat.selectedToolID = control.id
-                        act(.toolToggle)
-                        if chat.history.expanded.contains(control.id) != (reader == .opening) { fail(stage + " failed to toggle") }
-                    }
-                    chat.history.reconcile(replacement)
-                }
-                let work = trace.withLock { value in defer { value = Trace() }; return value.total }
-                if unchanged && work.scrolls != 0 { fail("\(stage) issued \(work.scrolls) scrolls on an unchanged viewport") }
-                if destination == .same || destination == .match {
-                    let moved = places()[mark] ?? .nan
-                    if !(abs(moved - offset) <= 1.5) || (!disclosure && !chat.history.browsing) {
-                        fail("\(stage) moved \(mark) from \(offset) to \(moved)")
-                    }
-                    if destination == .match {
-                        await selectedLine(stage, prefix: mark)
-                        await jump(stage + " relocated") {
-                            chat.history.reconcile(TranscriptPage(session_id: "relocated", events: fill("prefix") + next))
-                        }
-                        await selectedLine(stage + " relocated", prefix: mark)
-                    }
+                if (!disclosure && (places()[mark] ?? 0) > -1000) || chat.history.scrollAnchor != mark { fail(stage + " lost the starting position") }
+            }
+            let offset = places()[mark] ?? .nan
+            if reader == .switching {
+                await jump(stage + " away", .latest) {
+                    store.openTerminal("box-a", "thread-1")
+                    chat.history.replace(TranscriptPage(session_id: "other", events: fill("other")))
                 }
             }
+            if reader == .empty {
+                await change(stage + " clear", drainCorrections: true) {
+                    chat.history.reconcile(TranscriptPage(session_id: "empty", events: []))
+                }
+                if !blank() || !places().isEmpty || chat.history.browsing || chat.history.scrollAnchor != nil {
+                    fail(stage + " retained a row after clearing")
+                }
+            }
+            let unchanged = overlap && (reader == .reading || reader == .find)
+            trace.withLock { $0 = Trace(active: unchanged) }
+            let keepPosition = unchanged || disclosure
+            await jump(stage, keepPosition ? .standard : .latest) {
+                if reader == .switching { store.openTerminal("box-a", "thread-0") }
+                if disclosure {
+                    chat.selectedToolID = control.id
+                    act(.toolToggle)
+                    if !chat.history.expanded.contains(control.id) { fail(stage + " failed to toggle") }
+                }
+                chat.history.reconcile(replacement)
+            }
+            let work = trace.withLock { value in defer { value = Trace() }; return value.total }
+            if unchanged && work.scrolls != 0 { fail("\(stage) issued \(work.scrolls) scrolls on an unchanged viewport") }
+            if keepPosition {
+                let moved = places()[mark] ?? .nan
+                if !(abs(moved - offset) <= 1.5) || (!disclosure && !chat.history.browsing) {
+                    fail("\(stage) moved \(mark) from \(offset) to \(moved)")
+                }
+                if reader == .find { await selectedLine(stage, prefix: mark) }
+            }
+            if disclosure { await latest(stage + " return to latest") }
         }
 
-        print("Checked \(positions.count) reader positions with both retained and disjoint rows")
         let copy = fill("copy") + [tool("copy-tool")]
         await jump("load before selecting text", .latest) { chat.history.replace(TranscriptPage(session_id: "copy", events: copy)) }
         func selectedReply() -> MessageTextView? { views(MessageTextView.self, in: host).first { $0.string.hasPrefix("copy-29:") } }

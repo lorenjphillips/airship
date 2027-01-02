@@ -60,7 +60,6 @@ struct ChatPane: View {
             let transcriptFloor = min(Space.scaled(120), viewportHeight * 0.25)
             let promptCap = min(Space.scaled(144), max(Space.scaled(60), viewportHeight * 0.3))
             let queue = chat.queueProjection(unit)
-            let request = ChatScroll.Request(chat)
             VStack(spacing: 0) {
                 if chat.find.open { ConversationFindBar(term: term, find: chat.find) }
                 if chat.contextSession != nil {
@@ -81,7 +80,7 @@ struct ChatPane: View {
                             .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.x24).padding(.vertical, Space.x4)
                     }
                 }
-                ChatScrollView(epoch: request.layout) {
+                ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if chat.history.canPage {
                             AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm, help: Shortcuts.help("Earlier history", .chatEarlier)) { page(proxy) }
@@ -140,9 +139,12 @@ struct ChatPane: View {
                 .frame(minHeight: transcriptFloor, maxHeight: .infinity)
                 .clipped()
                 .padding(.top, 1)
-                .id(request.history)
-                .onChange(of: request, initial: true) { [anchor = chat.history.scrollAnchor, offset = chat.history.scrollOffset] old, new in
-                    scroll.position(from: old, to: new, in: chat, proxy, anchor: anchor, offset: offset, disclosure: disclosure) { follow(proxy) }
+                .id(ObjectIdentifier(chat.history))
+                .onChange(of: ObjectIdentifier(chat.history), initial: true) { [anchor = chat.history.scrollAnchor] _, _ in
+                    scroll.reset()
+                    disclosure.cancel()
+                    if chat.history.browsing, let anchor { show(anchor, proxy) }
+                    else { follow(proxy) }
                 }
                 .onDisappear { scroll.reset(); disclosure.cancel() }
                 .onScrollPhaseChange { _, phase, context in
@@ -153,7 +155,10 @@ struct ChatPane: View {
                         guard revised else { follow(proxy); return }
                         chat.observeInputs(target: term)
                         let moved = scroll.updateFind(in: chat)
-                        if store.mock, let anchor = store.chatPreviewAnchor {
+                        if let anchor = chat.contextAnchor {
+                            chat.contextAnchor = nil
+                            scroll.show(anchor, in: chat, proxy, find: chat.find)
+                        } else if store.mock, let anchor = store.chatPreviewAnchor {
                             chat.history.browse()
                             show(anchor, proxy)
                         } else if let moved { scroll.show(moved, in: chat, proxy, find: chat.find)
@@ -163,6 +168,12 @@ struct ChatPane: View {
                 .onChange(of: chat.revealed) { old, new in
                     guard new == nil, let old, chat.history.folds(old) else { return }
                     if chat.history.browsing { show(chat.history.scrollAnchor ?? old, proxy) } else { follow(proxy) }
+                }
+                .onChange(of: chat.find.revision) { _, _ in
+                    if let match = chat.find.current {
+                        chat.history.browse()
+                        scroll.show(match.event, in: chat, proxy, find: chat.find)
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
                     guard let id = note.object as? ShortcutID else { return }

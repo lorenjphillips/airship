@@ -167,6 +167,40 @@ import Foundation
             }
             check(exited, "\(runner.runtime) within four seconds: " + label)
         }
+        do {
+            let runner = ConversationRunner(path: fixture, root: root, runtime: "reset")
+            try FileManager.default.createDirectory(at: runner.directory, withIntermediateDirectories: true)
+            func publish(_ session: String) throws {
+                let page = JSONValue.object(["session_id": .string(session), "events": .array([])])
+                try JSONEncoder().encode(page).write(to: runner.transcript, options: .atomic)
+            }
+            try publish("original")
+            let follower = Process(), input = Pipe(), output = Pipe()
+            follower.executableURL = URL(fileURLWithPath: fixture)
+            follower.arguments = ["transcript", runner.unitID, "--follow"]
+            follower.standardInput = input
+            follower.standardOutput = output
+            try follower.run()
+            defer { if follower.isRunning { follower.terminate() } }
+            let initial = FixtureEvent(), reset = FixtureEvent()
+            let reader = Task {
+                for try await line in output.fileHandleForReading.bytes.lines {
+                    switch TranscriptParser.parse(Data(line.utf8)) {
+                    case .page(let page) where page.session_id == "original": initial.signal()
+                    case .reset(let page) where page?.session_id == "replacement": reset.signal(); return
+                    default: break
+                    }
+                }
+            }
+            await initial.wait("controlled follower's original page")
+            try publish("replacement")
+            await reset.wait("controlled follower's later ownership reset")
+            try await reader.value
+            let premature = try await FixtureEvent.waitUntil(by: .now + .milliseconds(250)) { !follower.isRunning }
+            check(!premature && follower.isRunning, "Follower must stay alive after a later reset while stdin is open")
+            try input.fileHandleForWriting.close()
+            try await checkExit("Closing stdin releases the reset follower", runner)
+        }
         for runtime in ["claude", "codex"] {
             let suite = "conversation-lifecycle-" + UUID().uuidString
             let prefs = UserDefaults(suiteName: suite)!
