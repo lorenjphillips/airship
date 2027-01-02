@@ -56,6 +56,8 @@ private struct SplitMix: RandomNumberGenerator {
 }
 
 @main struct ChatLayoutHarness {
+    static let focusTool = Notification.Name("focusTool")
+
     struct Work: Equatable, CustomStringConvertible {
         var follows = 0, scrolls = 0, geometry = 0, sizes = 0, heights = 0, placements = 0
         var description: String { "follow \(follows), scroll \(scrolls), geometry \(geometry), size \(sizes), viewport writes \(heights), placements \(placements)" }
@@ -1014,15 +1016,148 @@ private struct SplitMix: RandomNumberGenerator {
         }
         await shown("context overrides retained anchor", "second-10")
 
-        let copy = fill("copy")
+        enum Reader { case following, reading, find, context, opening, closing, switching, empty, shrinking }
+        enum Destination { case tail, same, match, target, cleared }
+        let positions: [(Reader, surviving: Destination, disjoint: Destination)] = [
+            (.following, .tail, .tail),
+            (.reading, .same, .tail),
+            (.find, .match, .tail),
+            (.context, .target, .target),
+            (.opening, .same, .tail),
+            (.closing, .same, .tail),
+            (.switching, .same, .tail),
+            (.empty, .cleared, .cleared),
+            (.shrinking, .same, .tail)
+        ]
+        for (reader, surviving, disjoint) in positions {
+            for overlap in [true, false] {
+                let stage = "\(reader) \(overlap ? "retained" : "disjoint")"
+                let destination = overlap ? surviving : disjoint
+                let body = reply("chapter", lines: 120)
+                let control = printed("disclosure", "detail")
+                let rows = fill("start") + [body] + fill("finish") + [control] + [reply("after-tool", lines: 20)]
+                let disclosure = reader == .opening || reader == .closing
+                let mark = disclosure ? "finish-29" : body.id
+                var next = overlap ? rows : fill("different") + fill("fresh")
+                if reader == .shrinking { next = overlap ? [body] + Array(fill("finish").prefix(3)) : fill("small") }
+                if reader == .following { next.append(reply("last", lines: 4)) }
+                let replacement = TranscriptPage(session_id: "replacement", events: next)
+                await jump(stage + " setup", .latest) {
+                    chat.find.close()
+                    chat.history.reset()
+                    chat.history.replace(TranscriptPage(session_id: "original", events: rows))
+                    if reader == .closing { chat.history.toggle(control.id) }
+                }
+                if destination == .target {
+                    guard let term = store.terminal else { preconditionFailure("No context target") }
+                    let id = next[20].id
+                    let hit = HistoryHit(host: term.host, unit: term.target, session_id: "replacement", event_id: id, snippet: "external")
+                    let events = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(next))
+                    store.cli = suspended
+                    chat.find.query = overlap ? "start-5:" : "external"
+                    chat.find.show(chat.history.items)
+                    let request = Task { await chat.showHit(hit, target: term, store: store) }
+                    let response = await reads.next()!
+                    await change(stage + " suspended", drainCorrections: true) {}
+                    if !chat.loading || !chat.history.items.isEmpty || chat.contextAnchor != id { fail(stage + " lost the pending target") }
+                    if overlap {
+                        await change(stage + " partial page", drainCorrections: true) {
+                            chat.history.replace(TranscriptPage(session_id: "replacement", events: Array(next.prefix(10))))
+                        }
+                    }
+                    response.resume(returning: .success(.object(["session_id": .string(hit.session_id), "events": events])))
+                    await request.value
+                    store.cli = original
+                    await shown(stage, id)
+                    if !chat.history.browsing || chat.contextAnchor != nil || chat.find.matchedEvents.contains(id) { fail(stage + " did not browse to an external hit") }
+                    chat.contextSession = nil
+                    continue
+                }
+                if reader != .following {
+                    await jump(stage + " locate") {
+                        chat.find.show(chat.history.items)
+                        chat.find.query = reader == .find ? "Line 74 of" : mark + ":"
+                        chat.find.update(chat.history.items, scroll: true)
+                    }
+                    if reader == .find {
+                        await selectedLine(stage + " locate", prefix: mark)
+                    } else {
+                        await change(stage + " close find", drainCorrections: true) { chat.find.close() }
+                        await shown(stage + " locate", mark)
+                        if !disclosure, let scroll = scroller() {
+                            let clip = scroll.contentView
+                            clip.scroll(to: clip.bounds.offsetBy(dx: 0, dy: 1600).origin)
+                            scroll.reflectScrolledClipView(clip)
+                            await expect(stage + " browse", { abs((places()[mark] ?? 0) + 1600) <= 1.5 }) { "could not scroll inside the reply" }
+                        }
+                    }
+                    if (!disclosure && (places()[mark] ?? 0) > -1000) || chat.history.scrollAnchor != mark { fail(stage + " lost the starting position") }
+                }
+                let offset = places()[mark] ?? .nan
+                if reader == .switching {
+                    await jump(stage + " away", .latest) {
+                        store.openTerminal("box-a", "thread-1")
+                        chat.history.replace(TranscriptPage(session_id: "other", events: fill("other")))
+                    }
+                }
+                if destination == .cleared {
+                    await change(stage + " clear", drainCorrections: true) {
+                        chat.history.reconcile(TranscriptPage(session_id: "empty", events: []))
+                    }
+                    if !blank() || !places().isEmpty || chat.history.browsing || chat.history.scrollAnchor != nil {
+                        fail(stage + " retained a row after clearing")
+                    }
+                }
+                let unchanged = overlap && (reader == .reading || reader == .find)
+                trace.withLock { $0 = Trace(active: unchanged) }
+                await jump(stage, destination == .tail || destination == .cleared ? .latest : .standard) {
+                    if reader == .switching { store.openTerminal("box-a", "thread-0") }
+                    if disclosure {
+                        chat.selectedToolID = control.id
+                        act(.toolToggle)
+                        if chat.history.expanded.contains(control.id) != (reader == .opening) { fail(stage + " failed to toggle") }
+                    }
+                    chat.history.reconcile(replacement)
+                }
+                let work = trace.withLock { value in defer { value = Trace() }; return value.total }
+                if unchanged && work.scrolls != 0 { fail("\(stage) issued \(work.scrolls) scrolls on an unchanged viewport") }
+                if destination == .same || destination == .match {
+                    let moved = places()[mark] ?? .nan
+                    if !(abs(moved - offset) <= 1.5) || (!disclosure && !chat.history.browsing) {
+                        fail("\(stage) moved \(mark) from \(offset) to \(moved)")
+                    }
+                    if destination == .match {
+                        await selectedLine(stage, prefix: mark)
+                        await jump(stage + " relocated") {
+                            chat.history.reconcile(TranscriptPage(session_id: "relocated", events: fill("prefix") + next))
+                        }
+                        await selectedLine(stage + " relocated", prefix: mark)
+                    }
+                }
+            }
+        }
+
+        print("Checked \(positions.count) reader positions with both retained and disjoint rows")
+        let copy = fill("copy") + [tool("copy-tool")]
         await jump("load before selecting text", .latest) { chat.history.replace(TranscriptPage(session_id: "copy", events: copy)) }
         func selectedReply() -> MessageTextView? { views(MessageTextView.self, in: host).first { $0.string.hasPrefix("copy-29:") } }
         let selection = NSRange(location: 0, length: 4)
-        selectedReply()?.setSelectedRange(selection)
+        guard let text = selectedReply(), window.makeFirstResponder(text), window.firstResponder === text else {
+            preconditionFailure("The selected reply could not take focus")
+        }
+        text.setSelectedRange(selection)
         await jump("reconnect while copying", .latest) {
             chat.history.reconcile(TranscriptPage(session_id: "copy", events: copy + [reply("added", lines: 1)]))
         }
-        if selectedReply()?.selectedRange() != selection { fail("Reconnect cleared the selected text") }
+        if window.firstResponder !== text || selectedReply() !== text || text.selectedRange() != selection { fail("Reconnect lost text focus or selection") }
+        NotificationCenter.default.post(name: focusTool, object: "copy-tool")
+        func toolFocused() -> Bool { ShellState.shared.chatToolFocused && chat.selectedToolID == "copy-tool" }
+        await expect("focus disclosure", toolFocused) { "The disclosure did not take focus" }
+        let responder = window.firstResponder
+        await jump("reconnect with focused disclosure", .latest) {
+            chat.history.reconcile(TranscriptPage(session_id: "copy", events: copy + [reply("added", lines: 1), reply("extra", lines: 1)]))
+        }
+        if !toolFocused() || window.firstResponder !== responder { fail("Reconnect lost disclosure focus") }
 
         window.contentView = NSView()
         await turn("unmount")

@@ -93,7 +93,10 @@ private final class SwitchRunner: CLIRunner, Sendable {
                 paintedOffset = RenderingHarness.chatScroll()?.contentView.bounds.minY
                 paintedRows = store.chat.history.items.map(ObjectIdentifier.init)
                 RenderingHarness.metrics["switch.\(warm ? "warm" : name).paint_ms", default: []].append((firstPaint - start) * 1000)
-                if !warm && name != "remote" { RenderingHarness.check(firstPaint - start < 0.1, "cold selection through first paint includes follower launch and must finish within 100 ms: " + name) }
+                if !warm {
+                    let budget = name == "remote" ? 3.0 : 0.1
+                    RenderingHarness.check(firstPaint - start < budget, "\(name) first paint exceeded \(budget) s from activation")
+                }
             }
             let refreshed = refreshFrames >= (warm ? 3 : 1)
             if painted && refreshed {
@@ -110,6 +113,7 @@ private final class SwitchRunner: CLIRunner, Sendable {
                     RenderingHarness.check(stamps["hint"] == nil, "fast load flashed a loading hint")
                 }
                 let prefix = "switch.\(warm ? "warm" : name)."
+                if let ready = stamps["applied"] { RenderingHarness.metrics[prefix + "ready_ms", default: []].append((ready - start) * 1000) }
                 if let bytes = stamps["page_bytes"] { RenderingHarness.metrics[prefix + "received_bytes", default: []].append(bytes) }
                 for (label, a, b) in [("activation", start, stamps["activated"]), ("task", stamps["activated"] ?? start, stamps["launch"]), ("process", stamps["launch"] ?? start, stamps["process"]), ("bytes", stamps["process"] ?? start, stamps["bytes"]), ("decode", stamps["bytes"] ?? start, stamps["prepare_start"]), ("prepare", stamps["prepare_start"] ?? start, stamps["prepared"]), ("delivery", stamps["prepared"] ?? start, stamps["apply_start"]), ("apply", stamps["apply_start"] ?? start, stamps["applied"]), ("layout", stamps["applied"] ?? start, warm ? nil : firstPaint)] {
                     if let b { RenderingHarness.metrics[prefix + label + "_ms", default: []].append((b - a) * 1000) }

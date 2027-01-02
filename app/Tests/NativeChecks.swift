@@ -245,6 +245,7 @@ final class NativeChecks {
                     ("let revised = previous.revision", #"if previous.viewport != next.viewport { ChatLayoutHarness.record(\.sizes) }; let revised = previous.revision"#)
                 ],
                 "ChatView.swift": [
+                    (".focused($toolFocused)", #".focused($toolFocused).onReceive(NotificationCenter.default.publisher(for: ChatLayoutHarness.focusTool)) { if $0.object as? String == item.id { toolFocused = true } }"#),
                     ("input: input, queue: queue).padding(.bottom, Space.x16)", "input: input, queue: queue).padding(.bottom, Space.x16).modifier(ChatLayoutHarness.MeasureRow())"),
                     ("scroll.follow(", #"ChatLayoutHarness.record(\.follows); scroll.follow("#),
                     ("viewportHeight = height", #"ChatLayoutHarness.record(\.heights); viewportHeight = height"#)

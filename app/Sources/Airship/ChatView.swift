@@ -141,8 +141,8 @@ struct ChatPane: View {
                 .clipped()
                 .padding(.top, 1)
                 .id(request.history)
-                .onChange(of: request, initial: true) { [anchor = chat.history.scrollAnchor] old, new in
-                    scroll.position(from: old, to: new, in: chat, proxy, anchor: anchor, disclosure: disclosure) { follow(proxy) }
+                .onChange(of: request, initial: true) { [anchor = chat.history.scrollAnchor, offset = chat.history.scrollOffset] old, new in
+                    scroll.position(from: old, to: new, in: chat, proxy, anchor: anchor, offset: offset, disclosure: disclosure) { follow(proxy) }
                 }
                 .onDisappear { scroll.reset(); disclosure.cancel() }
                 .onScrollPhaseChange { _, phase, context in
@@ -153,10 +153,7 @@ struct ChatPane: View {
                         guard revised else { follow(proxy); return }
                         chat.observeInputs(target: term)
                         let moved = scroll.updateFind(in: chat)
-                        if let anchor = chat.contextAnchor {
-                            chat.contextAnchor = nil
-                            scroll.show(anchor, in: chat, proxy, find: chat.find)
-                        } else if store.mock, let anchor = store.chatPreviewAnchor {
+                        if store.mock, let anchor = store.chatPreviewAnchor {
                             chat.history.browse()
                             show(anchor, proxy)
                         } else if let moved { scroll.show(moved, in: chat, proxy, find: chat.find)

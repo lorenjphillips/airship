@@ -161,7 +161,7 @@ import Foundation
             check(ready, label)
         }
         func checkExit(_ label: String, _ runner: ConversationRunner, legacy: URL? = nil) async throws {
-            let exited = try await FixtureEvent.followersExited(in: runner.directory) {
+            let exited = try await FixtureEvent.followersExited(in: runner.directory, legacy: legacy) {
                 let calls = runner.callsOnDisk() + (legacy.map { runner.callsOnDisk($0) } ?? [])
                 return calls.map { $0["pid"] as? Int32 ?? 0 }
             }

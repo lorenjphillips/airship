@@ -11,12 +11,14 @@ struct FixtureEvent: Sendable {
         return ContinuousClock.now <= deadline
     }
 
-    @MainActor static func followersExited(in directory: URL, _ children: () -> [Int32]) async throws -> Bool {
+    @MainActor static func followersExited(in directory: URL, legacy: URL? = nil, _ children: () -> [Int32]) async throws -> Bool {
         let exited = try await waitUntil(by: .now + .seconds(4)) {
             let pids = children()
             return !pids.isEmpty && pids.allSatisfy { $0 > 0 && kill($0, 0) == -1 && errno == ESRCH }
         }
-        return exited && !FileManager.default.fileExists(atPath: directory.appendingPathComponent("late-exit").path)
+        return exited && [directory, legacy].compactMap { $0 }.allSatisfy {
+            !FileManager.default.fileExists(atPath: $0.appendingPathComponent("late-exit").path)
+        }
     }
 
     func signal() {
