@@ -1,4 +1,5 @@
 mod holds;
+mod questions;
 use super::*;
 use crate::{
     moves,
@@ -1012,10 +1013,9 @@ fn next_session(src: &mut moves::Record) -> Result<()> {
 }
 
 fn receive(db: &mut Connection, home: &Connection, intent: &Unit) -> Result<()> {
-    let mut root = snapshot(home)?
-        .launches
-        .remove(0)
-        .root
+    let current = open_units(home)?.remove(0);
+    let mut root = read::launch(home, &current.id, &current.launch_id)?
+        .and_then(|launch| launch.root)
         .ok_or(Error::NotFound)?;
     root.launch_id = intent.launch_id.clone();
     let receipt = Request::Receipt {

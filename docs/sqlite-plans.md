@@ -28,6 +28,7 @@ No reader needed a parameter replaced with a literal. The other reads of these t
 | units_* home indexes | Each adapter reads its non-null override and, separately, a non-null HOME where that override is null. Both require valid JSON. |
 | recent_projects | Project discovery specifies project IS NOT NULL. |
 | deliverable_lanes (temporary) | The completion view uses the bare deliverable predicate. |
+| decisions_undelivered | Export, adoption, carry, reconciliation, omissions, restoration and commit specify `delivered=0` literally. |
 | runner_step_active_hold | Hold admission and the repair on open specify released=0. |
 | operations_active | The active_operations view repeats the literal phase, outcome and send exclusions. |
 | version_dead | Version cleanup uses dead IS NOT NULL and binds the snapshot cutoff. |
@@ -111,3 +112,19 @@ SQLite progress callbacks counted instructions on stable plans. The gate fixture
 | Branch follow-up | 210,341 | 254 |
 | Retained transcript | 530,100 | 1,143 |
 | Reminder lane activity | 50,018 | 12 |
+
+## Moving questions for issue 689
+
+With stable planning enabled, `EXPLAIN QUERY PLAN` showed these lookups. The partial index `decisions_undelivered(asker_key,status)` excludes delivered answers.
+
+| Operation | SQLite access |
+| --- | --- |
+| Upgrade | On first creation of the export table, seek source leases by `move_leases_role`, source records by `(id,role)` and moving rows by `decisions_undelivered`. Probe `unit_conversation_events(entity_id,kind,revision)` by move ID and kind, then check time, role and phase. |
+| Export | Seek open and answered rows by `decisions_undelivered`, links by decision ID and the lease by `move_leases_role(role,move_id,unit_id)`. Mark exported decisions by ID using the export prefix `(unit,move_id)`. |
+| Carry | Read the export prefix and seek decisions and actions by ID. Sort those matches by creation time and ID in a temporary B-tree. The read checks the 1 MiB limit and a 1,001st row. |
+| Import | Seek the outbound copy by decision ID. The insert into `move_decision_changes` returns the saved revision for comparison. Redirect and action insertion also seek by decision ID. Find moving rows by `decisions_undelivered` and check omissions against `json_each` over at most 1,000 carried IDs. |
+| Go or rollback | Seek moving rows by `decisions_undelivered`. Check membership by the export prefix and the insert and change keys by move ID. |
+| Commit | Seek moving rows by `decisions_undelivered`, omissions by move ID and the destination lease by unit primary key. |
+| Abort or expiry | Read inserts and changes by move ID, then delete inserted actions and decisions and restore replaced decisions by ID. Foreign key checks seek links and actions by decision ID. |
+
+With one open question, an old outbound copy to the same destination and 10,000 delivered answers for the same unit, a SQLite progress callback counted 2,614 source instructions from creation through freeze, carry and rollback. The same run with 10,000 resolved questions took 2,616 instructions. Both histories stay below the 20,000-instruction budget.

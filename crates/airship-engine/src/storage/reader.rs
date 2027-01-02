@@ -178,13 +178,41 @@ fn read_status_bounded(connection: &mut Connection, now: u64, limit: usize) -> R
     })
 }
 
+const DECISIONS: &str = "SELECT id,host,asker,question,recommendation,options,context,status,revision,created_at,updated_at,answer,answered_at,answered_by,delivery,delivered,delivered_at,delivered_via,moving_from_status,moving_to FROM decisions";
+
+pub(crate) fn moving_decisions(
+    connection: &Connection,
+    binding: &crate::moves::Binding,
+) -> Result<Vec<Decision>> {
+    let start = Instant::now();
+    let mut statement = connection.prepare(&format!(
+        "{DECISIONS} WHERE id IN (SELECT decision FROM move_decision_exports WHERE unit=?1 AND move_id=?2)
+         AND status='moving' AND moving_to=?3 AND delivered=0
+         ORDER BY created_at,id LIMIT 1001"
+    ))?;
+    let rows = statement.query(params![binding.unit, binding.id, binding.destination])?;
+    let decisions = decision_rows(connection, rows, start, 1024 * 1024)?;
+    if decisions.len() > 1000 {
+        return Err(Error::StoreBusy);
+    }
+    Ok(decisions)
+}
+
 pub(crate) fn read_decisions(
     connection: &Connection,
     start: Instant,
     limit: usize,
 ) -> Result<Vec<Decision>> {
-    let mut statement = connection.prepare("SELECT id,host,asker,question,recommendation,options,context,status,revision,created_at,updated_at,answer,answered_at,answered_by,delivery,delivered,delivered_at,delivered_via,moving_from_status,moving_to FROM decisions ORDER BY created_at,id")?;
-    let mut rows = statement.query([])?;
+    let mut statement = connection.prepare(&format!("{DECISIONS} ORDER BY created_at,id"))?;
+    decision_rows(connection, statement.query([])?, start, limit)
+}
+
+fn decision_rows(
+    connection: &Connection,
+    mut rows: rusqlite::Rows<'_>,
+    start: Instant,
+    limit: usize,
+) -> Result<Vec<Decision>> {
     let mut decisions = Vec::new();
     let mut bytes = 0;
     while let Some(row) = rows.next()? {

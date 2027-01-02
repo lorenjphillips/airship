@@ -260,6 +260,9 @@ pub(crate) fn finish(transaction: &Transaction<'_>, record: &Record, now: u64) -
     }
     match record.state {
         State::Released => move_hooks::release_source(transaction, record, now)?,
+        State::Committed if record.binding.source != record.binding.destination => {
+            move_hooks::imports::commit(transaction, &record.binding, now)?;
+        }
         State::Aborted | State::Expired if record.role == Role::Destination => {
             move_hooks::abort_destination(transaction, record, now)?;
         }
