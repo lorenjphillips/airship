@@ -28,9 +28,34 @@ The ignored dialog process check passed. The grouped ignored run passed all 12 s
 
 The work list starts with open, live units and checks their attempts, queues and answered decisions. The background loop caches the resulting IDs until the writer's total change count advances. Launch receipts and recovery both update the unit row, so the next pass can pick up retained work even after an empty result. Receipt reconciliation still uses the separate pending-attempt list because stopped units can have receipts to reconcile.
 
-A stopped unit can keep queued messages. When a launch receipt makes the unit live during an idle wait, the loop checks delivery within one tick (250 ms by default). The loop marks the writer revision seen before each pass. The watch channel retains any later change, including one between the final check and the wait. A burst can advance the next pass only as far as the tick floor. Store refusals keep their full backoff even if the writer changes. Stop interrupts either wait.
+The writer publishes a separate work count for the background loop. Its SQLite update hook tracks the tables below. The pending-attempt view reads both attempts and queues. Arming a job can make an existing message eligible for delivery.
 
-With one pending message on a closed unit, the loop ran 10 passes in the first 10 paused seconds both before and after issue 669. Only the first pass requested delivery work. The four-tick idle ceiling remains one second by default. A held dialog schedules a retry after one second. With a 400 ms tick and no further writes, the first three passes ran at 0.4, 1.4 and 2.4 seconds.
+| Work | Tables |
+| --- | --- |
+| Units and launches | `units`, `unit_jobs`, `unit_reservations`, `unit_launches`, `unit_launch_specs`, `launch_roots`, `unit_stop_evidence`, `unit_fresh_launches` |
+| Session and input readiness | `unit_session_state`, `unit_session_bindings`, `unit_conversation_facts`, `unit_conversation_generations`, `runtime_observations` |
+| Delivery and answers | `delivery_queues`, `delivery_attempts`, `delivery_jobs`, `decisions` |
+| Moves | `move_records`, `move_steps`, `move_unit_leases`, `move_reservations` |
+| Tags and notices | `controller_tag_intents`, `permission_notifications` |
+| Runner progress and completion | `runner_steps`, `runner_step_holds` |
+
+The hook counts insertions and deletions of runtime observations. For updates to an existing observation, the writer compares the old and new session and input state at commit. A change in activity, turn, dialog, draft or source availability can wake delivery. Transcript progress and usage alone leave the count unchanged. Maintenance, unrelated client writes and retained session bookkeeping also leave it unchanged. The move, active move, delivery, tag and notice caches still use the total count of all writes. A missed wake can delay a check by at most the ordinary four-tick idle interval.
+
+The loop marks the work count seen before each pass. A change during the pass or before the wait remains visible. Bursts coalesce at the tick floor. A launch receipt for a stopped unit or a newly closed dialog releases queued input within one tick in the paused-clock tests. The default tick is 250 ms. Stop interrupts the wait, and a maintenance owner stops at 30 seconds even with a five-second tick.
+
+A store refusal starts its full backoff at the end of the pass, including any health work. A delivery hold retries after one second. If it comes due during another attempt, the next pass runs at the tick floor. Each attempt clears its old hold and records a fresh one if still blocked. A completion blocked by a manual health check stays pending for the next ordinary pass. Move checks, health checks and future completion deadlines can shorten the idle wait.
+
+### Measured background passes
+
+Each case counted pass starts in the first ten seconds of paused Tokio time at the default tick. The working unit received 40 transcript and usage updates 250 ms apart. The busy unit had one queued message and no further writes.
+
+| State | Passes in 10 s | Passes per second |
+| --- | ---: | ---: |
+| No open unit, one closed queue | 10 | 1 |
+| Working unit, empty queue, continuous unrelated writes | 10 | 1 |
+| Busy unit, one queued message | 10 | 1 |
+
+Only the first pass with the closed queue requested delivery work. With a 400 ms tick and no writes, a dialog held delivery until checks at 0.4, 1.4 and 2.4 seconds. When the pane disappeared at the third check, the next pass returned to the idle interval.
 
 With a live unit blocked by a dialog, eight direct delivery checks 250 ms apart made one work list request and four queue reads for the live unit. Counts were identical with zero and 300 closed queues holding 16 KiB messages.
 

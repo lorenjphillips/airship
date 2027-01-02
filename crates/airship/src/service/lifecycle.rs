@@ -171,10 +171,14 @@ pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>
     let mut starting = true;
     let idle = tick * 4;
     let mut delay = refusal_delay(tick);
-    let mut changes = service.writer.changes();
+    let mut changes = service.writer.work_changes();
     let mut earliest = Instant::now() + tick;
     let mut deadline = earliest;
     loop {
+        if service.maintenance_owner {
+            earliest = earliest.min(maintenance_deadline);
+            deadline = deadline.min(maintenance_deadline);
+        }
         let wake = async {
             if deadline > earliest {
                 let _ = timeout_at(deadline, changes.changed()).await;
@@ -192,13 +196,14 @@ pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>
         deadline = started + idle;
         airship_engine::awake::observe();
         service.connections.stall.progress();
+        if service.maintenance_owner && started >= maintenance_deadline {
+            service.stop.send_replace(true);
+            break;
+        }
         if service
             .maintenance
             .load(std::sync::atomic::Ordering::Acquire)
         {
-            if service.maintenance_owner && Instant::now() >= maintenance_deadline {
-                service.stop.send_replace(true);
-            }
             continue;
         }
         let moving = background.moves(service).await;
@@ -234,20 +239,6 @@ pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>
             .chain(notices.as_ref().err())
             .chain(reporting.as_ref().err())
             .any(|failure| failure.code == "store_busy");
-        if refused {
-            earliest = Instant::now() + delay.next();
-            deadline = earliest;
-        } else {
-            delay.reset();
-            if checks.into_iter().any(|check| check.unwrap_or(true)) || delivering.is_err() {
-                deadline = earliest;
-            } else {
-                deadline = background.next_deadline(service, deadline);
-                if let Ok(Some(retry)) = delivering {
-                    deadline = deadline.min(retry);
-                }
-            }
-        }
         if retry.as_ref().is_none_or(|worker| worker.is_finished()) {
             let worker = service.clone();
             retry = Some(
@@ -260,30 +251,44 @@ pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>
             );
         }
         service.jobs.reap().await;
-        if reporting.unwrap_or(false) {
-            continue;
+        let reporting = reporting.unwrap_or(false);
+        if !reporting {
+            let resume = std::mem::take(&mut starting) && runners::any_marked(service).await;
+            if resume || last_health.elapsed() >= health_interval {
+                last_health = Instant::now();
+                let fast = last_full.elapsed() < full_interval;
+                if !fast {
+                    last_full = last_health;
+                }
+                let _ = boxed(|| session_cmds::health(service, fast, false)).await;
+                if sweep.as_ref().is_none_or(|worker| worker.is_finished()) {
+                    let worker = service.clone();
+                    let pass = async move {
+                        let _ = session_cmds::sweep(&worker, now()).await;
+                    };
+                    sweep = Some(service.jobs.spawn(pass).await);
+                }
+                if let Ok(intervals) = health_intervals(&service.home) {
+                    (health_interval, full_interval) = intervals;
+                }
+            }
         }
-        let resume = std::mem::take(&mut starting) && runners::any_marked(service).await;
-        if resume || last_health.elapsed() >= health_interval {
-            last_health = Instant::now();
-            let fast = last_full.elapsed() < full_interval;
-            if !fast {
-                last_full = last_health;
+        if refused {
+            earliest = Instant::now() + delay.next();
+            deadline = earliest;
+        } else {
+            delay.reset();
+            if checks.into_iter().any(|check| check.unwrap_or(true)) || delivering.is_err() {
+                deadline = earliest;
+            } else {
+                deadline = background.next_deadline(service, deadline);
+                if !reporting && let Some(health) = last_health.checked_add(health_interval) {
+                    deadline = deadline.min(health);
+                }
+                if let Ok(Some(retry)) = delivering {
+                    deadline = deadline.min(retry);
+                }
             }
-            let _ = boxed(|| session_cmds::health(service, fast, false)).await;
-            if sweep.as_ref().is_none_or(|worker| worker.is_finished()) {
-                let worker = service.clone();
-                let pass = async move {
-                    let _ = session_cmds::sweep(&worker, now()).await;
-                };
-                sweep = Some(service.jobs.spawn(pass).await);
-            }
-            if let Ok(intervals) = health_intervals(&service.home) {
-                (health_interval, full_interval) = intervals;
-            }
-        }
-        if !refused && let Some(health) = last_health.checked_add(health_interval) {
-            deadline = deadline.min(health);
         }
     }
 }
@@ -608,40 +613,68 @@ pub(super) fn tick_period() -> Duration {
 }
 
 #[cfg(test)]
+#[path = "background_tests.rs"]
+mod background_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::service::units::start_tests::{Fixture, TestResult, service};
 
     #[tokio::test(start_paused = true)]
     async fn writes_during_a_pass_coalesce_at_the_tick_floor() -> TestResult {
-        let fixture = Fixture::new()?;
-        let service = Arc::new(service(&fixture.0).await?);
-        let tick = Duration::from_millis(250);
-        let start = Instant::now();
-        let mut passes = Vec::new();
-        background_loop(&service, service.stop.subscribe(), tick, || {
-            passes.push(start.elapsed());
-            let burst = passes.len() <= 3;
-            if passes.len() == 5 {
-                service.stop.send_replace(true);
-            }
-            let service = &service;
-            async move {
-                if burst {
-                    for _ in 0..12 {
-                        service
-                            .writer
-                            .submit(DbRequest::Maintain)
-                            .await
-                            .map_err(storage_error)?;
-                    }
+        for relevant in [true, false] {
+            let fixture = Fixture::new()?;
+            let service = Arc::new(service(&fixture.0).await?);
+            let tick = Duration::from_millis(250);
+            let start = Instant::now();
+            let mut passes = Vec::new();
+            background_loop(&service, service.stop.subscribe(), tick, || {
+                passes.push(start.elapsed());
+                let pass = passes.len();
+                if pass == 5 {
+                    service.stop.send_replace(true);
                 }
-                Ok(false)
-            }
-        })
-        .await;
-        service.jobs.drain().await;
-        assert_eq!(passes, [tick, tick * 2, tick * 3, tick * 4, tick * 8]);
+                let service = &service;
+                async move {
+                    if pass <= 3 {
+                        for index in 0..12 {
+                            let request = if relevant {
+                                DbRequest::RegisterLaunchRoot(storage::LaunchRoot {
+                                    launch_id: format!("launch-{pass}-{index}"),
+                                    unit_id: "fixture".into(),
+                                    pid: 42,
+                                    native_start: "ticks:1".into(),
+                                    boot_id: "fixture".into(),
+                                    uid: service.uid,
+                                    gid: 20,
+                                    capabilities: None,
+                                    oneshot: false,
+                                    read_only: false,
+                                    created_at: 0,
+                                })
+                            } else {
+                                DbRequest::Maintain
+                            };
+                            service
+                                .writer
+                                .submit(request)
+                                .await
+                                .map_err(storage_error)?;
+                        }
+                    }
+                    Ok(false)
+                }
+            })
+            .await;
+            service.jobs.drain().await;
+            let expected = if relevant {
+                [1, 2, 3, 4, 8]
+            } else {
+                [1, 5, 9, 13, 17]
+            };
+            assert_eq!(passes, expected.map(|n| tick * n));
+        }
         Ok(())
     }
 

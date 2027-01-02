@@ -16,6 +16,12 @@ impl Held {
         }
     }
 
+    fn clear(&self, unit: &str) {
+        if let Ok(mut seen) = self.0.lock() {
+            seen.remove(unit);
+        }
+    }
+
     fn record(&self, projection: &Projection) {
         if let Ok(mut seen) = self.0.lock() {
             let fence = &projection.fence;
@@ -32,11 +38,7 @@ impl Held {
 
     fn retry_at(&self) -> Option<tokio::time::Instant> {
         let seen = self.0.lock().ok()?;
-        let now = tokio::time::Instant::now();
-        seen.values()
-            .map(|(_, _, at)| *at + RETRY_FLOOR)
-            .filter(|due| *due > now)
-            .min()
+        seen.values().map(|(_, _, at)| *at + RETRY_FLOOR).min()
     }
 
     fn still(&self, projection: &Projection) -> bool {
@@ -403,6 +405,7 @@ async fn flush_channel(
     };
     refresh_nudge(service, unit).await?;
     let _guard = context.gate.lock().await;
+    context.held.clear(&unit.id);
     let unit = find_unit(service, &unit.id).await?;
     reconcile(service, &unit).await?;
     let gate = match live_gate(service, &unit).await {

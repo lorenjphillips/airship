@@ -135,6 +135,7 @@ impl Database {
         receiver: mpsc::Receiver<Envelope>,
         completed_revision: Arc<Mutex<Option<Revision>>>,
         changed: tokio::sync::watch::Sender<u64>,
+        work_changed: tokio::sync::watch::Sender<u64>,
     ) {
         loop {
             if let Ok(mut revision) = completed_revision.lock() {
@@ -160,18 +161,13 @@ impl Database {
                 let _ = self.maintain();
                 self.last_maintenance = Instant::now();
             }
+            let next = self.revision();
             if let Ok(mut revision) = completed_revision.lock() {
-                *revision = Some(self.revision());
+                *revision = Some(next);
             }
-            changed.send_if_modified(|revision| {
-                let next = self.connection.total_changes();
-                if *revision == next {
-                    false
-                } else {
-                    *revision = next;
-                    true
-                }
-            });
+            for (channel, count) in [(&changed, next.all), (&work_changed, next.work)] {
+                channel.send_if_modified(|revision| std::mem::replace(revision, count) != count);
+            }
             if idle
                 || before != self.connection.total_changes()
                 || self.clock.now().saturating_sub(self.last_checkpoint) >= 30

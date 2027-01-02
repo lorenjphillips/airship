@@ -117,7 +117,8 @@ impl Background {
             .completion_schedule
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .due;
+            .due
+            .filter(|due| *due > Instant::now());
         [
             self.swept.map(|at| at + MOVE_CHECK),
             self.moves_swept.map(|at| at + MOVE_SWEEP),
