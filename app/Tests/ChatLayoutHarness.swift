@@ -347,6 +347,38 @@ private struct SplitMix: RandomNumberGenerator {
         finishFrames()
     }
 
+    @MainActor static func scrollingAboveReader(fail: (String) -> Void) {
+        let view = NSScrollView(frame: CGRect(x: 0, y: 0, width: 720, height: 600))
+        view.documentView = NSView(frame: CGRect(x: 0, y: 0, width: 720, height: 10000))
+        let clip = view.contentView, history = ChatHistory(), scroll = ChatScroll()
+        history.replace(TranscriptPage(events: [tool("above"), reply("reader", lines: 1)]))
+        history.browse()
+        for growth: CGFloat in [22, -22] {
+            let (height, offset): (CGFloat, CGFloat) = growth > 0 ? (46, 990) : (68, 1012)
+            for delta: CGFloat in [22, -22, 20, -20, 0.5, -0.5] {
+                for adjustment in [0, growth] {
+                    let final = offset + delta + adjustment
+                    let start = ChatScrollHarness.layout(history, offset, height)
+                    scroll.extent = start
+                    scroll.phase(.interacting, at: .middle, offset: offset, history: history, context: false) {}
+                    if delta < 0 { scroll.phase(.decelerating, at: .middle, offset: offset, history: history, context: false) {} }
+                    scroll.hold(start, in: view)
+                    clip.scroll(to: CGPoint(x: 0, y: final))
+                    history.apply([TranscriptEvent(id: "above", ts: Double(history.revision), kind: "tool")])
+                    let next = ChatScrollHarness.layout(history, final, height + growth)
+                    trace.withLock { $0 = Trace(active: true) }
+                    scroll.hold(next, in: view)
+                    let count = trace.withLock { value in defer { value = Trace() }; return value.total.scrolls }
+                    if count != 0 || clip.bounds.minY != final {
+                        fail("Scroll of \(delta) with growth \(growth) and stack adjustment \(adjustment) landed at \(clip.bounds.minY) instead of \(final) with \(count) corrections")
+                    }
+                    scroll.extent = next
+                    scroll.phase(.idle, at: .middle, offset: final, history: history, context: false) {}
+                }
+            }
+        }
+    }
+
     @MainActor static func main() async throws {
         var log = LayoutLog()
         _ = NSApplication.shared
@@ -1035,6 +1067,7 @@ private struct SplitMix: RandomNumberGenerator {
             }
         }
 
+        scrollingAboveReader(fail: fail)
         await latest("latest after resizing rows above the reader")
         if chat.history.browsing { fail("Expected to be following before replacing the transcript with a long note") }
         let brief = TranscriptEvent(id: "brief", kind: "thinking", text: "brief: " + String(repeating: "Synthetic words. ", count: 60))

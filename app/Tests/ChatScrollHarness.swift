@@ -8,6 +8,14 @@ enum ChatScrollHarness {
                                         containerSize: CGSize(width: 720, height: viewport)))
     }
 
+    static func layout(_ history: ChatHistory, _ offset: CGFloat, _ height: CGFloat = 46, width: CGFloat = 720) -> ChatExtent {
+        let viewport = CGRect(x: 0, y: offset, width: width, height: 600)
+        let rows = [("reader", CGRect(x: 0, y: 954 + height, width: width, height: 97)),
+                    ("above", CGRect(x: 0, y: 954, width: width, height: height))]
+        return ChatExtent(region: .middle, height: 10000, short: true, visibleRows: ["above", "reader"], first: "above",
+                          place: ChatPlace(rows, viewport: viewport, history: history))
+    }
+
     @MainActor static func readingPosition() {
         let history = ChatHistory(), scroll = ChatScroll()
         let call = TranscriptEvent(id: "above", kind: "tool", tool: TranscriptTool(category: "task", title: "Synthetic task", status: "ok"))
@@ -15,11 +23,7 @@ enum ChatScrollHarness {
         history.replace(TranscriptPage(session_id: "first", events: [call, reply(0)]))
         history.browse()
         func layout(_ offset: CGFloat, _ height: CGFloat = 46, width: CGFloat = 720) -> ChatExtent {
-            let viewport = CGRect(x: 0, y: offset, width: width, height: 600)
-            let rows = [("reader", CGRect(x: 0, y: 954 + height, width: width, height: 97)),
-                        ("above", CGRect(x: 0, y: 954, width: width, height: height))]
-            return ChatExtent(region: .middle, height: 10000, short: true, visibleRows: ["above", "reader"], first: "above",
-                              place: ChatPlace(rows, viewport: viewport, history: history))
+            ChatScrollHarness.layout(history, offset, height, width: width)
         }
         let start = layout(990), tall = layout(1012, 68), readable = layout(960), fractional = layout(998.5)
         scroll.extent = start
@@ -36,18 +40,49 @@ enum ChatScrollHarness {
         scroll.extent = readable
         precondition(scroll.correction(to: layout(960, 68), scale: 2) == nil, "A row the reader can see was pushed out of view")
 
-        scroll.extent = start
-        for delta: CGFloat in [22, -22, 20, -20, 0.5, -0.5] {
-            scroll.phase(.interacting, at: .middle, history: history, context: false) {}
-            if delta < 0 {
-                _ = scroll.correction(to: start, scale: 2)
-                scroll.phase(.idle, at: .middle, offset: 990 + delta, history: history, context: false) {}
+        func phase(_ phase: ScrollPhase, _ offset: CGFloat) {
+            scroll.phase(phase, at: .middle, offset: offset, history: history, context: false) {}
+        }
+        for growth: CGFloat in [22, -22] {
+            let (height, offset): (CGFloat, CGFloat) = growth > 0 ? (46, 990) : (68, 1012)
+            for delta: CGFloat in [0, 0.5, -0.5] {
+                let final = offset + delta
+                for adjustment in [0, growth] {
+                    scroll.extent = layout(offset, height)
+                    phase(.interacting, offset)
+                    if delta != 0 {
+                        let moved = layout(final, height)
+                        precondition(scroll.correction(to: moved, scale: 2) == nil)
+                        scroll.extent = moved
+                    }
+                    phase(.idle, final)
+                    history.apply([reply(history.revision)])
+                    let next = layout(final + adjustment, height + growth)
+                    let expected = adjustment == 0 ? growth : nil
+                    precondition(scroll.correction(to: next, scale: 2) == expected, "A finished gesture affected a later height change")
+                    scroll.extent = next
+                    precondition(scroll.correction(to: layout(final + growth, height + growth), scale: 2) == nil, "Corrected a revision twice")
+                }
             }
-            let shift = scroll.correction(to: layout(990 + delta, 68), scale: 2) ?? 0
-            precondition(1022 - (990 + delta + shift) == 10 - delta, "Growing above the reader lost a scroll of \(delta)")
-            if delta > 0 { scroll.phase(.idle, at: .middle, history: history, context: false) {} }
+
+            let prior = layout(offset, height)
+            scroll.extent = prior
+            phase(.interacting, offset)
+            phase(.decelerating, offset)
+            precondition(scroll.correction(to: prior, scale: 2) == nil)
+            let final = offset + 0.5
+            phase(.idle, final)
+            history.apply([reply(history.revision)])
+            let last = layout(final, height + growth)
+            precondition(scroll.correction(to: last, scale: 2) == nil, "Corrected the last movement before layout")
+            scroll.extent = last
+            history.apply([reply(history.revision)])
+            precondition(scroll.correction(to: layout(final, height), scale: 2) == -growth, "Skipped the next stationary revision")
         }
 
+        phase(.interacting, 990)
+        phase(.idle, 991)
+        scroll.reset()
         var offset: CGFloat = 990
         scroll.extent = layout(offset)
         for step in 1...4 {

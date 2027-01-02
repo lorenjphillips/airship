@@ -93,14 +93,13 @@ struct ChatPlace: Equatable {
         held = rows.first { $0.frame.maxY - viewport.minY >= min(Space.scaled(48), $0.frame.height * 2 / 3) }?.id
     }
 
-    func shift(to next: ChatPlace, interacting: Bool, scale: CGFloat) -> CGFloat? {
+    func shift(to next: ChatPlace, scale: CGFloat) -> CGFloat? {
         guard epoch == next.epoch, revision != next.revision, expanded == next.expanded,
               revealed == next.revealed, viewport.size == next.viewport.size, let lead, let held, lead != held,
               let start = tops[lead], let end = tops[held], let nextStart = next.tops[lead], let nextEnd = next.tops[held] else { return nil }
         func aligned(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
         let growth = aligned(nextEnd - nextStart) - aligned(end - start)
         guard growth != 0 else { return nil }
-        if interacting { return growth }
         let shift = aligned(nextEnd - (end - viewport.minY)) - next.viewport.minY
         return shift == 0 ? nil : shift
     }
@@ -147,8 +146,8 @@ final class ChatScroll {
 
     func correction(to next: ChatExtent, scale: CGFloat) -> CGFloat? {
         defer { pendingGesture = false }
-        guard let place = next.place else { return nil }
-        return extent?.place?.shift(to: place, interacting: interacting || pendingGesture, scale: scale)
+        guard !interacting, !pendingGesture, let place = next.place else { return nil }
+        return extent?.place?.shift(to: place, scale: scale)
     }
 
     @MainActor func hold(_ next: ChatExtent, in scroll: NSScrollView?) {
@@ -313,7 +312,7 @@ final class ChatScroll {
             pendingGesture = true
             moved(to: current, history: history, page: page)
         case .idle:
-            if interacting, let offset, offset != extent?.place?.viewport.minY { pendingGesture = true }
+            if interacting { pendingGesture = offset != nil && offset != extent?.place?.viewport.minY }
             moved(to: current, history: history, page: page)
             let shouldFollow = interacting && !paged && current == .bottom && !context && history.browsing
             interacting = false
