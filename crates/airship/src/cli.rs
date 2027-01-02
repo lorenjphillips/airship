@@ -389,6 +389,7 @@ fn execute_at(
             CommandId::MigrateCheck
                 | CommandId::MigrateApply
                 | CommandId::MigrateStatus
+                | CommandId::RepairOperationTotals
                 | CommandId::MigrateAbort
         ) {
             config = Config::load(home).ok();
@@ -629,6 +630,7 @@ fn dispatch(
         | CommandId::MigrateApply
         | CommandId::MigrateStatus
         | CommandId::MigrateAbort
+        | CommandId::RepairOperationTotals
         | CommandId::ServiceRun
         | CommandId::ServiceStatus
         | CommandId::ServiceEnsure

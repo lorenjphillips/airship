@@ -125,6 +125,7 @@ fn local_files(home: &Path, host: &str, uid: u32, runner: &dyn Runner) -> Vec<Ch
             .remedy("restore owner-only state directory access after inspecting ownership"),
         );
     }
+    rows.extend(airship_engine::doctor::operation_totals(home, host, uid));
     let version = probe::text(runner, "tmux", &["-V"]);
     let tmux_ok = version
         .as_deref()

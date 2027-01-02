@@ -1942,7 +1942,7 @@ fn identity_reads_preserve_offline_wal_and_exclude_a_writer() -> TestResult {
         read_launch_roots(target.paths.home(), root.uid, &[root.pid])?,
         vec![root]
     );
-    let (_reader, _idle) = identity_reader(target.paths.home(), &target.paths.database())?;
+    let (_reader, _idle) = roots::identity_reader(target.paths.home(), &target.paths.database())?;
     assert!(matches!(
         target.paths.acquire_owner(),
         Err(crate::paths::Error::OwnerBusy)

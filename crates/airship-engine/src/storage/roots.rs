@@ -140,7 +140,7 @@ pub(super) fn register_launch_root(
 pub(crate) const PID_LAUNCHES: &str = "SELECT launch_id AS candidate FROM launch_roots WHERE pid IN (SELECT value FROM json_each(?1))
     UNION SELECT launch_id FROM launch_roots WHERE launch_id IS NULL OR typeof(pid)<>'integer' OR pid NOT BETWEEN 0 AND 4294967295";
 
-pub fn read_launch_roots(home: &Path, uid: u32, pids: &[u32]) -> Result<Vec<LaunchRoot>> {
+pub(super) fn existing_database(home: &Path, uid: u32) -> Result<Option<std::path::PathBuf>> {
     use std::os::unix::fs::MetadataExt;
     for path in [home.to_owned(), home.join("state"), home.join("run")] {
         match std::fs::symlink_metadata(&path) {
@@ -174,9 +174,13 @@ pub fn read_launch_roots(home: &Path, uid: u32, pids: &[u32]) -> Result<Vec<Laun
             Err(failure) => return Err(failure.into()),
         }
     }
-    if !exists {
+    Ok(exists.then_some(database))
+}
+
+pub fn read_launch_roots(home: &Path, uid: u32, pids: &[u32]) -> Result<Vec<LaunchRoot>> {
+    let Some(database) = existing_database(home, uid)? else {
         return Ok(Vec::new());
-    }
+    };
     let (connection, _idle) = identity_reader(home, &database)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='launch_roots')",

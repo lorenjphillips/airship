@@ -109,6 +109,16 @@ Agent safe: false. Operator only: true. Internal: false. Output schema: migrate-
 |---|---|---|
 | `--operator` | false | Confirm an operator action from a verified external caller |
 
+## repair operation-totals
+
+Rebuild operation totals by generation while the host service is stopped
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: repair-operation-totals.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--operator` | false | Confirm an operator action from a verified external caller |
+
 ## service run
 
 Run the foreground host service in verified external operator context

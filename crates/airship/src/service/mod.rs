@@ -170,6 +170,7 @@ pub fn storage_error(failure: storage::Error) -> ErrorRecord {
     }
     let code = match &failure {
         storage::Error::DeliveryCode(code) => code,
+        storage::Error::OperationTotalsPending => "requirement_missing",
         storage::Error::MigrationRequired => "migration_required",
         storage::Error::NotFound => "operation_not_found",
         storage::Error::Refused => "operator_only",
