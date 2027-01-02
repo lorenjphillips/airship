@@ -215,7 +215,7 @@ pub(super) fn identity_reader(
     } else {
         "?mode=ro&readonly_shm=1"
     });
-    let connection = Connection::open_with_flags(
+    let connection = open_connection(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX

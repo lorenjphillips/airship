@@ -655,6 +655,18 @@ struct ReadMemo {
     hits: usize,
 }
 
+pub(crate) fn open_connection(
+    path: impl AsRef<std::path::Path>,
+    flags: OpenFlags,
+) -> rusqlite::Result<Connection> {
+    let connection = Connection::open_with_flags(path, flags)?;
+    connection.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG,
+        true,
+    )?;
+    Ok(connection)
+}
+
 fn configure(connection: &Connection, writable: bool) -> Result<()> {
     connection.busy_timeout(Duration::from_millis(250))?;
     connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA mmap_size=0; PRAGMA synchronous=FULL;")?;

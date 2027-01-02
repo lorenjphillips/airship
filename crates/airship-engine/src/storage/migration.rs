@@ -31,7 +31,7 @@ fn connection(path: &Path, uid: u32, writable: bool) -> Result<Option<Connection
     for suffix in ["-wal", "-shm"] {
         validate_file(&PathBuf::from(format!("{}{suffix}", path.display())), uid)?;
     }
-    let connection = Connection::open_with_flags(
+    let connection = open_connection(
         fs::canonicalize(path)?,
         if writable {
             OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -126,7 +126,7 @@ pub(crate) fn migration_create(
         .mode(0o600)
         .open(&path)?
         .sync_all()?;
-    let mut connection = Connection::open_with_flags(
+    let mut connection = open_connection(
         &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;

@@ -1,0 +1,36 @@
+# SQLite statement reuse
+
+For issue 666, the engine enables SQLite's query planner stability guarantee when opening a store connection. Doing this before the first query also covers migration checks before the writer applies its pragmas. Open flags, locking, durability and the schema are unchanged.
+
+On a disposable store opened by the production writer, 20,000 cached transcript upserts over eight event IDs produced 19,999 re-preparations with stable plans disabled and zero with them enabled. The regression test checks both the execution count and the re-preparation count across cache returns.
+
+## Partial index audit
+
+No reader needed a parameter replaced with a literal. The other reads of these tables use independent keys, include history outside the partial index, or perform maintenance. No production query binds a LIKE or GLOB pattern. The provisional title trigger builds one pattern from the new launch ID. The bound LIKE in the session growth tests is test-only.
+
+| Index | How readers select the indexed rows |
+| --- | --- |
+| title_backfill_pending | Backfill uses pending=1 and binds the cutoff. |
+| invalid_root | PID verification repeats the null, type and range checks. |
+| stop_evidence_null | Verification includes launches with IS NULL. |
+| stop_pid_null | The PID lookup also includes launches with IS NULL. |
+| unit_jobs_unfinished | Snapshot job and closing-unit reads exclude finished and cancelled literally. |
+| units_active_name | Snapshots, admission, completion, step verification, policy, permissions, providers, usage and uninstall specify closed IS NULL. |
+| units_closed_panes | Previous panes requires both closed and pane to be non-null. |
+| units_closed_lanes | Lane lookup repeats the closed, valid JSON, lane and moved-diagnostic conditions. |
+| units_fetches | The timestamp comparison implies a non-null fetch time. The closed and valid JSON conditions are explicit. |
+| units_closed_branches | The cutoff comparison implies a non-null close time. Role, JSON, worktree, branch type and detach checks are literal. |
+| units_aliases | Alias selection checks valid JSON and excludes the literal empty object. |
+| units_closed_owner | Owner lookup binds the owner and specifies closed, valid JSON and lane. |
+| units_worktree | Path lookup requires valid JSON. |
+| units_project | Latest project requires valid JSON and absent worktree and runner. |
+| units_cwd | Directory and workspace lookups require valid JSON. |
+| units_launch_cwd | Workspace launch directory lookup requires valid JSON. |
+| units_env | Environment lookup requires valid JSON. |
+| deliverable_lanes (temporary) | The completion view uses the bare deliverable predicate. |
+| runner_step_active_hold | Hold admission specifies released=0. |
+| operations_cascade | Cascade binds the payload hash and names stop and close literally. |
+| framework_job_active | Admission and recovery name intent and running literally. |
+| config_publication_pending | Admission and recovery specify the literal intent phase. |
+
+Cost tests interrupt SQLite at a virtual machine instruction budget with unrelated history present. This checks that work stays bounded even where another index can satisfy the same lookup.

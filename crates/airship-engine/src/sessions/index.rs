@@ -104,7 +104,7 @@ pub(super) fn open(paths: &Paths, now: u64) -> Result<Connection> {
     {
         return Err(Error::InvalidRequest("session_index"));
     }
-    let connection = Connection::open(&path)?;
+    let connection = crate::storage::open_connection(&path, rusqlite::OpenFlags::default())?;
     let after = std::fs::symlink_metadata(&path)?;
     if after.dev() != metadata.dev() || after.ino() != metadata.ino() {
         return Err(Error::RevisionChanged);

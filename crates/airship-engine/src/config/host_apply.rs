@@ -445,7 +445,7 @@ mod tests {
                 return Err("apply reply".into());
             };
             assert_eq!(result.err().map(|e| e.code), Some("invalid_value".into()));
-            let connection = Connection::open_with_flags(
+            let connection = crate::storage::open_connection(
                 paths.database(),
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )?;

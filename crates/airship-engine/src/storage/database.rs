@@ -10,7 +10,7 @@ impl Database {
     ) -> Result<Self> {
         owner.validate()?;
         paths.prepare_database()?;
-        let mut connection = Connection::open_with_flags(
+        let mut connection = open_connection(
             paths.database(),
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE

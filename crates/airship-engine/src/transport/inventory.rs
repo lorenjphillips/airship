@@ -500,7 +500,7 @@ pub fn existing_bootstrap(
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(Error::Refused);
     }
-    let connection = Connection::open_with_flags(
+    let connection = crate::storage::open_connection(
         database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
