@@ -13,7 +13,7 @@ pub(super) async fn move_questions(service: &Service, src: &Record, restore: boo
     Ok(())
 }
 
-async fn ask(service: &Service, id: &str) -> TestResult<String> {
+pub(super) async fn ask(service: &Service, id: &str) -> TestResult<String> {
     let owner = live_owner(service, id).await?;
     let caller =
         super::super::start_tests::local(service.uid, &service.host, id, &owner.launch_id)?;
@@ -158,7 +158,7 @@ async fn restarted_abort_does_not_reopen_an_answer_on_the_next_return() -> TestR
         pair = boxed(|| pair.restart()).await?;
         let a = &pair.origin;
         let b = &pair.peer;
-        boxed(|| rollback(a, b, src, dst)).await?;
+        boxed(|| rollback(&pair, src, dst)).await?;
         assert_eq!(decisions(a).await.map_err(failure)?, before);
         let resumed = live_owner(b, id).await?;
         boxed(|| answer_and_deliver(b, resumed, &incoming)).await?;
@@ -206,7 +206,7 @@ async fn aborted_first_import_forwards_and_protects_unsaved_work() -> TestResult
             }
             let a = &hosts.pair.origin;
             let b = &hosts.pair.peer;
-            boxed(|| rollback(a, b, src, dst)).await?;
+            boxed(|| rollback(&hosts.pair, src, dst)).await?;
             live_owner(b, &id).await?;
             finish(a, &lane, json!({"status":"done","summary":"built"})).await?;
             transition(a, &lane, "stopped").await?;

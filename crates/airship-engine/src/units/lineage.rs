@@ -28,7 +28,7 @@ pub fn reportable<'a>(
 pub enum Owner<'a> {
     Kept,
     Elsewhere { host: &'a str, unit: &'a str },
-    Gone(u64),
+    Gone { unit: &'a str, closed: u64 },
 }
 
 pub fn unit_id(owner: &str) -> &str {
@@ -48,7 +48,7 @@ pub fn owner<'a>(units: &'a [Unit], lane: &'a Unit) -> Owner<'a> {
     };
     match (owner.closed, super::move_hooks::moved_to(owner)) {
         (Some(_), Some(host)) => Owner::Elsewhere { host, unit: id },
-        (Some(closed), None) => Owner::Gone(closed),
+        (Some(closed), None) => Owner::Gone { unit: id, closed },
         (None, _) => Owner::Kept,
     }
 }
