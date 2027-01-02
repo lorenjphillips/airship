@@ -28,18 +28,18 @@ fn framework_message(
     {
         return Err(Error::RevisionChanged);
     }
+    let mut seen = std::collections::HashSet::new();
+    for (child, generation) in &message.completions {
+        let id = lineage::unit_id(child);
+        if !seen.insert((id, generation)) || saved.has_receipt(id, generation) {
+            return Err(Error::RevisionChanged);
+        }
+    }
     let mut receipts = Vec::new();
     for (child, generation) in &message.completions {
         let id = lineage::unit_id(child);
-        if saved.has_receipt(id, generation) {
-            return Err(Error::RevisionChanged);
-        }
         if id != child {
-            let receipt = format!("{id}:{generation}");
-            if receipts.contains(&receipt) {
-                return Err(Error::RevisionChanged);
-            }
-            receipts.push(receipt);
+            receipts.push(format!("{id}:{generation}"));
             continue;
         }
         let parent = tx

@@ -135,7 +135,7 @@ fn interrupted_legacy_snapshot_resumes_with_or_without_receipts()
         serde_json::to_string(&carry.decisions)?,
     );
     assert_eq!(serde_json::to_string(&request)?, expected);
-    let legacy = serde_json::to_vec(&json!({"steps":carry.steps,"decisions":carry.decisions}))?;
+    let legacy = br#"{"decisions":[{"status":"moving"}],"steps":[{"execution":null,"key":"step","launch_id":"launch","phase":"finished","policy_revision":0,"provider":null,"result":null,"revision":1,"runtime":"stub","session_id":"session","unit_id":"u-planner"}]}"#;
     for receipts in [vec![], vec![format!("u-lane:{:032x}", 1)]] {
         let mut carry = carry.clone();
         carry.remote_reported = receipts;
@@ -147,11 +147,11 @@ fn interrupted_legacy_snapshot_resumes_with_or_without_receipts()
             br#"{"runtime":"stub","files":[]}"#,
         )?;
         let path = Path::new("carry.json");
-        session::put(&f.bundle, path, &legacy)?;
+        session::put(&f.bundle, path, legacy)?;
         let digest = finish_snapshot(&f.bundle, &carry)?;
         let bytes = session::read(&f.bundle, path)?;
         if carry.remote_reported.is_empty() {
-            assert_eq!(bytes, legacy);
+            assert_eq!(bytes.as_slice(), legacy);
         }
         let imported: Carry = serde_json::from_slice(&bytes)?;
         assert_eq!(json!(imported), json!(carry));

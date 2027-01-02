@@ -455,7 +455,11 @@ that controller remains in the inventory. A configured alias that fails is still
   The source keeps its receipts after release and can still acknowledge retries. The destination
   merges the array into that unit's session state in the same transaction as the import. An absent
   array leaves existing receipts intact. Older receivers ignore the new field.
-  If a reply was lost, the returning owner acknowledges the launch without another wake.
+  With the receipt, the returning owner acknowledges a retry without another wake.
+  There is a one-time upgrade exception. A snapshot taken by a build that did not carry
+  receipts arrives without them. If the former host admitted a result but its acknowledgment
+  was lost, a retry can wake the owner once more after a move to the lane's host.
+  This exception cannot occur for snapshots taken once every host runs a build that carries receipts.
   On the lane's own host, the completion pass marks the matching launch reported before sending
   any remaining results. If the owner moved here, the lane's original host prefix on the parent
   does not prevent local delivery. The hook receives the owner's bare unit ID.
