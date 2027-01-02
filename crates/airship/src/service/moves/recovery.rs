@@ -38,7 +38,7 @@ pub(super) async fn pure_transition(
     resolve_pure(service, record, &step).await
 }
 
-async fn resolve_pure(
+pub(super) async fn resolve_pure(
     service: &Service,
     record: &Record,
     step: &moves::Step,
@@ -220,29 +220,14 @@ pub(super) async fn cancel_destination(
     }
 }
 
-pub(super) async fn recover_rollback_transition(
-    service: &Service,
-    mut source: Record,
-    attempts: &[moves::Attempt],
-) -> Result<Record, ErrorRecord> {
-    for attempt in attempts.iter().filter(|attempt| {
+pub(super) fn pending_source(attempts: &[moves::Attempt]) -> Option<&moves::Attempt> {
+    attempts.iter().find(|attempt| {
         attempt.step.key.role == Role::Source
             && matches!(
                 attempt.outcome,
                 moves::Outcome::Intended | moves::Outcome::Unknown
             )
-            && matches!(
-                (&attempt.step.to, &attempt.step.evidence),
-                (
-                    State::RollingBack,
-                    moves::Evidence::ForcedDestinationDown { .. }
-                ) | (State::RolledBack, moves::Evidence::Restored { .. })
-            )
-    }) {
-        resolve_pure(service, &source, &attempt.step).await?;
-        source = record(service, &source.binding.id, Role::Source).await?;
-    }
-    Ok(source)
+    })
 }
 
 pub(super) async fn rollback_destination_down(
@@ -262,13 +247,21 @@ pub(super) async fn rollback_destination_down(
             "forced rollback must run on the source service",
         ));
     }
-    let recovered = recover_rollback_transition(
-        service,
-        source.clone(),
-        &view(service, &source.binding.id).await?.attempts,
-    )
-    .await?;
-    let source = &recovered;
+    let recovered;
+    let source =
+        if let Some(attempt) = pending_source(&view(service, &source.binding.id).await?.attempts) {
+            if !matches!(attempt.step.to, State::RollingBack | State::RolledBack) {
+                return Err(error(
+                    "move_frozen",
+                    "unknown source effects require reconciliation before forced rollback",
+                ));
+            }
+            resolve_pure(service, source, &attempt.step).await?;
+            recovered = record(service, &source.binding.id, Role::Source).await?;
+            &recovered
+        } else {
+            source
+        };
     if source.state == State::RolledBack {
         return if moves::rollback::forced(source) {
             Ok(())
@@ -289,23 +282,6 @@ pub(super) async fn rollback_destination_down(
         return Err(error(
             "preflight_failed",
             "source retained state is unavailable for forced rollback",
-        ));
-    }
-    if view(service, &source.binding.id)
-        .await?
-        .attempts
-        .iter()
-        .any(|attempt| {
-            attempt.step.key.role == Role::Source
-                && matches!(
-                    attempt.outcome,
-                    moves::Outcome::Intended | moves::Outcome::Unknown
-                )
-        })
-    {
-        return Err(error(
-            "move_frozen",
-            "unknown source effects require reconciliation before forced rollback",
         ));
     }
     pure_transition(
@@ -445,13 +421,7 @@ pub(super) async fn rollback(service: &Service, source: &Record) -> Result<(), E
         ));
     }
     let view = view(service, &source.binding.id).await?;
-    if view.attempts.iter().any(|attempt| {
-        attempt.step.key.role == Role::Source
-            && matches!(
-                attempt.outcome,
-                moves::Outcome::Intended | moves::Outcome::Unknown
-            )
-    }) {
+    if pending_source(&view.attempts).is_some() {
         return Err(error(
             "move_frozen",
             "unknown effects require reconciliation before rollback",
@@ -469,18 +439,7 @@ pub(super) async fn rollback(service: &Service, source: &Record) -> Result<(), E
             "destination verified; finish the move instead of rolling back",
         ));
     }
-    if destination.binding.destination != service.host {
-        remote(
-            service,
-            source,
-            CommandId::InternalMoveAbort,
-            json!({"abort":true}),
-            None,
-        )
-        .await?;
-    } else {
-        abort_local(service, &destination).await?;
-    }
+    cancel_destination(service, &destination).await?;
     let destination = record(service, &source.binding.id, Role::Destination).await?;
     let evidence = if source.state == State::Committing {
         Evidence::Destination(moves::DestinationProof {

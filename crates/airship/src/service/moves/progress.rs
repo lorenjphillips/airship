@@ -190,13 +190,21 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
     let source = view
         .source
         .ok_or_else(|| error("move_not_found", "source move record missing"))?;
-    let source = if source.binding.source == service.host {
-        recover_rollback_transition(service, source, &view.attempts).await?
-    } else {
-        source
-    };
+    let local_source = source.binding.source == service.host;
+    if local_source && let Some(attempt) = recovery::pending_source(&view.attempts) {
+        if matches!(
+            attempt.step.to,
+            State::RollingBack | State::RolledBack | State::Cancelled
+        ) {
+            return recovery::resolve_pure(service, &source, &attempt.step).await;
+        }
+        if matches!(attempt.step.evidence, Evidence::GoPrepared { .. }) {
+            drop(_guard);
+        }
+        return Box::pin(resolve_effect(service, attempt.clone(), true)).await;
+    }
     if moves::rollback::forced(&source) {
-        if source.binding.source == service.host {
+        if local_source {
             if source.state == State::RollingBack {
                 return rollback_launch(service, &source).await;
             }
@@ -207,7 +215,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
             return Ok(());
         }
     }
-    if source.binding.source == service.host
+    if local_source
         && source.failed_phase == Some(Phase::Quiesce)
         && matches!(
             source.state,
@@ -226,7 +234,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         }
         return Ok(());
     }
-    if source.binding.source == service.host && source.report["transport"]["since"].is_number() {
+    if local_source && source.report["transport"]["since"].is_number() {
         let since = source.report["transport"]["since"]
             .as_u64()
             .unwrap_or(SystemClock.now());
@@ -308,50 +316,38 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         }
         None => return Ok(()),
     };
-    if ahead::pending(service, &source) {
-        return Ok(());
-    }
-    let destination =
-        if source.binding.source == service.host && source.binding.destination != service.host {
-            remote(
-                service,
-                &source,
-                CommandId::InternalMoveReserve,
-                if same_move_driver(&source.driver, &destination.driver) {
-                    json!({})
-                } else {
-                    json!({"claim":{"revision":destination.revision,"driver":source.driver}})
-                },
-                None,
-            )
-            .await?
-        } else {
-            destination
-        };
-    if source.binding.source == service.host
+    let destination = if local_source
+        && source.binding.destination != service.host
+        && !destination.state.terminal()
+    {
+        remote(
+            service,
+            &source,
+            CommandId::InternalMoveReserve,
+            if same_move_driver(&source.driver, &destination.driver) {
+                json!({})
+            } else {
+                json!({"claim":{"revision":destination.revision,"driver":source.driver}})
+            },
+            None,
+        )
+        .await?
+    } else {
+        destination
+    };
+    if local_source
         && source.binding.destination == service.host
         && !destination.state.terminal()
         && !same_move_driver(&source.driver, &destination.driver)
     {
-        moves::request(
-            &service.writer,
-            Request::Claim {
-                id: id.into(),
-                role: Role::Destination,
-                expected_revision: destination.revision,
-                driver: source.driver.clone(),
-                take_over: true,
-            },
-        )
-        .await
-        .map_err(failure)?;
-        return Ok(());
+        return host::claim_destination(service, &destination, &source.driver).await;
     }
-    if source.binding.source == service.host && !source.state.terminal() {
+    if local_source && !source.state.terminal() {
         if source.state == State::RollingBack {
             return rollback(service, &source).await;
         }
-        if destination.failed_phase == Some(Phase::Start)
+        if matches!(destination.state, State::Aborted | State::Expired)
+            || destination.failed_phase == Some(Phase::Start)
             || destination.report["effect_outcome"] == "failed"
             || view
                 .attempts
@@ -370,6 +366,9 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
                 return rollback(service, &source).await;
             }
         }
+    }
+    if ahead::pending(service, &source) {
+        return Ok(());
     }
     if destination.binding.destination == service.host
         && (destination.failed_phase == Some(Phase::Start)
@@ -398,24 +397,9 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
             .is_some_and(|expires| expires < SystemClock.now().saturating_add(3600))
         && !destination.state.terminal()
     {
-        moves::request(
-            &service.writer,
-            Request::Claim {
-                id: id.into(),
-                role: Role::Destination,
-                expected_revision: destination.revision,
-                driver: destination.driver.clone(),
-                take_over: false,
-            },
-        )
-        .await
-        .map_err(failure)?;
-        return Ok(());
+        return host::claim_destination(service, &destination, &destination.driver).await;
     }
-    if source.binding.source != service.host
-        && source.state != State::Committing
-        && source.state != State::Released
-    {
+    if !local_source && source.state != State::Committing && source.state != State::Released {
         return Ok(());
     }
     match source.state {
@@ -761,6 +745,7 @@ pub(in crate::service) async fn poll(service: &Service) -> Result<(), ErrorRecor
                 raw["moves"]["self_heal_min"].as_u64().unwrap_or(30),
                 airship_engine::awake::elapsed,
             )
+            && recovery::pending_source(&view(service, &id).await?.attempts).is_none()
         {
             if let Some(context) = &service.units {
                 let _guard = context.gate.lock().await;

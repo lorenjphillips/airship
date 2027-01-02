@@ -146,6 +146,11 @@ pub(in crate::service) async fn host_operation(
                 "takeover exceeds controller authority",
             ));
         }
+        if invocation.command == CommandId::InternalMoveReserve
+            && moves::rollback::ended_before_takeover(&source, &destination)
+        {
+            return Ok((json!({"record":destination}), None));
+        }
         if !same_move_driver(&destination.driver, &driver) {
             moves::request(
                 &service.writer,
@@ -450,6 +455,26 @@ async fn transport_failure(
             driver: source.driver.clone(),
             message: problem.message.clone(),
             window: raw["moves"]["transport_window_s"].as_u64().unwrap_or(600),
+        },
+    )
+    .await
+    .map_err(failure)?;
+    Ok(())
+}
+
+pub(super) async fn claim_destination(
+    service: &Service,
+    destination: &Record,
+    driver: &moves::Driver,
+) -> Result<(), ErrorRecord> {
+    moves::request(
+        &service.writer,
+        Request::Claim {
+            id: destination.binding.id.clone(),
+            role: Role::Destination,
+            expected_revision: destination.revision,
+            driver: driver.clone(),
+            take_over: !same_move_driver(driver, &destination.driver),
         },
     )
     .await

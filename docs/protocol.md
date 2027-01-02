@@ -471,13 +471,23 @@ that controller remains in the inventory. A configured alias that fails is still
 
   For issue 678, if the service exits after recording its intent to finalize an abort
   or expiry, the destination resolves the original intent with its saved evidence.
-  A failed finalization stays failed. The final transaction releases the lease, name
+  A failed or unknown finalization keeps the lease and reservation and refuses another
+  abort. A claim cannot extend an expiry once finalization begins.
+  The final transaction releases the lease, name
   and capacity and undoes the imports. On a first import it redirects the closed unit
   to the source and clears the removed pane. On a return it restores the former record
   and receipts and removes the launches added by the move. The restored record
   keeps its pane only if the return never launched into it. Pending lane results can follow
   the old redirect again. Completing the move keeps the imported state. Either outcome
   removes the saved copy with the reservation.
+
+  For issue 706, a source that takes over can read the previous driver's aborted or
+  expired destination record over the authenticated move channel without changing
+  its driver or renewing the reservation. The source reconciles any pending effect
+  first. A unit still waiting for the history copy or quiescing can then cancel.
+  A stopped unit resumes on the source. After fencing, rollback requires the matching
+  destination proof. Restart uses the saved rollback intent and the same restore
+  launch ID until the source releases its lease.
 
   For both first imports and returns, the destination records each question, action and
   retained session reference it inserts under the move reservation. Imports skip existing

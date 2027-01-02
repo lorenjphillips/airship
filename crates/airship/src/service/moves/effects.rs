@@ -285,6 +285,12 @@ pub(super) async fn effect(
                 .ok_or_else(|| error("preflight_failed", "freeze launch proof missing"))?;
             let stopped_processes = tokio::task::spawn_blocking(move || {
                 let root = root.managed().map_err(storage_error)?.process;
+                if replay
+                    && airship_engine::host::tmux::process_absent(&root)
+                        .map_err(|failure| error("preflight_failed", failure.to_string()))?
+                {
+                    return Ok(Vec::new());
+                }
                 let children = airship_engine::observations::process::descendants(&root)
                     .map_err(|failure| error("preflight_failed", failure.to_string()))?;
                 let mut stopped = Vec::new();

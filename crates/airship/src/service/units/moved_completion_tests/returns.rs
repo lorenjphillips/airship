@@ -40,11 +40,7 @@ async fn step(
     Ok(())
 }
 
-async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, Record)> {
-    let owner = by_id(from, id)
-        .await
-        .map_err(failure)?
-        .ok_or("owner missing")?;
+async fn reserve(from: &Service, to: &Service, owner: &Unit) -> TestResult<(Record, Record)> {
     let binding = moves::Binding {
         id: format!("mv-{}", units::new_launch_id()?),
         unit: owner.id.clone(),
@@ -68,6 +64,8 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
             role,
             driver: driver.clone(),
             spec: json!({"unit":owner,"strategy":"fresh","launch_id":launch,
+                "process_identity":"fixture","session_ref":{"id":owner.session_id,
+                    "config":from.home.join("units/planner/runtime"),"files":[],"locks":[],"bytes":0,"warnings":[]},
                 "session_id":owner.session_id,"destination_session_id":null,
                 "session_runtime":owner.spec.runtime,"home":from.home,"runner":false,"command":false}),
             report: json!({}),
@@ -76,13 +74,18 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
             slots: 20,
         }))
     };
-    let moves::Reply::Record(mut src) = request(&from.writer, create(Role::Source)).await? else {
+    let moves::Reply::Record(src) = request(&from.writer, create(Role::Source)).await? else {
         return Err("missing source".into());
     };
-    let moves::Reply::Record(mut dst) = request(&to.writer, create(Role::Destination)).await?
-    else {
+    let moves::Reply::Record(dst) = request(&to.writer, create(Role::Destination)).await? else {
         return Err("missing destination".into());
     };
+    Ok((*src, *dst))
+}
+
+async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, Record)> {
+    let owner = live_owner(from, id).await?;
+    let (mut src, mut dst) = reserve(from, to, &owner).await?;
     let freeze = moves::FreezeProof {
         launch: owner.launch_id.clone(),
         process_identity: "fixture".into(),
@@ -116,7 +119,7 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
     let moves::Reply::Carry(carry) = request(
         &from.writer,
         moves::Request::Carry {
-            id: binding.id.clone(),
+            id: src.binding.id.clone(),
         },
     )
     .await?
@@ -132,13 +135,13 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
         manifest.clone(),
     )
     .await?;
-    request(&to.writer, moves::Request::Peer(src.clone())).await?;
+    request(&to.writer, moves::Request::Peer(Box::new(src.clone()))).await?;
     step(to, &mut dst, Phase::Transfer, State::Staged, manifest).await?;
     request(
         &to.writer,
         moves::Request::ImportCarry {
-            id: binding.id.clone(),
-            driver: driver.clone(),
+            id: src.binding.id.clone(),
+            driver: src.driver.clone(),
             carry: serde_json::from_slice(&bytes)?,
         },
     )
@@ -148,8 +151,8 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
         created: vec![],
     };
     step(to, &mut dst, Phase::Prepare, State::Prepared, prepared).await?;
-    request(&from.writer, moves::Request::Peer(dst.clone())).await?;
-    Ok((*src, *dst))
+    request(&from.writer, moves::Request::Peer(Box::new(dst.clone()))).await?;
+    Ok((src, dst))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -288,6 +291,7 @@ esac
 for arg do
     case "$arg" in AIRSHIP_LAUNCH=*)
         stamp=${arg#*=}
+        echo "$stamp" >> launches
         echo "$stamp" > pane
         if test -f runtime-pid; then
             mv runtime-pid "pid-$stamp"

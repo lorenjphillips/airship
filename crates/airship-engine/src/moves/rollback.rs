@@ -7,6 +7,16 @@ pub fn abandoned(beat: u64, now: u64, minutes: u64, elapsed: fn(u64, u64) -> u64
     elapsed(beat, now) >= minutes.saturating_mul(60)
 }
 
+pub fn ended_before_takeover(source: &Record, destination: &Record) -> bool {
+    source.role == Role::Source
+        && destination.role == Role::Destination
+        && matches!(destination.state, State::Aborted | State::Expired)
+        && source.binding == destination.binding
+        && source.driver.host == destination.driver.host
+        && source.driver.service_generation == destination.driver.service_generation
+        && destination.driver.epoch.checked_add(1) == Some(source.driver.epoch)
+}
+
 pub fn forced(record: &Record) -> bool {
     record.report["forced_dest_down"].as_str() == Some(record.binding.destination.as_str())
         && record.binding.source != record.binding.destination

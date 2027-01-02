@@ -286,17 +286,19 @@ async fn leased_owner_keeps_unsaved_lanes_on_both_hosts_past_grace() -> TestResu
     .await?
 }
 
-pub(super) async fn rollback_source(pair: &Pair, src: &Record) -> TestResult {
-    use std::os::unix::fs::DirBuilderExt;
-    use std::process::{Command, Stdio};
-    let b = &pair.peer;
-    let _route = pair.connect_origin().await?;
-    let config = b.home.join("units/planner/runtime");
+fn runtime(b: &Service, src: &Record) -> TestResult<std::process::Child> {
     let cwd = Path::new(
         src.spec["unit"]["spec"]["cwd"]
             .as_str()
             .ok_or("missing cwd")?,
     );
+    synthetic_runtime(b, cwd)
+}
+
+fn synthetic_runtime(b: &Service, cwd: &Path) -> TestResult<std::process::Child> {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::process::{Command, Stdio};
+    let config = b.home.join("units/planner/runtime");
     let project = airship_engine::runtimes::claude::session::project_key(cwd).ok_or("project")?;
     let dir = config.join("projects").join(project);
     for path in [&dir, &config.join("sessions")] {
@@ -306,13 +308,7 @@ pub(super) async fn rollback_source(pair: &Pair, src: &Record) -> TestResult {
             .create(path)?;
     }
     std::fs::write(dir.join("source-session.jsonl"), "")?;
-    let mut caller = session_cmds::service_caller(b).map_err(failure)?;
-    let invocation = Invocation {
-        command: CommandId::MoveRollback,
-        arguments: serde_json::Map::from_iter([("id".into(), json!(src.binding.id))]),
-        options: Default::default(),
-    };
-    let mut runtime = Command::new("/bin/cat").stdin(Stdio::piped()).spawn()?;
+    let runtime = Command::new("/bin/cat").stdin(Stdio::piped()).spawn()?;
     let pid = runtime.id();
     std::fs::write(b.home.join("runtime-pid"), pid.to_string())?;
     std::fs::write(
@@ -321,6 +317,19 @@ pub(super) async fn rollback_source(pair: &Pair, src: &Record) -> TestResult {
             &json!({"pid":pid,"sessionId":"source-session","status":"idle","tmux":"%73"}),
         )?,
     )?;
+    Ok(runtime)
+}
+
+pub(super) async fn rollback_source(pair: &Pair, src: &Record) -> TestResult {
+    let b = &pair.peer;
+    let _route = pair.connect_origin().await?;
+    let mut runtime = runtime(b, src)?;
+    let mut caller = session_cmds::service_caller(b).map_err(failure)?;
+    let invocation = Invocation {
+        command: CommandId::MoveRollback,
+        arguments: serde_json::Map::from_iter([("id".into(), json!(src.binding.id))]),
+        options: Default::default(),
+    };
     let result = crate::service::moves::dispatch(b, &mut caller, &invocation, None, None).await;
     runtime.wait()?;
     pair.origin.jobs.abort().await;
@@ -335,3 +344,5 @@ pub(super) async fn rollback_source(pair: &Pair, src: &Record) -> TestResult {
     assert_eq!(source.state, State::RolledBack);
     Ok(())
 }
+
+mod source;

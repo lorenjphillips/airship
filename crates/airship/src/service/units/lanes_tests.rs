@@ -41,8 +41,16 @@ pub(super) async fn pair(root: &Path) -> TestResult<Pair> {
 }
 
 pub(super) async fn pair_at(root: &Path, clock: Arc<dyn storage::Clock>) -> TestResult<Pair> {
+    pair_with_clocks(root, clock, Arc::new(storage::SystemClock)).await
+}
+
+pub(super) async fn pair_with_clocks(
+    root: &Path,
+    origin: Arc<dyn storage::Clock>,
+    peer: Arc<dyn storage::Clock>,
+) -> TestResult<Pair> {
     let mut services = Vec::new();
-    for (host, clock) in [("origin", clock), ("peer", Arc::new(storage::SystemClock))] {
+    for (host, clock) in [("origin", origin), ("peer", peer)] {
         let home = root.join(host);
         std::fs::create_dir(&home)?;
         let mut service = quieted(
@@ -119,8 +127,10 @@ impl Pair {
         }
         let origin = reopen(self.origin).await?;
         let peer = reopen(self.peer).await?;
-        if self.link.exists() {
-            std::fs::remove_file(&self.link)?;
+        for socket in [&self.link, &self.link.with_file_name("back")] {
+            if socket.exists() {
+                std::fs::remove_file(socket)?;
+            }
         }
         Ok(Self {
             origin,
@@ -130,7 +140,7 @@ impl Pair {
         })
     }
 
-    pub(super) async fn connect_origin(&self) -> TestResult<impl Drop> {
+    pub(super) async fn connect_origin(&self) -> TestResult<impl Drop + use<>> {
         let route = self.link.parent().ok_or("fixture root")?;
         let ssh = route.join("ssh");
         std::fs::write(

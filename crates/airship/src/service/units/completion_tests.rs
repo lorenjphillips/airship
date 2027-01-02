@@ -61,6 +61,16 @@ pub(in crate::service) async fn begin(
     parent: Option<&str>,
     configure: impl FnOnce(&mut Value),
 ) -> TestResult<Unit> {
+    begin_at(service, name, parent, configure, now()).await
+}
+
+pub(super) async fn begin_at(
+    service: &Service,
+    name: &str,
+    parent: Option<&str>,
+    configure: impl FnOnce(&mut Value),
+    issued: u64,
+) -> TestResult<Unit> {
     let caller = local(service.uid, &service.host, "fixture", "launch")?;
     let mut spec = json!({
         "role":if parent.is_some() {"lane"} else {"orchestrator"},
@@ -75,7 +85,7 @@ pub(in crate::service) async fn begin(
     let begin = Request::Begin(Box::new(Begin {
         authorization: Authorization::for_caller(&caller, false, Some("fixture"))?,
         generation: service.generation.clone(),
-        key: RequestKey::generate(now())?,
+        key: RequestKey::generate(issued)?,
         command: "start".into(),
         payload: json!({"name":name}),
         name: name.into(),
