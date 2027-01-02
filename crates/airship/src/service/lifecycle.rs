@@ -173,7 +173,7 @@ pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>
     let mut retry: Option<tokio::task::AbortHandle> = None;
     let mut sweep: Option<tokio::task::AbortHandle> = None;
     let mut lanes: Option<tokio::task::AbortHandle> = None;
-    let mut starting = true;
+    let mut startup = runners::Startup::default();
     let idle = tick * 4;
     let mut delay = refusal_delay(tick);
     let mut changes = service.writer.work_changes();
@@ -255,7 +255,7 @@ pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>
         service.jobs.reap().await;
         let reporting = reporting.unwrap_or(false);
         if !reporting {
-            let resume = std::mem::take(&mut starting) && runners::any_marked(service).await;
+            let resume = startup.resume(service).await;
             if resume || last_health.elapsed() >= health_interval {
                 last_health = Instant::now();
                 let fast = last_full.elapsed() < full_interval;

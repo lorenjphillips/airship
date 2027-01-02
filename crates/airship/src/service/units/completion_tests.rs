@@ -1122,12 +1122,18 @@ fn an_interrupted_lane_keeps_its_published_result_and_resumes_only_without_one()
             };
             let result = json!({"launch_id":author,"status":"failed","summary":"turn failed"});
             std::fs::write(dir.join("result.json"), result.to_string())?;
-            transition(&service, &lane, "stopped").await?;
+            transition(&service, &lane, "launch_unknown").await?;
             saved.push(lane);
         }
         super::super::runners::forget_interruption(&service, &saved[2]).map_err(failure)?;
         super::super::runners::forget_interruption(&service, &saved[2]).map_err(failure)?;
-        assert!(super::super::runners::any_marked(&service).await);
+        let mut startup = super::super::runners::Startup::default();
+        assert!(!startup.resume(&service).await);
+        for lane in &saved {
+            transition(&service, lane, "stopped").await?;
+        }
+        assert!(startup.resume(&service).await);
+        assert!(!startup.resume(&service).await);
         session_cmds::sweep(&service, now() + 40)
             .await
             .map_err(failure)?;

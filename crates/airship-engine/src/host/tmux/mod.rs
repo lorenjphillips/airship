@@ -38,6 +38,11 @@ pub enum Error {
     GateClosed,
     HostingUnavailable,
 }
+impl Error {
+    pub fn unproven(&self) -> bool {
+        matches!(self, Self::StopUnconfirmed(cause) if process_stop::unproven(cause))
+    }
+}
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

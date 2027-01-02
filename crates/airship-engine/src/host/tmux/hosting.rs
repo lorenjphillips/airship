@@ -330,6 +330,9 @@ impl ManagedServer {
             };
             process_stop::matching_or_absent(&identity).map_err(Error::StopUnconfirmed)?;
             let stopped = self.confirm_stopped_tree(&identity);
+            if stopped.as_ref().is_err_and(Error::unproven) {
+                return stopped;
+            }
             let until = Instant::now() + Duration::from_secs(2);
             while find()?.is_some_and(|row| !row.dead) {
                 if Instant::now() >= until {

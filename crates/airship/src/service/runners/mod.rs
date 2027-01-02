@@ -108,13 +108,39 @@ pub(super) fn marked(service: &Service, name: &str, launch: &str) -> bool {
         && fs::read_to_string(service.home.join("units").join(name).join(INTERRUPTED))
             .is_ok_and(|marked| marked == launch)
 }
-pub(super) async fn any_marked(service: &Service) -> bool {
-    units::snapshot(service).await.is_ok_and(|saved| {
-        saved
-            .units
-            .iter()
-            .any(|unit| unit.closed.is_none() && marked(service, &unit.name, &unit.launch_id))
-    })
+#[derive(Default)]
+pub(super) struct Startup {
+    checked: Option<u64>,
+    pending: std::collections::HashSet<String>,
+}
+impl Startup {
+    pub(super) async fn resume(&mut self, service: &Service) -> bool {
+        let revision = service.writer.completed_revision().map(|r| r.units);
+        if self.checked.is_some() && (self.pending.is_empty() || self.checked == revision) {
+            return false;
+        }
+        let Ok(saved) = units::snapshot(service).await else {
+            return false;
+        };
+        let mut pending = std::collections::HashSet::new();
+        let mut ready = false;
+        for unit in &saved.units {
+            if unit.closed.is_some()
+                || self.checked.is_some() && !self.pending.contains(&unit.launch_id)
+                || !marked(service, &unit.name, &unit.launch_id)
+            {
+                continue;
+            }
+            if unit.phase == "launch_unknown" {
+                pending.insert(unit.launch_id.clone());
+            } else {
+                ready |= unit.phase == "stopped";
+            }
+        }
+        self.pending = pending;
+        self.checked = revision;
+        ready
+    }
 }
 pub(super) async fn interrupted(service: &Service, unit: &Unit) -> Result<bool, ErrorRecord> {
     Ok(unit.phase == "stopped"

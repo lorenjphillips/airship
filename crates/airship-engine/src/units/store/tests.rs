@@ -1380,9 +1380,9 @@ fn verification_snapshot_includes_only_current_live_step_roots() -> Result<()> {
             directory: "/fixture/step".into(),
             window: "step-fixture".into(),
             pane: Some("%2".into()),
-            client: None,
             root: Some(root.clone()),
             members: vec![super::super::step_exec::Member {
+                proven: true,
                 root: member.clone(),
                 parent: 43,
                 group: 43,

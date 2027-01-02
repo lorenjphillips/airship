@@ -70,13 +70,7 @@ pub struct Prepared {
     pub argv: Vec<String>,
     pub provider: Option<crate::runtimes::providers::Binding>,
 }
-#[derive(Serialize, Deserialize)]
-pub(super) struct SavedStopMember {
-    pub(super) root: LaunchRoot,
-    pub(super) parent: u32,
-    pub(super) group: u32,
-    pub(super) session: u32,
-}
+pub(super) use super::step_exec::Member as SavedStopMember;
 
 #[derive(Clone)]
 pub struct Launcher {
@@ -385,7 +379,7 @@ impl Launcher {
             .confirm_stopped_tree_recorded(&root.managed()?.process, &known, |members| {
                 self.record_stop(saved, members)
             })
-            .map_err(failure)?;
+            .map_err(|error| self.tree_failure(unit, error))?;
         self.server
             .close_stopped(
                 saved
