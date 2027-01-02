@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
+    NextBackfill,
     Backfill,
     Read(String),
     Mode(String),
@@ -29,6 +30,17 @@ pub async fn request(writer: &storage::Writer, request: Request) -> Result<Value
 }
 
 pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Value> {
+    if let Request::NextBackfill = request {
+        if mode(db)? == "off" {
+            return Ok(Value::Null);
+        }
+        let due = db.query_row(
+            "SELECT next_at FROM title_backfill WHERE pending=1 ORDER BY next_at,unit,session LIMIT 1",
+            [],
+            |row| storage::unsigned(row, 0),
+        ).optional()?;
+        return Ok(json!(due.map(|at| at.saturating_sub(now))));
+    }
     if let Request::Read(unit) = request {
         return read(db, &unit, &key(db, &unit)?);
     }
@@ -39,7 +51,7 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<V
     let tx = db.transaction()?;
     let mut changed = None;
     let value = match request {
-        Request::Read(_) => {
+        Request::Read(_) | Request::NextBackfill => {
             return Err(storage::Error::InvalidRequest("title read"));
         }
         Request::Backfill => {

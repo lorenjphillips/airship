@@ -137,6 +137,7 @@ impl Database {
         completed_revision: Arc<Mutex<Option<Revision>>>,
         changed: tokio::sync::watch::Sender<u64>,
         work_changed: tokio::sync::watch::Sender<u64>,
+        title_changed: tokio::sync::watch::Sender<u64>,
     ) {
         loop {
             if let Ok(mut revision) = completed_revision.lock() {
@@ -166,7 +167,14 @@ impl Database {
             if let Ok(mut revision) = completed_revision.lock() {
                 *revision = Some(next);
             }
-            for (channel, count) in [(&changed, next.all), (&work_changed, next.work)] {
+            for (channel, count) in [
+                (&changed, next.all),
+                (&work_changed, next.work),
+                (
+                    &title_changed,
+                    self.unit_changes.titles.load(Ordering::Relaxed),
+                ),
+            ] {
                 channel.send_if_modified(|revision| std::mem::replace(revision, count) != count);
             }
             if idle
