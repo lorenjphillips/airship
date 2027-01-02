@@ -233,6 +233,8 @@ fn intent(
 ) -> Result<(moves::Step, u64)> {
     let now = if to == moves::State::Expired {
         record.expires.ok_or(Error::NotFound)?
+    } else if to == moves::State::Aborted {
+        1015
     } else {
         1006
     };
@@ -735,6 +737,7 @@ fn expiry_restores_receipts_and_capacity_before_and_after_rejected_start() -> Re
 }
 
 fn expired_return(rejected: bool) -> Result<()> {
+    use moves::{Evidence, Phase::Finalize, State};
     let (mut db, mut unit) = established()?;
     let id = &unit.id;
     let old = session_ops::State {
@@ -760,7 +763,9 @@ fn expired_return(rejected: bool) -> Result<()> {
     assert_eq!(capacity, 0);
     unit.launch_id = crate::units::new_launch_id()?;
     unit.session_id = Some("incoming".into());
-    let (mut db, expired) = expire_import(db, &unit, rejected.then_some("resume"))?;
+    let (mut db, dst) = prepare_import(db, &unit, rejected.then_some("resume"))?;
+    let expired = advance(&mut db, &dst, Finalize, State::Expired, Evidence::None)?;
+    assert_eq!(move_hooks::capacity(&db, expired.updated)?, capacity);
     assert_eq!(retained(&db, id)?, sessions);
     no_pending_imports(&db)?;
     assert_eq!(json!(select_units(&db, "id=?1", [id])?), json!([before]));
@@ -781,23 +786,56 @@ fn expired_return(rejected: bool) -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn expired_first_handoff_allows_ordinary_import_after_rejected_start() -> Result<()> {
-    let (mut home, unit) = established()?;
-    let (mut db, expired) = expire_import(move_database()?, &unit, Some("handoff"))?;
-    one_close(&db, &unit.id)?;
-    assert!(
-        session_ops::state(&db, &unit.id)?
-            .remote_reported
-            .is_empty()
-    );
-    let mut source = create_source(&mut home, &unit)?;
-    source.binding = expired.binding;
-    next_session(&mut source)?;
-    commit_again(&mut db, &source)
+fn failed_stop(db: &mut Connection, now: u64) -> Result<()> {
+    let unit = open_units(db)?.pop().ok_or(Error::NotFound)?;
+    let request = Request::Transition {
+        unit: unit.id,
+        operation: unit.operation_id,
+        phase: "launch_unknown".into(),
+        diagnostic: Some("Stop evidence is incomplete".into()),
+    };
+    apply(db, request, now)?;
+    Ok(())
 }
 
-fn expire_import(
+#[test]
+fn first_import_after_failed_stop_allows_abort_or_expiry_and_reimport() -> Result<()> {
+    use moves::{Evidence, Phase, State};
+    let (mut home, unit) = established()?;
+    let source = create_source(&mut home, &unit)?;
+    let id = &unit.id;
+    for (state, rejected) in [
+        (State::Aborted, None),
+        (State::Expired, None),
+        (State::Expired, Some("handoff")),
+    ] {
+        let (mut db, dst) = prepare_import(move_database()?, &unit, rejected)?;
+        failed_stop(&mut db, 1014)?;
+        let done = advance(&mut db, &dst, Phase::Finalize, state, Evidence::None)?;
+        assert_eq!(done.state, state);
+        assert!(move_hooks::lease(&db, id)?.is_none());
+        assert_eq!(move_hooks::capacity(&db, done.updated)?, 0);
+        no_pending_imports(&db)?;
+        let closed = select_units(&db, "id=?1", [id])?
+            .pop()
+            .ok_or(Error::NotFound)?;
+        assert!(closed.closed.is_some());
+        assert_eq!(
+            move_hooks::moved_to(&closed),
+            Some(dst.binding.source.as_str())
+        );
+        one_close(&db, id)?;
+        assert!(session_ops::state(&db, id)?.remote_reported.is_empty());
+        assert!(retained(&db, id)?.is_empty());
+        let mut source = source.clone();
+        source.binding = done.binding;
+        next_session(&mut source)?;
+        commit_again(&mut db, &source)?;
+    }
+    Ok(())
+}
+
+fn prepare_import(
     mut db: Connection,
     unit: &Unit,
     rejected: Option<&str>,
@@ -926,15 +964,7 @@ fn expire_import(
     } else {
         staged
     };
-    let expired = advance(
-        &mut db,
-        &dst,
-        Phase::Finalize,
-        State::Expired,
-        Evidence::None,
-    )?;
-    assert_eq!(move_hooks::capacity(&db, expired.updated)?, capacity);
-    Ok((db, expired))
+    Ok((db, dst))
 }
 
 fn retained(db: &Connection, unit: &str) -> Result<Vec<(String, String)>> {
@@ -1104,12 +1134,29 @@ fn first_import_keeps_questions_and_references_only_on_commit() -> Result<()> {
             assert_eq!(move_hooks::capacity(&db, 9000)?, 1);
             if state == State::Aborted {
                 receive(&mut db, &home, &intent)?;
+                failed_stop(&mut db, 1008)?;
+                assert!(matches!(
+                    moves::store::transition::finish(&db.transaction()?, &dst, 1009),
+                    Err(Error::RevisionChanged)
+                ));
+                assert_eq!(open_units(&db)?[0].phase, "launch_unknown");
+                assert!(move_hooks::lease(&db, &unit.id)?.is_some());
+                assert_eq!(move_hooks::capacity(&db, 9000)?, 1);
                 close(
                     &mut db,
                     &intent,
                     Some(move_hooks::DESTINATION_ABORTED.into()),
-                    1008,
+                    1010,
                 )?;
+            } else {
+                let rejected = Request::NotAttempted {
+                    unit: intent.id,
+                    launch: intent.launch_id,
+                    revision: intent.revision,
+                    client: None,
+                };
+                apply(&mut db, rejected, 1008)?;
+                failed_stop(&mut db, 1009)?;
             }
         }
         let tx = db.transaction()?;

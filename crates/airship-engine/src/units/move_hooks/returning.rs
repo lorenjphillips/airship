@@ -87,8 +87,12 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
         let redirect = super::redirect(&binding.source);
         let closed = tx.execute(
             "UPDATE units SET phase='closed',closed=?1,diagnostic=?2,session_id=NULL,revision=revision+1
-             WHERE id=?3 AND operation_id=?4 AND closed IS NULL AND phase IN ('stopped','launch_intent')",
-            params![crate::storage::db(now)?, redirect, unit, operation],
+             WHERE id=?3 AND operation_id=?4 AND closed IS NULL
+             AND (phase IN ('stopped','launch_intent') OR ?5 IS NULL OR EXISTS(
+                 SELECT 1 FROM unit_launches WHERE id=?5 AND unit_id=?3 AND operation_id=?4
+                 AND phase IN ('intent','not_attempted')
+             ))",
+            params![crate::storage::db(now)?, redirect, unit, operation, record.destination_launch],
         )?;
         if closed == 1 {
             tx.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [unit])?;

@@ -482,11 +482,14 @@ that controller remains in the inventory. A configured alias that fails is still
 
   After a first import aborts or expires, the destination keeps a closed record pointing
   back to the source. Lane results follow this redirect, and the sweep checks the source
-  before treating a lane as abandoned. Until the abort finishes, a unit closed after
-  launch keeps its abort diagnostic so a retry can finish pane cleanup. The final
-  transaction replaces that diagnostic with the redirect without a second close event.
-  If the unit never launched, the transaction closes it, releases capacity and emits
-  the close event. Both paths clear the session ID, imported receipts and conversation
+  before treating a lane as abandoned. If the service already closed the unit, the abort
+  diagnostic lets a retry finish pane cleanup. The final transaction replaces that
+  diagnostic with the redirect without a second close event. If the unit is still open
+  when finalization begins, the transaction closes it, releases capacity and emits one
+  close event. It can close any open phase if the move has no destination launch or the
+  matching launch is still in `intent` or `not_attempted`, but otherwise requires the
+  unit to be `stopped` or in `launch_intent`.
+  Both paths clear the session ID, imported receipts and conversation
   generation. Later updates cannot retain the discarded session again, and a new move
   can use the source's conversation revision.
 
@@ -494,7 +497,8 @@ that controller remains in the inventory. A configured alias that fails is still
   can close a first import using its lease and import operation. It can only undo inserts and
   retention changes recorded by the new build, and it can only restore a former record if the
   importing build saved a copy. After a downgrade the older build can discard unused rollback
-  data when it releases the reservation. Wait for moves to finish before deploying (issue 680).
+  data when it releases the reservation. Wait for moves to finish before deploying
+  (issue six hundred eighty).
 
   There is a one-time upgrade exception. A snapshot taken by a build that did not carry
   receipts arrives without them. If the former host admitted a result but its acknowledgment
