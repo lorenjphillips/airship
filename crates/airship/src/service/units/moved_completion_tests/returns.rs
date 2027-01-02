@@ -40,7 +40,8 @@ async fn step(
     Ok(())
 }
 
-async fn reserve(from: &Service, to: &Service, owner: &Unit) -> TestResult<(Record, Record)> {
+async fn reserve(from: &Service, to: &Service, id: &str) -> TestResult<(Box<Record>, Box<Record>)> {
+    let owner = live_owner(from, id).await?;
     let binding = moves::Binding {
         id: format!("mv-{}", units::new_launch_id()?),
         unit: owner.id.clone(),
@@ -80,12 +81,12 @@ async fn reserve(from: &Service, to: &Service, owner: &Unit) -> TestResult<(Reco
     let moves::Reply::Record(dst) = request(&to.writer, create(Role::Destination)).await? else {
         return Err("missing destination".into());
     };
-    Ok((*src, *dst))
+    Ok((src, dst))
 }
 
 async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, Record)> {
+    let (mut src, mut dst) = reserve(from, to, id).await?;
     let owner = live_owner(from, id).await?;
-    let (mut src, mut dst) = reserve(from, to, &owner).await?;
     let freeze = moves::FreezeProof {
         launch: owner.launch_id.clone(),
         process_identity: "fixture".into(),
@@ -135,7 +136,7 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
         manifest.clone(),
     )
     .await?;
-    request(&to.writer, moves::Request::Peer(Box::new(src.clone()))).await?;
+    request(&to.writer, moves::Request::Peer(src.clone())).await?;
     step(to, &mut dst, Phase::Transfer, State::Staged, manifest).await?;
     request(
         &to.writer,
@@ -151,8 +152,8 @@ async fn prepare(from: &Service, to: &Service, id: &str) -> TestResult<(Record, 
         created: vec![],
     };
     step(to, &mut dst, Phase::Prepare, State::Prepared, prepared).await?;
-    request(&from.writer, moves::Request::Peer(Box::new(dst.clone()))).await?;
-    Ok((src, dst))
+    request(&from.writer, moves::Request::Peer(dst.clone())).await?;
+    Ok((*src, *dst))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -658,6 +659,7 @@ async fn aborted_return(stage: LaunchStage) -> TestResult {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Cut {
+    Source(Phase),
     Missing,
     Finalize,
     Stopped,

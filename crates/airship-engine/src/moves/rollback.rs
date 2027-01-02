@@ -7,6 +7,13 @@ pub fn abandoned(beat: u64, now: u64, minutes: u64, elapsed: fn(u64, u64) -> u64
     elapsed(beat, now) >= minutes.saturating_mul(60)
 }
 
+pub fn ending(record: &Record) -> bool {
+    record.role == Role::Destination
+        && record.phase == super::Phase::Finalize
+        && record.state != State::Live
+        && !record.state.terminal()
+}
+
 pub fn ended_before_takeover(source: &Record, destination: &Record) -> bool {
     source.role == Role::Source
         && destination.role == Role::Destination

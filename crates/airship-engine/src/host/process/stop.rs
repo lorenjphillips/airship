@@ -97,7 +97,7 @@ fn previous_boot(table: &impl ProcessTable, identity: &ProcessIdentity) -> io::R
     Ok(owner.boot_id != identity.boot_id)
 }
 
-pub fn process_absent(identity: &ProcessIdentity) -> io::Result<bool> {
+pub(crate) fn process_absent(identity: &ProcessIdentity) -> io::Result<bool> {
     Ok(previous_boot(&NativeProcessInspector, identity)? || inspect(identity.pid)?.is_none())
 }
 

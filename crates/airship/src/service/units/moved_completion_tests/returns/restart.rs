@@ -20,6 +20,9 @@ fn interrupt(a: &Service, cut: Cut) -> TestResult {
                 phase == "closed"
             }
             (Cut::PaneGone, Moves(moves::Request::Inspect { .. })) => true,
+            (Cut::Source(phase), Moves(moves::Request::Resolve { key, .. })) => {
+                key.role == Role::Source && key.phase == phase
+            }
             (Cut::Finalize, Moves(moves::Request::Resolve { key, .. })) => {
                 key.phase == Phase::Finalize
             }
@@ -286,18 +289,24 @@ async fn leased_owner_keeps_unsaved_lanes_on_both_hosts_past_grace() -> TestResu
     .await?
 }
 
+fn process() -> TestResult<std::process::Child> {
+    use std::process::{Command, Stdio};
+    Ok(Command::new("/bin/cat").stdin(Stdio::piped()).spawn()?)
+}
+
 fn runtime(b: &Service, src: &Record) -> TestResult<std::process::Child> {
     let cwd = Path::new(
         src.spec["unit"]["spec"]["cwd"]
             .as_str()
             .ok_or("missing cwd")?,
     );
-    synthetic_runtime(b, cwd)
+    let runtime = process()?;
+    register(b, cwd, runtime.id())?;
+    Ok(runtime)
 }
 
-fn synthetic_runtime(b: &Service, cwd: &Path) -> TestResult<std::process::Child> {
+fn register(b: &Service, cwd: &Path, pid: u32) -> TestResult {
     use std::os::unix::fs::DirBuilderExt;
-    use std::process::{Command, Stdio};
     let config = b.home.join("units/planner/runtime");
     let project = airship_engine::runtimes::claude::session::project_key(cwd).ok_or("project")?;
     let dir = config.join("projects").join(project);
@@ -308,8 +317,6 @@ fn synthetic_runtime(b: &Service, cwd: &Path) -> TestResult<std::process::Child>
             .create(path)?;
     }
     std::fs::write(dir.join("source-session.jsonl"), "")?;
-    let runtime = Command::new("/bin/cat").stdin(Stdio::piped()).spawn()?;
-    let pid = runtime.id();
     std::fs::write(b.home.join("runtime-pid"), pid.to_string())?;
     std::fs::write(
         config.join(format!("sessions/{pid}.json")),
@@ -317,23 +324,29 @@ fn synthetic_runtime(b: &Service, cwd: &Path) -> TestResult<std::process::Child>
             &json!({"pid":pid,"sessionId":"source-session","status":"idle","tmux":"%73"}),
         )?,
     )?;
-    Ok(runtime)
+    Ok(())
+}
+
+async fn move_command(b: &Service, src: &Record, command: CommandId) -> TestResult {
+    let mut caller = session_cmds::service_caller(b).map_err(failure)?;
+    let invocation = Invocation {
+        command,
+        arguments: serde_json::Map::from_iter([("id".into(), json!(src.binding.id))]),
+        options: Default::default(),
+    };
+    let result = crate::service::moves::dispatch(b, &mut caller, &invocation, None, None).await;
+    result.map_err(failure)?;
+    Ok(())
 }
 
 pub(super) async fn rollback_source(pair: &Pair, src: &Record) -> TestResult {
     let b = &pair.peer;
     let _route = pair.connect_origin().await?;
     let mut runtime = runtime(b, src)?;
-    let mut caller = session_cmds::service_caller(b).map_err(failure)?;
-    let invocation = Invocation {
-        command: CommandId::MoveRollback,
-        arguments: serde_json::Map::from_iter([("id".into(), json!(src.binding.id))]),
-        options: Default::default(),
-    };
-    let result = crate::service::moves::dispatch(b, &mut caller, &invocation, None, None).await;
+    let result = move_command(b, src, CommandId::MoveRollback).await;
     runtime.wait()?;
     pair.origin.jobs.abort().await;
-    result.map_err(failure)?;
+    result?;
     let read = moves::Request::Read {
         id: src.binding.id.clone(),
         role: Role::Source,

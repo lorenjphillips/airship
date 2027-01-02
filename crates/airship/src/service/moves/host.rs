@@ -136,6 +136,14 @@ pub(in crate::service) async fn host_operation(
             Err(problem) => return Err(problem),
         }
     }
+    if invocation.command == CommandId::InternalMoveReserve
+        && body.payload["create"].is_null()
+        && body.payload["precopy"] != true
+        && body.payload["reconcile"] != true
+        && moves::rollback::ending(&record(service, &scope.move_id, Role::Destination).await?)
+    {
+        return Err(error("service_unavailable", "destination is finalizing"));
+    }
     if let Some(claim) = body.payload.get("claim") {
         let destination = record(service, &scope.move_id, Role::Destination).await?;
         let driver: moves::Driver = serde_json::from_value(claim["driver"].clone())
@@ -409,6 +417,9 @@ pub(super) async fn remote_data(
         return Err(error("delegation_invalid", "move host receipt missing"));
     };
     if let Some(failure) = envelope.error {
+        if command == CommandId::InternalMoveReserve {
+            transport_failure(service, source, &failure).await?;
+        }
         return Err(failure);
     }
     let peer: Record = serde_json::from_value(envelope.data["record"].clone())
@@ -467,18 +478,16 @@ pub(super) async fn claim_destination(
     destination: &Record,
     driver: &moves::Driver,
 ) -> Result<(), ErrorRecord> {
-    moves::request(
-        &service.writer,
-        Request::Claim {
-            id: destination.binding.id.clone(),
-            role: Role::Destination,
-            expected_revision: destination.revision,
-            driver: driver.clone(),
-            take_over: !same_move_driver(driver, &destination.driver),
-        },
-    )
-    .await
-    .map_err(failure)?;
+    let claim = Request::Claim {
+        id: destination.binding.id.clone(),
+        role: Role::Destination,
+        expected_revision: destination.revision,
+        driver: driver.clone(),
+        take_over: !same_move_driver(driver, &destination.driver),
+    };
+    moves::request(&service.writer, claim)
+        .await
+        .map_err(failure)?;
     Ok(())
 }
 

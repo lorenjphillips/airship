@@ -761,11 +761,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             validate_driver(&driver)?;
             let mut record = read(&transaction, &id, role)?;
             check_revision(&record, expected_revision)?;
-            if record.state.terminal()
-                || role == Role::Destination
-                    && record.phase == Phase::Finalize
-                    && record.state != State::Live
-            {
+            if record.state.terminal() || super::rollback::ending(&record) {
                 return Err(Error::Refused);
             }
             if !same_driver(&record.driver, &driver) {

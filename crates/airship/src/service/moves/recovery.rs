@@ -38,7 +38,7 @@ pub(super) async fn pure_transition(
     resolve_pure(service, record, &step).await
 }
 
-pub(super) async fn resolve_pure(
+async fn resolve_pure(
     service: &Service,
     record: &Record,
     step: &moves::Step,
@@ -220,7 +220,24 @@ pub(super) async fn cancel_destination(
     }
 }
 
-pub(super) fn pending_source(attempts: &[moves::Attempt]) -> Option<&moves::Attempt> {
+pub(super) async fn recover_rollback_transition(
+    service: &Service,
+    mut source: Record,
+    attempts: &[moves::Attempt],
+) -> Result<Record, ErrorRecord> {
+    if let Some(attempt) = pending_source(attempts)
+        && matches!(
+            attempt.step.to,
+            State::RollingBack | State::RolledBack | State::Cancelled
+        )
+    {
+        resolve_pure(service, &source, &attempt.step).await?;
+        source = record(service, &source.binding.id, Role::Source).await?;
+    }
+    Ok(source)
+}
+
+fn pending_source(attempts: &[moves::Attempt]) -> Option<&moves::Attempt> {
     attempts.iter().find(|attempt| {
         attempt.step.key.role == Role::Source
             && matches!(
@@ -228,6 +245,55 @@ pub(super) fn pending_source(attempts: &[moves::Attempt]) -> Option<&moves::Atte
                 moves::Outcome::Intended | moves::Outcome::Unknown
             )
     })
+}
+
+pub(super) async fn reconcile_ended(
+    service: &Service,
+    launcher: &airship_engine::units::Launcher,
+    mut source: Record,
+    attempts: &[moves::Attempt],
+) -> Result<(), ErrorRecord> {
+    if source.state != State::RollingBack
+        && let Some(attempt) = pending_source(attempts)
+    {
+        if attempt.step.to == State::Frozen {
+            let launcher = launcher.clone();
+            let binding = &source.binding;
+            let saved =
+                units::launch_record(service, &binding.unit, &binding.source_launch).await?;
+            if tokio::task::spawn_blocking(move || launcher.stop_started_or_root_gone(&saved))
+                .await
+                .map_err(|e| error("internal", e.to_string()))?
+                .map_err(storage_error)?
+            {
+                return Box::pin(resolve_effect(service, attempt.clone(), true)).await;
+            }
+        } else if !matches!(
+            attempt.step.to,
+            State::Quiescing | State::Snapshotted | State::Committing
+        ) {
+            return Err(error("move_frozen", "unresolved source effect"));
+        }
+        let failed = Request::Resolve {
+            key: attempt.step.key.clone(),
+            driver: source.driver.clone(),
+            outcome: moves::Outcome::Failed,
+            failure: Some("destination aborted or expired".into()),
+            evidence: Box::new(moves::Evidence::None),
+        };
+        let Reply::Attempt { attempt, .. } = moves::request(&service.writer, failed)
+            .await
+            .map_err(failure)?
+        else {
+            return Err(error("internal", "move outcome missing"));
+        };
+        source = attempt.record;
+    }
+    if matches!(source.state, State::Leased | State::Quiescing) {
+        cancel_source(service, &source).await
+    } else {
+        rollback(service, &source).await
+    }
 }
 
 pub(super) async fn rollback_destination_down(
@@ -247,21 +313,13 @@ pub(super) async fn rollback_destination_down(
             "forced rollback must run on the source service",
         ));
     }
-    let recovered;
-    let source =
-        if let Some(attempt) = pending_source(&view(service, &source.binding.id).await?.attempts) {
-            if !matches!(attempt.step.to, State::RollingBack | State::RolledBack) {
-                return Err(error(
-                    "move_frozen",
-                    "unknown source effects require reconciliation before forced rollback",
-                ));
-            }
-            resolve_pure(service, source, &attempt.step).await?;
-            recovered = record(service, &source.binding.id, Role::Source).await?;
-            &recovered
-        } else {
-            source
-        };
+    let recovered = recover_rollback_transition(
+        service,
+        source.clone(),
+        &view(service, &source.binding.id).await?.attempts,
+    )
+    .await?;
+    let source = &recovered;
     if source.state == State::RolledBack {
         return if moves::rollback::forced(source) {
             Ok(())
@@ -282,6 +340,23 @@ pub(super) async fn rollback_destination_down(
         return Err(error(
             "preflight_failed",
             "source retained state is unavailable for forced rollback",
+        ));
+    }
+    if view(service, &source.binding.id)
+        .await?
+        .attempts
+        .iter()
+        .any(|attempt| {
+            attempt.step.key.role == Role::Source
+                && matches!(
+                    attempt.outcome,
+                    moves::Outcome::Intended | moves::Outcome::Unknown
+                )
+        })
+    {
+        return Err(error(
+            "move_frozen",
+            "unknown source effects require reconciliation before forced rollback",
         ));
     }
     pure_transition(
@@ -421,7 +496,13 @@ pub(super) async fn rollback(service: &Service, source: &Record) -> Result<(), E
         ));
     }
     let view = view(service, &source.binding.id).await?;
-    if pending_source(&view.attempts).is_some() {
+    if view.attempts.iter().any(|attempt| {
+        attempt.step.key.role == Role::Source
+            && matches!(
+                attempt.outcome,
+                moves::Outcome::Intended | moves::Outcome::Unknown
+            )
+    }) {
         return Err(error(
             "move_frozen",
             "unknown effects require reconciliation before rollback",

@@ -22,8 +22,8 @@ pub use teardown::Teardown;
 #[path = "../process/stop.rs"]
 mod process_stop;
 pub use format::{Pane, Session};
-pub(crate) use process_stop::{ProcessTable, tree_absent};
-pub use process_stop::{StopMember, process_absent};
+pub use process_stop::StopMember;
+pub(crate) use process_stop::{ProcessTable, process_absent, tree_absent};
 
 #[derive(Debug)]
 pub enum Error {

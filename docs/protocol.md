@@ -472,7 +472,7 @@ that controller remains in the inventory. A configured alias that fails is still
   For issue 678, if the service exits after recording its intent to finalize an abort
   or expiry, the destination resolves the original intent with its saved evidence.
   A failed or unknown finalization keeps the lease and reservation and refuses another
-  abort. A claim cannot extend an expiry once finalization begins.
+  abort. Once an abort or expiry begins, claims cannot extend the reservation.
   The final transaction releases the lease, name
   and capacity and undoes the imports. On a first import it redirects the closed unit
   to the source and clears the removed pane. On a return it restores the former record
@@ -481,13 +481,19 @@ that controller remains in the inventory. A configured alias that fails is still
   the old redirect again. Completing the move keeps the imported state. Either outcome
   removes the saved copy with the reservation.
 
-  For issue 706, a source that takes over can read the previous driver's aborted or
-  expired destination record over the authenticated move channel without changing
-  its driver or renewing the reservation. The source reconciles any pending effect
-  first. A unit still waiting for the history copy or quiescing can then cancel.
-  A stopped unit resumes on the source. After fencing, rollback requires the matching
-  destination proof. Restart uses the saved rollback intent and the same restore
-  launch ID until the source releases its lease.
+  For issue 706, the source finishes a saved cancel or rollback on restart. After
+  one takeover it can read the previous driver's authenticated abort or expiry
+  without renewing the reservation. An unresolved ending delays the next request.
+  Once the source holds that final record it reconciles locally, even while waiting
+  for the history copy. It cancels pending quiescence or a freeze with no recorded
+  stop and a matching live root. If the stop recorded members or the root is gone,
+  the launcher must confirm the tree has stopped before rollback. A pending snapshot
+  or fence fails without running. Rollback after fencing requires matching destination
+  proof. Restoration reuses one launch ID and restores the questions this move froze.
+
+  Recovery can still stall after loss of the first reservation reply (issue 717)
+  or while waiting for a remote history copy after restart (issue 718). With a live
+  destination, an interrupted freeze refusal can still replay a stop (issue 719).
 
   At freeze the source records the IDs of the unit's open and answered questions
   that are undelivered and have no delivery link (issue 689). In the same transaction
