@@ -8,7 +8,7 @@ pub(crate) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
     let context = context(&service)
         .await
         .map_err(|e| io::Error::other(e.message))?;
-    let mut channel = AuthenticatedChannel::accept_enrolled(
+    let channel = AuthenticatedChannel::accept_enrolled(
         stream,
         &context.identity,
         &context.trust,
@@ -16,6 +16,17 @@ pub(crate) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
     )
     .await
     .map_err(io::Error::other)?;
+    let authority = channel.authority().clone();
+    match race(authority.cancelled(), Box::pin(serve(channel, service))).await {
+        Left(()) => Ok(()),
+        Right(result) => result,
+    }
+}
+
+async fn serve(
+    mut channel: AuthenticatedChannel<UnixStream>,
+    service: Arc<Service>,
+) -> io::Result<()> {
     let mut shutdown = service.stop.subscribe();
     loop {
         let request = match race(shutdown.changed(), channel.receive_request()).await {

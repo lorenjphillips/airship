@@ -1,5 +1,9 @@
+mod liveness;
+use liveness::{probes, receive_idle};
 mod multiplex;
+mod pool;
 pub use multiplex::{ChannelRequests, ChannelResponder, MultiplexedChannel, ReservedPoll};
+pub use pool::ChannelPool;
 
 use super::{
     ChannelAuthority, Error, Result, ServiceIdentity, TrustStore,
@@ -8,8 +12,8 @@ use super::{
 };
 use crate::identity::VerifiedCaller;
 use airship_protocol::ipc::{
-    self, ChannelBinding, ChannelMessage, ChannelRecord, DelegatedRequest, HostHome, Invocation,
-    Message, RequestKey, TargetScope, bulk::Assembly,
+    self, ChannelBinding, ChannelMessage, ChannelPurpose, ChannelRecord, ChannelSession,
+    DelegatedRequest, HostHome, Invocation, Message, RequestKey, TargetScope, bulk::Assembly,
 };
 use rustls::{ClientConfig, ServerConfig, server::WebPkiClientVerifier};
 use sha2::{Digest, Sha256};
@@ -24,38 +28,6 @@ use tokio::{
     sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc},
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
-
-#[derive(Clone)]
-pub struct ChannelPool {
-    channels: Arc<Semaphore>,
-    pub(crate) peers: Arc<super::ssh::PeerBridges>,
-    control_requests: Arc<Semaphore>,
-    bulk_requests: Arc<Semaphore>,
-    bulk_waiters: Arc<Semaphore>,
-}
-
-impl Default for ChannelPool {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-impl ChannelPool {
-    pub fn new() -> Self {
-        Self {
-            channels: Arc::new(Semaphore::new(8)),
-            peers: Arc::default(),
-            control_requests: Arc::new(Semaphore::new(32)),
-            bulk_requests: Arc::new(Semaphore::new(2)),
-            bulk_waiters: Arc::new(Semaphore::new(16)),
-        }
-    }
-    fn reserve(&self) -> Result<OwnedSemaphorePermit> {
-        self.channels
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Capacity)
-    }
-}
 
 pub struct ForwardRequest {
     pub invocation: Invocation,
@@ -105,6 +77,7 @@ pub struct AuthenticatedChannel<S> {
     capabilities: Vec<String>,
     request_capacity: Arc<Semaphore>,
     _permit: Option<OwnedSemaphorePermit>,
+    inbound: Option<pool::InboundLease>,
 }
 
 impl<S> Drop for AuthenticatedChannel<S> {
@@ -114,13 +87,14 @@ impl<S> Drop for AuthenticatedChannel<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
-    pub async fn connect_within(
+    pub(super) async fn connect_for(
         stream: S,
         identity: &ServiceIdentity,
         trust: &TrustStore,
         peer: &HostHome,
         pool: &ChannelPool,
         deadline: Duration,
+        purpose: ChannelPurpose,
     ) -> Result<Self> {
         let permit = pool.reserve()?;
         let authority = trust.lease(identity, peer)?;
@@ -150,15 +124,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 binding,
                 supported_minor,
                 capabilities,
-            } = receive(&mut stream)
-                .await
-                .map_err(|failure| match failure {
-                    Error::Io(failure) => match handshake_error(&failure) {
-                        refused @ (Error::Certificate | Error::Refused) => refused,
-                        _ => Error::Incompatible,
-                    },
-                    _ => Error::Incompatible,
-                })?
+                session: None,
+            } = hello(&mut stream).await?
             else {
                 return Err(Error::Delegation);
             };
@@ -168,16 +135,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 return Err(Error::Incompatible);
             }
             authority.check_binding(&binding, true)?;
+            let session = pool.session(&capabilities, purpose)?;
             send(
                 &mut stream,
                 ChannelMessage::ChannelHello {
                     binding: binding.clone(),
                     supported_minor: ipc::CHANNEL_MINORS.to_vec(),
                     capabilities: capabilities.clone(),
+                    session,
                 },
             )
             .await?;
+            if session.is_some() {
+                match hello(&mut stream).await? {
+                    ChannelMessage::ChannelReady => (),
+                    ChannelMessage::ChannelCapacity => return Err(Error::Capacity),
+                    _ => return Err(Error::Delegation),
+                }
+            }
             Ok(Self {
+                inbound: None,
                 stream: Some(stream),
                 authority: authority.clone(),
                 binding,
@@ -223,7 +200,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         peers: Vec<HostHome>,
         pool: &ChannelPool,
     ) -> Result<Self> {
-        let permit = pool.reserve()?;
         let mut authorities = Vec::new();
         for peer in &peers {
             match trust.lease(identity, peer) {
@@ -284,6 +260,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                     ChannelMessage::ChannelHello {
                         binding: binding.clone(),
                         supported_minor: ipc::CHANNEL_MINORS.to_vec(),
+                        session: None,
                         capabilities: ipc::CHANNEL_CAPABILITIES
                             .iter()
                             .map(|value| (*value).into())
@@ -295,9 +272,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                     binding: received,
                     supported_minor,
                     capabilities,
-                } = receive(&mut stream)
-                    .await
-                    .map_err(|_| Error::Incompatible)?
+                    session,
+                } = hello(&mut stream).await?
                 else {
                     return Err(Error::Delegation);
                 };
@@ -309,7 +285,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 if received != binding {
                     return Err(Error::Delegation);
                 }
-                authority.check_binding(&binding, false)?;
+                let inbound = pool
+                    .admit(&authority, &binding, &negotiated, session, &mut stream)
+                    .await?;
                 Ok(Self {
                     stream: Some(stream),
                     authority: authority.clone(),
@@ -318,7 +296,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                     sequence: 0,
                     capabilities: negotiated,
                     request_capacity: pool.control_requests.clone(),
-                    _permit: Some(permit),
+                    _permit: None,
+                    inbound: Some(inbound),
                 })
             })
             .await
@@ -343,6 +322,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         self.authority.close();
         self.stream.take();
         self._permit.take();
+        self.inbound.take();
     }
 
     pub async fn forward(
@@ -522,17 +502,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
     }
 
     pub async fn receive_request(&mut self) -> Result<DelegatedCaller> {
-        self.authority.revalidate()?;
-        let result = tokio::time::timeout(
-            Duration::from_secs(30),
+        let result = {
+            let stream = self.stream.as_mut().ok_or(Error::Revoked)?;
+            let (mut reader, writer) = tokio::io::split(stream);
             guard(
                 &self.authority,
-                receive_charged(self.stream.as_mut().ok_or(Error::Revoked)?),
-            ),
-        )
-        .await
-        .map_err(|_| Error::Deadline)
-        .and_then(|value| value);
+                receive_idle(&mut reader, &Mutex::new(writer), &self.capabilities),
+            )
+            .await
+        };
         match result {
             Ok((ChannelMessage::UploadRequest { request, content }, charge)) => {
                 content
@@ -779,6 +757,13 @@ async fn receive_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelM
     ipc::decode_authenticated_payload(&payload)
         .map(|record| record.message)
         .map_err(|_| Error::Codec)
+}
+
+async fn hello(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {
+    receive(stream).await.map_err(|failure| match failure {
+        Error::Io(error) => handshake_error(&error),
+        _ => Error::Incompatible,
+    })
 }
 
 async fn receive(stream: &mut (impl AsyncRead + Unpin)) -> Result<ChannelMessage> {

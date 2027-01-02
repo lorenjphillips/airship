@@ -1730,6 +1730,28 @@ never client times; wall-clock rollback cannot revalidate a pruned key. Results 
 tombstones 8 days; unknown/unresolved never prune. New ordinary mutations stop at 180,000 of
 200,000 operation rows, reserving 10% for lookup/cancel/recovery, with store_busy remedy.
 
+A service shares eight channel slots across inbound and outbound peer connections.
+The bridge listener bounds handshakes separately. An inbound connection takes a slot only
+after mutual TLS, enrollment and the hello binding have been verified. With
+`channel-liveness-v1`, the client echoes a per-service random session ID and the channel
+purpose in its hello. The server replies with `channel_ready` or `channel_capacity`.
+The latter reports `queue_full` with “service channel capacity exhausted”. An early stream
+close reports a closed handshake. Certificate refusals keep their existing trust checks and
+retry rules.
+
+A new session replaces all inbound channels for the same host, home and generation. It
+inherits one of their slots even at capacity. Within a session, a reconnect replaces only
+the corresponding control, bulk or direct upload channel so concurrent work can finish.
+The session ID conveys no authority. Replacement never replays a request.
+
+After 60 seconds without an inbound message the server sends one authenticated `ping`.
+A `pong` or a request crossing the probe confirms liveness. A write failure or 10 seconds
+without a response closes the channel, releases its slot and ends the local SSH bridge.
+The deadline starts when the idle timer fires, including after wake. Older peers omit the
+capability during negotiation. They reject unknown frame kinds, so neither side sends new
+fields or frames to them. An older client has no session ID and its idle connection expires
+after 70 seconds.
+
 Bulk content has two active transfer slots per process, shared by local IPC and authenticated
 channels. Up to 16 callers may wait for a slot; excess callers receive a capacity error.
 Waiting uses semaphore notification, lasts at most 30 seconds, and counts toward the caller's

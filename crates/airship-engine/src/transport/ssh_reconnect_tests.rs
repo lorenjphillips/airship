@@ -343,3 +343,6 @@ fn wall_clock_jump_beyond_awake_time_counts_as_sleep() {
     assert!(slept(start, woke));
     assert!(!slept(start, rewound));
 }
+
+#[path = "inbound_tests.rs"]
+mod inbound_tests;

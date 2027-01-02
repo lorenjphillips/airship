@@ -277,7 +277,7 @@ impl ChannelAuthority {
             &peer.endpoint.identity,
         )
     }
-    pub(crate) async fn cancelled(&self) {
+    pub async fn cancelled(&self) {
         loop {
             let mut changed = std::pin::pin!(self.0.store.1.notified());
             changed.as_mut().enable();

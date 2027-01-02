@@ -34,6 +34,8 @@ pub async fn bulk_slot()
 #[derive(Debug)]
 pub enum Error {
     Authentication,
+    HandshakeClosed,
+    Handshake,
     Certificate,
     Refused,
     Incompatible,
@@ -56,7 +58,7 @@ impl Error {
             Self::Generation => "idempotency_conflict",
             Self::OutcomeUnknown => "operation_outcome_unknown",
             Self::Capacity => "queue_full",
-            Self::Unreachable(_) => "unreachable",
+            Self::Unreachable(_) | Self::HandshakeClosed | Self::Handshake => "unreachable",
             Self::Identity | Self::Io(_) => "internal",
             _ => "delegation_invalid",
         }
@@ -69,6 +71,8 @@ impl fmt::Display for Error {
             Self::Incompatible => {
                 "incompatible service bridge version or required capabilities; upgrade peer service"
             }
+            Self::HandshakeClosed => "service peer closed the stream during the handshake",
+            Self::Handshake => "service peer handshake failed",
             Self::Authentication => "service peer authentication failed",
             Self::Certificate => "service peer certificate was refused",
             Self::Refused => "service peer refused this host's certificate",

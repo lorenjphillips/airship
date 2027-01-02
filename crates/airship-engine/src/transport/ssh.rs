@@ -3,7 +3,7 @@ use super::{
     TrustStore,
     retry::{Failure, Hold, Retry},
 };
-use airship_protocol::ipc::HostHome;
+use airship_protocol::ipc::{ChannelPurpose, HostHome};
 use std::{
     collections::BTreeMap,
     io,
@@ -52,7 +52,12 @@ fn slept(
 fn unreachable(failure: Error, diagnostics: &Diagnostics) -> Error {
     match failure {
         Error::Certificate | Error::Refused => Error::Unreachable(failure.to_string()),
-        Error::Authentication | Error::Deadline | Error::Io(_) | Error::Codec => {
+        Error::HandshakeClosed
+        | Error::Handshake
+        | Error::Authentication
+        | Error::Deadline
+        | Error::Io(_)
+        | Error::Codec => {
             let cause = failure.to_string();
             let detail = diagnostics.last_line().unwrap_or(cause);
             Error::Unreachable(detail)
@@ -102,6 +107,26 @@ impl ChannelPool {
 pub const HANDSHAKE: Duration = Duration::from_secs(8);
 
 impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> AuthenticatedChannel<S> {
+    pub async fn connect_within(
+        stream: S,
+        identity: &ServiceIdentity,
+        trust: &TrustStore,
+        peer: &HostHome,
+        pool: &ChannelPool,
+        deadline: Duration,
+    ) -> Result<Self> {
+        Self::connect_for(
+            stream,
+            identity,
+            trust,
+            peer,
+            pool,
+            deadline,
+            ChannelPurpose::Direct,
+        )
+        .await
+    }
+
     pub async fn connect(
         stream: S,
         identity: &ServiceIdentity,
@@ -236,8 +261,13 @@ impl SshRoute {
         let result = async {
             let mut stream = self.spawn_in_home(Path::new(&peer.home))?;
             stream.diagnostics = diagnostics.clone();
-            let channel = AuthenticatedChannel::connect_within(
-                stream, identity, trust, peer, pool, handshake,
+            let purpose = if bulk {
+                ChannelPurpose::Bulk
+            } else {
+                ChannelPurpose::Control
+            };
+            let channel = AuthenticatedChannel::connect_for(
+                stream, identity, trust, peer, pool, handshake, purpose,
             )
             .await?;
             if bulk {

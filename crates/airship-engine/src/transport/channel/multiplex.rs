@@ -22,7 +22,16 @@ struct MultiplexedState {
     global_capacity: Arc<Semaphore>,
     bulk_waiters: Option<Arc<Semaphore>>,
     issued: std::sync::atomic::AtomicU64,
-    _permit: Option<OwnedSemaphorePermit>,
+    permit: StdMutex<Option<OwnedSemaphorePermit>>,
+}
+
+impl MultiplexedState {
+    fn close(&self) {
+        self.authority.close();
+        if let Ok(mut permit) = self.permit.lock() {
+            permit.take();
+        }
+    }
 }
 
 impl Drop for MultiplexedState {
@@ -60,7 +69,7 @@ struct PendingRequest {
 impl Drop for PendingRequest {
     fn drop(&mut self) {
         if !self.written {
-            self.state.authority.close();
+            self.state.close();
         }
         if let Ok(mut pending) = self.state.pending.lock() {
             pending.remove(&self.sequence);
@@ -71,6 +80,7 @@ impl Drop for PendingRequest {
 pub struct ChannelRequests<S> {
     channel: AuthenticatedChannel<S>,
     reader: tokio::io::ReadHalf<TlsStream<S>>,
+    writer: Arc<Mutex<ChannelWriter>>,
 }
 
 #[derive(Clone)]
@@ -119,7 +129,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
             global_capacity: self.request_capacity.clone(),
             bulk_waiters,
             issued: std::sync::atomic::AtomicU64::new(self.sequence),
-            _permit: self._permit.take(),
+            permit: StdMutex::new(self._permit.take()),
         });
         let weak = Arc::downgrade(&state);
         runtime.spawn(async move {
@@ -128,6 +138,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
                 let Some(state) = weak.upgrade() else {
                     break;
                 };
+                if matches!(message, Ok(ChannelMessage::Ping)) && probes(&state.capabilities) {
+                    let pong = guard(&state.authority, async {
+                        send_frame(&mut state.sending.lock().await.writer, ChannelMessage::Pong)
+                            .await
+                    });
+                    if !matches!(
+                        time::timeout(liveness::PROBE_DEADLINE, pong).await,
+                        Ok(Ok(()))
+                    ) {
+                        break;
+                    }
+                    continue;
+                }
                 let Ok(ChannelMessage::DelegatedReply { sequence, response }) = message else {
                     break;
                 };
@@ -163,10 +186,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
                 }
             }
             self.authority.close();
-            if let Some(state) = weak.upgrade()
-                && let Ok(mut pending) = state.pending.lock()
-            {
-                pending.clear();
+            if let Some(state) = weak.upgrade() {
+                state.close();
+                if let Ok(mut pending) = state.pending.lock() {
+                    pending.clear();
+                }
             }
         });
         Ok(MultiplexedChannel(state))
@@ -191,6 +215,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
             ChannelRequests {
                 channel: self,
                 reader,
+                writer: responder.writer.clone(),
             },
             responder,
         ))
@@ -199,8 +224,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
 
 impl<S: AsyncRead + AsyncWrite + Unpin> ChannelRequests<S> {
     pub async fn receive(&mut self) -> Result<DelegatedCaller> {
-        let (message, charge) =
-            guard(&self.channel.authority, receive_charged(&mut self.reader)).await?;
+        let result = guard(
+            &self.channel.authority,
+            receive_idle(&mut self.reader, &self.writer, &self.channel.capabilities),
+        )
+        .await;
+        let (message, charge) = result.inspect_err(|_| self.channel.close())?;
         let ChannelMessage::DelegatedRequest { request } = message else {
             self.channel.close();
             return Err(Error::Delegation);
@@ -270,7 +299,7 @@ impl MultiplexedChannel {
     }
 
     pub fn close(&self) {
-        self.0.authority.close();
+        self.0.close();
     }
 
     pub fn revalidate(&self) -> Result<()> {
@@ -402,7 +431,7 @@ impl MultiplexedChannel {
                 .await
                 .is_err()
                 {
-                    self.0.authority.close();
+                    self.0.close();
                     return Err(Error::OutcomeUnknown);
                 }
                 pending.written = true;
@@ -430,7 +459,7 @@ impl MultiplexedChannel {
                             return Ok(response.clone());
                         }
                         _ => {
-                            self.0.authority.close();
+                            self.0.close();
                             return Err(Error::OutcomeUnknown);
                         }
                     }

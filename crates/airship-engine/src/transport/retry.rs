@@ -148,7 +148,18 @@ pub(super) fn handshake_error(error: &std::io::Error) -> Error {
             | Alert::CertificateRequired,
         )) => Error::Refused,
         Some(rustls::Error::InvalidCertificate(_)) => Error::Certificate,
-        _ => Error::Authentication,
+        Some(rustls::Error::NoCertificatesPresented) => Error::Authentication,
+        _ if matches!(
+            error.kind(),
+            std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::BrokenPipe
+        ) =>
+        {
+            Error::HandshakeClosed
+        }
+        _ => Error::Handshake,
     }
 }
 
