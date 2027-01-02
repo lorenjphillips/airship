@@ -398,7 +398,7 @@ pub trait RuntimeRead {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum ReadAdapter {
     Antigravity,
     Claude,

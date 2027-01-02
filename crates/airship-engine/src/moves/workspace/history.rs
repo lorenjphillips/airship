@@ -18,7 +18,7 @@ use std::{
 const RECENT: usize = 400;
 const KNOWN: usize = 512;
 pub(super) const BASE: usize = 32;
-const PLACES: usize = 32;
+pub const PLACES: usize = 32;
 const OBJECTS: usize = 50_000;
 const SEARCH: Duration = Duration::from_secs(8);
 const CONFIRM: Duration = Duration::from_secs(15);

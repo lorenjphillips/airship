@@ -5,6 +5,7 @@ fn verification_roots(db: &Connection) -> Result<Vec<crate::identity::ManagedRoo
 use crate::operations::InspectionScope;
 mod cascade;
 mod conversation_cost;
+mod location_cost;
 mod moving;
 mod progress;
 mod trust;
