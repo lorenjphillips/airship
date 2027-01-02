@@ -147,23 +147,43 @@ async fn blocked_completion_waits_for_idle_and_remains_pending() -> TestResult {
 }
 
 #[tokio::test(start_paused = true)]
-async fn maintenance_owner_stops_at_thirty_seconds_even_between_ticks() -> TestResult {
-    for seconds in [5, 60] {
+async fn maintenance_owner_stops_at_thirty_seconds_only_while_in_maintenance() -> TestResult {
+    for (seconds, clear) in [(5, false), (60, false), (5, true)] {
         let fixture = Fixture::new()?;
         let mut service = service(&fixture.0).await?;
         service.maintenance_owner = true;
         service.maintenance = true.into();
         let service = Arc::new(service);
         let start = Instant::now();
-        background_loop(
-            &service,
-            service.stop.subscribe(),
-            Duration::from_secs(seconds),
-            || std::future::ready(Ok(false)),
-        )
-        .await;
-        assert!(*service.stop.borrow());
-        assert_eq!(start.elapsed(), Duration::from_secs(30));
+        let tick = Duration::from_secs(seconds);
+        let mut last = None;
+        let worker = background_loop(&service, service.stop.subscribe(), tick, || {
+            let at = start.elapsed();
+            if let Some(previous) = last.replace(at) {
+                assert!(at - previous >= tick);
+            }
+            if at > Duration::from_secs(60) {
+                service.stop.send_replace(true);
+            }
+            std::future::ready(Ok(true))
+        });
+        let uninstall = async {
+            if clear {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                service
+                    .maintenance
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+        };
+        tokio::join!(worker, uninstall);
+        service.jobs.drain().await;
+        if clear {
+            assert!(last.is_some_and(|at| at > Duration::from_secs(60)));
+        } else {
+            assert!(last.is_none());
+            assert!(*service.stop.borrow());
+            assert_eq!(start.elapsed(), Duration::from_secs(30));
+        }
     }
     Ok(())
 }

@@ -41,21 +41,21 @@ The writer publishes a separate work count for the background loop. Its SQLite u
 
 The hook counts insertions and deletions of runtime observations. For updates to an existing observation, the writer compares the old and new session and input state at commit. A change in activity, turn, dialog, draft or source availability can wake delivery. Transcript progress and usage alone leave the count unchanged. Maintenance, unrelated client writes and retained session bookkeeping also leave it unchanged. The move, active move, delivery, tag and notice caches still use the total count of all writes. A missed wake can delay a check by at most the ordinary four-tick idle interval.
 
-The loop marks the work count seen before each pass. A change during the pass or before the wait remains visible. Bursts coalesce at the tick floor. A launch receipt for a stopped unit or a newly closed dialog releases queued input within one tick in the paused-clock tests. The default tick is 250 ms. Stop interrupts the wait, and a maintenance owner stops at 30 seconds even with a five-second tick.
+The loop marks the work count seen before each pass. A change during the pass or before the wait remains visible. The one-tick floor and four-tick idle ceiling both start when the pass finishes. Bursts coalesce into one pass at the floor. A launch receipt for a stopped unit or a newly closed dialog releases queued input within one tick in the paused-clock tests. The default tick is 250 ms. Stop interrupts the wait. A maintenance owner stops at 30 seconds even with a 60-second tick if maintenance is still active. Clearing maintenance after a failed uninstall restores normal passes.
 
 A store refusal starts its full backoff at the end of the pass, including any health work. A delivery hold retries after one second. If it comes due during another attempt, the next pass runs at the tick floor. Each attempt clears its old hold and records a fresh one if still blocked. A completion blocked by a manual health check stays pending for the next ordinary pass. Move checks, health checks and future completion deadlines can shorten the idle wait.
 
 ### Measured background passes
 
-Each case counted pass starts in the first ten seconds of paused Tokio time at the default tick. The working unit received 40 transcript and usage updates 250 ms apart. The busy unit had one queued message and no further writes.
+Each case counted pass starts in the first ten seconds of paused Tokio time at the default tick. The working unit received 24 transcript and usage updates in groups of four, 250 ms apart within each pass. Those updates took 750 ms per pass before the idle wait began. The busy unit had one queued message and no further writes.
 
 | State | Passes in 10 s | Passes per second |
 | --- | ---: | ---: |
 | No open unit, one closed queue | 10 | 1 |
-| Working unit, empty queue, continuous unrelated writes | 10 | 1 |
+| Working unit, empty queue, unrelated writes during each pass | 6 | 0.6 |
 | Busy unit, one queued message | 10 | 1 |
 
-Only the first pass with the closed queue requested delivery work. With a 400 ms tick and no writes, a dialog held delivery until checks at 0.4, 1.4 and 2.4 seconds. When the pane disappeared at the third check, the next pass returned to the idle interval.
+Only the first pass with the closed queue requested delivery work. With a 400 ms tick and no writes, a dialog prompted checks at 0.4, 1.4, 2.4 and 3.4 seconds. With the default tick and 50 ms of work before the first check, the checks ran at 0.3, 1.3, 2.3 and 3.3 seconds. Each pass made one attempt. When the pane disappeared at the fourth check, the next pass returned to the idle interval.
 
 With a live unit blocked by a dialog, eight direct delivery checks 250 ms apart made one work list request and four queue reads for the live unit. Counts were identical with zero and 300 closed queues holding 16 KiB messages.
 

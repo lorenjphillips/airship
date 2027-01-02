@@ -557,30 +557,48 @@ async fn release_queued_input(stopped: bool) -> TestResult {
 
 #[tokio::test(start_paused = true)]
 async fn a_held_dialog_retries_at_its_deadline_without_writes() -> TestResult {
+    check_dialog_retries(Duration::from_millis(400), Duration::ZERO).await?;
+    check_dialog_retries(Duration::from_millis(250), Duration::from_millis(50)).await
+}
+
+async fn check_dialog_retries(tick: Duration, work: Duration) -> TestResult {
     let conversation = Conversation::new().await?;
     conversation.observe(DIALOG, true).await?;
     conversation.enqueue().await?;
     let service = &conversation.service;
-    let tick = Duration::from_millis(400);
     let start = tokio::time::Instant::now();
     let mut passes = Vec::new();
     lifecycle::background_loop(service, service.stop.subscribe(), tick, || {
+        assert_eq!(conversation.terminal_calls().ok(), Some(passes.len()));
         passes.push(start.elapsed());
-        if passes.len() == 3 {
+        let first = passes.len() == 1;
+        if passes.len() == 4 {
             assert!(fs::write(conversation.fixture.0.join("launch"), "gone").is_ok());
-        } else if passes.len() == 4 {
+        } else if passes.len() == 5 {
             service.stop.send_replace(true);
         }
-        std::future::ready(Ok(false))
+        async move {
+            if first && !work.is_zero() {
+                tokio::time::sleep(work).await;
+            }
+            Ok(false)
+        }
     })
     .await;
     service.jobs.drain().await;
-    let expired = tick + RETRY_FLOOR * 2;
+    let retry = tick + work + RETRY_FLOOR;
+    let expired = retry + RETRY_FLOOR * 2;
     assert_eq!(
         passes,
-        [tick, tick + RETRY_FLOOR, expired, expired + tick * 4]
+        [
+            tick,
+            retry,
+            retry + RETRY_FLOOR,
+            expired,
+            expired + tick * 4
+        ]
     );
-    assert_eq!(conversation.terminal_calls()?, 4);
+    assert_eq!(conversation.terminal_calls()?, passes.len());
     Ok(())
 }
 
@@ -632,7 +650,7 @@ async fn a_hold_that_expires_during_another_attempt_retries_at_the_floor() -> Te
     service.jobs.drain().await;
     assert_eq!(
         passes,
-        [(ms(900), Some(2)), (ms(1150), Some(3)), (ms(2100), Some(4))]
+        [(ms(900), Some(2)), (ms(1350), Some(3)), (ms(2100), Some(4))]
     );
     assert_eq!(conversation.terminal_calls()?, 5);
     Ok(())
@@ -713,10 +731,14 @@ async fn unrelated_observations_leave_working_units_at_idle_cadence() -> TestRes
         .await;
         service.jobs.drain().await;
         eprintln!("working queued={queued} observations={writes} in 10 seconds: {passes:?}");
-        assert_eq!(
-            passes,
-            (0..10).map(|n| tick * (1 + 4 * n)).collect::<Vec<_>>()
-        );
+        if queued {
+            assert_eq!(
+                passes,
+                (0..10).map(|n| tick * (1 + 4 * n)).collect::<Vec<_>>()
+            );
+        } else {
+            assert_eq!(passes, [1, 8, 15, 21, 28, 35].map(|n| tick * n));
+        }
         assert_eq!(
             conversation.terminal_calls()?,
             if queued { passes.len() + 1 } else { 0 }

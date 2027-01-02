@@ -160,6 +160,11 @@ pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>
     mut reconcile: impl FnMut() -> F,
 ) {
     let maintenance_deadline = Instant::now() + Duration::from_secs(30);
+    let in_maintenance = || {
+        service
+            .maintenance
+            .load(std::sync::atomic::Ordering::Acquire)
+    };
     let mut last_health = Instant::now();
     let mut last_full = last_health;
     let (mut health_interval, mut full_interval) = health_intervals(&service.home)
@@ -175,7 +180,7 @@ pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>
     let mut earliest = Instant::now() + tick;
     let mut deadline = earliest;
     loop {
-        if service.maintenance_owner {
+        if service.maintenance_owner && in_maintenance() && Instant::now() < maintenance_deadline {
             earliest = earliest.min(maintenance_deadline);
             deadline = deadline.min(maintenance_deadline);
         }
@@ -191,19 +196,16 @@ pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>
             break;
         }
         changes.borrow_and_update();
-        let started = Instant::now();
-        earliest = started + tick;
-        deadline = started + idle;
         airship_engine::awake::observe();
         service.connections.stall.progress();
-        if service.maintenance_owner && started >= maintenance_deadline {
-            service.stop.send_replace(true);
-            break;
-        }
-        if service
-            .maintenance
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if in_maintenance() {
+            let now = Instant::now();
+            if service.maintenance_owner && now >= maintenance_deadline {
+                service.stop.send_replace(true);
+                break;
+            }
+            earliest = now + tick;
+            deadline = now + idle;
             continue;
         }
         let moving = background.moves(service).await;
@@ -278,10 +280,12 @@ pub(super) async fn background_loop<F: Future<Output = Result<bool, ErrorRecord>
             deadline = earliest;
         } else {
             delay.reset();
+            let finished = Instant::now();
+            earliest = finished + tick;
             if checks.into_iter().any(|check| check.unwrap_or(true)) || delivering.is_err() {
                 deadline = earliest;
             } else {
-                deadline = background.next_deadline(service, deadline);
+                deadline = background.next_deadline(service, finished + idle);
                 if !reporting && let Some(health) = last_health.checked_add(health_interval) {
                     deadline = deadline.min(health);
                 }
@@ -662,18 +666,21 @@ mod tests {
                                 .await
                                 .map_err(storage_error)?;
                         }
+                        tokio::time::sleep(tick / 2).await;
+                    } else if pass == 4 {
+                        tokio::time::sleep(tick * 3).await;
                     }
-                    Ok(false)
+                    Ok(pass == 4)
                 }
             })
             .await;
             service.jobs.drain().await;
-            let expected = if relevant {
-                [1, 2, 3, 4, 8]
-            } else {
-                [1, 5, 9, 13, 17]
-            };
-            assert_eq!(passes, expected.map(|n| tick * n));
+            let wait = if relevant { tick } else { tick * 4 };
+            assert_eq!(passes[0], tick);
+            for pair in passes[..4].windows(2) {
+                assert_eq!(pair[1] - pair[0], tick / 2 + wait);
+            }
+            assert_eq!(passes[4] - passes[3], tick * 3 + tick);
         }
         Ok(())
     }
