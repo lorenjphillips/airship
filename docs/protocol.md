@@ -498,7 +498,7 @@ that controller remains in the inventory. A configured alias that fails is still
   retention changes recorded by the new build, and it can only restore a former record if the
   importing build saved a copy. After a downgrade the older build can discard unused rollback
   data when it releases the reservation. Wait for moves to finish before deploying
-  (issue six hundred eighty).
+  (issue 680).
 
   There is a one-time upgrade exception. A snapshot taken by a build that did not carry
   receipts arrives without them. If the former host admitted a result but its acknowledgment
