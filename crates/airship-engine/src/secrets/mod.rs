@@ -233,9 +233,7 @@ pub(crate) fn apply(
     if change.dry_run {
         return Ok(json!({"id":change.id,"dry_run":true}));
     }
-    let operations: u64 = connection.query_row("SELECT count(*) FROM operations", [], |row| {
-        unsigned(row, 0)
-    })?;
+    let operations = crate::storage::total_operation_count(connection)?;
     if operations >= 180000 {
         return Err(storage::Error::StoreBusy);
     }

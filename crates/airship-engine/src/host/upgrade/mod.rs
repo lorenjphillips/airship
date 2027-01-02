@@ -213,9 +213,7 @@ pub(crate) fn apply(
             };
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             blocked(&tx, "")?;
-            let count: u64 = tx.query_row("SELECT count(*) FROM operations", [], |row| {
-                crate::storage::unsigned(row, 0)
-            })?;
+            let count = crate::storage::total_operation_count(&tx)?;
             if count >= 180000 {
                 return Err(storage::Error::StoreBusy);
             }
