@@ -21,10 +21,11 @@ pub(super) fn active_holds(db: &Connection) -> Result<Vec<String>> {
 
 #[test]
 fn runner_round_trip() -> Result<()> {
+    use moves::{Evidence, Phase, State};
     let (mut home, unit) = runner_home()?;
     let mut away = move_database()?;
     away.execute_batch("UPDATE meta SET host_identity='remote', generation='remote-generation'")?;
-    let carry = moves::Carry {
+    let mut carry = moves::Carry {
         steps: vec![serde_json::from_value(json!({
             "unit_id":unit.id, "launch_id":unit.launch_id, "key":"agent", "runtime":"fixture",
             "session_id":"current-session", "revision":1, "phase":"unfinished"
@@ -41,7 +42,7 @@ fn runner_round_trip() -> Result<()> {
             std::mem::swap(&mut b.source_generation, &mut b.destination_generation);
             request.driver.host = b.source.clone();
         }
-        let moves::Reply::Record(mut source) =
+        let moves::Reply::Record(source) =
             moves::store::apply(&mut home, moves::Request::Create(Box::new(request)), 1003)?
         else {
             return Err(Error::NotFound);
@@ -53,17 +54,45 @@ fn runner_round_trip() -> Result<()> {
         }
         hold_runner(&mut home, &source, 1005)?;
         home.execute("UPDATE units SET phase='stopped' WHERE id=?1", [&unit.id])?;
+        let freeze = moves::FreezeProof {
+            launch: source.binding.source_launch.clone(),
+            process_identity: "fixture".into(),
+            source_stopped_at: 1005,
+            session_quiescent_at: 1006,
+            stopped_processes: vec![],
+        };
+        let sha256 = "a".repeat(64);
+        let manifest = Evidence::Manifest {
+            sha256: sha256.clone(),
+            freeze: freeze.clone(),
+        };
+        let mut source = *source;
+        for (phase, state, evidence) in [
+            (Phase::Quiesce, State::Quiescing, Evidence::None),
+            (Phase::Freeze, State::Frozen, Evidence::Frozen(freeze)),
+            (Phase::Snapshot, State::Snapshotted, manifest),
+            (Phase::Fence, State::Committing, Evidence::None),
+        ] {
+            source = advance(&mut home, &source, phase, state, evidence)?;
+            assert_eq!(active_holds(&home)?, [id]);
+        }
         let dst = import_again(&mut away, &source)?;
         let tx = away.transaction()?;
         move_hooks::import_carry(&tx, &source, &carry, 9010)?;
         tx.commit()?;
         hold_runner(&mut away, &dst, 9011)?;
-        assert_eq!(active_holds(&home)?, [id]);
+        let launch = crate::units::new_launch_id()?;
+        let mut spec = unit.spec.clone();
+        spec.launch.session_id = unit.session_id.clone();
+        spec.launch.resume_id = unit.session_id.clone();
+        let tx = away.transaction()?;
+        move_hooks::move_launch(&tx, &source, &dst.name, &launch, &spec, false, 9012)?;
+        tx.commit()?;
         assert_eq!(active_holds(&away)?, [id]);
         let receipt = steps::Request::MoveReceipt {
             unit: unit.id.clone(),
             move_id: id.into(),
-            launch: unit.launch_id.clone(),
+            launch: launch.clone(),
         };
         steps::apply(&mut away, receipt.clone(), 9012)?;
         let release = steps::Request::MoveRelease {
@@ -71,21 +100,41 @@ fn runner_round_trip() -> Result<()> {
             move_id: id.into(),
         };
         steps::apply(&mut away, release.clone(), 9012)?;
-        if id == "move-again" {
-            steps::apply(&mut home, release.clone(), 9012)?;
-        }
-        source.state = moves::State::Released;
-        for (db, record) in [(&mut home, source.as_ref()), (&mut away, &dst)] {
-            let tx = db.transaction()?;
-            moves::store::transition::finish(&tx, record, 9013)?;
-            tx.commit()?;
+        let proof = Evidence::Destination(moves::DestinationProof {
+            binding: dst.binding.clone(),
+            manifest_sha256: sha256,
+            destination_revision: dst.revision,
+            state: dst.state,
+            process_stopped: false,
+        });
+        moves::store::apply(&mut home, moves::Request::Peer(Box::new(dst.clone())), 9012)?;
+        intent(
+            &mut home,
+            &source,
+            Phase::Release,
+            State::Released,
+            proof.clone(),
+        )?;
+        assert_eq!(active_holds(&home)?, [id]);
+        let released = advance(&mut home, &source, Phase::Release, State::Released, proof)?;
+        assert_eq!(released.state, State::Released);
+        let tx = away.transaction()?;
+        moves::store::transition::finish(&tx, &dst, 9013)?;
+        tx.commit()?;
+        let held = &carry.steps[0];
+        for (db, expected, revision) in [
+            (&mut home, &held.launch_id, held.revision),
+            (&mut away, &launch, held.revision + 1),
+        ] {
             assert!(active_holds(db)?.is_empty());
             let step = steps::apply(db, release.clone(), 9014)?.ok_or(Error::NotFound)?;
-            assert_eq!(step.session_id, carry.steps[0].session_id);
+            assert_eq!(step.session_id, held.session_id);
+            assert_eq!(&step.launch_id, expected);
+            assert_eq!(step.revision, revision);
             let events: i64 = db.query_row("SELECT count(*) FROM events WHERE kind='runner.release' AND json_extract(payload,'$.move')=?1",[id],|row|row.get(0))?;
             assert_eq!(events, 1);
         }
-        assert!(steps::apply(&mut away, receipt, 9015)?.is_some());
+        carry.steps[0] = steps::apply(&mut away, receipt, 9015)?.ok_or(Error::NotFound)?;
         away.execute("UPDATE units SET phase='live' WHERE id=?1", [&unit.id])?;
         std::mem::swap(&mut home, &mut away);
     }

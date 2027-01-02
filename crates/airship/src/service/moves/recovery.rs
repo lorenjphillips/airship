@@ -426,15 +426,6 @@ pub(super) async fn rollback_launch(service: &Service, source: &Record) -> Resul
     if source.spec["runner"] != true && source.spec["command"] != true {
         native(service, &unit(service, &source.binding.unit).await?, true).await?;
     }
-    if source.spec["runner"] == true {
-        airship_engine::units::steps::release(
-            &service.writer,
-            &source.binding.unit,
-            &source.binding.id,
-        )
-        .await
-        .map_err(storage_error)?;
-    }
     moves::request(
         &service.writer,
         Request::Decisions {
