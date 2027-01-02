@@ -474,12 +474,21 @@ that controller remains in the inventory. A configured alias that fails is still
   retained session reference it inserts under the move reservation. Imports skip existing
   questions and actions independently. When retention changes an existing reference, the
   destination saves its original name and end time once. Aborting or expiring the move
-  removes the inserts and restores those values after the last unit update. A first import
-  that never launched closes and releases capacity in the same transaction. Clearing its
-  session ID prevents a later import from retaining the discarded session again. If the
-  service already closed the first import after launch, finalization skips the close and
-  its event. Completion keeps the imported data.
-  Deleting the reservation discards the bookkeeping in every case.
+  removes the inserts and restores those values after the last unit update. If another
+  reference to the same session remains, title backfill starts again at offset zero on
+  the most recently observed remaining transcript. Rollback also releases the runner
+  hold for this move. Completion keeps the imported data. Deleting the reservation
+  discards the bookkeeping in every case.
+
+  After a first import aborts or expires, the destination keeps a closed record pointing
+  back to the source. Lane results follow this redirect, and the sweep checks the source
+  before treating a lane as abandoned. Until the abort finishes, a unit closed after
+  launch keeps its abort diagnostic so a retry can finish pane cleanup. The final
+  transaction replaces that diagnostic with the redirect without a second close event.
+  If the unit never launched, the transaction closes it, releases capacity and emits
+  the close event. Both paths clear the session ID, imported receipts and conversation
+  generation. Later updates cannot retain the discarded session again, and a new move
+  can use the source's conversation revision.
 
   The schema additions allow either build to open the store. After an upgrade, the destination
   can close a first import using its lease and import operation. It can only undo inserts and

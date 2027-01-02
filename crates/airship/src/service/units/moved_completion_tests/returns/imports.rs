@@ -186,32 +186,68 @@ async fn restarted_abort_does_not_reopen_an_answer_on_the_next_return() -> TestR
 }
 
 #[tokio::test]
-async fn aborted_first_import_before_start_leaves_only_the_source_open() -> TestResult {
-    let fixture = Fixture::new()?;
-    let mut pair = pair(&fixture.0).await?;
-    with_frozen_time(boxed(|| async {
-        let owner = launch(&pair.peer, "planner", None, 73).await?;
-        let id = &owner.id;
-        terminals(&mut pair, id, None).await?;
-        let (src, dst) = boxed(|| prepare(&pair.peer, &pair.origin, id)).await?;
-        pair = boxed(|| pair.restart()).await?;
-        let a = &pair.origin;
-        let b = &pair.peer;
-        boxed(|| rollback(a, b, src, dst)).await?;
-        live_owner(b, id).await?;
-        let saved = by_id(a, id)
-            .await
-            .map_err(failure)?
-            .ok_or("missing import")?;
-        assert!(saved.closed.is_some());
-        assert!(matches!(
-            units::request(&a.writer, Request::Capacity).await?,
-            Reply::Capacity {
-                used: 0,
-                reserved: 0
+async fn aborted_first_import_forwards_and_protects_unsaved_work() -> TestResult {
+    use super::super::super::settle_tests::dirty;
+    for stage in [LaunchStage::Prepared, LaunchStage::Spawned] {
+        let fixture = Fixture::new()?;
+        let mut hosts = Hosts::new(&fixture.0).await?;
+        with_frozen_time(boxed(|| async {
+            let id = hosts.owner.id.clone();
+            let parent = format!("{}:{id}", hosts.pair.peer.host);
+            let lane = dirty(&hosts.pair.origin, "build", &parent, 71).await?;
+            terminals(&mut hosts.pair, &id, None).await?;
+            let a = &hosts.pair.origin;
+            let b = &hosts.pair.peer;
+            let (mut src, mut dst) = boxed(|| prepare(b, a, &id)).await?;
+            if stage == LaunchStage::Spawned {
+                boxed(|| start(b, a, &mut src, &mut dst, stage)).await?;
+            } else {
+                hosts.pair = boxed(|| hosts.pair.restart()).await?;
             }
-        ));
-        Ok(())
-    }))
-    .await?
+            let a = &hosts.pair.origin;
+            let b = &hosts.pair.peer;
+            boxed(|| rollback(a, b, src, dst)).await?;
+            live_owner(b, &id).await?;
+            finish(a, &lane, json!({"status":"done","summary":"built"})).await?;
+            transition(a, &lane, "stopped").await?;
+            assert!(matches!(
+                units::request(&a.writer, Request::Capacity).await?,
+                Reply::Capacity {
+                    used: 0,
+                    reserved: 0
+                }
+            ));
+            for reopened in [false, true] {
+                if reopened {
+                    hosts.pair = boxed(|| hosts.pair.restart()).await?;
+                    hosts.forwarding = Forwarding::default();
+                }
+                hosts.pair.connect().await?;
+                let a = &hosts.pair.origin;
+                let saved = by_id(a, &id)
+                    .await
+                    .map_err(failure)?
+                    .ok_or("missing import")?;
+                assert!(saved.closed.is_some());
+                let closed = session_cmds::sweep(a, now() + 3700)
+                    .await
+                    .map_err(failure)?;
+                assert!(closed.is_empty());
+                if reopened {
+                    completions::pass(a, &mut hosts.forwarding).await;
+                    assert!(hosts.reported(&lane).await?);
+                } else {
+                    hosts.lose_ack(&lane).await?;
+                }
+                let b = &hosts.pair.peer;
+                let owner = session_cmds::state(b, &id).await.map_err(failure)?;
+                assert!(owner.has_receipt(&lane.id, &lane.launch_id));
+                assert_eq!(queue(b, &hosts.owner).await?.messages.len(), 1);
+            }
+            hosts.stop().await;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        }))
+        .await??;
+    }
+    Ok(())
 }

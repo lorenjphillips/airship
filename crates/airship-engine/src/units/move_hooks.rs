@@ -271,6 +271,10 @@ pub(crate) fn import_move(
     Ok(())
 }
 
+fn redirect(host: &str) -> String {
+    format!("moved to {host}")
+}
+
 pub fn moved_to(unit: &super::Unit) -> Option<&str> {
     unit.diagnostic.as_deref()?.strip_prefix("moved to ")
 }
@@ -284,7 +288,7 @@ pub(crate) fn release_source(
         return Ok(());
     }
     transaction.execute("INSERT OR IGNORE INTO unit_history SELECT ?1,id,launch_id,name,host,json_extract(spec,'$.role'),json_extract(spec,'$.runtime'),json_extract(spec,'$.cwd'),session_id,started,?2,json_extract(spec,'$.model'),json_extract(spec,'$.tags') FROM units WHERE id=?3 AND launch_id=?4",params![format!("moved-{}",record.binding.id),db(now)?,record.binding.unit,record.binding.source_launch])?;
-    transaction.execute("UPDATE units SET phase='closed',closed=?1,diagnostic=?2,revision=revision+1 WHERE id=?3 AND launch_id=?4 AND phase='stopped'",params![db(now)?,format!("moved to {}",record.binding.destination),record.binding.unit,record.binding.source_launch])?;
+    transaction.execute("UPDATE units SET phase='closed',closed=?1,diagnostic=?2,revision=revision+1 WHERE id=?3 AND launch_id=?4 AND phase='stopped'",params![db(now)?,redirect(&record.binding.destination),record.binding.unit,record.binding.source_launch])?;
     transaction.execute(
         "DELETE FROM unit_reservations WHERE unit_id=?1",
         [&record.binding.unit],

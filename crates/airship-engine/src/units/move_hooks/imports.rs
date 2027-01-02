@@ -46,6 +46,20 @@ pub(super) fn undo(tx: &Transaction<'_>, id: &str, unit: &str) -> Result<()> {
         params![id, unit],
     )?;
     tx.execute(
+        "DELETE FROM title_backfill WHERE unit=?2 AND session IN
+         (SELECT session FROM move_session_changes WHERE move_id=?1 AND previous_name IS NULL)",
+        params![id, unit],
+    )?;
+    tx.execute(
+        "INSERT INTO title_backfill(unit,session,runtime,path)
+         SELECT unit,session,runtime,path FROM retained_sessions WHERE rowid IN (
+            SELECT (SELECT rowid FROM retained_sessions WHERE unit=?2 AND session=c.session
+                    AND path IS NOT NULL ORDER BY observed DESC,started DESC,rowid DESC LIMIT 1)
+            FROM move_session_changes c WHERE move_id=?1 AND previous_name IS NULL
+         )",
+        params![id, unit],
+    )?;
+    tx.execute(
         "UPDATE retained_sessions AS s SET name=c.previous_name,ended=c.previous_end
          FROM move_session_changes c WHERE c.move_id=?1 AND c.previous_name IS NOT NULL
          AND s.unit=?2 AND s.launch=c.launch AND s.runtime=c.runtime AND s.session=c.session",

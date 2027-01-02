@@ -71,16 +71,35 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
             Ok(())
         };
     }
+    if tx.table_exists(None, "runner_step_holds")? {
+        tx.execute(
+            "DELETE FROM runner_step_holds WHERE unit=?1 AND move_id=?2",
+            params![unit, id],
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM unit_conversation_generations WHERE unit=?1",
+        [unit],
+    )?;
+    tx.execute("DELETE FROM unit_session_state WHERE unit=?1", [unit])?;
     let operation = super::import_operation(id);
     if !saved {
+        let redirect = super::redirect(&binding.source);
         let closed = tx.execute(
             "UPDATE units SET phase='closed',closed=?1,diagnostic=?2,session_id=NULL,revision=revision+1
              WHERE id=?3 AND operation_id=?4 AND closed IS NULL AND phase IN ('stopped','launch_intent')",
-            params![crate::storage::db(now)?, super::DESTINATION_ABORTED, unit, operation],
+            params![crate::storage::db(now)?, redirect, unit, operation],
         )?;
         if closed == 1 {
             tx.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [unit])?;
             store::event(tx, unit, "closed", now)?;
+        } else if tx.execute(
+            "UPDATE units SET diagnostic=?1,session_id=NULL,revision=revision+1
+             WHERE id=?2 AND operation_id=?3 AND closed IS NOT NULL AND diagnostic=?4",
+            params![redirect, unit, operation, super::DESTINATION_ABORTED],
+        )? != 1
+        {
+            return Err(Error::RevisionChanged);
         }
         return super::imports::undo(tx, id, unit);
     }
@@ -126,17 +145,6 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
                 AND launch=?2 AND unit_conversation_facts.revision=r.incoming_revision",params![id,launch])?;
         }
     }
-    if tx.table_exists(None, "runner_step_holds")? {
-        tx.execute(
-            "DELETE FROM runner_step_holds WHERE unit=?1 AND move_id=?2",
-            params![unit, id],
-        )?;
-    }
-    tx.execute(
-        "DELETE FROM unit_conversation_generations WHERE unit=?1",
-        [unit],
-    )?;
-    tx.execute("DELETE FROM unit_session_state WHERE unit=?1", [unit])?;
     super::imports::undo(tx, id, unit)?;
     for statement in [
         "INSERT INTO unit_conversation_generations SELECT unit,conversation_revision FROM move_returns
