@@ -72,10 +72,13 @@ pub(in crate::service) async fn begin(
     });
     configure(&mut spec);
     let spec = serde_json::from_value(spec)?;
+    let DbReply::Status(status) = service.writer.submit(DbRequest::ReadStatus).await? else {
+        return Err("missing clock".into());
+    };
     let begin = Request::Begin(Box::new(Begin {
         authorization: Authorization::for_caller(&caller, false, Some("fixture"))?,
         generation: service.generation.clone(),
-        key: RequestKey::generate(now())?,
+        key: RequestKey::generate(status.clock_floor)?,
         command: "start".into(),
         payload: json!({"name":name}),
         name: name.into(),

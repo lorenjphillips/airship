@@ -331,6 +331,7 @@ fn peer(transaction: &Transaction<'_>, incoming: Record, now: u64) -> Result<Rec
     let local = read(transaction, &incoming.binding.id, local_role)?;
     if local.binding != incoming.binding
         || !same_driver(&local.driver, &incoming.driver)
+            && !super::rollback::ended_before_takeover(&local, &incoming)
         || incoming.state.role() != incoming.role
         || incoming.revision == 0
         || local.manifest_sha256.as_ref().is_some_and(|digest| {
@@ -760,7 +761,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             validate_driver(&driver)?;
             let mut record = read(&transaction, &id, role)?;
             check_revision(&record, expected_revision)?;
-            if record.state.terminal() {
+            if record.state.terminal() || super::rollback::ending(&record) {
                 return Err(Error::Refused);
             }
             if !same_driver(&record.driver, &driver) {
@@ -775,13 +776,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             record.driver = driver;
             record.updated = now;
             record.revision += 1;
-            if role == Role::Destination {
-                record.expires = Some(now.saturating_add(7200));
-                transaction.execute(
-                    "UPDATE move_reservations SET expires_at=?1 WHERE move_id=?2",
-                    params![db(now.saturating_add(7200))?, id],
-                )?;
-            }
+            renew(&transaction, &mut record, now)?;
             persist(&transaction, &record, None, now)?;
             Reply::Record(Box::new(record))
         }

@@ -283,7 +283,11 @@ pub(super) async fn effect(
                 .cloned()
                 .and_then(|launch| launch.root)
                 .ok_or_else(|| error("preflight_failed", "freeze launch proof missing"))?;
+            let ended = matches!(destination.state, State::Aborted | State::Expired);
             let stopped_processes = tokio::task::spawn_blocking(move || {
+                if replay && ended {
+                    return Ok(Vec::new());
+                }
                 let root = root.managed().map_err(storage_error)?.process;
                 let children = airship_engine::observations::process::descendants(&root)
                     .map_err(|failure| error("preflight_failed", failure.to_string()))?;

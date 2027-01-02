@@ -207,17 +207,14 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
             return Ok(());
         }
     }
-    if source.binding.source == service.host
-        && source.failed_phase == Some(Phase::Quiesce)
-        && matches!(
-            source.state,
-            State::Leased | State::Quiescing | State::Cancelled
-        )
+    let local_source = source.binding.source == service.host;
+    let failed_quiesce = source.failed_phase == Some(Phase::Quiesce)
+        && matches!(source.state, State::Leased | State::Quiescing)
         && view
             .attempts
             .iter()
-            .any(|attempt| attempt.outcome == moves::Outcome::Failed)
-    {
+            .any(|attempt| attempt.outcome == moves::Outcome::Failed);
+    if local_source && (source.state == State::Cancelled || failed_quiesce) {
         if source.state != State::Cancelled {
             cancel_source(service, &source).await?;
         }
@@ -226,10 +223,17 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         }
         return Ok(());
     }
-    if source.binding.source == service.host && source.report["transport"]["since"].is_number() {
-        let since = source.report["transport"]["since"]
-            .as_u64()
-            .unwrap_or(SystemClock.now());
+    if local_source && source.state == State::RolledBack {
+        return Ok(());
+    }
+    if local_source
+        && !source.state.terminal()
+        && let Some(destination) = &view.destination
+        && matches!(destination.state, State::Aborted | State::Expired)
+    {
+        return recovery::reconcile_ended(service, context, _guard, source, &view.attempts).await;
+    }
+    if local_source && let Some(since) = source.report["transport"]["since"].as_u64() {
         let window = source.report["transport"]["window"].as_u64().unwrap_or(600);
         if airship_engine::awake::elapsed(since, SystemClock.now()) >= window
             && matches!(source.state, State::Frozen | State::Snapshotted)
@@ -251,6 +255,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         }
         if airship_engine::awake::elapsed(since, SystemClock.now()) >= window
             && matches!(source.state, State::Leased | State::Quiescing)
+            && recovery::pending_source(&view.attempts).is_none()
         {
             return cancel_source(service, &source).await;
         }
@@ -333,23 +338,15 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         && !destination.state.terminal()
         && !same_move_driver(&source.driver, &destination.driver)
     {
-        moves::request(
-            &service.writer,
-            Request::Claim {
-                id: id.into(),
-                role: Role::Destination,
-                expected_revision: destination.revision,
-                driver: source.driver.clone(),
-                take_over: true,
-            },
-        )
-        .await
-        .map_err(failure)?;
-        return Ok(());
+        return host::claim_destination(service, &destination, &source.driver).await;
     }
     if source.binding.source == service.host && !source.state.terminal() {
         if source.state == State::RollingBack {
             return rollback(service, &source).await;
+        }
+        if matches!(destination.state, State::Aborted | State::Expired) {
+            return recovery::reconcile_ended(service, context, _guard, source, &view.attempts)
+                .await;
         }
         if destination.failed_phase == Some(Phase::Start)
             || destination.report["effect_outcome"] == "failed"
@@ -398,19 +395,7 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
             .is_some_and(|expires| expires < SystemClock.now().saturating_add(3600))
         && !destination.state.terminal()
     {
-        moves::request(
-            &service.writer,
-            Request::Claim {
-                id: id.into(),
-                role: Role::Destination,
-                expected_revision: destination.revision,
-                driver: destination.driver.clone(),
-                take_over: false,
-            },
-        )
-        .await
-        .map_err(failure)?;
-        return Ok(());
+        return host::claim_destination(service, &destination, &destination.driver).await;
     }
     if source.binding.source != service.host
         && source.state != State::Committing

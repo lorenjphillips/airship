@@ -1,4 +1,5 @@
 use super::*;
+use airship_engine::{delivery as outbox, observations as obs};
 
 pub(super) async fn move_questions(service: &Service, src: &Record, restore: bool) -> TestResult {
     request(
@@ -41,8 +42,7 @@ pub(super) async fn ask(service: &Service, id: &str) -> TestResult<String> {
     Ok(receipt.result.id)
 }
 
-async fn answer_and_deliver(service: &Service, owner: Unit, id: &str) -> TestResult {
-    use airship_engine::{delivery as outbox, observations as obs};
+pub(super) async fn answer(service: &Service, id: &str) -> TestResult {
     use outbox::{Reply, Request, request};
     let writer = &service.writer;
     let caller = session_cmds::service_caller(service).map_err(failure)?;
@@ -63,6 +63,11 @@ async fn answer_and_deliver(service: &Service, owner: Unit, id: &str) -> TestRes
         return Err("answer refused".into());
     };
     request(writer, Request::Arm(operation)).await?;
+    Ok(())
+}
+
+pub(super) async fn intent(service: &Service, owner: Unit) -> TestResult<outbox::Intent> {
+    let writer = &service.writer;
     let mut fence = obs::Fence {
         unit: owner.id.clone(),
         launch: owner.launch_id.clone(),
@@ -107,6 +112,14 @@ async fn answer_and_deliver(service: &Service, owner: Unit, id: &str) -> TestRes
         control: None,
         turn: None,
     };
+    Ok(intent)
+}
+
+async fn answer_and_deliver(service: &Service, owner: Unit, id: &str) -> TestResult {
+    use outbox::{Reply, Request, request};
+    let writer = &service.writer;
+    answer(service, id).await?;
+    let intent = intent(service, owner.clone()).await?;
     let Reply::Attempt(Some(attempt)) = request(writer, Request::Intent(Box::new(intent))).await?
     else {
         return Err("no pending answer".into());

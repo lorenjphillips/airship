@@ -225,24 +225,88 @@ pub(super) async fn recover_rollback_transition(
     mut source: Record,
     attempts: &[moves::Attempt],
 ) -> Result<Record, ErrorRecord> {
-    for attempt in attempts.iter().filter(|attempt| {
+    if let Some(attempt) = pending_source(attempts)
+        && matches!(
+            attempt.step.to,
+            State::RollingBack | State::RolledBack | State::Cancelled
+        )
+    {
+        resolve_pure(service, &source, &attempt.step).await?;
+        source = record(service, &source.binding.id, Role::Source).await?;
+    }
+    Ok(source)
+}
+
+pub(super) fn pending_source(attempts: &[moves::Attempt]) -> Option<&moves::Attempt> {
+    attempts.iter().find(|attempt| {
         attempt.step.key.role == Role::Source
             && matches!(
                 attempt.outcome,
                 moves::Outcome::Intended | moves::Outcome::Unknown
             )
-            && matches!(
-                (&attempt.step.to, &attempt.step.evidence),
-                (
-                    State::RollingBack,
-                    moves::Evidence::ForcedDestinationDown { .. }
-                ) | (State::RolledBack, moves::Evidence::Restored { .. })
-            )
-    }) {
-        resolve_pure(service, &source, &attempt.step).await?;
-        source = record(service, &source.binding.id, Role::Source).await?;
+    })
+}
+
+pub(super) async fn reconcile_ended(
+    service: &Service,
+    context: &units::Context,
+    guard: tokio::sync::MutexGuard<'_, ()>,
+    mut source: Record,
+    attempts: &[moves::Attempt],
+) -> Result<(), ErrorRecord> {
+    if source.state != State::RollingBack
+        && let Some(attempt) = pending_source(attempts)
+    {
+        let _input;
+        if attempt.step.to == State::Quiescing
+            && matches!(attempt.step.evidence, moves::Evidence::GoPrepared { .. })
+        {
+            drop(guard);
+            _input = context.move_input_gate.lock().await;
+            let current = view(service, &source.binding.id).await?;
+            if pending_source(&current.attempts).is_none_or(|a| a.step.key != attempt.step.key) {
+                return Ok(());
+            }
+            Box::pin(deliver(service, &source, &attempt.step, true)).await?;
+        }
+        if attempt.step.to == State::Frozen {
+            let launcher = context.launcher.clone();
+            let binding = &source.binding;
+            let saved =
+                units::launch_record(service, &binding.unit, &binding.source_launch).await?;
+            if tokio::task::spawn_blocking(move || launcher.root_gone_or_step_stopped(&saved))
+                .await
+                .map_err(|e| error("internal", e.to_string()))?
+                .map_err(storage_error)?
+            {
+                return Box::pin(resolve_effect(service, attempt.clone(), true)).await;
+            }
+        } else if !matches!(
+            attempt.step.to,
+            State::Quiescing | State::Snapshotted | State::Committing
+        ) {
+            return Err(error("move_frozen", "unresolved source effect"));
+        }
+        let failed = Request::Resolve {
+            key: attempt.step.key.clone(),
+            driver: source.driver.clone(),
+            outcome: moves::Outcome::Failed,
+            failure: Some("destination aborted or expired".into()),
+            evidence: Box::new(moves::Evidence::None),
+        };
+        let Reply::Attempt { attempt, .. } = moves::request(&service.writer, failed)
+            .await
+            .map_err(failure)?
+        else {
+            return Err(error("internal", "move outcome missing"));
+        };
+        source = attempt.record;
     }
-    Ok(source)
+    if matches!(source.state, State::Leased | State::Quiescing) {
+        cancel_source(service, &source).await
+    } else {
+        rollback(service, &source).await
+    }
 }
 
 pub(super) async fn rollback_destination_down(
@@ -469,18 +533,7 @@ pub(super) async fn rollback(service: &Service, source: &Record) -> Result<(), E
             "destination verified; finish the move instead of rolling back",
         ));
     }
-    if destination.binding.destination != service.host {
-        remote(
-            service,
-            source,
-            CommandId::InternalMoveAbort,
-            json!({"abort":true}),
-            None,
-        )
-        .await?;
-    } else {
-        abort_local(service, &destination).await?;
-    }
+    cancel_destination(service, &destination).await?;
     let destination = record(service, &source.binding.id, Role::Destination).await?;
     let evidence = if source.state == State::Committing {
         Evidence::Destination(moves::DestinationProof {

@@ -163,6 +163,26 @@ impl Launcher {
             })
             .map_err(|error| stop_failure("confirming process tree stopped", failure(error)))
     }
+    pub fn root_gone_or_step_stopped(&self, saved: &LaunchRecord) -> storage::Result<bool> {
+        let unit = saved.unit.as_ref().ok_or(storage::Error::NotFound)?;
+        let launch = saved.launch.as_ref().ok_or(storage::Error::NotFound)?;
+        if unit.closed.is_some() || launch.id != unit.launch_id || launch.unit_id != unit.id {
+            return Err(storage::Error::RevisionChanged);
+        }
+        let root = launch.root.as_ref().ok_or(storage::Error::NotFound)?;
+        let root = root.managed()?.process;
+        if tmux::process_absent(&root)? {
+            return Ok(true);
+        }
+        if NativeProcessInspector.inspect_metadata(root.pid)?.identity != root {
+            return Err(storage::Error::RevisionChanged);
+        }
+        Ok(unit.spec.runner.is_some()
+            && super::super::step_exec::current(self, &unit.id)?
+                .filter(|step| step.launch_id == unit.launch_id)
+                .and_then(|step| step.execution)
+                .is_some_and(|execution| execution.stopped))
+    }
     pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
         self.stop_process(unit, Self::finish_stop)
     }

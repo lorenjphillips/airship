@@ -471,13 +471,34 @@ that controller remains in the inventory. A configured alias that fails is still
 
   For issue 678, if the service exits after recording its intent to finalize an abort
   or expiry, the destination resolves the original intent with its saved evidence.
-  A failed finalization stays failed. The final transaction releases the lease, name
+  A failed or unknown finalization keeps the lease and reservation and refuses another
+  abort. Once an abort or expiry begins, claims cannot extend the reservation.
+  The final transaction releases the lease, name
   and capacity and undoes the imports. On a first import it redirects the closed unit
   to the source and clears the removed pane. On a return it restores the former record
   and receipts and removes the launches added by the move. The restored record
   keeps its pane only if the return never launched into it. Pending lane results can follow
   the old redirect again. Completing the move keeps the imported state. Either outcome
   removes the saved copy with the reservation.
+
+  For issue 706, the source finishes a saved cancel or rollback on restart. After
+  one takeover it can read the previous driver's authenticated abort or expiry.
+  Refused reservation reads and claims back off. A cancelled source retries abort
+  separately. If pending quiescence or freeze blocks cancellation after the transport
+  window, reads continue at the same backoff until the destination responds.
+
+  A final record permits local recovery even before history arrives. Before cancelling
+  quiescence the source reconciles handoff input without another paste, closing
+  unconfirmed receipts as uncertain. For a pending freeze the launcher finishes
+  shutdown only if the root is gone or the active runner step recorded shutdown.
+  Otherwise a matching root keeps running and the move is cancelled. A changed
+  identity blocks recovery. Pending snapshots and fences fail without running.
+  Rollback after fencing requires matching destination proof. Restoration reuses
+  one launch ID and restores the questions this move froze.
+
+  Recovery can still stall after loss of the first reservation reply (issue 717)
+  or while waiting for a remote history copy after restart (issue 718). With a live
+  destination, an interrupted freeze refusal can still replay a stop (issue 719).
 
   At freeze the source records the IDs of the unit's open and answered questions
   that are undelivered and have no delivery link (issue 689). In the same transaction
