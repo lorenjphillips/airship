@@ -209,6 +209,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(crate::install::SCHEMA)?;
     connection.execute_batch(crate::install::uninstall::SCHEMA)?;
     connection.execute_batch(crate::moves::store::SCHEMA)?;
+    crate::units::steps::repair_holds(connection)?;
     connection.execute_batch(crate::framework::jobs::SCHEMA)?;
     connection.execute_batch(crate::observations::store::SCHEMA)?;
     connection.execute_batch(crate::sessions::SCHEMA)?;

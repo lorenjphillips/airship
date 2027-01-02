@@ -1,8 +1,10 @@
+mod holds;
 use super::*;
 use crate::{
     moves,
     units::{conversation, move_hooks},
 };
+use holds::{active_holds, runner_home};
 use serde_json::json;
 
 fn established() -> Result<(Connection, Unit)> {
@@ -1255,10 +1257,7 @@ fn hold_runner(db: &mut Connection, source: &moves::Record, now: u64) -> Result<
 
 #[test]
 fn first_runner_import_can_repeat_after_abort_or_expiry() -> Result<()> {
-    let (mut home, mut unit) = established()?;
-    unit.spec.runner = Some(serde_json::from_value(json!({
-        "argv":["fixture"],"directory":"/fixture","specification":{"kind":"command"}
-    }))?);
+    let (mut home, unit) = runner_home()?;
     let source = create_source(&mut home, &unit)?;
     for state in [moves::State::Aborted, moves::State::Expired] {
         let mut dst = source.clone();
@@ -1273,6 +1272,7 @@ fn first_runner_import_can_repeat_after_abort_or_expiry() -> Result<()> {
         moves::store::transition::finish(&tx, &dst, 9000)?;
         tx.commit()?;
         one_close(&db, &unit.id)?;
+        assert!(active_holds(&db)?.is_empty());
         let mut next = source.clone();
         next_session(&mut next)?;
         let dst = import_again(&mut db, &next)?;

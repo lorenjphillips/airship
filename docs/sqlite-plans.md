@@ -29,7 +29,7 @@ No reader needed a parameter replaced with a literal. The other reads of these t
 | units_* home indexes | Each adapter reads its non-null override and, separately, a non-null HOME where that override is null. Both require valid JSON. |
 | recent_projects | Project discovery specifies project IS NOT NULL. |
 | deliverable_lanes (temporary) | The completion view uses the bare deliverable predicate. |
-| runner_step_active_hold | Hold admission specifies released=0. |
+| runner_step_active_hold | Hold admission and the repair on open specify released=0. |
 | operations_active | The active_operations view repeats the literal phase, outcome and send exclusions. |
 | version_dead | Version cleanup uses dead IS NOT NULL and binds the snapshot cutoff. |
 | operations_cascade | Cascade binds the payload hash and names stop and close literally. |
@@ -75,3 +75,9 @@ SQLite progress callbacks counted instructions on a stable-plan store with one o
 | Checkpoint, three adapters | 790,135 | 378 |
 | Project candidates | 910,211 | 20,019 |
 | Transfer folders | 790,135 | 109 |
+
+## Runner holds for issue 679
+
+When a source reaches Released, Cancelled or RolledBack, the same transaction marks its active hold released and emits one runner.release event if the row changed. Keeping the payload and receipt allows retries. Destination abort and expiry still discard the provisional hold.
+
+On open, the writer scans only unreleased holds. For each it looks up the local source record by move ID and role, and requires a terminal Released record for the same unit. Peer reports live in move_steps. In-flight, cancelled and rolled-back moves cannot qualify. This repair emits no historical events. Once repaired, a row leaves the partial index.
