@@ -246,3 +246,26 @@ pub(super) fn transition(
     record.wait_reason = None;
     Ok(())
 }
+
+pub(crate) fn finish(transaction: &Transaction<'_>, record: &Record, now: u64) -> Result<()> {
+    use crate::units::move_hooks;
+
+    match record.state {
+        State::Released => move_hooks::release_source(transaction, record, now)?,
+        State::Aborted | State::Expired if record.role == Role::Destination => {
+            move_hooks::abort_destination(transaction, record, now)?;
+        }
+        _ => {}
+    }
+    transaction.execute(
+        "DELETE FROM move_unit_leases WHERE move_id=?1 AND role=?2",
+        params![record.binding.id, record.role.key()],
+    )?;
+    if record.role == Role::Destination {
+        transaction.execute(
+            "DELETE FROM move_reservations WHERE move_id=?1",
+            [&record.binding.id],
+        )?;
+    }
+    Ok(())
+}

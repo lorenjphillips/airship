@@ -77,7 +77,7 @@ use transfer::precopy;
 use transfer::transfer;
 mod continuation;
 mod conversation;
-use continuation::abort_local;
+pub(super) use continuation::abort_local;
 use continuation::deliver;
 use continuation::empty_session;
 use continuation::handoff_stamp;

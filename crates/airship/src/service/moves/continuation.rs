@@ -182,7 +182,7 @@ pub(super) async fn runner_verified(
     })
 }
 
-pub(super) async fn abort_local(
+pub(in crate::service) async fn abort_local(
     service: &Service,
     destination: &Record,
 ) -> Result<(), ErrorRecord> {
@@ -205,11 +205,14 @@ pub(super) async fn abort_local(
         }
         let intended = record.launch.is_some();
         let saved = record.unit.filter(|unit| unit.launch_id == *launch);
-        match saved {
+        const ABORTED: &str = "Move destination aborted; source recovery owns the unit";
+        let away = destination.binding.source != destination.binding.destination;
+        let closed = match saved {
             Some(saved)
-                if saved.closed.is_some()
-                    && saved.diagnostic.as_deref()
-                        == Some("Move destination aborted; source recovery owns the unit") => {}
+                if saved.closed.is_some() && saved.diagnostic.as_deref() == Some(ABORTED) =>
+            {
+                Some(saved)
+            }
             Some(saved) if saved.closed.is_none() => {
                 let launcher = service
                     .units
@@ -217,43 +220,51 @@ pub(super) async fn abort_local(
                     .ok_or_else(|| error("internal", "unit context unavailable"))?
                     .launcher
                     .clone();
-                let away = destination.binding.source != destination.binding.destination;
-                tokio::task::spawn_blocking(move || {
-                    launcher.stop(&saved)?;
-                    if away && let Some(pane) = &saved.pane {
-                        let _ = launcher
-                            .server
-                            .close_stopped(pane, &saved.name, &saved.launch_id);
-                    }
-                    Ok(())
-                })
-                .await
-                .map_err(|e| error("internal", e.to_string()))?
-                .map_err(storage_error)?;
+                tokio::task::spawn_blocking(move || launcher.stop(&saved))
+                    .await
+                    .map_err(|e| error("internal", e.to_string()))?
+                    .map_err(storage_error)?;
                 if away {
                     let current = unit(service, &destination.binding.unit).await?;
                     airship_engine::units::request(
                         &service.writer,
                         airship_engine::units::Request::Transition {
-                            unit: current.id,
-                            operation: current.operation_id,
+                            unit: current.id.clone(),
+                            operation: current.operation_id.clone(),
                             phase: "closed".into(),
-                            diagnostic: Some(
-                                "Move destination aborted; source recovery owns the unit".into(),
-                            ),
+                            diagnostic: Some(ABORTED.into()),
                         },
                     )
                     .await
                     .map_err(storage_error)?;
+                    Some(current)
+                } else {
+                    None
                 }
             }
-            None if !intended => {}
+            None if !intended => None,
             _ => {
                 return Err(error(
                     "move_frozen",
                     "destination launch intent exists without a verifiable current unit; process death is unconfirmed",
                 ));
             }
+        };
+        if away
+            && let Some(saved) = closed
+            && let Some(pane) = saved.pane
+        {
+            let context = service
+                .units
+                .as_ref()
+                .ok_or_else(|| error("internal", "unit context unavailable"))?;
+            let server = context.launcher.server.clone();
+            tokio::task::spawn_blocking(move || {
+                server.close_aborted(&pane, &saved.name, &saved.launch_id)
+            })
+            .await
+            .map_err(|e| error("internal", e.to_string()))?
+            .map_err(|e| error("move_frozen", e.to_string()))?;
         }
     }
     let view = view(service, &destination.binding.id).await?;

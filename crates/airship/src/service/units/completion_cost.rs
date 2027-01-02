@@ -336,6 +336,10 @@ async fn return_owner(service: &Service, owner: &Unit) -> TestResult {
             json_set(?1,'$.role','destination','$.state','staged','$.phase','transfer'),0,1)",
         [source.to_string()],
     )?;
+    db.execute(
+        "INSERT INTO move_reservations VALUES('return',?1,unixepoch()+7200)",
+        [&owner.name],
+    )?;
     moves::request(
         &service.writer,
         moves::Request::Peer(Box::new(serde_json::from_value(source)?)),
@@ -355,6 +359,7 @@ async fn return_owner(service: &Service, owner: &Unit) -> TestResult {
          UPDATE move_records SET terminal=1,state='\"committed\"',
             payload=json_set(payload,'$.state','committed') WHERE id='return';
          DELETE FROM move_unit_leases WHERE move_id='return';
+         DELETE FROM move_reservations WHERE move_id='return';
          COMMIT;",
     )?;
     units::request(

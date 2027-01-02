@@ -18,8 +18,8 @@ mod schema;
 pub use schema::SCHEMA;
 pub(crate) use schema::initialize;
 
-fn event(transaction: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Result<()> {
-    transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'unit.changed',id,revision,'public',?2,?3 FROM units WHERE id=?4", params![random_hex(16)?,serde_json::json!({"phase":phase}).to_string(),db(now)?,unit])?;
+pub(super) fn event(tx: &Transaction<'_>, unit: &str, phase: &str, now: u64) -> Result<()> {
+    tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'unit.changed',id,revision,'public',?2,?3 FROM units WHERE id=?4", params![random_hex(16)?,serde_json::json!({"phase":phase}).to_string(),db(now)?,unit])?;
     Ok(())
 }
 
@@ -1079,18 +1079,10 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 archive(&transaction, &saved, now)?;
                 transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1 AND NOT EXISTS(SELECT 1 FROM unit_jobs WHERE operation=?2 AND command='restart' AND phase<>'finished')",params![unit,operation])?;
             }
+            let closed = (phase == "closed").then(|| db(now)).transpose()?;
             transaction.execute(
                 "UPDATE units SET phase=?1,diagnostic=?2,revision=revision+1,closed=?3 WHERE id=?4",
-                params![
-                    phase,
-                    diagnostic,
-                    if phase == "closed" {
-                        Some(db(now)?)
-                    } else {
-                        None
-                    },
-                    unit
-                ],
+                params![phase, diagnostic, closed, unit],
             )?;
             crate::notifications::ended(&transaction, &saved, &phase, now)?;
             event(&transaction, &unit, &phase, now)?;
