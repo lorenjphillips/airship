@@ -13,55 +13,37 @@ enum StopOutcome {
     Confirmed,
 }
 
-type StopEvidence<F> = (Vec<tmux::StopMember>, F);
-
 impl Launcher {
-    pub(super) fn stop_evidence(
-        &self,
-        unit: &Unit,
-    ) -> storage::Result<StopEvidence<impl FnMut(&[tmux::StopMember]) -> io::Result<()>>> {
+    pub(super) fn stop_evidence(&self, unit: &Unit) -> storage::Result<Vec<tmux::StopMember>> {
         let Reply::StopEvidence(evidence) = self.request(Request::ReadStopEvidence {
             launch: unit.launch_id.clone(),
         })?
         else {
             return Err(storage::Error::Closed);
         };
-        let mut members: Vec<SavedStopMember> = serde_json::from_value(evidence)?;
+        let members: Vec<SavedStopMember> = serde_json::from_value(evidence)?;
         if members.len() > 8192 {
             return Err(storage::Error::InvalidRequest("stop_evidence"));
         }
-        let known = members
-            .iter()
+        members
+            .into_iter()
             .map(|saved| {
                 if saved.root.unit_id != unit.id || saved.root.launch_id != unit.launch_id {
                     return Err(storage::Error::RevisionChanged);
                 }
                 Ok(tmux::StopMember {
-                    proven: saved.proven,
                     process: saved.root.managed()?.process,
                     parent: saved.parent,
                     group: saved.group,
                     session: saved.session,
                 })
             })
-            .collect::<storage::Result<_>>()?;
-        Ok((known, move |current: &[tmux::StopMember]| {
-            self.record_stop(unit, &mut members, current)
-        }))
+            .collect()
     }
-    pub(in crate::units) fn update_stop(
-        saved: &mut Vec<SavedStopMember>,
-        unit: &Unit,
-        members: &[tmux::StopMember],
-    ) {
-        for (old, member) in saved.iter_mut().zip(members) {
-            old.proven = member.proven;
-        }
-        let additions = members
+    pub(super) fn record_stop(&self, unit: &Unit, members: &[tmux::StopMember]) -> io::Result<()> {
+        let saved: Vec<_> = members
             .iter()
-            .skip(saved.len())
             .map(|member| SavedStopMember {
-                proven: member.proven,
                 root: LaunchRoot::from_managed(
                     &ManagedRoot {
                         process: member.process.clone(),
@@ -76,16 +58,8 @@ impl Launcher {
                 parent: member.parent,
                 group: member.group,
                 session: member.session,
-            });
-        saved.extend(additions);
-    }
-    fn record_stop(
-        &self,
-        unit: &Unit,
-        saved: &mut Vec<SavedStopMember>,
-        members: &[tmux::StopMember],
-    ) -> io::Result<()> {
-        Self::update_stop(saved, unit, members);
+            })
+            .collect();
         let evidence = serde_json::to_value(saved).map_err(io::Error::other)?;
         let mut roots = self
             .roots
@@ -153,12 +127,11 @@ impl Launcher {
             return Ok(false);
         }
         super::super::step_exec::finish(self, unit, Some(table))?;
-        let (known, record) = self.stop_evidence(unit)?;
         Ok(tmux::tree_absent(
             table,
             &root.managed()?.process,
-            &known,
-            record,
+            &self.stop_evidence(unit)?,
+            |members| self.record_stop(unit, members),
         )?)
     }
     pub(super) fn finish_ended(
@@ -177,7 +150,7 @@ impl Launcher {
         Ok(())
     }
     fn confirm_without_terminal(&self, unit: &Unit, root: &LaunchRoot) -> storage::Result<()> {
-        let (known, record) = self
+        let known = self
             .stop_evidence(unit)
             .map_err(|error| stop_failure("reading process evidence", error))?;
         let process = root
@@ -185,7 +158,9 @@ impl Launcher {
             .map_err(|error| stop_failure("reading process identity", error))?
             .process;
         self.server
-            .confirm_stopped_tree_recorded(&process, &known, record)
+            .confirm_stopped_tree_recorded(&process, &known, |members| {
+                self.record_stop(unit, members)
+            })
             .map_err(|error| stop_failure("confirming process tree stopped", failure(error)))
     }
     pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
@@ -226,9 +201,9 @@ impl Launcher {
                     adoption.runtime,
                 )
                 .map_err(failure)?;
-            let (known, record) = self.stop_evidence(unit)?;
+            let known = self.stop_evidence(unit)?;
             server
-                .stop_recorded(&owned, &known, record)
+                .stop_recorded(&owned, &known, |members| self.record_stop(unit, members))
                 .map_err(failure)?;
             return finish(self, unit, StopOutcome::Confirmed);
         }
@@ -319,10 +294,12 @@ impl Launcher {
                 .and_then(|launch| launch.root.as_ref())
                 .ok_or(storage::Error::RevisionChanged)?
                 .managed()?;
-            let (known, record) = self.stop_evidence(unit)?;
+            let known = self.stop_evidence(unit)?;
             if row.dead {
                 self.server
-                    .confirm_stopped_tree_recorded(&root.process, &known, record)
+                    .confirm_stopped_tree_recorded(&root.process, &known, |members| {
+                        self.record_stop(unit, members)
+                    })
                     .map_err(|error| {
                         storage::Error::Io(io::Error::new(io::ErrorKind::TimedOut, error))
                     })?;
@@ -332,7 +309,7 @@ impl Launcher {
                     .own_stopping(pane_id, &unit.name, &unit.launch_id, root.process)
                     .map_err(failure)?;
                 self.server
-                    .stop_recorded(&owned, &known, record)
+                    .stop_recorded(&owned, &known, |members| self.record_stop(unit, members))
                     .map_err(|error| {
                         storage::Error::Io(io::Error::new(io::ErrorKind::TimedOut, error))
                     })?;
@@ -417,10 +394,12 @@ impl Launcher {
                 );
             };
             let root = root.managed()?;
-            let (known, record) = self.stop_evidence(unit)?;
+            let known = self.stop_evidence(unit)?;
             if self
                 .server
-                .confirm_stopped_tree_recorded(&root.process, &known, record)
+                .confirm_stopped_tree_recorded(&root.process, &known, |members| {
+                    self.record_stop(unit, members)
+                })
                 .is_err()
             {
                 self.mark(

@@ -70,7 +70,13 @@ pub struct Prepared {
     pub argv: Vec<String>,
     pub provider: Option<crate::runtimes::providers::Binding>,
 }
-pub(super) use super::step_exec::Member as SavedStopMember;
+#[derive(Serialize, Deserialize)]
+pub(super) struct SavedStopMember {
+    pub(super) root: LaunchRoot,
+    pub(super) parent: u32,
+    pub(super) group: u32,
+    pub(super) session: u32,
+}
 
 #[derive(Clone)]
 pub struct Launcher {
@@ -374,9 +380,11 @@ impl Launcher {
         if super::move_hooks::reconciliation_held(&self.writer, &saved.id)? {
             return Err(storage::Error::InvalidRequest("unit_moving"));
         }
-        let (known, record) = self.stop_evidence(saved)?;
+        let known = self.stop_evidence(saved)?;
         self.server
-            .confirm_stopped_tree_recorded(&root.managed()?.process, &known, record)
+            .confirm_stopped_tree_recorded(&root.managed()?.process, &known, |members| {
+                self.record_stop(saved, members)
+            })
             .map_err(failure)?;
         self.server
             .close_stopped(

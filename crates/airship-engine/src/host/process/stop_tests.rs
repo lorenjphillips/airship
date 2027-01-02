@@ -4,7 +4,6 @@ use std::cell::{Cell, RefCell};
 
 fn process(value: u32, group: u32, session: u32) -> StopMember {
     StopMember {
-        proven: true,
         process: ProcessIdentity {
             boot_id: "fixture-boot".into(),
             uid: 501,
@@ -124,15 +123,18 @@ impl ProcessTable for Tree {
 }
 
 #[test]
-fn neither_a_reused_session_nor_a_lone_orphan_proves_membership() -> io::Result<()> {
-    for rows in [
-        vec![process(20, 20, 10), process(21, 20, 10)],
-        vec![process(11, 10, 10)],
-    ] {
-        let tree = Tree::persistent(rows);
-        assert!(tree.stop(&[])?.is_empty());
-        assert!(tree.evidence.into_inner().is_empty());
-    }
+fn a_repeated_stop_ignores_children_of_a_departed_replacement_session_leader() -> io::Result<()> {
+    let tree = Tree::persistent(vec![process(20, 20, 10), process(21, 20, 10)]);
+    assert!(tree.stop(&[process(10, 10, 10)])?.is_empty());
+    assert!(tree.evidence.into_inner().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_lone_orphan_in_the_old_root_group_does_not_delay_confirmation() -> io::Result<()> {
+    let tree = Tree::persistent(vec![process(11, 10, 10)]);
+    assert!(tree.stop(&[])?.is_empty());
+    assert!(tree.evidence.into_inner().is_empty());
     Ok(())
 }
 
@@ -226,37 +228,6 @@ fn a_witness_that_exits_during_listing_cannot_prove_the_session() -> io::Result<
     };
     assert!(!tree.stop(&[])?.contains(&11));
     assert!(!tree.evidence.borrow().iter().any(|m| m.process.pid == 11));
-    Ok(())
-}
-
-#[test]
-fn legacy_members_grant_no_trust_and_do_not_block_pid_reuse() -> io::Result<()> {
-    let mut saved = process(11, 11, 11);
-    saved.proven = false;
-    for start in [1, 2] {
-        let mut stranger = saved.clone();
-        stranger.process.start = NativeStartIdentity::LinuxTicks(start);
-        let tree = Tree::persistent(vec![stranger, process(12, 11, 11)]);
-        assert!(tree.stop(std::slice::from_ref(&saved))?.is_empty());
-        assert!(tree.evidence.into_inner().is_empty());
-    }
-    Ok(())
-}
-
-#[test]
-fn a_legacy_child_can_be_proved_and_saved_again() -> io::Result<()> {
-    let mut child = process(11, 11, 11);
-    child.parent = 10;
-    child.proven = false;
-    let tree = Tree::new(vec![
-        vec![process(10, 10, 10), child.clone()],
-        vec![],
-        vec![],
-    ]);
-    assert_eq!(tree.stop(std::slice::from_ref(&child))?, [10, 11]);
-    let saved = tree.evidence.into_inner();
-    assert_eq!(saved.len(), 2);
-    assert!(saved[0].process == child.process && saved[0].proven);
     Ok(())
 }
 
@@ -360,25 +331,12 @@ fn failure_to_save_a_survivor_prevents_signalling() {
         Err(Errno::ESRCH.into())
     });
     assert!(result.is_err());
-    let mut old = process(12, 12, 12);
-    old.proven = false;
-    assert!(tree.confirm(&vec![old; 8192], true).is_err());
-    assert!(tree.evidence.into_inner().is_empty());
     assert!(tree.signals.into_inner().is_empty());
 }
 
 #[test]
-fn reconciliation_after_upgrade_proves_step_and_launch_members_independently()
+fn same_boot_reconciliation_isolates_a_dead_pane_and_keeps_orphans_reserved()
 -> Result<(), Box<dyn std::error::Error>> {
-    reconcile_legacy(false)
-}
-
-#[test]
-fn a_legacy_execution_near_one_mib_can_stop() -> Result<(), Box<dyn std::error::Error>> {
-    reconcile_legacy(true)
-}
-
-fn reconcile_legacy(large: bool) -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
         host::tmux,
         paths::Paths,
@@ -434,63 +392,8 @@ fn reconcile_legacy(large: bool) -> Result<(), Box<dyn std::error::Error>> {
     };
     let bad = std::process::id();
     let stamp = start("blocked", bad)?;
-    let launch = start("missing", 10)?;
+    start("missing", 10)?;
     let live = start("unrelated", 27)?;
-    let Reply::Snapshot(snapshot) = request(Request::Read)? else {
-        return Err("missing snapshot".into());
-    };
-    let missing = units::resolve_target(&snapshot.units, "missing").ok_or("missing unit")?;
-    let root = |pid| {
-        serde_json::json!({
-            "unit_id":missing.id, "launch_id":launch, "pid":pid, "native_start":"ticks:1",
-            "boot_id":"fixture-boot","uid":501,"gid":20,"oneshot":false,"read_only":false,"created_at":0
-        })
-    };
-    let legacy = |pid| serde_json::json!({"root":root(pid),"group":pid,"session":pid,"parent":1});
-    request(Request::StopEvidence {
-        launch: launch.clone(),
-        evidence: serde_json::json!([legacy(11), legacy(21)]),
-    })?;
-    drop(writer);
-    let mut old_members = String::from("[");
-    {
-        let _owner = paths.acquire_owner()?;
-        let db = storage::open_connection(
-            paths.database(),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-        )?;
-        let id = units::new_launch_id()?;
-        let step = serde_json::json!({"revision":1,"unit_id":missing.id,"launch_id":launch,
-            "key":"agent","session_id":"fixture","runtime":"fixture","phase":"running",
-            "execution":{"id":id,"window":format!("step-{id}"),"directory":dir,
-            "root":root(30),"members":[legacy(31), legacy(41)],"dispatching":true,"stopped":false}});
-        let mut payload = step.to_string();
-        if large {
-            let mut member: storage::LaunchRoot = serde_json::from_value(root(10000))?;
-            let limit = 1024 * 1024 - step["execution"].to_string().len();
-            while old_members.len() < limit {
-                let root = serde_json::to_string(&member)?;
-                let row = format!(r#"{{"root":{root},"parent":30,"group":30,"session":30}}"#);
-                old_members.push_str(&row);
-                old_members.push(',');
-                member.pid += 1;
-            }
-            old_members.pop();
-            old_members.push(']');
-            payload = payload.replace(&step["execution"]["members"].to_string(), &old_members);
-        }
-        db.execute(
-            "INSERT INTO runner_steps VALUES(?1,'agent',1,?2,1,?3,1001)",
-            rusqlite::params![missing.id, launch, payload],
-        )?;
-    }
-    let clock = Arc::new(storage::SystemClock);
-    let writer = storage::Writer::open(paths.clone(), "fixture".into(), clock, Default::default())?;
-    let writer = Arc::new(writer);
-    let request = |request| match writer.submit_blocking(DbRequest::Units(request))? {
-        DbReply::Units(reply) => Ok(reply),
-        _ => Err(storage::Error::Closed),
-    };
     let terminal = dir.join("terminal");
     fs::write(
         &terminal,
@@ -507,48 +410,23 @@ fn reconcile_legacy(large: bool) -> Result<(), Box<dyn std::error::Error>> {
         roots: Default::default(),
         server: server.managed(tmux::Hosting::Unregistered),
     };
-
-    if large {
-        launcher.reconcile_with_table(|_, _, _| Ok(()), &Tree::persistent(vec![]))?;
-        let saved = units::step_exec::current(&launcher, &missing.id)?
-            .and_then(|step| step.execution)
-            .ok_or("missing step")?;
-        assert!(saved.stopped);
-        assert!(serde_json::to_string(&saved.members)? == old_members);
-        drop(launcher);
-        drop(writer);
-        fs::remove_dir_all(dir)?;
-        return Ok(());
-    }
-    let with_strangers = |mut rows: Vec<StopMember>| {
-        rows.extend([process(21, 21, 21), process(41, 41, 41)]);
-        Tree::persistent(rows)
-    };
-    let family = |pid, live| {
-        let mut rows = vec![process(pid + 1, pid + 1, pid)];
-        if live {
-            rows[0].parent = pid;
-            rows.push(process(pid, pid, pid));
-        }
-        with_strangers(rows)
-    };
-    for (tree, phase, held) in [
-        (family(30, true), "launch_unknown", 2),
-        (family(30, false), "launch_unknown", 2),
-        (family(10, true), "launch_unknown", 2),
-        (family(10, false), "launch_unknown", 2),
-        (Tree::new(vec![vec![]]), "launch_unknown", 2),
-        (with_strangers(vec![process(12, 12, 10)]), "stopped", 1),
+    for (passes, phase, held) in [
+        (
+            vec![vec![process(10, 10, 10), process(14, 14, 10)]],
+            "launch_unknown",
+            2,
+        ),
+        (
+            vec![vec![], vec![process(14, 14, 10), process(12, 12, 10)]],
+            "launch_unknown",
+            2,
+        ),
+        (vec![vec![]], "launch_unknown", 2),
+        (vec![vec![], vec![process(11, 11, 10)]], "stopped", 1),
     ] {
+        let tree = Tree::new(passes);
         launcher.reconcile_with_table(|_, _, _| Ok(()), &tree)?;
-        assert!(tree.signals.borrow().is_empty());
-        for pid in [30, 10].into_iter().filter(|&pid| tree.row(pid).is_some()) {
-            let detached = pid + 11;
-            let roots = launcher.verification_roots(units::RootQuery::Pids(vec![detached]))?;
-            let child = process(detached, detached, detached).process;
-            let owner = roots.iter().find(|r| r.process.pid == pid).ok_or("root")?;
-            assert!(owner.known_descendants.contains(&child));
-        }
+        assert!(tree.signals.into_inner().is_empty());
         let Reply::Snapshot(saved) = request(Request::Read)? else {
             return Err("missing snapshot".into());
         };

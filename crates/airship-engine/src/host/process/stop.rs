@@ -115,7 +115,6 @@ pub(super) fn matching_or_absent(identity: &ProcessIdentity) -> io::Result<()> {
 
 #[derive(Clone)]
 pub struct StopMember {
-    pub proven: bool,
     pub process: ProcessIdentity,
     pub parent: u32,
     pub group: u32,
@@ -431,7 +430,6 @@ fn confirm_tree(
     if saved.len() > 8192
         || saved
             .iter()
-            .filter(|member| member.proven)
             .any(|member| member.process.uid != root.uid || member.process.boot_id != root.boot_id)
     {
         return Err(changed());
@@ -441,7 +439,6 @@ fn confirm_tree(
     }
     let mut known = saved
         .iter()
-        .filter(|member| member.proven)
         .map(|member| {
             Ok(Member {
                 identity: member.process.clone(),
@@ -455,40 +452,23 @@ fn confirm_tree(
     let deadline = started + grace.unwrap_or_default() + Duration::from_secs(2);
     let mut empty_passes = 0;
     let mut term_started = None::<Instant>;
-    let mut evidence = saved.to_vec();
-    let mut persist = |added: &[Member]| {
-        let additions = added.iter().map(|member| StopMember {
-            proven: true,
-            process: member.identity.clone(),
-            parent: member.parent,
-            group: member.group.as_raw() as u32,
-            session: member.session.as_raw() as u32,
-        });
-        for member in additions {
-            let mut found = false;
-            for entry in &mut evidence[..saved.len()] {
-                if entry.process == member.process
-                    && entry.group == member.group
-                    && entry.session == member.session
-                {
-                    entry.proven = true;
-                    found = true;
-                }
-            }
-            if !found {
-                if evidence.len() == 8192 {
-                    return Err(changed());
-                }
-                evidence.push(member);
-            }
-        }
+    let mut persist = |known: &[Member]| {
+        let evidence: Vec<_> = known
+            .iter()
+            .map(|member| StopMember {
+                process: member.identity.clone(),
+                parent: member.parent,
+                group: member.group.as_raw() as u32,
+                session: member.session.as_raw() as u32,
+            })
+            .collect();
         record(&evidence)
     };
     for _ in 0..256 {
         let previous = known.len();
         let members = scan(table, root, &mut known)?;
         if known.len() != previous {
-            persist(&known[previous..])?;
+            persist(&known)?;
         }
         if members.is_empty() {
             empty_passes += 1;

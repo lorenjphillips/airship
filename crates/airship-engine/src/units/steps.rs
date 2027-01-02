@@ -723,7 +723,7 @@ pub(super) fn apply(
                         prior.stopped
                             || prior.dispatching != execution.dispatching
                             || prior.client != execution.client
-                            || !execution.retains_evidence(prior)
+                            || !execution.members.starts_with(&prior.members)
                             || prior.pane.is_some() && prior.pane != execution.pane
                     })
             {

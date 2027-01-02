@@ -21,8 +21,6 @@ use std::{
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub proven: bool,
     pub root: LaunchRoot,
     pub parent: u32,
     pub group: u32,
@@ -43,17 +41,6 @@ pub struct Execution {
     pub exit: Option<i32>,
 }
 impl Execution {
-    pub(super) fn retains_evidence(&self, prior: &Self) -> bool {
-        self.members.len() >= prior.members.len()
-            && prior.members.iter().zip(&self.members).all(|(old, new)| {
-                (!old.proven || new.proven)
-                    && old.root == new.root
-                    && old.parent == new.parent
-                    && old.group == new.group
-                    && old.session == new.session
-            })
-    }
-
     pub fn pending(&self) -> bool {
         !self.stopped && !self.dispatching
     }
@@ -597,7 +584,6 @@ pub(super) fn finish(
         .iter()
         .map(|member| {
             Ok(StopMember {
-                proven: member.proven,
                 process: member.root.managed()?.process,
                 parent: member.parent,
                 group: member.group,
@@ -606,7 +592,25 @@ pub(super) fn finish(
         })
         .collect::<storage::Result<Vec<_>>>()?;
     let mut record = |members: &[StopMember]| {
-        Launcher::update_stop(&mut execution.members, unit, members);
+        execution.members = members
+            .iter()
+            .map(|member| Member {
+                root: LaunchRoot::from_managed(
+                    &ManagedRoot {
+                        process: member.process.clone(),
+                        unit_id: unit.id.clone(),
+                        launch_id: unit.launch_id.clone(),
+                        restrictions: Restrictions::default(),
+                        known_descendants: Vec::new(),
+                    },
+                    0,
+                    unit.started,
+                ),
+                parent: member.parent,
+                group: member.group,
+                session: member.session,
+            })
+            .collect();
         step = save(launcher, &step, execution.clone(), true).map_err(io::Error::other)?;
         Ok(())
     };
