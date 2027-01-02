@@ -132,12 +132,16 @@ final class HeldCacheRead: Sendable {
         let dir = try scratch(); defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
         let started = dir.appendingPathComponent("started")
-        try "#!/bin/sh\ncase \"$*\" in *status*box-dead*) : > \(Shell.q(started.path)); exec /bin/sleep 30;; esac\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"ok\":true,\"data\":{}}'\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: started, withIntermediateDirectories: false)
+        try "#!/bin/sh\ncase \"$*\" in *status*box-dead*) : > \(Shell.q(started.path))/$$; exec /bin/sleep 30;; esac\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"ok\":true,\"data\":{}}'\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         let cli = CLI(path: script.path)
         let stuck = (0..<6).map { _ in Task { await cli.run(["status"], host: "box-dead", timeout: 1.5) } }
-        let blocked = try await FixtureEvent.waitUntil { FileManager.default.fileExists(atPath: started.path) }
-        check(blocked, "Start a stalled read before measuring host isolation")
+        let blocked = try await FixtureEvent.waitUntil {
+            let children = (try? FileManager.default.contentsOfDirectory(atPath: started.path)) ?? []
+            return children.compactMap { Int32($0) }.filter { kill($0, 0) == 0 }.count == 4
+        }
+        check(blocked, "Four stalled reads must occupy all read slots before measuring host isolation")
         let start = Date()
         let healthy = await cli.run(["status"], host: "box-a")
         let send = await cli.run(["send", "worker", "--text", "hello"], host: "box-dead", timeout: 30)

@@ -425,7 +425,13 @@ final class PreparationHeartbeat: @unchecked Sendable {
         try toolPaging()
         try await opaqueCursors()
         let script = dir.appendingPathComponent("airship"), pidFile = dir.appendingPathComponent("pid")
-        let body = "#!/bin/sh\ntrap '' TERM\nprintf '%s' $$ > " + Shell.q(pidFile.path) + "\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"event\":{\"type\":\"transcript\",\"data\":{\"id\":\"one\",\"kind\":\"assistant\",\"text\":\"Hello\"}}}'\nexec /bin/sleep 20\n"
+        let body = """
+        #!/bin/sh
+        trap '' TERM
+        printf '%s' $$ > \(Shell.q(pidFile.path))
+        printf '%s\\n' '{"schema":"airship/v1","event":{"type":"transcript","data":{"id":"one","kind":"assistant","text":"Hello"}}}'
+        while kill -0 \(getpid()) 2>/dev/null; do /bin/sleep 0.1; done
+        """
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         let firstEvent = FixtureEvent()

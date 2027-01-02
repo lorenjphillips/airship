@@ -177,7 +177,7 @@ import Foundation
             try publish("original")
             let follower = Process(), input = Pipe(), output = Pipe()
             follower.executableURL = URL(fileURLWithPath: fixture)
-            follower.arguments = ["transcript", runner.unitID, "--follow"]
+            follower.arguments = ["transcript", runner.unitID, "--follow", "--record-eof"]
             follower.standardInput = input
             follower.standardOutput = output
             try follower.run()
@@ -200,6 +200,7 @@ import Foundation
             check(!premature && follower.isRunning, "Follower must stay alive after a later reset while stdin is open")
             try input.fileHandleForWriting.close()
             try await checkExit("Closing stdin releases the reset follower", runner)
+            check(FileManager.default.fileExists(atPath: runner.directory.appendingPathComponent("stdin-eof").path), "Reset follower must observe EOF on stdin before exiting")
         }
         for runtime in ["claude", "codex"] {
             let suite = "conversation-lifecycle-" + UUID().uuidString

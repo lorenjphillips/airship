@@ -29,7 +29,13 @@ import Foundation
         try emit(["schema": "airship/v1", "ok": true, "data": first ?? missing])
         if !CommandLine.arguments.contains("--follow") { return }
         let ended = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async { _ = FileHandle.standardInput.readDataToEndOfFile(); ended.signal() }
+        DispatchQueue.global().async {
+            _ = FileHandle.standardInput.readDataToEndOfFile()
+            if CommandLine.arguments.contains("--record-eof") {
+                try? Data().write(to: directory.appendingPathComponent("stdin-eof"))
+            }
+            ended.signal()
+        }
         var seen: [String: Data] = [:]
         for event in first?["events"] as? [[String: Any]] ?? [] {
             if let id = event["id"] as? String { seen[id] = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]) }
