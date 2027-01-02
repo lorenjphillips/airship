@@ -195,6 +195,16 @@ pub(in crate::service) async fn abort_local(
     if destination.state.terminal() {
         return Ok(());
     }
+    if destination.phase == moves::Phase::Finalize
+        && recovery::recover_finalization(
+            service,
+            destination,
+            &view(service, &destination.binding.id).await?.attempts,
+        )
+        .await?
+    {
+        return Ok(());
+    }
     if let Some(launch) = &destination.destination_launch {
         let record = units::launch_record(service, &destination.binding.unit, launch).await?;
         if record.other_owner {
@@ -220,23 +230,27 @@ pub(in crate::service) async fn abort_local(
                     .ok_or_else(|| error("internal", "unit context unavailable"))?
                     .launcher
                     .clone();
-                tokio::task::spawn_blocking(move || launcher.stop(&saved))
-                    .await
-                    .map_err(|e| error("internal", e.to_string()))?
-                    .map_err(storage_error)?;
+                tokio::task::spawn_blocking(move || {
+                    if away {
+                        launcher.abort_destination(&saved)
+                    } else {
+                        launcher.stop(&saved)
+                    }
+                })
+                .await
+                .map_err(|e| error("internal", e.to_string()))?
+                .map_err(storage_error)?;
                 if away {
-                    let current = unit(service, &destination.binding.unit).await?;
-                    airship_engine::units::request(
-                        &service.writer,
-                        airship_engine::units::Request::Transition {
-                            unit: current.id.clone(),
-                            operation: current.operation_id.clone(),
-                            phase: "closed".into(),
-                            diagnostic: Some(ABORTED.into()),
-                        },
-                    )
-                    .await
-                    .map_err(storage_error)?;
+                    let current = units::by_id(service, &destination.binding.unit)
+                        .await?
+                        .filter(|unit| {
+                            unit.launch_id == *launch
+                                && unit.closed.is_some()
+                                && unit.diagnostic.as_deref() == Some(ABORTED)
+                        })
+                        .ok_or_else(|| {
+                            error("move_frozen", "destination shutdown record missing")
+                        })?;
                     Some(current)
                 } else {
                     None
@@ -268,6 +282,9 @@ pub(in crate::service) async fn abort_local(
         }
     }
     let view = view(service, &destination.binding.id).await?;
+    if recovery::recover_finalization(service, destination, &view.attempts).await? {
+        return Ok(());
+    }
     for attempt in view.attempts.into_iter().filter(|attempt| {
         attempt.step.key.role == Role::Destination
             && matches!(

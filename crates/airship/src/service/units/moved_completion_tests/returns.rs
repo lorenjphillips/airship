@@ -524,29 +524,27 @@ async fn repeated_moves_merge_overlapping_histories_and_keep_the_newest_launches
     .await?
 }
 
-async fn rollback(a: &Service, b: &Service, mut src: Record, dst: Record) -> TestResult {
+async fn rollback(a: &Service, b: &Service, src: Record, dst: Record) -> TestResult {
     abort_local(a, &dst).await.map_err(failure)?;
+    resume(a, b, src, State::Aborted).await
+}
+
+async fn resume(a: &Service, b: &Service, src: Record, outcome: State) -> TestResult {
+    let dst = restart::destination(a, &src).await?;
+    assert_eq!(dst.state, outcome);
+    request(&b.writer, moves::Request::Peer(Box::new(dst))).await?;
+    boxed(|| crate::service::moves::poll(b))
+        .await
+        .map_err(failure)?;
     let read = moves::Request::Read {
-        id: dst.binding.id,
-        role: Role::Destination,
+        id: src.binding.id.clone(),
+        role: Role::Source,
     };
-    let moves::Reply::Record(dst) = request(&a.writer, read).await? else {
-        return Err("missing abort".into());
+    let moves::Reply::Record(restoring) = request(&b.writer, read).await? else {
+        return Err("missing source".into());
     };
-    assert_eq!(dst.state, State::Aborted);
-    request(&b.writer, moves::Request::Peer(dst.clone())).await?;
-    let proof = if src.state == State::Committing {
-        Evidence::Destination(moves::DestinationProof {
-            binding: src.binding.clone(),
-            manifest_sha256: src.manifest_sha256.clone().ok_or("missing manifest")?,
-            destination_revision: dst.revision,
-            state: dst.state,
-            process_stopped: true,
-        })
-    } else {
-        Evidence::None
-    };
-    step(b, &mut src, Phase::Release, State::RollingBack, proof).await?;
+    let mut src = *restoring;
+    assert_eq!(src.state, State::RollingBack);
     let launch = unit_launch(b, &src, units::new_launch_id()?, LaunchStage::Spawned).await?;
     let restored = Evidence::Restored {
         launch,
@@ -665,9 +663,21 @@ async fn aborted_return(stage: LaunchStage) -> TestResult {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Cut {
+    Missing,
+    Finalize,
     Stopped,
     Closed,
     PaneGone,
+}
+
+#[tokio::test]
+async fn interrupted_abort_finishes_the_original_transition() -> TestResult {
+    interrupted_abort(Cut::Finalize).await
+}
+
+#[tokio::test]
+async fn interrupted_move_missing_terminal() -> TestResult {
+    interrupted_abort(Cut::Missing).await
 }
 
 #[tokio::test]
@@ -687,7 +697,6 @@ async fn abort_recovers_after_pane_close() -> TestResult {
 
 async fn interrupted_abort(cut: Cut) -> TestResult {
     use super::super::completion_tests::rewrite;
-    use std::sync::atomic::{AtomicBool, Ordering};
     for returning in [false, true] {
         for restart in [true, false] {
             let fixture = Fixture::new()?;
@@ -713,45 +722,34 @@ async fn interrupted_abort(cut: Cut) -> TestResult {
                 terminals(&mut pair, id, returning.then_some(&owner.launch_id)).await?;
                 let a = &pair.origin;
                 let b = &pair.peer;
+                let _question = imports::ask(b, id).await?;
                 let (mut src, mut dst) = boxed(|| prepare(b, a, id)).await?;
                 let launch =
                     boxed(|| start(b, a, &mut src, &mut dst, LaunchStage::Spawned)).await?;
-                if cut == Cut::Closed {
-                    std::fs::write(a.home.join("hold"), "")?;
-                }
-                let refused = AtomicBool::new(false);
-                a.writer.on_submission(Box::new(move |request| {
-                    use storage::DbRequest::{Moves, Units};
-                    let interrupt = match (cut, request) {
-                        (Cut::Stopped, Units(Request::Transition { phase, .. })) => {
-                            phase == "closed"
-                        }
-                        (Cut::PaneGone, Moves(moves::Request::Inspect { .. })) => true,
-                        _ => false,
-                    };
-                    if interrupt && !refused.swap(true, Ordering::Relaxed) {
-                        return Err(storage::Error::StoreBusy);
-                    }
-                    Ok(())
-                }))?;
-                assert!(boxed(|| abort_local(a, &dst)).await.is_err());
-                let record = launch_record(a, id, &launch).await.map_err(failure)?;
-                let saved = record.unit.ok_or("missing import")?;
-                assert_eq!(saved.closed.is_some(), cut != Cut::Stopped);
-                assert_eq!(a.home.join("pane").exists(), cut != Cut::PaneGone);
-                let db = rusqlite::Connection::open(a.home.join("state/control.sqlite3"))?;
-                assert!(units::move_hooks::moving(&a.writer, id).await?);
-                let lease = units::move_hooks::lease(&db, id)?;
-                assert_eq!(lease.as_ref(), Some(&dst.binding.id));
-                assert_eq!(a.home.join("refused").exists(), cut == Cut::Closed);
-                if restart {
-                    pair = boxed(|| pair.restart()).await?;
-                }
+                let db = restart::connection(a)?;
+                assert!(restart::source_session(&db, &dst)?);
+                pair = boxed(|| restart::interrupt_abort(pair, &dst, &launch, &db, cut, restart))
+                    .await?;
                 let a = &pair.origin;
                 let b = &pair.peer;
-                boxed(|| rollback(a, b, src, dst)).await?;
+                if matches!(cut, Cut::Closed | Cut::PaneGone | Cut::Finalize) && restart {
+                    boxed(|| crate::service::moves::poll(a))
+                        .await
+                        .map_err(failure)?;
+                    boxed(|| resume(a, b, src, State::Aborted)).await?;
+                } else {
+                    let current = restart::destination(a, &dst).await?;
+                    boxed(|| rollback(a, b, src, current)).await?;
+                }
                 assert!(!a.home.join("pane").exists());
-                units::move_hooks::require_available(&db, id)?;
+                restart::released(&db, &dst, returning)?;
+                assert!(
+                    crate::service::delivery::decisions(a)
+                        .await
+                        .map_err(failure)?
+                        .is_empty()
+                );
+                assert!(!units::move_hooks::moving(&b.writer, id).await?);
                 let capacity = units::request(&a.writer, Request::Capacity).await?;
                 let Reply::Capacity { used, reserved } = capacity else {
                     return Err("missing capacity".into());
@@ -766,7 +764,12 @@ async fn interrupted_abort(cut: Cut) -> TestResult {
                     let state = session_cmds::state(a, id).await.map_err(failure)?;
                     assert_eq!(state.remote_reported, [receipt]);
                 } else {
-                    assert!(saved.unit.is_some_and(|unit| unit.closed.is_some()));
+                    let redirect = saved.unit.ok_or("missing redirect")?;
+                    assert!(redirect.closed.is_some());
+                    assert_eq!(
+                        units::move_hooks::moved_to(&redirect),
+                        Some(b.host.as_str())
+                    );
                     assert!(saved.launch.is_some());
                 }
                 let resumed = live_owner(b, id).await?;
@@ -784,3 +787,4 @@ async fn interrupted_abort(cut: Cut) -> TestResult {
 }
 
 mod imports;
+mod restart;

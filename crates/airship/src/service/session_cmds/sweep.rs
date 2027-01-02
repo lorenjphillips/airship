@@ -33,7 +33,17 @@ async fn abandoned(
 ) -> bool {
     let closed = match owner {
         Owner::Kept => None,
-        Owner::Gone(closed) => Some(closed),
+        Owner::Gone { unit, closed } => {
+            if at < closed.saturating_add(GRACE) {
+                return false;
+            }
+            units::select(service, units::Selection::ClosedOwner(unit.into()))
+                .await
+                .ok()
+                .and_then(|mut owners| owners.pop())
+                .filter(|owner| engine_units::move_hooks::moved_to(owner).is_none())
+                .and_then(|owner| owner.closed)
+        }
         Owner::Elsewhere { host, .. } if silent.contains(host) => None,
         Owner::Elsewhere { host, unit } => {
             let answer = closed_elsewhere(service, host, unit).await;

@@ -7,6 +7,12 @@ fn stop_failure(step: &'static str, cause: storage::Error) -> storage::Error {
     }
 }
 
+enum StopOutcome {
+    Unattempted,
+    TerminalAbsent,
+    Confirmed,
+}
+
 impl Launcher {
     pub(super) fn stop_evidence(&self, unit: &Unit) -> storage::Result<Vec<tmux::StopMember>> {
         let Reply::StopEvidence(evidence) = self.request(Request::ReadStopEvidence {
@@ -143,7 +149,7 @@ impl Launcher {
         }
         Ok(())
     }
-    fn stop_without_terminal(&self, unit: &Unit, root: &LaunchRoot) -> storage::Result<()> {
+    fn confirm_without_terminal(&self, unit: &Unit, root: &LaunchRoot) -> storage::Result<()> {
         let known = self
             .stop_evidence(unit)
             .map_err(|error| stop_failure("reading process evidence", error))?;
@@ -155,12 +161,26 @@ impl Launcher {
             .confirm_stopped_tree_recorded(&process, &known, |members| {
                 self.record_stop(unit, members)
             })
-            .map_err(|error| stop_failure("confirming process tree stopped", failure(error)))?;
-        self.finish_ended(unit, None)
-            .map_err(|error| stop_failure("persisting stopped state", error))?;
-        Ok(())
+            .map_err(|error| stop_failure("confirming process tree stopped", failure(error)))
     }
     pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
+        match self.stop_process(unit)? {
+            StopOutcome::Unattempted => self.finish_unattempted_stop(unit),
+            StopOutcome::TerminalAbsent => self
+                .finish_ended(unit, None)
+                .map_err(|error| stop_failure("persisting stopped state", error)),
+            StopOutcome::Confirmed => self.mark(unit, "stopped", None),
+        }
+    }
+    pub fn abort_destination(&self, unit: &Unit) -> storage::Result<()> {
+        self.stop_process(unit)?;
+        self.mark(
+            unit,
+            "closed",
+            Some(super::super::move_hooks::DESTINATION_ABORTED.into()),
+        )
+    }
+    fn stop_process(&self, unit: &Unit) -> storage::Result<StopOutcome> {
         if let Some(adoption) = self.adoption(unit)? {
             let server = self
                 .server
@@ -178,11 +198,11 @@ impl Launcher {
             server
                 .stop_recorded(&owned, &known, |members| self.record_stop(unit, members))
                 .map_err(failure)?;
-            return self.mark(unit, "stopped", None);
+            return Ok(StopOutcome::Confirmed);
         }
         super::super::step_exec::stop(self, unit)?;
         if self.unattempted(unit)? {
-            return self.finish_unattempted_stop(unit);
+            return Ok(StopOutcome::Unattempted);
         }
         let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
             return Err(storage::Error::Closed);
@@ -199,10 +219,10 @@ impl Launcher {
                 revision: unit.revision,
                 client: None,
             })?;
-            return self.finish_unattempted_stop(unit);
+            return Ok(StopOutcome::Unattempted);
         }
         if self.prove_not_attempted(unit, launch)? {
-            return self.finish_unattempted_stop(unit);
+            return Ok(StopOutcome::Unattempted);
         }
         let first_failure = if let Some(root) = launch.root.as_ref() {
             let absent = self
@@ -212,7 +232,10 @@ impl Launcher {
                 .map_err(failure)
                 .and_then(|panes| self.terminal_absent(unit, &panes));
             match absent {
-                Ok(true) => return self.stop_without_terminal(unit, root),
+                Ok(true) => {
+                    self.confirm_without_terminal(unit, root)?;
+                    return Ok(StopOutcome::TerminalAbsent);
+                }
                 Ok(false) => None,
                 Err(error) => Some(stop_failure("reading terminal state", error)),
             }
@@ -225,7 +248,7 @@ impl Launcher {
                 let Reply::Snapshot(current) = self.request(Request::Read)? else {
                     return Err(storage::Error::Closed);
                 };
-                return self.stop(
+                return self.stop_process(
                     current
                         .units
                         .iter()
@@ -283,7 +306,7 @@ impl Launcher {
                         storage::Error::Io(io::Error::new(io::ErrorKind::TimedOut, error))
                     })?;
             }
-            self.mark(unit, "stopped", None)
+            Ok(StopOutcome::Confirmed)
         })();
         let outcome = outcome.map_err(|error| first_failure.unwrap_or(error));
         if let Err(error) = &outcome {

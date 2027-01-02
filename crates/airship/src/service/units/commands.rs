@@ -83,7 +83,7 @@ pub(in crate::service) async fn dispatch_settled(
                     .filter(|unit| unit.closed.is_none())
                 else {
                     let mut missing = error("unit_not_found", "unit was not found");
-                    let retained = by_id(service, name).await?;
+                    let retained = select(service, Selection::ClosedOwner(name.into())).await?;
                     missing.details = units::lineage::closed_record(retained.as_slice(), name);
                     return Err(missing);
                 };

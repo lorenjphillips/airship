@@ -210,6 +210,7 @@ pub enum RootQuery {
 pub enum Selection {
     Ids(Vec<String>),
     ClosedLane(String),
+    ClosedOwner(String),
     PreviousPanes(String),
     Worktree(String),
     Workspaces,

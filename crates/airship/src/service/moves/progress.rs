@@ -183,6 +183,9 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let _guard = context.gate.lock().await;
     let view = view(service, id).await?;
+    if recovery::recover_destination(service, &view).await? {
+        return Ok(());
+    }
     let asked = view.quiesced();
     let source = view
         .source
@@ -308,23 +311,25 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
     if ahead::pending(service, &source) {
         return Ok(());
     }
-    let destination =
-        if source.binding.source == service.host && source.binding.destination != service.host {
-            remote(
-                service,
-                &source,
-                CommandId::InternalMoveReserve,
-                if same_move_driver(&source.driver, &destination.driver) {
-                    json!({})
-                } else {
-                    json!({"claim":{"revision":destination.revision,"driver":source.driver}})
-                },
-                None,
-            )
-            .await?
-        } else {
-            destination
-        };
+    let destination = if source.binding.source == service.host
+        && source.binding.destination != service.host
+        && !matches!(destination.state, State::Aborted | State::Expired)
+    {
+        remote(
+            service,
+            &source,
+            CommandId::InternalMoveReserve,
+            if same_move_driver(&source.driver, &destination.driver) {
+                json!({})
+            } else {
+                json!({"claim":{"revision":destination.revision,"driver":source.driver}})
+            },
+            None,
+        )
+        .await?
+    } else {
+        destination
+    };
     if source.binding.source == service.host
         && source.binding.destination == service.host
         && !destination.state.terminal()
@@ -348,7 +353,8 @@ pub(super) async fn advance(service: &Service, id: &str) -> Result<(), ErrorReco
         if source.state == State::RollingBack {
             return rollback(service, &source).await;
         }
-        if destination.failed_phase == Some(Phase::Start)
+        if matches!(destination.state, State::Aborted | State::Expired)
+            || destination.failed_phase == Some(Phase::Start)
             || destination.report["effect_outcome"] == "failed"
             || view
                 .attempts
@@ -723,37 +729,10 @@ pub(in crate::service) async fn poll(service: &Service) -> Result<(), ErrorRecor
     cleanup::schedule(service, &records, &raw).await;
     let mut ids = std::collections::BTreeSet::new();
     for record in records {
-        if record.role == Role::Destination
-            && matches!(
-                record.state,
-                State::Reserved | State::Staged | State::Prepared
-            )
-            && record
-                .expires
-                .is_some_and(|expires| expires <= SystemClock.now())
-        {
+        if recovery::expiry_due(&record) {
             if let Some(context) = &service.units {
                 let _guard = context.gate.lock().await;
-                let view = view(service, &record.binding.id).await?;
-                if view.attempts.iter().any(|attempt| {
-                    attempt.step.key.role == Role::Destination
-                        && matches!(
-                            attempt.outcome,
-                            moves::Outcome::Intended | moves::Outcome::Unknown
-                        )
-                }) {
-                    let _ = abort_local(service, &record).await;
-                } else if Box::pin(trust::cleanup(service, &record)).await.is_ok() {
-                    let _ = conversation::withdraw(service, &record).await;
-                    let _ = pure_transition(
-                        service,
-                        &record,
-                        moves::Phase::Finalize,
-                        State::Expired,
-                        moves::Evidence::None,
-                    )
-                    .await;
-                }
+                let _ = recovery::expire(service, &record.binding.id).await;
             }
             continue;
         }

@@ -13,7 +13,7 @@ pub(super) async fn move_questions(service: &Service, src: &Record, restore: boo
     Ok(())
 }
 
-async fn ask(service: &Service, id: &str) -> TestResult<String> {
+pub(super) async fn ask(service: &Service, id: &str) -> TestResult<String> {
     let owner = live_owner(service, id).await?;
     let caller =
         super::super::start_tests::local(service.uid, &service.host, id, &owner.launch_id)?;
