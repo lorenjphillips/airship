@@ -207,6 +207,12 @@ pub enum RootQuery {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct FetchOwner {
+    pub since: u64,
+    pub common_identity: (u64, u64),
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub enum Selection {
     Ids(Vec<String>),
     ClosedLane(String),
@@ -220,7 +226,12 @@ pub enum Selection {
         known: Vec<String>,
         limit: u32,
     },
-    Fetches(u64),
+    Fetches {
+        owners: BTreeMap<String, FetchOwner>,
+        role: String,
+        framework: String,
+        until: u64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -237,7 +248,7 @@ pub enum LocationQuery {
 pub enum Request {
     Select(Selection),
     Locations(LocationQuery),
-    ClosedLanes(String),
+    LaneActivity(String),
     Conversation {
         unit: String,
         launch: String,
@@ -378,7 +389,7 @@ pub enum Reply {
     Projects(Vec<(String, u64)>),
     MoveFolders(Vec<std::path::PathBuf>),
     CheckpointHomes(Vec<std::path::PathBuf>),
-    ClosedLanes(Vec<String>),
+    LaneActivity(String),
     Conversation(conversation::State),
     Capacity {
         used: u64,
@@ -541,7 +552,7 @@ impl Request {
             | Self::Capacity
             | Self::Conversation { .. }
             | Self::Read
-            | Self::ClosedLanes(_)
+            | Self::LaneActivity(_)
             | Self::Locations(_)
             | Self::Select(_)
             | Self::History(_)
@@ -581,7 +592,7 @@ impl Request {
             Self::Capacity
             | Self::Conversation { .. }
             | Self::Read
-            | Self::ClosedLanes(_)
+            | Self::LaneActivity(_)
             | Self::Locations(_)
             | Self::Select(_)
             | Self::History(_)
@@ -621,7 +632,7 @@ impl Request {
             Self::VerificationRoots(RootQuery::Pids(pids)) => pids.len() * 4,
             Self::VerificationRoots(RootQuery::Launch(id)) => id.len(),
             Self::Requested { request } => request.len(),
-            Self::ClosedLanes(owner) => owner.len(),
+            Self::LaneActivity(owner) => owner.len(),
             Self::Locations(query) => match query {
                 LocationQuery::Projects => 0,
                 LocationQuery::MoveFolders(id) => id.len(),

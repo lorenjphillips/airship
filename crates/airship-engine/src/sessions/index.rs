@@ -49,14 +49,22 @@ pub(super) fn references(connection: &Connection, unit: &str) -> Result<Vec<Refe
     } else {
         "(name=?1 OR unit=?1)"
     };
-    selected(connection, filter, unit)
+    selected(connection, filter, [unit])
 }
 
-pub(super) fn selected(connection: &Connection, filter: &str, key: &str) -> Result<Vec<Reference>> {
-    let mut statement = connection.prepare(&format!("SELECT DISTINCT unit,name,runtime,session,cwd,env,path FROM retained_sessions WHERE {filter} ORDER BY runtime,session,observed DESC LIMIT 10001"))?;
+pub(super) fn selected(
+    connection: &Connection,
+    filter: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<Reference>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT unit,name,runtime,session,cwd,env,path FROM retained_sessions WHERE {filter}
+         GROUP BY unit,name,runtime,session,cwd,env,path
+         ORDER BY runtime,session,max(observed) DESC,unit,name,cwd,env,path LIMIT 10001"
+    ))?;
     let mut result = Vec::new();
     let mut bytes = 0;
-    let mut rows = statement.query([key])?;
+    let mut rows = statement.query(args)?;
     while let Some(row) = rows.next()? {
         if result.len() >= 10_000 {
             return Err(Error::StoreBusy);

@@ -8,6 +8,7 @@ pub(crate) fn initialize(connection: &Connection) -> Result<()> {
     )?;
     connection.execute_batch(SCHEMA)?;
     locations::install(connection)?;
+    activity::install(connection)?;
     if install {
         connection.execute_batch(
             "DELETE FROM unit_stop_pids;
@@ -113,17 +114,23 @@ CREATE INDEX IF NOT EXISTS units_name ON units(name,closed);
 CREATE INDEX IF NOT EXISTS units_closed_panes ON units(name) WHERE closed IS NOT NULL AND pane IS NOT NULL;
 CREATE INDEX IF NOT EXISTS units_closed_lanes ON units(name,closed DESC,id DESC)
  WHERE closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.role')='lane' AND coalesce(diagnostic,'') NOT GLOB 'moved to *';
-CREATE INDEX IF NOT EXISTS units_fetches ON units(json_extract(spec,'$.worktree.default_fetch_started'))
- WHERE closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.worktree.default_fetch_started') IS NOT NULL;
-CREATE INDEX IF NOT EXISTS units_closed_branches ON units(closed DESC,name,id)
+DROP INDEX IF EXISTS units_fetches;
+CREATE INDEX IF NOT EXISTS units_owner_fetches ON units(
+ json_extract(spec,'$.parent'),json_extract(spec,'$.runner.specification.framework'),
+ json_extract(spec,'$.runner.specification.role'),json_extract(spec,'$.worktree.common_identity'),
+ json_extract(spec,'$.worktree.default_fetch_started'))
+ WHERE closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.role')='lane'
+ AND json_extract(spec,'$.worktree.detach')=1 AND json_extract(spec,'$.runner.failure') IS NULL
+ AND json_extract(spec,'$.runner.specification.base')=json_extract(spec,'$.worktree.base')
+ AND json_extract(spec,'$.worktree.default_fetch_started')<=started;
+DROP INDEX IF EXISTS units_closed_branches;
+CREATE INDEX IF NOT EXISTS units_owner_branches ON units(json_extract(spec,'$.parent'),closed DESC,name,id)
  WHERE closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.role')='lane'
  AND (json_extract(spec,'$.worktree') IS NOT NULL OR json_type(spec,'$.runner.specification.worktree.branch')='text')
  AND coalesce(json_extract(spec,'$.worktree.detach'),0)=0;
 CREATE INDEX IF NOT EXISTS units_aliases ON unit_session_state(unit)
  WHERE json_valid(payload) AND json_extract(payload,'$.alias_launches') <> '{}';
-CREATE INDEX IF NOT EXISTS units_closed_owner ON units(
- substr(json_extract(spec,'$.parent'),instr(json_extract(spec,'$.parent'),':')+1),launch_id)
- WHERE closed IS NOT NULL AND json_valid(spec) AND json_extract(spec,'$.role')='lane';
+DROP INDEX IF EXISTS units_closed_owner;
 CREATE INDEX IF NOT EXISTS units_worktree ON units(
  coalesce(json_extract(spec,'$.worktree.path'),json_extract(spec,'$.runner.specification.worktree.path')),
  closed IS NULL DESC,closed DESC,name,id) WHERE json_valid(spec);
