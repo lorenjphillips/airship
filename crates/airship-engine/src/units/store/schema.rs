@@ -7,6 +7,7 @@ pub(crate) fn initialize(connection: &Connection) -> Result<()> {
         |row| row.get(0),
     )?;
     connection.execute_batch(SCHEMA)?;
+    locations::install(connection)?;
     if install {
         connection.execute_batch(
             "DELETE FROM unit_stop_pids;
@@ -130,7 +131,7 @@ CREATE INDEX IF NOT EXISTS units_project ON units(json_extract(spec,'$.cwd'),sta
  WHERE json_valid(spec) AND json_extract(spec,'$.worktree') IS NULL AND json_extract(spec,'$.runner') IS NULL;
 CREATE INDEX IF NOT EXISTS units_cwd ON units(json_extract(spec,'$.cwd'),started DESC,name,id) WHERE json_valid(spec);
 CREATE INDEX IF NOT EXISTS units_launch_cwd ON units(json_extract(spec,'$.launch.cwd'),started DESC,name,id) WHERE json_valid(spec);
-CREATE INDEX IF NOT EXISTS units_env ON units(json_extract(spec,'$.launch.env'),started DESC,name,id) WHERE json_valid(spec);
+DROP INDEX IF EXISTS units_env;
 CREATE INDEX IF NOT EXISTS units_operation ON units(operation_id,name,id);
 CREATE TABLE IF NOT EXISTS unit_reservations(unit_id TEXT PRIMARY KEY REFERENCES units(id),created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS launch_recents(cwd TEXT PRIMARY KEY,runtime TEXT NOT NULL,account TEXT NOT NULL,model TEXT,effort TEXT,uses INTEGER NOT NULL,last_used INTEGER NOT NULL);

@@ -421,15 +421,20 @@ pub fn others<'u>(units: &'u [Unit], own: Option<&str>) -> impl Iterator<Item = 
 }
 
 pub fn occupied<'u>(workspace: &Path, units: impl IntoIterator<Item = &'u Unit>) -> bool {
+    occupied_paths(
+        workspace,
+        units
+            .into_iter()
+            .flat_map(|unit| [&unit.spec.cwd, &unit.spec.launch.cwd]),
+    )
+}
+
+pub fn occupied_paths<'a>(workspace: &Path, paths: impl IntoIterator<Item = &'a String>) -> bool {
     let real = workspace.canonicalize();
     let real = real.as_deref().unwrap_or(workspace);
-    units
-        .into_iter()
-        .flat_map(|unit| [&unit.spec.cwd, &unit.spec.launch.cwd])
-        .map(Path::new)
-        .any(|cwd| {
-            cwd.starts_with(workspace) || cwd.canonicalize().is_ok_and(|cwd| cwd.starts_with(real))
-        })
+    paths.into_iter().map(Path::new).any(|cwd| {
+        cwd.starts_with(workspace) || cwd.canonicalize().is_ok_and(|cwd| cwd.starts_with(real))
+    })
 }
 
 impl Cleanup {

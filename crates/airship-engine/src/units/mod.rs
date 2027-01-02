@@ -212,10 +212,6 @@ pub enum Selection {
     ClosedLane(String),
     PreviousPanes(String),
     Worktree(String),
-    Projects,
-    Directories,
-    Environments,
-    Workspaces,
     Aliases,
     Branches {
         since: u64,
@@ -226,8 +222,23 @@ pub enum Selection {
 }
 
 #[derive(Clone, Debug)]
+pub enum LocationQuery {
+    Projects,
+    MoveFolders(String),
+    Workspace {
+        paths: Vec<String>,
+        own: Option<String>,
+    },
+    CheckpointHomes {
+        adapters: Vec<crate::runtimes::ReadAdapter>,
+        home: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug)]
 pub enum Request {
     Select(Selection),
+    Locations(LocationQuery),
     ClosedLanes(String),
     Conversation {
         unit: String,
@@ -366,6 +377,13 @@ pub struct History {
 #[derive(Clone, Debug)]
 pub enum Reply {
     Selected(Vec<Unit>),
+    Projects(Vec<(String, u64)>),
+    MoveFolders(Vec<std::path::PathBuf>),
+    Workspace {
+        occupied: bool,
+        open: Vec<String>,
+    },
+    CheckpointHomes(Vec<std::path::PathBuf>),
     ClosedLanes(Vec<String>),
     Conversation(conversation::State),
     Capacity {
@@ -530,6 +548,7 @@ impl Request {
             | Self::Conversation { .. }
             | Self::Read
             | Self::ClosedLanes(_)
+            | Self::Locations(_)
             | Self::Select(_)
             | Self::History(_)
             | Self::View
@@ -569,6 +588,7 @@ impl Request {
             | Self::Conversation { .. }
             | Self::Read
             | Self::ClosedLanes(_)
+            | Self::Locations(_)
             | Self::Select(_)
             | Self::History(_)
             | Self::View
@@ -608,6 +628,17 @@ impl Request {
             Self::VerificationRoots(RootQuery::Launch(id)) => id.len(),
             Self::Requested { request } => request.len(),
             Self::ClosedLanes(owner) => owner.len(),
+            Self::Locations(query) => match query {
+                LocationQuery::Projects => 0,
+                LocationQuery::MoveFolders(id) => id.len(),
+                LocationQuery::Workspace { paths, own } => {
+                    paths.iter().map(String::len).sum::<usize>()
+                        + own.as_ref().map_or(0, String::len)
+                }
+                LocationQuery::CheckpointHomes { adapters, home } => {
+                    adapters.len() + home.as_ref().map_or(0, String::len)
+                }
+            },
             Self::Select(selection) => serde_json::to_vec(selection)?.len(),
             Self::History(key) => key.as_ref().map_or(0, String::len),
             Self::Cascade { operation, reap } => operation.len() + serde_json::to_vec(reap)?.len(),

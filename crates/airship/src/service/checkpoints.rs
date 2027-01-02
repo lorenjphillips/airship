@@ -32,29 +32,26 @@ fn root(service: &Service) -> Result<PathBuf, ErrorRecord> {
 }
 async fn exclusions(service: &Service) -> Result<Vec<PathBuf>, ErrorRecord> {
     let mut paths = vec![service.home.clone()];
-    let units = units::select(service, units::Selection::Environments).await?;
     if let Some(context) = &service.units {
-        let mut environments = units
-            .iter()
-            .map(|unit| unit.spec.launch.env.clone())
-            .collect::<Vec<_>>();
-        environments.push(Default::default());
-        for mut env in environments {
-            if !env.contains_key("HOME")
-                && let Some(home) = std::env::var_os("HOME")
-            {
-                env.insert("HOME".into(), home.to_string_lossy().into_owned());
+        use airship_engine::units;
+        let request = units::Request::Locations(units::LocationQuery::CheckpointHomes {
+            adapters: context.read_adapters.values().copied().collect(),
+            home: std::env::var_os("HOME").map(|value| value.to_string_lossy().into_owned()),
+        });
+        let units::Reply::CheckpointHomes(homes) = units::request(&service.writer, request)
+            .await
+            .map_err(storage_error)?
+        else {
+            return Err(error("internal", "unexpected checkpoint homes reply"));
+        };
+        for path in homes {
+            if !path.is_absolute() {
+                return Err(error(
+                    "invalid_value",
+                    "checkpoint runtime homes must use absolute paths",
+                ));
             }
-            for adapter in context.read_adapters.values() {
-                let path = adapter.config_home(&env);
-                if !path.is_absolute() {
-                    return Err(error(
-                        "invalid_value",
-                        "checkpoint runtime homes must use absolute paths",
-                    ));
-                }
-                paths.push(path.canonicalize().unwrap_or(path));
-            }
+            paths.push(path.canonicalize().unwrap_or(path));
         }
     }
     Ok(paths)

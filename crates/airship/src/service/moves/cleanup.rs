@@ -68,6 +68,31 @@ pub(super) async fn schedule(service: &Service, records: &[Record], config: &Val
     }
 }
 
+fn occupied(
+    writer: &Writer,
+    path: &Path,
+    own: Option<&str>,
+) -> Result<bool, airship_engine::runtimes::AdapterError> {
+    let real = path.canonicalize();
+    let real = real.as_deref().unwrap_or(path);
+    let mut paths = vec![path.to_string_lossy().into_owned()];
+    if real != path {
+        paths.push(real.to_string_lossy().into_owned());
+    }
+    let request = engine_units::Request::Locations(engine_units::LocationQuery::Workspace {
+        paths,
+        own: own.map(str::to_owned),
+    });
+    let result = writer.submit_blocking(DbRequest::Units(request));
+    let Ok(DbReply::Units(engine_units::Reply::Workspace { occupied, open })) = result else {
+        return Err(airship_engine::runtimes::AdapterError {
+            code: "internal".into(),
+            message: "units are unavailable".into(),
+        });
+    };
+    Ok(occupied || retention::occupied_paths(path, &open))
+}
+
 async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
     let found = cleanup.clone();
     let search = tokio::task::spawn_blocking(move || {
@@ -85,21 +110,9 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
             continue;
         };
         let (cleanup, writer) = (cleanup.clone(), writer.clone());
-        let runtime = tokio::runtime::Handle::current();
         let cleaned = tokio::task::spawn_blocking(move || {
             cleanup.clean(&view, SystemClock.now(), &|path, own| {
-                let units = engine_units::request(
-                    &writer,
-                    engine_units::Request::Select(units::Selection::Workspaces),
-                );
-                let Ok(engine_units::Reply::Selected(units)) = runtime.block_on(units) else {
-                    let (code, message) = ("internal".into(), "units are unavailable".into());
-                    return Err(airship_engine::runtimes::AdapterError { code, message });
-                };
-                Ok(match own {
-                    Some(_) => retention::occupied(path, retention::others(&units, own)),
-                    None => retention::occupied(path, &units),
-                })
+                occupied(&writer, path, own)
             })
         });
         let cleaned = cleaned.await.unwrap_or_else(|failure| Cleaned {
@@ -121,19 +134,22 @@ async fn pass(writer: Arc<Writer>, cleanup: Cleanup, mut ids: Vec<String>) {
 
 pub(super) async fn kept(service: &Service, id: &str) -> Option<Value> {
     let view = view(service, id).await.ok()?;
-    let units = units::select(service, units::Selection::Workspaces)
-        .await
-        .ok()?;
+    let writer = service.writer.clone();
     let config = airship_engine::config::document::Document::load(&service.home)
         .and_then(|config| config.resolved(Some(&service.host), "", &service.home));
     let cleanup = cleanup(service, &config.unwrap_or_default());
     let errors = PACE.lock().await.errors.get(id).cloned();
+    let id = id.to_owned();
     let kept = move || {
-        cleanup.kept(&view, &errors.unwrap_or_default(), |path| {
-            retention::occupied(path, &units)
-        })
+        let path = cleanup.home.join("moves").join(id).join("workspace");
+        let used = occupied(&writer, &path, None).ok()?;
+        Some(
+            cleanup.kept(&view, &errors.unwrap_or_default(), |candidate| {
+                candidate == path && used
+            }),
+        )
     };
-    let kept = tokio::task::spawn_blocking(kept).await.ok()?;
+    let kept = tokio::task::spawn_blocking(kept).await.ok()??;
     serde_json::to_value(kept).ok()
 }
 

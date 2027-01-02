@@ -24,6 +24,7 @@ impl Database {
                             | crate::units::Request::PendingJobs
                             | crate::units::Request::Launch { .. }
                             | crate::units::Request::ClosedLanes(_)
+                            | crate::units::Request::Locations(_)
                             | crate::units::Request::Select(_)
                             | crate::units::Request::History(_)
                             | crate::units::Request::View
@@ -70,6 +71,7 @@ impl Database {
                             | crate::units::Request::PendingJobs
                             | crate::units::Request::Launch { .. }
                             | crate::units::Request::ClosedLanes(_)
+                            | crate::units::Request::Locations(_)
                             | crate::units::Request::Select(_)
                             | crate::units::Request::History(_)
                             | crate::units::Request::View
