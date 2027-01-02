@@ -6,13 +6,14 @@ use airship_engine::{
 use session_cmds::completions;
 use std::collections::BTreeMap;
 use tokio::sync::oneshot::{self, error::TryRecvError};
+use tokio::time::Instant;
 
 #[derive(Default)]
 pub(super) struct Background {
     moves: Option<(u64, bool)>,
     active: Option<(u64, bool)>,
-    swept: Option<std::time::Instant>,
-    moves_swept: Option<tokio::time::Instant>,
+    swept: Option<Instant>,
+    moves_swept: Option<Instant>,
     delivery: Option<(u64, Vec<String>)>,
     tags: Option<(u64, bool)>,
     notices: Option<u64>,
@@ -91,11 +92,9 @@ impl Background {
             DbRequest::Moves(airship_engine::moves::Request::List { active_only: true }),
         )
         .await?;
-        let due = self
-            .swept
-            .is_none_or(|swept| swept.elapsed() >= Duration::from_secs(5));
+        let due = self.swept.is_none_or(|swept| swept.elapsed() >= MOVE_CHECK);
         if due {
-            self.swept = Some(std::time::Instant::now());
+            self.swept = Some(Instant::now());
         }
         let unfinished = !active
             && due
@@ -106,14 +105,34 @@ impl Background {
             )
             .await?;
         if active || unfinished || sweep_due(self.moves_swept) {
-            self.moves_swept = Some(tokio::time::Instant::now());
+            self.moves_swept = Some(Instant::now());
             super::moves::poll(service).await?;
             super::moves::copy_ahead(service).await?;
         }
         Ok(active)
     }
 
-    pub(super) async fn delivery(&mut self, service: &Service) -> Result<bool, ErrorRecord> {
+    pub(super) fn next_deadline(&self, service: &Service, idle: Instant) -> Instant {
+        let completion = service
+            .completion_schedule
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .due
+            .filter(|due| *due > Instant::now());
+        [
+            self.swept.map(|at| at + MOVE_CHECK),
+            self.moves_swept.map(|at| at + MOVE_SWEEP),
+            completion,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(idle, Instant::min)
+    }
+
+    pub(super) async fn delivery(
+        &mut self,
+        service: &Service,
+    ) -> Result<Option<Instant>, ErrorRecord> {
         let revision = super::units::background_revision(service).await?;
         let pending = match &self.delivery {
             Some((saved, units)) if *saved == revision => units,
@@ -122,8 +141,7 @@ impl Background {
                 &self.delivery.insert((revision, units)).1
             }
         };
-        super::delivery::poll_units(service, pending, now).await?;
-        Ok(!pending.is_empty())
+        super::delivery::poll_units(service, pending, now).await
     }
 
     pub(super) async fn notices(&mut self, service: &Service) -> Result<(), ErrorRecord> {
@@ -150,9 +168,10 @@ impl Background {
     }
 }
 
+const MOVE_CHECK: Duration = Duration::from_secs(5);
 const MOVE_SWEEP: Duration = Duration::from_secs(60);
 
-fn sweep_due(swept: Option<tokio::time::Instant>) -> bool {
+fn sweep_due(swept: Option<Instant>) -> bool {
     swept.is_none_or(|at| at.elapsed() >= MOVE_SWEEP)
 }
 
@@ -285,7 +304,7 @@ mod tests {
 
     #[test]
     fn move_sweep_runs_at_start_and_then_once_a_minute() {
-        let now = tokio::time::Instant::now();
+        let now = Instant::now();
         assert!(sweep_due(None));
         assert!(!sweep_due(Some(now)));
         assert!(

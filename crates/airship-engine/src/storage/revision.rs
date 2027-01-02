@@ -17,6 +17,7 @@ fn depends_on_snapshot(error: &Error) -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Revision {
     pub all: u64,
+    pub work: u64,
     pub units: u64,
     pub completions: u64,
 }
@@ -50,6 +51,7 @@ pub(super) const OUTSIDE_UNITS: [&str; 24] = [
 
 pub(super) struct UnitChanges {
     count: Arc<AtomicU64>,
+    work: Arc<AtomicU64>,
     pub(super) completions: u64,
 }
 
@@ -57,17 +59,54 @@ impl UnitChanges {
     pub(super) fn follow(connection: &mut Connection) -> Result<Self> {
         let count = Arc::new(AtomicU64::new(0));
         let changes = count.clone();
+        let work = Arc::new(AtomicU64::new(0));
+        let touched = work.clone();
         connection.update_hook(Some(
-            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+            move |action: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
                 if !OUTSIDE_UNITS.contains(&table) {
                     changes.fetch_add(1, Ordering::Relaxed);
+                }
+                if matches!(
+                    table,
+                    "units"
+                        | "unit_jobs"
+                        | "unit_reservations"
+                        | "unit_launches"
+                        | "unit_launch_specs"
+                        | "launch_roots"
+                        | "unit_stop_evidence"
+                        | "unit_session_state"
+                        | "unit_session_bindings"
+                        | "unit_fresh_launches"
+                        | "unit_conversation_facts"
+                        | "unit_conversation_generations"
+                        | "delivery_queues"
+                        | "delivery_attempts"
+                        | "delivery_jobs"
+                        | "decisions"
+                        | "move_records"
+                        | "move_steps"
+                        | "move_unit_leases"
+                        | "move_reservations"
+                        | "controller_tag_intents"
+                        | "permission_notifications"
+                        | "runner_steps"
+                        | "runner_step_holds"
+                ) || table == "runtime_observations"
+                    && action != rusqlite::hooks::Action::SQLITE_UPDATE
+                {
+                    touched.fetch_add(1, Ordering::Relaxed);
                 }
             },
         ))?;
         let completions = u64::from(crate::units::session_ops::initialize_completions(
             connection,
         )?);
-        Ok(Self { count, completions })
+        Ok(Self {
+            count,
+            work,
+            completions,
+        })
     }
 }
 
@@ -75,6 +114,8 @@ impl Database {
     pub(super) fn revision(&self) -> Revision {
         Revision {
             all: self.connection.total_changes(),
+            work: self.unit_changes.work.load(Ordering::Relaxed)
+                + self.observation_commits.session_changes,
             units: self.unit_changes.count.load(Ordering::Relaxed),
             completions: self.unit_changes.completions,
         }

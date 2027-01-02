@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(crate) struct CommitCache {
+    pub(crate) session_changes: u64,
     revision: Option<u64>,
     entries: std::collections::BTreeMap<String, (String, u64)>,
     #[cfg(test)]
@@ -100,7 +101,7 @@ impl CommitCache {
             return Ok(reply);
         }
         let proof = Self::proof(&request)?;
-        let result = apply(connection, request, now);
+        let result = apply_counted(connection, request, now, &mut self.session_changes);
         let after = connection.total_changes();
         if before != after {
             self.entries.clear();
@@ -188,7 +189,44 @@ fn keep(connection: &Connection, fence: &Fence, retain: &[String]) -> Result<boo
     Ok(true)
 }
 
-pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+#[cfg(test)]
+pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    apply_counted(connection, request, now, &mut 0)
+}
+
+fn session_changed(before: &Value, after: &Value) -> bool {
+    [
+        "complete",
+        "first_input_ready",
+        "continuation",
+        "reconciliation",
+        "state",
+        "moving",
+        "move",
+        "move_id",
+        "refreshing",
+        "phase",
+    ]
+    .into_iter()
+    .any(|key| before[key] != after[key])
+        || [
+            "activity",
+            "blocked",
+            "draft",
+            "turn_active",
+            "session_id",
+            "transcript",
+        ]
+        .into_iter()
+        .any(|key| before["observation"][key] != after["observation"][key])
+}
+
+fn apply_counted(
+    connection: &mut Connection,
+    request: Request,
+    now: u64,
+    session_changes: &mut u64,
+) -> Result<Reply> {
     match request {
         Request::Policy(request) => {
             super::policy::apply(connection, request, now).map(Reply::Policy)
@@ -373,6 +411,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 )?;
             }
             transaction.commit()?;
+            if changed
+                && saved.is_some()
+                && current.is_none_or(|old| session_changed(&old.data, &projection.data))
+            {
+                *session_changes += 1;
+            }
             Ok(Reply::Committed { revision, changed })
         }
     }
