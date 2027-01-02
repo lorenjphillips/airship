@@ -253,13 +253,18 @@ pub(in crate::service) async fn abort_local(
         if away
             && let Some(saved) = closed
             && let Some(pane) = saved.pane
-            && let Some(context) = &service.units
         {
+            let context = service
+                .units
+                .as_ref()
+                .ok_or_else(|| error("internal", "unit context unavailable"))?;
             let server = context.launcher.server.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                server.close_stopped(&pane, &saved.name, &saved.launch_id)
+            tokio::task::spawn_blocking(move || {
+                server.close_aborted(&pane, &saved.name, &saved.launch_id)
             })
-            .await;
+            .await
+            .map_err(|e| error("internal", e.to_string()))?
+            .map_err(|e| error("move_frozen", e.to_string()))?;
         }
     }
     let view = view(service, &destination.binding.id).await?;

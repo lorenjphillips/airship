@@ -462,12 +462,13 @@ that controller remains in the inventory. A configured alias that fails is still
   move reservation. This row survives service restarts. It stays out of the move record
   sent to peers because a full receipt history can exceed that record's 256 KiB limit.
   A repeated import keeps the original copy. After launch, an abort stops the destination
-  and records the unit as closed before trying to close its pane. Finalizing an abort or
-  expiry restores the former record and receipts, removes the launches added by the move
-  and releases the name in one transaction. The restored record keeps its pane only if
-  the return never launched into it. Pending lane results can follow the old redirect again.
-  Completing the move keeps the imported state. Either outcome removes the saved copy
-  with the reservation.
+  and records the unit as closed. The abort holds the lease until the pane used by that
+  launch is closed or gone. A retry skips the stop and checks the pane again. Finalizing
+  an abort or expiry restores the former record and receipts, removes the launches added
+  by the move and releases the name and capacity in one transaction. The restored record
+  keeps its pane only if the return never launched into it. Pending lane results can follow
+  the old redirect again. Completing the move keeps the imported state. Either outcome
+  removes the saved copy with the reservation.
 
   A return imported by an earlier build has no saved copy, so as before, aborting it
   after an upgrade does not restore the former record. A downgrade can discard an unused

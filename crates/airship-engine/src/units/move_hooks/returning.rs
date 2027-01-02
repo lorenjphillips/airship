@@ -86,6 +86,7 @@ pub(crate) fn abort_destination(tx: &Transaction<'_>, record: &Record, now: u64)
         return Err(Error::RevisionChanged);
     }
 
+    tx.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [unit])?;
     for launch in [
         Some(&binding.source_launch),
         record.destination_launch.as_ref(),
