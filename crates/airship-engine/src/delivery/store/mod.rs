@@ -233,4 +233,6 @@ pub fn decision_public(decision: &Decision, now: u64, attempt: Option<&Attempt>)
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
+#[cfg(test)]
+pub(crate) use tests::{answer, evidence, intent_request};

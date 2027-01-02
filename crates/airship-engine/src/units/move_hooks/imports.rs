@@ -1,9 +1,9 @@
 use crate::{
     decisions::Decision,
     moves::Binding,
-    storage::{Result, db},
+    storage::{Error, Result, db, unsigned},
 };
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS move_imports(
@@ -49,40 +49,40 @@ pub(super) fn reconcile(
     decision: &Decision,
     now: u64,
 ) -> Result<bool> {
-    let saved = tx.execute(
-        "INSERT OR IGNORE INTO move_decision_changes
+    let previous = tx.query_row(
+        "INSERT INTO move_decision_changes
          SELECT ?1,id,moving_from_status,moving_to,revision,updated_at,answer,answered_at,answered_by
          FROM decisions WHERE id=?2 AND asker_key=?3 AND status='moving' AND moving_to<>?4
-         AND delivered=0 AND revision<?5 AND (
-             (moving_from_status='open' AND answer IS NULL AND answered_at IS NULL AND answered_by IS NULL)
-             OR (moving_from_status='answered' AND ?6='answered')
-         )",
+         AND delivered=0 RETURNING revision",
         params![
             binding.id,
             decision.id,
             format!("unit:{}", binding.unit),
+            binding.destination
+        ],
+        |row| unsigned(row, 0),
+    ).optional()?;
+    let Some(revision) = previous else {
+        return Ok(false);
+    };
+    if decision.revision <= revision {
+        return Err(Error::Refused);
+    }
+    tx.execute(
+        "UPDATE decisions SET moving_to=?2,moving_from_status=?3,revision=?4,
+                    updated_at=?5,answer=?6,answered_at=?7,answered_by=?8 WHERE id=?1",
+        params![
+            decision.id,
             binding.destination,
+            decision.moving_from_status,
             db(decision.revision)?,
-            decision.moving_from_status
+            db(now)?,
+            decision.answer,
+            decision.answered_at.map(db).transpose()?,
+            decision.answered_by
         ],
     )?;
-    if saved != 0 {
-        tx.execute(
-            "UPDATE decisions SET moving_to=?2,moving_from_status=?3,revision=?4,
-                    updated_at=?5,answer=?6,answered_at=?7,answered_by=?8 WHERE id=?1",
-            params![
-                decision.id,
-                binding.destination,
-                decision.moving_from_status,
-                db(decision.revision)?,
-                db(now)?,
-                decision.answer,
-                decision.answered_at.map(db).transpose()?,
-                decision.answered_by
-            ],
-        )?;
-    }
-    Ok(saved != 0)
+    Ok(true)
 }
 
 pub(super) fn record_omissions(

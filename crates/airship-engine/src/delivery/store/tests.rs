@@ -219,7 +219,7 @@ fn authorization() -> Authorization {
         inspect: InspectionScope::Operator,
     }
 }
-pub(crate) fn mutate(db: &mut Connection, action: Action, dry_run: bool) -> Result<Reply> {
+fn mutate(db: &mut Connection, action: Action, dry_run: bool) -> Result<Reply> {
     apply(
         db,
         Request::Mutate(Box::new(Mutation {
@@ -261,7 +261,7 @@ fn insert_decision(db: &Connection, id: &str) -> Result<()> {
     db.execute("INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,context,status,revision,created_at,updated_at,delivery) VALUES(?1,'fixture','unit:unit','unit','{\"kind\":\"unit\",\"unit\":\"unit\"}','Which?','verbatim\nanswer','[\"one\",\"two\"]','','open',1,1000,1000,'pane')",[id])?;
     Ok(())
 }
-pub(crate) fn answer(db: &mut Connection, id: &str) -> Result<()> {
+pub(crate) fn answer(db: &mut Connection, id: &str) -> Result<String> {
     let Reply::Accepted { operation, .. } = mutate(
         db,
         Action::Answer {
@@ -275,8 +275,8 @@ pub(crate) fn answer(db: &mut Connection, id: &str) -> Result<()> {
     else {
         return Err(Error::NotFound);
     };
-    apply(db, Request::Arm(operation), 1000)?;
-    Ok(())
+    apply(db, Request::Arm(operation.clone()), 1000)?;
+    Ok(operation)
 }
 pub(crate) fn intent_request(message: Option<String>, channel: &str) -> Intent {
     Intent {

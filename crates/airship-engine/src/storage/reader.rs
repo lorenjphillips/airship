@@ -187,16 +187,13 @@ pub(crate) fn moving_decisions(
     let start = Instant::now();
     let mut statement = connection.prepare(&format!(
         "{DECISIONS} WHERE id IN (SELECT decision FROM move_decision_exports WHERE unit=?1 AND move_id=?2)
-         AND status='moving' AND moving_to=?3 AND moving_from_status IN ('open','answered') AND delivered=0
+         AND status='moving' AND moving_to=?3 AND delivered=0
          ORDER BY created_at,id LIMIT 1001"
     ))?;
     let rows = statement.query(params![binding.unit, binding.id, binding.destination])?;
     let decisions = decision_rows(connection, rows, start, 1024 * 1024)?;
     if decisions.len() > 1000 {
         return Err(Error::StoreBusy);
-    }
-    for decision in &decisions {
-        crate::units::move_hooks::require_transferable(decision)?;
     }
     Ok(decisions)
 }
